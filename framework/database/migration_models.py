@@ -3141,7 +3141,7 @@ class ToolModel(Base):
     configuration = Column(JSONB, nullable=True)
     # configuration includes: tags, group, icon, icon_color, icon_variant, animation_type,
     # args_schema, param_descriptions, examples, secure_execution, execution_timeout,
-    # llm_usage, credentials, approval_config
+    # llm_usage, approval_config
 
     # Lifecycle owner: system, mcp_server, toolkit, or custom.
     source = Column(String(32), nullable=False)

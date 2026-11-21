@@ -143,14 +143,10 @@ class ToolRuntimeSnapshot:
         non_string_keys = [key for key in payload if not isinstance(key, str)]
         if non_string_keys:
             raise ValueError("tool_runtime field names must be strings")
-        unknown = sorted(set(payload) - _TOOL_RUNTIME_SNAPSHOT_FIELDS - _INERT_STORED_TOOL_RUNTIME_FIELDS)
+        unknown = sorted(set(payload) - _TOOL_RUNTIME_SNAPSHOT_FIELDS)
         if unknown:
             raise ValueError(f"Unexpected tool_runtime fields: {', '.join(unknown)}")
-        return cls.from_request_context(
-            RuntimeContext.from_payload(
-                {key: value for key, value in payload.items() if key not in _INERT_STORED_TOOL_RUNTIME_FIELDS}
-            )
-        )
+        return cls.from_request_context(RuntimeContext.from_payload(payload))
 
     def to_payload(self) -> dict[str, Any]:
         return self.to_request_context().to_payload()
@@ -211,8 +207,6 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "memory_policy",
     }
 )
-# Keys a stored job payload may carry that select nothing; they are accepted and discarded.
-_INERT_STORED_TOOL_RUNTIME_FIELDS = frozenset({"mcp_use_user_credential"})
 
 
 def _optional_exact_id(value: str | None, field_name: str) -> str | None:

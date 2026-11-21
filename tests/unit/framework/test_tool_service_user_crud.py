@@ -86,7 +86,7 @@ def _tool_data(*, source: str = "custom", version: int = 1) -> ToolData:
             "secure_execution": True,
             "sandbox_mode": "deno",
             "export_name": "custom_lookup",
-            "credentials": {"existing": "value"},
+            "client_dependencies": ["example_crm"],
         },
         source=source,
         metadata={"version": version},
@@ -243,7 +243,7 @@ async def test_update_tool_keeps_stored_configuration_and_checks_expected_versio
     assert "COALESCE((extra_metadata->>'version')::int, 1) = :expected_version" in sql
     assert params["expected_version"] == 3
     assert params["description"] is None
-    assert json.loads(params["configuration"])["credentials"] == {"existing": "value"}
+    assert json.loads(params["configuration"])["client_dependencies"] == ["example_crm"]
     assert json.loads(params["metadata"])["version"] == 4
 
 

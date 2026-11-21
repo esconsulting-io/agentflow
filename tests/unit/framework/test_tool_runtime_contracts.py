@@ -83,28 +83,6 @@ def test_domain_specific_conversation_filter_remains_public_tool_parameter():
     assert schema["required"] == ["target_conversation_id"]
 
 
-def test_persisted_tool_row_carrying_stored_credentials_loads_without_exposing_them():
-    data = ToolData(
-        id="tool-runtime-credentials",
-        name="persisted_credential_tool",
-        description="Persisted credential probe",
-        function_code="export function persisted_credential_tool() {\n  return { ok: true };\n}\n",
-        configuration={
-            "secure_execution": False,
-            "sandbox_mode": "deno",
-            "export_name": "persisted_credential_tool",
-            "credentials": {"__type": "agentflow.encrypted_tool_credentials.v1", "ciphertext": "stored-ciphertext"},
-            "client_dependencies": ["example_crm"],
-        },
-    )
-
-    tool = tool_runtime_from_data(data)
-
-    assert tool.client_dependencies == ("example_crm",)
-    assert "stored-ciphertext" not in str(tool.to_dict())
-    assert "credentials" not in tool.to_dict()
-
-
 def test_persisted_tool_runtime_restores_integration_dependencies() -> None:
     data = ToolData(
         id="tool-runtime-integration-dependencies",
