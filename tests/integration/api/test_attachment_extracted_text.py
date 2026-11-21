@@ -40,7 +40,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
 from framework.vision.analyzer import VisionAnalyzer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
-from tests.integration.tools.kb_files_world import InMemoryS3, install_in_memory_s3, isolated_provider_environment
+from tests.integration.tools.kb_files_world import InMemoryS3, in_memory_s3, isolated_provider_environment
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -106,48 +106,51 @@ def vision(monkeypatch: pytest.MonkeyPatch) -> Iterator[Vision]:
 @pytest.fixture
 async def world(vision: Vision) -> AsyncIterator[World]:
     tenant = os.environ["TENANT"]
-    s3 = install_in_memory_s3(tenant)
-    set_current_tenant(tenant)
-    await close_database()
-    user_id = canonical_test_user_id(_ADMIN_SUBJECT)
-    principal = authenticated_principal_fixture(
-        user_id=user_id,
-        email="local-dev-user@example.com",
-        tenant_name=tenant,
-        principal_type="user",
-        token_scopes=[],
-    )
-    app.dependency_overrides[get_current_user] = lambda: principal
-    set_full_context_fixture(None, tenant, user_id, auth_principal=principal, is_tenant_admin=True)
-    try:
-        previous_registry = shared_endpoint.get_agent_registry()
-    except RuntimeError:
-        previous_registry = None
-    shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
-    agent_id = str(uuid4())
-    await (await get_database()).create_agent(
-        AgentConfig(id=agent_id, name=f"ExtractOnce{uuid4().hex}", description="Extract once", is_system_agent=False)
-    )
-    conversation = await ConversationService.create_conversation(
-        owner_user_id=user_id, title="Extract once", agent_id=agent_id
-    )
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            yield World(client, vision, s3, tenant, agent_id, conversation.id, user_id)
-    finally:
-        async with (await get_database()).async_session_factory() as session:
-            await session.execute(text("DELETE FROM attachments WHERE conversation_id = :id"), {"id": conversation.id})
-            await session.commit()
-        await ConversationService.delete_conversation(conversation.id)
-        async with (await get_database()).async_session_factory() as session:
-            await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
-            await session.commit()
-        shared_endpoint.set_agent_registry(previous_registry)
-        app.dependency_overrides.pop(get_current_user, None)
-        get_s3_service(tenant)._get_s3_client().meta.events.unregister("before-call.s3", s3)
-        clear_context()
+    with in_memory_s3(tenant) as s3:
+        set_current_tenant(tenant)
         await close_database()
-        set_current_tenant(None)
+        user_id = canonical_test_user_id(_ADMIN_SUBJECT)
+        principal = authenticated_principal_fixture(
+            user_id=user_id,
+            email="local-dev-user@example.com",
+            tenant_name=tenant,
+            principal_type="user",
+            token_scopes=[],
+        )
+        app.dependency_overrides[get_current_user] = lambda: principal
+        set_full_context_fixture(None, tenant, user_id, auth_principal=principal, is_tenant_admin=True)
+        try:
+            previous_registry = shared_endpoint.get_agent_registry()
+        except RuntimeError:
+            previous_registry = None
+        shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
+        agent_id = str(uuid4())
+        await (await get_database()).create_agent(
+            AgentConfig(
+                id=agent_id, name=f"ExtractOnce{uuid4().hex}", description="Extract once", is_system_agent=False
+            )
+        )
+        conversation = await ConversationService.create_conversation(
+            owner_user_id=user_id, title="Extract once", agent_id=agent_id
+        )
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                yield World(client, vision, s3, tenant, agent_id, conversation.id, user_id)
+        finally:
+            async with (await get_database()).async_session_factory() as session:
+                await session.execute(
+                    text("DELETE FROM attachments WHERE conversation_id = :id"), {"id": conversation.id}
+                )
+                await session.commit()
+            await ConversationService.delete_conversation(conversation.id)
+            async with (await get_database()).async_session_factory() as session:
+                await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+                await session.commit()
+            shared_endpoint.set_agent_registry(previous_registry)
+            app.dependency_overrides.pop(get_current_user, None)
+            clear_context()
+            await close_database()
+            set_current_tenant(None)
 
 
 async def _ingest(world: World, path: Path, *, source: str | None = None) -> str:
@@ -164,8 +167,7 @@ async def _ingest(world: World, path: Path, *, source: str | None = None) -> str
 
 
 async def _chat_turn_text(file_id: str) -> str:
-    [payload] = await gather_attachment_contents([file_id], include_vision_image=True)
-    assert "vision_image" in payload
+    [payload] = await gather_attachment_contents([file_id])
     return payload["content"]["text"]
 
 

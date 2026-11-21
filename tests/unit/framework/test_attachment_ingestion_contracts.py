@@ -957,7 +957,6 @@ async def test_get_attachment_content_raises_on_s3_read_failure(monkeypatch):
     log_error.assert_called_once_with(
         "Attachment content retrieval from S3 failed",
         event="attachment.content.read_failed",
-        data={"include_vision_image": False},
         exc_info=True,
     )
     logged = repr(log_error.call_args)

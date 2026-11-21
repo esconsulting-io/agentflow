@@ -843,7 +843,6 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
 
     image_payload = [
         {
-            "vision_image": {"url": "https://example.com/chart.png", "detail": "low"},
             "metadata": {
                 "file_id": TEST_IMAGE_ATTACHMENT_ID,
                 "original_name": "chart.png",
@@ -884,16 +883,23 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
     assert resp.status_code == 200
     assert isinstance(InputCapturingSubAgent.captured_input, list)
     assert InputCapturingSubAgent.captured_input[0]["type"] == "text"
-    assert any(part.get("type") == "image_url" for part in InputCapturingSubAgent.captured_input)
+    image_ref = {
+        "type": "attachment_image",
+        "file_id": TEST_IMAGE_ATTACHMENT_ID,
+        "filename": "chart.png",
+        "detail": "auto",
+    }
+    assert InputCapturingSubAgent.captured_input[1:] == [image_ref]
     assert len(user_parts) == 1
     turn_input = user_parts[0]["turn_input"]
     assert turn_input["kind"] == "parts"
-    assert len(turn_input["content"]) == 1
+    assert turn_input["content"][1:] == [image_ref]
     persisted_text = turn_input["content"][0]["text"]
     assert "What is in this chart?" in persisted_text
     assert f'id="{TEST_IMAGE_ATTACHMENT_ID}"' in persisted_text
     assert 'file="chart.png"' in persisted_text
     assert "Chart OCR fallback" not in persisted_text
+    assert "view_file(source=<this attachment UUID>)" in persisted_text
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,8 @@ Goals:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import html
+from pathlib import PurePosixPath
 import re
 from typing import Any
 
@@ -32,6 +34,7 @@ from framework.prompts.system_context import (
     wrap_turn_context,
 )
 from framework.prompts.utils import xml_attr
+from framework.vision.types import VISION_FILE_TYPES
 
 logger = get_logger()
 
@@ -55,9 +58,9 @@ TURN_INPUT_KIND_PARTS = "parts"
 def build_turn_input_artifact(content: str | list[dict[str, Any]]) -> dict[str, Any]:
     """Build the persisted replay artifact for a model-visible user turn."""
     if isinstance(content, str):
-        return {"kind": TURN_INPUT_KIND_TEXT, "content": _strip_attachment_payloads(content)}
+        return {"kind": TURN_INPUT_KIND_TEXT, "content": replay_turn_content(content)}
     if isinstance(content, list) and all(isinstance(part, dict) for part in content):
-        return {"kind": TURN_INPUT_KIND_PARTS, "content": _strip_attachment_payloads(content)}
+        return {"kind": TURN_INPUT_KIND_PARTS, "content": replay_turn_content(content)}
     raise ValueError("turn input content must be a string or a list of content-part objects")
 
 
@@ -75,11 +78,11 @@ def extract_turn_input_content(
     if kind == TURN_INPUT_KIND_TEXT:
         if not isinstance(content, str):
             raise ValueError("text turn input must contain string content")
-        return _strip_attachment_payloads(content)
+        return replay_turn_content(content)
     if kind == TURN_INPUT_KIND_PARTS:
         if not isinstance(content, list) or any(not isinstance(part, dict) for part in content):
             raise ValueError("parts turn input must contain a list of content-part objects")
-        return _strip_attachment_payloads(content)
+        return replay_turn_content(content)
     raise ValueError(f"unsupported turn input kind: {kind!r}")
 
 
@@ -107,6 +110,11 @@ DEFERRED_ATTACHMENT_BODY = (
     "continuing from each page's Next start_line."
 )
 
+DEFERRED_IMAGE_ATTACHMENT_BODY = (
+    "Image description omitted from history. If the image is not shown with this message, view it with "
+    "view_file(source=<this attachment UUID>)."
+)
+
 _ATTACHED_DOCUMENT_TAG_RE = re.compile(
     r'(?P<open><attached_document\b(?=[^>]*\bid="[^"]+")(?=[^>]*\bfile="[^"]+")'
     r'(?=[^>]*\btype="file")(?P<attrs>[^>]*)>)(?P<body>.*?)(?P<close></attached_document>)',
@@ -114,6 +122,16 @@ _ATTACHED_DOCUMENT_TAG_RE = re.compile(
 )
 _TURN_CONTEXT_RE = re.compile(r"<turn_context\b[^>]*>.*?</turn_context>", re.DOTALL)
 _ATTACHMENT_STATUS_RE = re.compile(r'\sstatus="[^"]*"')
+_ATTACHMENT_FILE_RE = re.compile(r'\bfile="(?P<file>[^"]*)"')
+
+
+def _deferred_body(attrs: str) -> str:
+    """The body a deferred attachment replays with: images point to ``view_file``, documents to ``read_attachment``."""
+    file_match = _ATTACHMENT_FILE_RE.search(attrs)
+    is_image = file_match is not None and PurePosixPath(html.unescape(file_match.group("file"))).suffix.lower() in (
+        VISION_FILE_TYPES
+    )
+    return DEFERRED_IMAGE_ATTACHMENT_BODY if is_image else DEFERRED_ATTACHMENT_BODY
 
 
 def _defer_document_tag(match: re.Match[str]) -> str:
@@ -122,7 +140,18 @@ def _defer_document_tag(match: re.Match[str]) -> str:
     attrs = _ATTACHMENT_STATUS_RE.sub(' status="deferred"', attrs, count=1)
     if 'status="deferred"' not in attrs:
         attrs = f'{attrs} status="deferred"'
-    return f"<attached_document{attrs}>{DEFERRED_ATTACHMENT_BODY}</attached_document>"
+    return f"<attached_document{attrs}>{_deferred_body(attrs)}</attached_document>"
+
+
+def _point_deferred_images_to_view_file(text: str) -> str:
+    """Re-render image attachments a stored turn deferred with the ``read_attachment`` body."""
+
+    def _replace(match: re.Match[str]) -> str:
+        if 'status="deferred"' not in match.group("attrs") or match.group("body") != DEFERRED_ATTACHMENT_BODY:
+            return match.group(0)
+        return f"{match.group('open')}{_deferred_body(match.group('attrs'))}{match.group('close')}"
+
+    return _ATTACHED_DOCUMENT_TAG_RE.sub(_replace, text)
 
 
 def _defer_next_attached_document_tag(content: str) -> tuple[str, bool]:
@@ -170,20 +199,25 @@ def defer_next_attached_document(content: Any) -> tuple[Any, bool]:
     return content, False
 
 
-def _strip_attachment_payloads(content: str | list[dict[str, Any]]) -> str | list[dict[str, Any]]:
-    """Keep attachment manifests in history without persisting file payloads."""
+def replay_turn_content(content: str | list[dict[str, Any]]) -> str | list[dict[str, Any]]:
+    """A user turn as history replays it: attachment manifests and image references, no file payloads or pixels."""
     if isinstance(content, str):
         stripped = content
         while True:
             stripped, changed = defer_next_attached_document(stripped)
             if not changed:
-                return stripped
+                return _point_deferred_images_to_view_file(stripped)
 
     stripped_parts = [part for part in content if part.get("type") != "image_url"]
     while True:
         updated, changed = defer_next_attached_document(stripped_parts)
         if not changed:
-            return updated
+            return [
+                {**part, "text": _point_deferred_images_to_view_file(part["text"])}
+                if part.get("type") == "text" and isinstance(part.get("text"), str)
+                else part
+                for part in updated
+            ]
         stripped_parts = updated
 
 
@@ -227,6 +261,8 @@ def render_attached_document(
             body = document.processing_error
         elif document.status == "processing":
             body = PROCESSING_ATTACHMENT_BODY
+        elif document.file_type in VISION_FILE_TYPES:
+            body = "No description is available; view the image with view_file(source=<this attachment UUID>)."
         else:
             body = "Content is unavailable; use read_attachment with this attachment UUID."
         return named_context_block(
@@ -579,9 +615,11 @@ def build_llm_input_with_context_tags(
 __all__ = [
     "AggregatedInput",
     "AttachedDocument",
+    "DEFERRED_IMAGE_ATTACHMENT_BODY",
     "TURN_INPUT_ENRICHMENT_KEY",
     "build_llm_input_with_context_tags",
     "build_turn_input_artifact",
     "extract_turn_input_content",
     "render_attached_document",
+    "replay_turn_content",
 ]

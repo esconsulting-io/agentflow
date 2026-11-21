@@ -16,22 +16,24 @@ from framework.vision.file_views import (
     page_evidence,
     require_view_source,
 )
+from framework.vision.types import VISION_FILE_TYPES
 
 
 @tool(
     name=TOOL_NAME,
     description=(
         "Look at a file as images: PowerPoint (.pptx) slides, PDF pages, or an image attachment "
-        "(.jpg, .jpeg, .png, .webp, .gif). source is the bare attachment UUID (from an attached-document header, "
-        "search_attachments or a file tool result) or an exact kb:// source returned by retrieval (slide decks and "
-        "PDFs). The images are sent to your vision-capable model before its next answer; the result itself carries "
-        "the selected pages' extracted text (slides add OCR, which is approximate). "
-        "Use it for an image from an earlier turn or one handed to you by reference (uploaded images are visible "
-        "only in the turn they were attached; later turns and delegated agents get a text reference), for a "
-        "scanned or visually laid-out PDF page, a chart, diagram, screenshot or table whose layout or colors "
-        "matter, and for slides. Do not use it for an image attached in the current turn (you already see it) "
-        "or for text you can get with read_attachment or read_kb_document; read or search text first to find "
-        "page numbers. "
+        f"({', '.join(sorted(VISION_FILE_TYPES))}). source is the bare attachment UUID (from an attached-document "
+        "header, search_attachments or a file tool result) or an exact kb:// source returned by retrieval (slide "
+        "decks and PDFs). The images are sent to your vision-capable model before its next answer; the result "
+        "itself carries the selected pages' extracted text (slides add OCR, which is approximate). "
+        "Use it for an uploaded image that is no longer shown (images stay with their message until history is "
+        "summarized or newer images fill the request's image limit; then a note names its attachment UUID), for an "
+        "image handed to you by reference (delegated "
+        "agents get only the attachment UUID from their parent), for a scanned or visually laid-out PDF page, a "
+        "chart, diagram, screenshot or table whose layout or colors matter, and for slides. Do not use it for an "
+        "image you can already see, or for text you can get with read_attachment or read_kb_document; read or "
+        "search text first to find page numbers. "
         "pages: 1-based physical page or slide numbers, 1–8 per call, e.g. [3] or [1, 2, 3]; required for PDFs "
         "and decks, not accepted for an image. At most 16 images reach the model per step (a zoom counts twice); "
         "use sequential batches for a long file. "

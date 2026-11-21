@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -275,22 +274,11 @@ async def require_attachment_access_via_artifact(
 async def gather_authorized_attachment_contents(
     attachment_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
-    *,
-    include_vision_image: bool | Callable[[list[dict[str, Any]]], bool] = False,
 ) -> list[dict[str, Any]]:
     """Fetch attachment contents after verifying each ID is visible to the caller."""
 
     try:
         metadata_by_file_id = await gather_authorized_attachment_metadata_by_file_id(attachment_ids, current_user)
-        include_vision_payload = (
-            include_vision_image(list(metadata_by_file_id.values()))
-            if callable(include_vision_image)
-            else include_vision_image
-        )
-        return await gather_attachment_contents(
-            attachment_ids,
-            include_vision_image=include_vision_payload,
-            authorized_metadata_by_file_id=metadata_by_file_id,
-        )
+        return await gather_attachment_contents(attachment_ids, authorized_metadata_by_file_id=metadata_by_file_id)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

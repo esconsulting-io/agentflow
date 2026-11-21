@@ -12,8 +12,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 def test_vision_file_types_cover_supported_attachment_images():
-    assert {".gif", ".jpeg", ".jpg", ".png", ".webp"} == VISION_FILE_TYPES
-    assert FileType.image_types() == frozenset({".jpeg", ".jpg", ".png", ".webp"})
+    assert {".jpeg", ".jpg", ".png", ".webp"} == VISION_FILE_TYPES
+    assert FileType.image_types() == VISION_FILE_TYPES
 
     assert [is_vision_file({"metadata": {"file_type": file_type.upper()}}) for file_type in VISION_FILE_TYPES] == [
         True

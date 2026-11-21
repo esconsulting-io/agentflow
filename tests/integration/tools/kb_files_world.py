@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -175,10 +175,25 @@ async def disposable_tenant(prefix: str) -> AsyncIterator[str]:
         await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 
 
-def install_in_memory_s3(tenant: str) -> InMemoryS3:
-    s3 = InMemoryS3()
-    get_s3_service(tenant)._get_s3_client().meta.events.register("before-call.s3", s3)
-    return s3
+_IN_MEMORY_S3_HANDLER_ID = "agentflow-tests-in-memory-s3"
+
+
+@contextmanager
+def in_memory_s3(tenant: str, s3: InMemoryS3 | None = None) -> Iterator[InMemoryS3]:
+    """Serve ``tenant``'s cached S3 client from one in-memory bucket for the block, then restore the client.
+
+    The S3 service and its botocore client are cached per tenant for the process, so a handler left registered
+    would keep answering (first handler wins) for every later test that shares the tenant, such as the session
+    tenant. Registration by a fixed id also replaces any bucket a crashed test left behind.
+    """
+    bucket = InMemoryS3() if s3 is None else s3
+    events = get_s3_service(tenant)._get_s3_client().meta.events
+    events.unregister("before-call.s3", unique_id=_IN_MEMORY_S3_HANDLER_ID)
+    events.register("before-call.s3", bucket, unique_id=_IN_MEMORY_S3_HANDLER_ID)
+    try:
+        yield bucket
+    finally:
+        events.unregister("before-call.s3", unique_id=_IN_MEMORY_S3_HANDLER_ID)
 
 
 async def publish_user_budget_projection(tenant: str) -> None:

@@ -605,6 +605,16 @@ def load_local_eval_scenarios(
     except ValidationError as exc:
         raise ValueError(f"Local eval dataset '{path}' does not match the EvalDataset schema: {exc}") from exc
 
+    for dataset in datasets:
+        for turn in dataset.turns:
+            resolved = [(path.parent / attachment).resolve() for attachment in turn.attachments]
+            missing = [str(attachment) for attachment in resolved if not attachment.is_file()]
+            if missing:
+                raise ValueError(
+                    f"Local eval dataset '{path}' scenario {dataset.id!r} attaches missing files: {missing}"
+                )
+            turn.attachments = [str(attachment) for attachment in resolved]
+
     file_namespace = quote(path.stem, safe="-_") or "dataset"
     namespaced_datasets = [
         dataset.model_copy(

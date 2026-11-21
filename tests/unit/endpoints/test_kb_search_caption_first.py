@@ -10,6 +10,7 @@ import pytest
 from app.endpoints import chat_preparation as chat_preparation_module
 from app.endpoints.shared import BaseAgentRequest
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
+from framework.knowledge.query_media import RetrievalQueryText
 from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 
 pytestmark = [pytest.mark.unit]
@@ -46,7 +47,7 @@ def _capture_search(monkeypatch):
 async def test_image_caption_is_embedded_in_kb_search_query(monkeypatch, _capture_search):
     async def _fake_build(message, image_contents, *, model):
         assert image_contents == [_image_content()]
-        return f"{message}\n\n[image: a revenue bar chart]"
+        return RetrievalQueryText(f"{message}\n\n[image: a revenue bar chart]")
 
     monkeypatch.setattr(chat_preparation_module, "build_retrieval_query_text", _fake_build)
 
@@ -67,7 +68,7 @@ async def test_image_caption_is_embedded_in_kb_search_query(monkeypatch, _captur
 async def test_text_only_query_searches_with_plain_message(monkeypatch, _capture_search):
     async def _fake_build(message, image_contents, *, model):
         assert image_contents == []
-        return message
+        return RetrievalQueryText(message)
 
     monkeypatch.setattr(chat_preparation_module, "build_retrieval_query_text", _fake_build)
 

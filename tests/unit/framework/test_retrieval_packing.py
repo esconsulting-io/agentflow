@@ -565,7 +565,7 @@ def test_chat_prompt_includes_configured_k_and_neighbor_chunks(neighbors, includ
             for index in range(10)
         ],
     }
-    text, metadata, _ = _prepare_enriched_llm_input(
+    text, metadata = _prepare_enriched_llm_input(
         request,
         kb_results=results,
         kb_chunk_limit=options.context_chunk_limit,

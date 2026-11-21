@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
@@ -518,8 +517,6 @@ def prompt_api_harness(monkeypatch):
     async def _gather_authorized_attachment_contents(
         attachment_ids: list[str] | None,
         _current_user: AuthenticatedPrincipal,
-        *,
-        include_vision_image: Callable[[list[dict[str, Any]]], bool],
     ) -> list[dict[str, Any]]:
         if not attachment_ids:
             return []
@@ -542,19 +539,10 @@ def prompt_api_harness(monkeypatch):
     def _build_user_content(
         enriched_text: str,
         file_contents: list[dict[str, Any]],
-        model: str | None,
-        image_detail: str | None,
-        has_images: bool,
+        image_detail: str,
     ) -> str | list[dict[str, Any]]:
         captures["vision_calls"].append(
-            {
-                "text": enriched_text,
-                "file_contents": file_contents,
-                "model": model,
-                "has_vision_model": bool(model),
-                "image_detail": image_detail,
-                "has_images": has_images,
-            }
+            {"text": enriched_text, "file_contents": file_contents, "image_detail": image_detail}
         )
         return enriched_text
 
@@ -1700,13 +1688,10 @@ async def test_full_prompt_preview_loads_configs_before_pre_gather_tasks(prompt_
 
 async def test_full_prompt_preview_image_attachment_overrides_text_only_model(prompt_api_harness, monkeypatch):
     agent_id = prompt_api_harness["agent_id"]
-    captures = prompt_api_harness["captures"]
 
     async def _gather_image_attachment(
         attachment_ids: list[str] | None,
         _current_user: AuthenticatedPrincipal,
-        *,
-        include_vision_image: Callable[[list[dict[str, Any]]], bool],
     ) -> list[dict[str, Any]]:
         return [
             {
@@ -1730,6 +1715,13 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
         return "vision-model"
 
     monkeypatch.setattr(prompts_endpoints, "resolve_vision_model", _resolve_vision_model)
+    resolved_models: list[str] = []
+
+    async def _resolve_attachment_images(messages, *, model: str):
+        resolved_models.append(model)
+        return messages
+
+    monkeypatch.setattr(prompts_endpoints, "resolve_attachment_images", _resolve_attachment_images)
 
     resp = await _request(
         "POST",
@@ -1743,8 +1735,7 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
 
     assert resp.status_code == 200
     assert [model for _tenant, model in vision_requests] == ["xai/grok-4.20"]
-    assert captures["vision_calls"][-1]["has_images"] is True
-    assert captures["vision_calls"][-1]["model"] == "vision-model"
+    assert resolved_models == ["vision-model"]
 
 
 @pytest.mark.parametrize("message", ["", "Hello there"])

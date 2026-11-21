@@ -245,6 +245,7 @@ def test_decay_replayed_user_enrichment_preserves_multipart_raw_content_and_appe
     result = history_rebuilder._decay_replayed_user_enrichment(
         raw_content,
         {"kb_results": {"kb_ids": ["kb-vision"], "total": 1, "included": 1}},
+        [],
     )
 
     assert result[:2] == raw_content

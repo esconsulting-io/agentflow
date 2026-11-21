@@ -1,14 +1,12 @@
 """Focused contracts for vision model and image utility behavior."""
 
-from unittest.mock import patch
-
 import pytest
 
 from framework.llm.model_registry import (
     get_supported_model_ids,
     supports_vision,
 )
-from framework.vision.image_utils import determine_detail_level, get_image_mime_type
+from framework.vision.image_utils import ImageMetadata, detail_for_image, get_image_mime_type
 
 pytestmark = [
     pytest.mark.core,
@@ -31,31 +29,22 @@ def test_model_registry_reports_vision_support():
         ("image.jpeg", "image/jpeg"),
         ("image.png", "image/png"),
         ("image.webp", "image/webp"),
-        ("image.gif", "image/gif"),
-        ("image.unknown", "image/jpeg"),
     ],
 )
 def test_get_image_mime_type(file_name, expected_mime_type):
     assert get_image_mime_type(file_name) == expected_mime_type
 
 
-def test_determine_detail_level_honors_override_and_auto_thresholds():
-    assert determine_detail_level("image.jpg", "high") == "high"
-    assert determine_detail_level("image.jpg", "low") == "low"
+@pytest.mark.parametrize("file_name", ["image.gif", "image.unknown"])
+def test_get_image_mime_type_rejects_unsupported_formats(file_name):
+    with pytest.raises(ValueError, match="Unsupported image format"):
+        get_image_mime_type(file_name)
 
-    with (
-        patch("framework.vision.image_utils.get_image_size", return_value=(2048, 1536)),
-        patch("framework.vision.image_utils.Path.stat") as mock_stat,
-    ):
-        mock_stat.return_value.st_size = 1_000_000
-        assert determine_detail_level("image.jpg", "auto") == "high"
 
-    with (
-        patch("framework.vision.image_utils.get_image_size", return_value=(800, 600)),
-        patch("framework.vision.image_utils.Path.stat") as mock_stat,
-    ):
-        mock_stat.return_value.st_size = 800_000
-        assert determine_detail_level("image.jpg", "auto") == "low"
+def test_detail_for_image_uses_size_thresholds():
+    large = ImageMetadata(width=2048, height=1536, format="PNG", frame_count=1)
+    medium = ImageMetadata(width=800, height=600, format="PNG", frame_count=1)
 
-        mock_stat.return_value.st_size = 100_000
-        assert determine_detail_level("image.jpg", "auto") == "high"
+    assert detail_for_image(large, 1_000_000) == "high"
+    assert detail_for_image(medium, 800_000) == "low"
+    assert detail_for_image(medium, 100_000) == "high"

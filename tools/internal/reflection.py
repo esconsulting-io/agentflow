@@ -43,6 +43,7 @@ from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import resolve_reflection_model
 from framework.tools.tool import Tool
 from framework.utils.serialization import safe_json_loads
+from framework.vision.attachment_images import resolve_attachment_images
 from framework.vision.content_parts import content_has_media, extract_text_from_content
 
 logger = get_logger()
@@ -200,6 +201,12 @@ async def reflection(
     # system instruction, then the original user request (multimodal when the
     # turn has media and the reflection model can see images), then the
     # conversation context plus the draft answer to evaluate.
+    if isinstance(original_query, list):
+        # The turn's uploaded images are references; the judge sees the pixels (or the cannot-view note) too.
+        [resolved_query] = await resolve_attachment_images(
+            [{"role": "user", "content": original_query}], model=resolved_model
+        )
+        original_query = resolved_query["content"]
     request_content, send_media = _build_original_request_content(
         original_query, reflection_model=llm_config.get("model")
     )

@@ -996,8 +996,12 @@ async def test_checkpoint_cas_retry_does_not_accept_incompatible_winner(monkeypa
         config=MemoryConfig(keep_messages=2),
         llm_service=_FakeLLMService(),
     )
-    previous = manager._build_checkpoint(summary_text="initial", covered_until_seq=4, summary_model="openai/gpt-5.4")
-    candidate = manager._build_checkpoint(summary_text="updated", covered_until_seq=5, summary_model="openai/gpt-5.4")
+    previous = manager._build_checkpoint(
+        summary_text="initial", covered_until_seq=4, summary_model="openai/gpt-5.4", summarized_images=[]
+    )
+    candidate = manager._build_checkpoint(
+        summary_text="updated", covered_until_seq=5, summary_model="openai/gpt-5.4", summarized_images=[]
+    )
     incompatible = previous.model_copy(update={"covered_until_seq": 5})
     incompatible.fingerprint = incompatible.fingerprint.model_copy(update={"prompt_version": "old"})
     checkpoint_store = {"conv_cas_fingerprint": incompatible.model_dump()}

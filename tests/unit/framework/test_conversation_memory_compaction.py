@@ -886,7 +886,10 @@ async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(
     won = await manager._persist_checkpoint(
         conversation_id="conv_race",
         checkpoint=manager._build_checkpoint(
-            summary_text="loser summary", covered_until_seq=50, summary_model="openai/gpt-5.4"
+            summary_text="loser summary",
+            covered_until_seq=50,
+            summary_model="openai/gpt-5.4",
+            summarized_images=[],
         ),
         previous=None,
         compacted_count=5,
@@ -915,7 +918,10 @@ async def test_persist_checkpoint_returns_true_when_cas_wins(monkeypatch):
     won = await manager._persist_checkpoint(
         conversation_id="conv_win",
         checkpoint=manager._build_checkpoint(
-            summary_text="my summary", covered_until_seq=50, summary_model="openai/gpt-5.4"
+            summary_text="my summary",
+            covered_until_seq=50,
+            summary_model="openai/gpt-5.4",
+            summarized_images=[],
         ),
         previous=None,
         compacted_count=9,

@@ -144,7 +144,8 @@ from framework.services.tenant_llm_service import resolve_vision_model
 from framework.services.tool_service import ToolService
 from framework.skills import filter_skills_for_runtime, list_skills
 from framework.tools.assigned_catalog import resolve_assigned_tools
-from framework.vision.message_formatter import has_ready_vision_attachment, is_ready_vision_file
+from framework.vision.attachment_images import resolve_attachment_images
+from framework.vision.message_formatter import is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 router = APIRouter(tags=["prompt-blocks"])
@@ -763,9 +764,7 @@ async def _preview_system_prompt_for_agent(
             prompt_configs = {**prompt_configs, agent_db_id: prompt_config}
 
         file_contents_task = asyncio.create_task(
-            gather_authorized_attachment_contents(
-                request.attachment_ids, current_user, include_vision_image=has_ready_vision_attachment
-            )
+            gather_authorized_attachment_contents(request.attachment_ids, current_user)
         )
         context_refs_task = asyncio.create_task(_resolve_context_refs())
         kb_results_task = asyncio.create_task(_search_kb())
@@ -886,8 +885,7 @@ async def _preview_system_prompt_for_agent(
         message_text = request.message or ""
         model = request.model
 
-        has_images = any(is_ready_vision_file(content) for content in file_contents)
-        if has_images:
+        if any(is_ready_vision_file(content) for content in file_contents):
             model = await resolve_vision_model(current_user.tenant_name, model)
 
         llm_input = message_text
@@ -929,9 +927,7 @@ async def _preview_system_prompt_for_agent(
         user_message_content: Any | None = build_user_content(
             enriched_text=llm_input,
             file_contents=file_contents,
-            model=model,
             image_detail=request.image_detail,
-            has_images=has_images,
         )
 
         settings_service.capture_client_timezone(
@@ -1002,6 +998,7 @@ async def _preview_system_prompt_for_agent(
             messages=messages,
             request_context=request_context,
         )
+        messages = await resolve_attachment_images(messages, model=model)
 
         system_prompt = "\n\n".join(
             message.get("content", "")

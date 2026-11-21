@@ -47,6 +47,7 @@ from framework.models.enums import FileType
 from framework.services.access_control_service import require_attachment_upload_access, require_conversation_access
 from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.services.conversation_service import ConversationService
+from framework.vision.types import VISION_FILE_TYPES
 
 # Module-level singleton to avoid B008 linting error
 _FILE_UPLOAD = File(..., description="File to upload")
@@ -618,7 +619,7 @@ async def upload_universal_attachment(
             detail=f"source=chart_png requires a .png upload, got {file_ext}",
         )
 
-    if normalized_source == "artifact_image" and file_ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+    if normalized_source == "artifact_image" and file_ext not in VISION_FILE_TYPES:
         raise HTTPException(status_code=400, detail="artifact_image requires a PNG, JPEG or WebP image.")
 
     # Stream to temp for parsing, then upload to S3.

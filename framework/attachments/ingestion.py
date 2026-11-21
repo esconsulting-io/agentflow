@@ -54,13 +54,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
 from framework.utils.datetime_utils import iso_or_none, utc_now_naive
-from framework.vision.image_utils import (
-    determine_detail_level,
-    encode_image_to_base64,
-    get_image_mime_type,
-    validate_image_file_async,
-)
-from framework.vision.message_formatter import is_vision_attachment_metadata
 from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
 
 logger = get_logger()
@@ -153,28 +146,6 @@ def _require_attachment_file_id(file_id: str) -> str:
             raise ValueError("file_id is required")
         raise ValueError("file_id cannot contain surrounding whitespace")
     return file_id
-
-
-async def _build_vision_image_payload(file_path: str, metadata: dict[str, Any]) -> dict[str, str] | None:
-    """Build a transient vision image payload while the downloaded file still exists."""
-    if not is_vision_attachment_metadata(metadata):
-        return None
-    if not await validate_image_file_async(file_path):
-        logger.warning(
-            f"Attachment {metadata.get('file_id') or '<unknown>'} cannot be prepared for vision from {file_path}"
-        )
-        return None
-
-    base64_image = encode_image_to_base64(file_path)
-    if not base64_image:
-        return None
-
-    mime_type = get_image_mime_type(file_path)
-    return {
-        "url": f"data:{mime_type};base64,{base64_image}",
-        "mime_type": mime_type,
-        "detail": determine_detail_level(file_path, "auto"),
-    }
 
 
 async def _upload_to_attachment_s3(
@@ -860,7 +831,6 @@ async def get_attachment_content(
     tenant: str | None = None,
     *,
     full: bool = False,
-    include_vision_image: bool = False,
     source_text: bool = False,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
@@ -872,18 +842,13 @@ async def get_attachment_content(
         tenant: Tenant name for S3 bucket scoping (required for S3 access)
         full: Return the complete extracted text instead of the bounded preview
             used for chat context and document previews.
-        include_vision_image: Include transient base64 image content for
-            vision model requests. The regular attachment content response
-            omits this large payload unless explicitly requested.
         source_text: Return the original's bounded UTF-8 source instead of its
             extracted text, for a code preview.
         metadata: Optional pre-fetched, authorized attachment metadata to
             reuse instead of querying it again.
 
     Returns:
-        Dict with keys: 'metadata' and 'content', plus optional
-        'vision_image' when include_vision_image=True for supported image
-        attachments. Returns None if not found.
+        Dict with keys 'metadata' and 'content'; None if not found.
     """
     normalized_file_id = _require_attachment_file_id(file_id)
     normalized_tenant = _require_tenant(tenant, action=f"fetch attachment {normalized_file_id} from S3")
@@ -943,22 +908,8 @@ async def get_attachment_content(
                 extraction = await _stored_extraction(normalized_tenant, resolved_metadata)
                 content = extraction.full_content() if full else extraction.preview_content()
 
-            vision_image = None
-            if include_vision_image and is_vision_attachment_metadata(resolved_metadata):
-                vision_image = await _read_vision_image(normalized_tenant, s3_key, resolved_metadata)
-
-            logger.info(
-                "Attachment content retrieved",
-                event="attachment.content.retrieved",
-                data={
-                    "include_vision_image": include_vision_image,
-                    "vision_image_included": vision_image is not None,
-                },
-            )
-            payload = {"metadata": resolved_metadata, "content": content}
-            if vision_image is not None:
-                payload["vision_image"] = vision_image
-            return payload
+            logger.info("Attachment content retrieved", event="attachment.content.retrieved")
+            return {"metadata": resolved_metadata, "content": content}
         except AttachmentParseError:
             error_message = (
                 "We couldn't extract text from this file. The original remains available by attachment UUID "
@@ -985,7 +936,6 @@ async def get_attachment_content(
             logger.error(
                 "Attachment content retrieval from S3 failed",
                 event="attachment.content.read_failed",
-                data={"include_vision_image": include_vision_image},
                 exc_info=True,
             )
             raise RuntimeError(f"Failed to read attachment content for {normalized_file_id}") from e
@@ -1026,7 +976,7 @@ async def _stored_extraction(tenant: str, metadata: dict[str, Any]) -> StoredExt
         _remove_temp_file(temp_file_path)
 
     if content_hash is None:
-        await _merge_attachment_metadata(metadata["file_id"], {"content_hash": original_sha256})
+        await record_attachment_content_hash(metadata["file_id"], original_sha256)
     logger.info(
         "Stored extracted text for an attachment ingested before stored text",
         event="attachment.content.extracted_on_first_read",
@@ -1044,15 +994,6 @@ async def _read_source_text(tenant: str, s3_key: str) -> dict[str, Any]:
         _remove_temp_file(temp_file_path)
 
 
-async def _read_vision_image(tenant: str, s3_key: str, metadata: dict[str, Any]) -> dict[str, str] | None:
-    """The transient base64 image payload of an image original for a vision model request."""
-    temp_file_path = await get_s3_service(tenant).download_file(s3_key)
-    try:
-        return await _build_vision_image_payload(temp_file_path, metadata)
-    finally:
-        _remove_temp_file(temp_file_path)
-
-
 def _remove_temp_file(temp_file_path: str) -> None:
     try:
         os.remove(temp_file_path)
@@ -1062,6 +1003,11 @@ def _remove_temp_file(temp_file_path: str) -> None:
             event="attachment.content.cleanup_failed",
             exc_info=True,
         )
+
+
+async def record_attachment_content_hash(file_id: str, content_hash: str) -> None:
+    """Record the checksum of an attachment row that predates checksums, from its downloaded original."""
+    await _merge_attachment_metadata(_require_attachment_file_id(file_id), {"content_hash": content_hash})
 
 
 async def _merge_attachment_metadata(file_id: str, patch: dict[str, Any]) -> None:

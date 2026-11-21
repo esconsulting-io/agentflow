@@ -37,7 +37,7 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 from tests.integration.tools.kb_files_world import (
     InMemoryS3,
     disposable_tenant,
-    install_in_memory_s3,
+    in_memory_s3,
     isolated_provider_environment,
     run_tool,
     tool_error,
@@ -109,53 +109,53 @@ async def _conversation(tenant: str, owner: str, title: str) -> str:
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World]:
     async with disposable_tenant("processing-test-attachments-") as tenant:
-        s3 = install_in_memory_s3(tenant)
-        directory = tmp_path_factory.mktemp("uploads")
-        conversation_a = await _conversation(tenant, _U1, "Heronfield rollout")
-        conversation_b = await _conversation(tenant, _U2, "Plover budget")
-        async with tenant_context(tenant):
-            notes_id = await _upload(
-                directory,
+        with in_memory_s3(tenant) as s3:
+            directory = tmp_path_factory.mktemp("uploads")
+            conversation_a = await _conversation(tenant, _U1, "Heronfield rollout")
+            conversation_b = await _conversation(tenant, _U2, "Plover budget")
+            async with tenant_context(tenant):
+                notes_id = await _upload(
+                    directory,
+                    tenant=tenant,
+                    name="rollout_notes.md",
+                    text=_NOTES,
+                    conversation_id=conversation_a,
+                    owner=_U1,
+                )
+                vendors_id = await _upload(
+                    directory,
+                    tenant=tenant,
+                    name="vendor_spend_2026.csv",
+                    text=_VENDORS,
+                    conversation_id=conversation_a,
+                    owner=_U1,
+                )
+                trace_id = await _upload(
+                    directory,
+                    tenant=tenant,
+                    name="sensor_trace.txt",
+                    text=_TRACE,
+                    conversation_id=conversation_a,
+                    owner=_U1,
+                )
+                u2_file_id = await _upload(
+                    directory,
+                    tenant=tenant,
+                    name="plover_budget.md",
+                    text="# Plover budget\n\nnot for U1\n",
+                    conversation_id=conversation_b,
+                    owner=_U2,
+                )
+            yield World(
                 tenant=tenant,
-                name="rollout_notes.md",
-                text=_NOTES,
-                conversation_id=conversation_a,
-                owner=_U1,
+                s3=s3,
+                conversation_a=conversation_a,
+                conversation_b=conversation_b,
+                notes_id=notes_id,
+                vendors_id=vendors_id,
+                trace_id=trace_id,
+                u2_file_id=u2_file_id,
             )
-            vendors_id = await _upload(
-                directory,
-                tenant=tenant,
-                name="vendor_spend_2026.csv",
-                text=_VENDORS,
-                conversation_id=conversation_a,
-                owner=_U1,
-            )
-            trace_id = await _upload(
-                directory,
-                tenant=tenant,
-                name="sensor_trace.txt",
-                text=_TRACE,
-                conversation_id=conversation_a,
-                owner=_U1,
-            )
-            u2_file_id = await _upload(
-                directory,
-                tenant=tenant,
-                name="plover_budget.md",
-                text="# Plover budget\n\nnot for U1\n",
-                conversation_id=conversation_b,
-                owner=_U2,
-            )
-        yield World(
-            tenant=tenant,
-            s3=s3,
-            conversation_a=conversation_a,
-            conversation_b=conversation_b,
-            notes_id=notes_id,
-            vendors_id=vendors_id,
-            trace_id=trace_id,
-            u2_file_id=u2_file_id,
-        )
 
 
 async def _read(world: World, file_id: str, *, user_id: str = _U1, **arguments: int) -> list:

@@ -56,6 +56,8 @@ from framework.tools.result_serialization import (
 )
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.shared_cache import SharedCache
+from framework.vision.attachment_images import attachment_image_parts
+from framework.vision.types import VISION_FILE_TYPES
 
 logger = get_logger()
 
@@ -188,7 +190,7 @@ def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 10
+_HISTORY_CACHE_SCHEMA_VERSION = 11
 _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 10
 
 _history_cache = SharedCache(
@@ -449,7 +451,8 @@ def _summarize_replayed_enrichment_omission(
 
     attachments = enrichment_data.get("attachments")
     if isinstance(attachments, list) and attachments:
-        rendered_attachments: list[str] = []
+        rendered_documents: list[str] = []
+        rendered_images: list[str] = []
         for attachment in attachments:
             if not isinstance(attachment, dict):
                 continue
@@ -464,12 +467,18 @@ def _summarize_replayed_enrichment_omission(
             if file_type:
                 parts.append(f"file_type={file_type}")
             if parts:
-                rendered_attachments.append("; ".join(escape_context_body(str(part)) for part in parts))
-        if rendered_attachments:
+                rendered = "; ".join(escape_context_body(str(part)) for part in parts)
+                (rendered_images if file_type in VISION_FILE_TYPES else rendered_documents).append(rendered)
+        if rendered_documents:
             lines.append(
-                f"- attached_document: excerpts omitted ({' | '.join(rendered_attachments)}); use read_attachment."
+                f"- attached_document: excerpts omitted ({' | '.join(rendered_documents)}); use read_attachment."
             )
-        else:
+        if rendered_images:
+            lines.append(
+                f"- attached_image: description omitted ({' | '.join(rendered_images)}); if the image is not shown "
+                "with this message, view it with view_file(source=<file_id>)."
+            )
+        if not rendered_documents and not rendered_images:
             lines.append("- attached_document: excerpts omitted; use read_attachment.")
         names_refetch_tool = True
 
@@ -521,15 +530,22 @@ def _summarize_replayed_enrichment_omission(
 def _decay_replayed_user_enrichment(
     raw_content: Any,
     enrichment_data: dict[str, Any],
+    image_parts: list[dict[str, Any]],
 ) -> Any:
     stub = _summarize_replayed_enrichment_omission(enrichment_data)
     if isinstance(raw_content, list):
         # Multipart content is the raw user message. Keep it intact and append
         # the omission stub as a text part so vision/file parts remain visible
         # while stale enrichment payloads stay dropped.
-        return [*raw_content, {"type": "text", "text": stub}]
+        return [
+            *raw_content,
+            {"type": "text", "text": stub},
+            *(part for part in image_parts if part not in raw_content),
+        ]
     body = "" if raw_content is None else str(raw_content)
-    return f"{body.rstrip()}\n\n{stub}" if body.strip() else stub
+    text = f"{body.rstrip()}\n\n{stub}" if body.strip() else stub
+    # Uploaded images stay in history until compaction drops the turn; only their text enrichment decays.
+    return [{"type": "text", "text": text}, *image_parts] if image_parts else text
 
 
 # ---------------------------------------------------------------------------
@@ -1505,6 +1521,7 @@ class _HistoryRebuilder:
             user_content = _decay_replayed_user_enrichment(
                 part.content,
                 enrichment_data,
+                attachment_image_parts(replay_content),
             )
         else:
             user_content = replay_content if replay_content is not None else (part.content or "")

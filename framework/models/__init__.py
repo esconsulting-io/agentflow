@@ -17,7 +17,6 @@ __all__ = [
     "AnimationType",
     "RetryStrategy",
     "FileType",
-    "VisionDetailLevel",
     "Executable",
     "Event",
     "EventType",
@@ -45,7 +44,6 @@ def __getattr__(name: str):
         "IconVariant",
         "MessageRole",
         "RetryStrategy",
-        "VisionDetailLevel",
         "VisualTreatment",
     }:
         from framework.models import enums

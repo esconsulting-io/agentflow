@@ -126,7 +126,7 @@ async def test_resolve_file_attachments_does_not_trim_padded_metadata_conversati
             "uploaded_by_user_id": "auth0|other",
         }
 
-    async def _require_conversation_access(_conversation_id: str, _user_id: str) -> None:
+    async def _get_accessible_conversation_ids(*_args: Any, **_kwargs: Any) -> set[str]:
         raise AssertionError("padded conversation_id should not be repaired for authorization")
 
     def _get_s3_service(_tenant: str) -> Any:
@@ -135,7 +135,7 @@ async def test_resolve_file_attachments_does_not_trim_padded_metadata_conversati
         raise AssertionError("S3 should not be touched for unauthorized attachments")
 
     monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
-    monkeypatch.setattr(resolve_module, "require_conversation_access", _require_conversation_access)
+    monkeypatch.setattr(resolve_module, "get_accessible_conversation_ids", _get_accessible_conversation_ids)
     monkeypatch.setattr(resolve_module, "get_s3_service", _get_s3_service)
 
     with pytest.raises(ToolError, match="Attachment access denied for UUID") as exc_info:

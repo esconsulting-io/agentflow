@@ -701,6 +701,20 @@ def _previous_turn_ran_tool_loop(messages: list[dict[str, Any]]) -> bool:
     return any(_is_message_tool_role(message) for message in messages[previous_user_idx + 1 : active_user_idx])
 
 
+def _history_carries_images(messages: list[dict[str, Any]]) -> bool:
+    """Return True when a user message before the active user turn carries an image part.
+
+    An uploaded image is re-sent on every later turn until compaction drops it. Its tokens repeat every request,
+    so the min-turn gate's "nothing will reuse this write" assumption does not hold for it.
+    """
+    user_indices = [index for index, message in enumerate(messages) if _is_message_user_role(message)]
+    return any(
+        isinstance(content := messages[index].get("content"), list)
+        and any(isinstance(part, dict) and part.get("type") in {"image_url", "image"} for part in content)
+        for index in user_indices[:-1]
+    )
+
+
 def _is_active_turn_runtime_context_message(msg: dict[str, Any]) -> bool:
     return msg.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True
 
@@ -1157,7 +1171,8 @@ def _place_history_breakpoints(
     Returns the input unchanged for conversations shorter than 3 messages,
     when ``_prior_turn_cache_enabled`` is off, when the conversation has fewer
     than ``_prior_turn_cache_min_turns`` completed user turns and is neither
-    inside an active tool loop nor directly after a turn that ran one, and when
+    inside an active tool loop, directly after a turn that ran one, nor carrying
+    an image in an earlier user turn, and when
     no markable non-user
     content distinct from the system breakpoint exists. The "only place the
     intermediate when stable history exceeds 20 blocks" rule falls out of the
@@ -1186,6 +1201,7 @@ def _place_history_breakpoints(
         _count_user_turns(messages) < _prior_turn_cache_min_turns()
         and latest_tool_result_idx is None
         and not _previous_turn_ran_tool_loop(messages)
+        and not _history_carries_images(messages)
     ):
         return messages
     system_breakpoints = _first_system_developer_breakpoint_count(messages)

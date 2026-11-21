@@ -8,16 +8,15 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_content
 from framework.attachments.policy import validate_attachment_file_id
 from framework.context.tool_context import get_tenant_id
-from framework.llm.model_registry import supports_vision
 from framework.prompts.context_aggregation import AttachedDocument
-from framework.vision.message_formatter import create_image_content, is_ready_vision_file
+from framework.vision.attachment_images import ImageDetail, attachment_image_part
+from framework.vision.message_formatter import is_ready_vision_file
 
 
 async def gather_attachment_contents(
     attachment_ids: list[str] | None,
     *,
     authorize_file_id: Callable[[str], Awaitable[Any]] | None = None,
-    include_vision_image: bool = False,
     authorized_metadata_by_file_id: Mapping[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch attachment payloads for the provided IDs with strict validation."""
@@ -51,7 +50,6 @@ async def gather_attachment_contents(
             content = await get_attachment_content(
                 file_id,
                 tenant=tenant_id,
-                include_vision_image=include_vision_image,
                 metadata=authorized_metadata,
             )
             if content is None:
@@ -110,28 +108,19 @@ def attached_document(payload: Mapping[str, Any]) -> AttachedDocument:
 def build_user_content(
     enriched_text: str,
     file_contents: list[dict[str, Any]],
-    model: str | None,
-    image_detail: str | None,
-    has_images: bool,
+    image_detail: ImageDetail,
 ) -> str | list[dict[str, Any]]:
-    """Build the final user-message content for the LLM.
+    """Build the user-message content for the LLM: the enriched text plus one reference part per ready image.
 
-    The caller has already enriched ``enriched_text`` with KB results,
-    entity context, file DOCUMENT tags, and archival memory.  This
-    function only needs to decide the *format*:
-
-    - No images → return the enriched text string as-is.
-    - Images + vision model → wrap the enriched text as a text
-      content-part and append image-URL content-parts.
+    The caller has already enriched ``enriched_text`` with KB results, entity context, file DOCUMENT tags and
+    archival memory. Image references resolve to pixels (or to an explicit text part for a model that cannot view
+    images) at each model request; see ``framework.vision.attachment_images``.
     """
-    if not has_images or not model or not supports_vision(model):
+    image_parts = [
+        attachment_image_part(content["metadata"]["file_id"], content["metadata"]["original_name"], image_detail)
+        for content in file_contents
+        if is_ready_vision_file(content)
+    ]
+    if not image_parts:
         return enriched_text
-
-    content_parts: list[dict[str, Any]] = [{"type": "text", "text": enriched_text}]
-    for fc in file_contents:
-        if not is_ready_vision_file(fc):
-            continue
-        image_part = create_image_content(fc.get("vision_image"), image_detail or "auto")
-        if image_part:
-            content_parts.append(image_part)
-    return content_parts
+    return [{"type": "text", "text": enriched_text}, *image_parts]

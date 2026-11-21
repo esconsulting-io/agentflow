@@ -1200,6 +1200,49 @@ async def _fetch_artifact_summaries(
     return "\n\n".join(parts) if parts else text
 
 
+async def _upload_turn_attachments(
+    client: httpx.AsyncClient,
+    base_url: str,
+    auth_context: AuthContext,
+    paths: list[str],
+    conversation_id: str | None,
+) -> list[str]:
+    """Upload a turn's files through the attachments API and return their attachment UUIDs."""
+    file_ids: list[str] = []
+    for file_path in paths:
+        path = Path(file_path)
+        data = {"conversation_id": conversation_id} if conversation_id else {}
+        response = await client.post(
+            f"{base_url.rstrip('/')}/api/v1/attachments",
+            data=data,
+            files={"file": (path.name, path.read_bytes())},
+            headers=auth_context.headers,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"Uploading eval attachment {path.name} failed: HTTP {response.status_code} {response.text}"
+            )
+        file_ids.append(response.json()["file_id"])
+    return file_ids
+
+
+async def _compact_conversation(
+    client: httpx.AsyncClient, base_url: str, auth_context: AuthContext, agent_id: str, conversation_id: str
+) -> None:
+    """Summarize the conversation's history now, as the compress action does, and wait for it to finish."""
+    url = f"{base_url.rstrip('/')}/api/v1/agents/{agent_id}/conversations/{conversation_id}/compress"
+    async with client.stream("POST", url, headers=auth_context.headers, timeout=None) as response:
+        if response.status_code != 200:
+            raise RuntimeError(f"Compacting eval conversation failed: HTTP {response.status_code}")
+        event_types = [
+            json.loads(line[len("data:") :]).get("type")
+            async for line in response.aiter_lines()
+            if line.startswith("data:") and line[len("data:") :].strip().startswith("{")
+        ]
+    if "error" in event_types or "end" not in event_types:
+        raise RuntimeError(f"Compacting eval conversation {conversation_id} did not complete: {event_types}")
+
+
 async def _replay_turn(
     client: httpx.AsyncClient,
     base_url: str,
@@ -1219,6 +1262,7 @@ async def _replay_turn(
     timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
     guardrails_enabled: bool = False,
     reasoning_effort: str | None = None,
+    attachment_ids: list[str] | None = None,
 ) -> EvalRunResult:
     """POST to the real chat endpoint and parse the response."""
     message_id = f"eval_msg_{uuid.uuid4().hex[:12]}"
@@ -1237,6 +1281,8 @@ async def _replay_turn(
         body["conversation_id"] = conversation_id
     if model:
         body["model"] = model
+    if attachment_ids:
+        body["attachment_ids"] = attachment_ids
     if reasoning_effort:
         body["reasoning"] = ReasoningConfig.from_effort(reasoning_effort).model_dump(mode="json", exclude_none=True)
     if temperature is not None:
@@ -1919,6 +1965,13 @@ async def _replay_work_item(
                     timeout_s=args.timeout,
                 )
             else:
+                if turn.compact_before:
+                    if conversation_id is None:
+                        raise ValueError(f"Scenario {dataset.id} turn {turn_index} compacts before any conversation")
+                    await _compact_conversation(client, args.base_url, auth_context, turn_target.id, conversation_id)
+                attachment_ids = await _upload_turn_attachments(
+                    client, args.base_url, auth_context, turn.attachments, conversation_id
+                )
                 result = await _replay_turn(
                     client=client,
                     base_url=args.base_url,
@@ -1932,7 +1985,8 @@ async def _replay_work_item(
                     turn_index=turn_index,
                     run_index=run_index,
                     tag=args.tag,
-                    model=args.model,
+                    attachment_ids=attachment_ids,
+                    model=turn.model or args.model,
                     temperature=args.temperature,
                     client_timezone=args.client_timezone,
                     timeout_s=args.timeout,

@@ -61,6 +61,17 @@ async def test_snapshot_captured_without_debug_flag(_recording_enqueue):
 
 
 @pytest.mark.asyncio
+async def test_snapshot_captures_params_whose_json_schema_types_are_lists(_recording_enqueue):
+    schema = {"type": "object", "properties": {"note": {"type": ["string", "null"]}}}
+    params = {"model": "m", "response_format": {"type": "json_schema", "json_schema": {"schema": schema}}}
+
+    assert await _record(params=params) is True
+    assert len(_recording_enqueue) == 1
+    recorded = _recording_enqueue[0][1]["params"]["response_format"]["json_schema"]["schema"]
+    assert recorded["properties"]["note"]["type"] == ["string", "null"]
+
+
+@pytest.mark.asyncio
 async def test_snapshot_enqueue_defers_the_apply_off_the_request_path(monkeypatch):
     """The snapshot write must not block the provider dispatch.
 
@@ -192,7 +203,7 @@ async def test_absent_history_windowed_flag_still_compares_a_full_turn_boundary(
     """
     rebuilds: list[str] = []
 
-    async def _rebuild(*, conversation_id, system_prefix, messages_hash):
+    async def _rebuild(*, conversation_id, system_prefix, replay_hash):
         rebuilds.append(conversation_id)
         return "verified"
 
@@ -272,7 +283,7 @@ async def test_capture_rebuild_timeout_returns_unknown(monkeypatch):
 
     assert (
         await snapshot_service._rebuild_capture_reason(
-            conversation_id="conv_1", system_prefix=[], messages_hash=b"not-a-match"
+            conversation_id="conv_1", system_prefix=[], replay_hash=b"not-a-match"
         )
         == "rebuild_error"
     )

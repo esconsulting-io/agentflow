@@ -121,7 +121,8 @@ def test_checkpoint_window_requires_fingerprint_but_ignores_legacy_message_cap()
         }
     )
 
-    assert prep_mod._resolve_checkpoint_window(agent, conversation) == (12, "summary")
+    min_seq, checkpoint = prep_mod._resolve_checkpoint_window(agent, conversation)
+    assert min_seq == 12 and checkpoint is not None and checkpoint.summary_text == "summary"
 
     conversation.metadata[ConversationService.MEMORY_CHECKPOINT_METADATA_KEY].pop("fingerprint")
     assert prep_mod._resolve_checkpoint_window(agent, conversation) == (None, None)

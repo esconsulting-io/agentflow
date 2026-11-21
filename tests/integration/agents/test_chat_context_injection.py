@@ -702,7 +702,6 @@ async def test_text_only_attachments_injected(monkeypatch):
     # Assert the agent saw the formatted file content in input
     assert isinstance(resp, dict) and "events" in resp
     assert len(content_fetch_calls) == 1
-    assert content_fetch_calls[0]["include_vision_image"] is False
     assert fake_agent.last_input is not None
     assert "report.pdf" in fake_agent.last_input
     assert "PDF content goes here" in fake_agent.last_input
@@ -1067,11 +1066,6 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
                 "structured": {},
                 "summary": "Img",
             },
-            "vision_image": {
-                "url": "data:image/png;base64,base64",
-                "detail": "high",
-                "mime_type": "image/png",
-            },
         }
 
     from framework.execution import attachments as attach_mod
@@ -1091,19 +1085,20 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     assert len(content_fetch_calls) == 1
     assert content_fetch_calls[0][0] == "55555555-5555-4555-8555-555555555555"
     assert content_fetch_calls[0][1]["tenant"] == SESSION_TENANT
-    assert content_fetch_calls[0][1]["include_vision_image"] is True
     metadata = content_fetch_calls[0][1]["metadata"]
     assert isinstance(metadata, dict)
     assert metadata["file_type"] == ".png"
-    # Assert multimodal content was passed to the agent as the current user input.
+    # The agent input carries the image as a reference part; pixels are loaded for each model request.
     assert isinstance(fake_agent.last_input, list)
-    parts = fake_agent.last_input
-    # Expect text + image parts
-    assert parts and parts[0].get("type") == "text"
-    assert any(
-        p.get("type") == "image_url" and p.get("image_url", {}).get("url") == "data:image/png;base64,base64"
-        for p in parts[1:]
-    )
+    assert fake_agent.last_input[0]["type"] == "text"
+    assert fake_agent.last_input[1:] == [
+        {
+            "type": "attachment_image",
+            "file_id": "55555555-5555-4555-8555-555555555555",
+            "filename": "image.png",
+            "detail": "high",
+        }
+    ]
 
 
 @pytest.mark.skipif(

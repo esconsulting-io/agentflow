@@ -1189,7 +1189,6 @@ class PostgreSQLDatabase(
         from framework.agents.hydration_retention import evict_stale_tool_results
         from framework.agents.message_seq import strip_seq_keys
         from framework.citations.egress import expand_owned_citation_messages
-        from framework.prompts.system_context import conversation_summary_event
         from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
         from framework.services.conversation_service import ConversationService
         from framework.services.response_write_fences import guard_root_memory_checkpoint_source_in_session
@@ -1227,7 +1226,11 @@ class PostgreSQLDatabase(
                 covered_until_seq = checkpoint.get("covered_until_seq")
                 if type(covered_until_seq) is not int:
                     return "source_unverifiable"
-                from framework.agents.conversation_memory import ConversationMemoryManager
+                from framework.agents.conversation_memory import (
+                    ConversationMemoryManager,
+                    MemoryCheckpoint,
+                    conversation_summary_message,
+                )
 
                 memory_manager = ConversationMemoryManager()
                 checkpoint_window = bool(
@@ -1242,8 +1245,12 @@ class PostgreSQLDatabase(
                     min_seq = previous["covered_until_seq"]
                 current_history = await rebuild_in_session(conversation_id, session, min_seq=min_seq)
                 if checkpoint_window and isinstance(previous, dict):
+                    previous_checkpoint = MemoryCheckpoint.model_validate(previous)
                     current_history.insert(
-                        0, {"role": "user", "content": conversation_summary_event(previous["summary_text"])}
+                        0,
+                        conversation_summary_message(
+                            previous_checkpoint.summary_text, previous_checkpoint.summarized_images
+                        ),
                     )
                 evict_stale_tool_results(current_history)
                 _, current_body = memory_manager._split_body_messages(current_history)

@@ -138,6 +138,7 @@ from framework.llm.litellm_service import (
 )
 from framework.llm.model_registry import (
     normalize_supported_model_id,
+    supports_vision,
 )
 from framework.llm.reasoning import (
     ReasoningConfig,
@@ -200,7 +201,7 @@ from framework.services.outbox_handlers import (
 from framework.services.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC, record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES, SystemEventTriggerType
-from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model
+from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
 from framework.skills import Skill
 from framework.skills.runtime import list_runtime_skills
 from framework.streaming.artifact_middleware import (
@@ -220,6 +221,7 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.local_ttl_cache import TtlLruCache
+from framework.vision.attachment_images import count_attachment_images
 from framework.vision.content_parts import extract_text_from_content
 from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
@@ -2085,10 +2087,12 @@ class Agent(PromptMixin, Executable):
         )
         requested_model = llm_config.get("model") or turn_model
         effective_model = turn_model
+        from framework.vision.attachment_images import resolve_attachment_images
         from framework.vision.file_views import append_view_images
 
         async def _prepare_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
             finalized = await _finalize_llm_messages(history)
+            finalized = await resolve_attachment_images(finalized, model=effective_model)
             slide_started = time.perf_counter()
             previous_message_count = len(finalized)
             finalized = await append_view_images(
@@ -4568,6 +4572,20 @@ class Agent(PromptMixin, Executable):
                     require_json_object=requires_json_object,
                     require_json_schema=requires_json_schema,
                 )
+                if not supports_vision(resolved_tenant_model.model) and count_attachment_images(
+                    [*(context.conversation_history or []), {"role": "user", "content": input}]
+                ):
+                    # Images stay in history until compaction: every run over them, headless ones included, uses
+                    # the same deterministic vision model as chat preparation, so the cached prefix holds.
+                    resolved_tenant_model = await resolve_tenant_model(
+                        get_tenant_id(),
+                        await resolve_vision_model(get_tenant_id(), resolved_tenant_model.model),
+                        task=f"agent '{self.name}' with images in history",
+                        principal=get_auth_principal(),
+                        allow_fallback=False,
+                        require_json_object=requires_json_object,
+                        require_json_schema=requires_json_schema,
+                    )
                 model_policy_result["requested_model"] = current_model
                 model_policy_result["effective_model"] = resolved_tenant_model.model
                 model_policy_result["model_remapped"] = resolved_tenant_model.model != current_model

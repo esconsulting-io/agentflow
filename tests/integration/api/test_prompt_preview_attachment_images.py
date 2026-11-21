@@ -27,7 +27,7 @@ from framework.models.agent_models import AgentConfig
 from framework.services.conversation_service import ConversationService
 from framework.vision.analyzer import VisionAnalyzer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tests.integration.tools.kb_files_world import install_in_memory_s3, isolated_provider_environment
+from tests.integration.tools.kb_files_world import in_memory_s3, isolated_provider_environment
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -50,8 +50,8 @@ def provider_boundary(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(VisionAnalyzer, "analyze_image_from_bytes", _describe)
     environment = isolated_provider_environment()
     next(environment)
-    install_in_memory_s3(os.environ["TENANT"])
-    yield
+    with in_memory_s3(os.environ["TENANT"]):
+        yield
     next(environment, None)
 
 

@@ -7,6 +7,7 @@ Provides utilities for image processing, encoding, and analysis for vision model
 import base64
 from dataclasses import dataclass
 from functools import lru_cache
+import io
 from pathlib import Path
 import warnings
 
@@ -17,13 +18,15 @@ from framework.utils.timeout_utils import run_with_timeout
 from framework.vision.types import (
     AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD,
     AUTO_HIGH_DETAIL_SIZE_THRESHOLD,
-    IMAGE_MIME_TYPES,
+    IMAGE_FORMATS,
     IMAGE_PROCESSING_TIMEOUT_SECONDS,
     MAX_IMAGE_DIMENSION,
     MAX_IMAGE_FRAMES,
     MAX_IMAGE_PIXELS,
     MAX_IMAGE_SIZE,
     MAX_IMAGE_TOTAL_PIXELS,
+    NORMALIZED_IMAGE_MAX_EDGE,
+    NORMALIZED_IMAGE_MAX_ENCODED_BYTES,
 )
 
 logger = get_logger()
@@ -32,14 +35,6 @@ logger = get_logger()
 # without evicting between turns. Worst case: 16 * MAX_IMAGE_SIZE * 1.33 ≈ 425 MB;
 # typical images keep this well under 50 MB.
 _ENCODE_CACHE_MAXSIZE = 16
-
-_PIL_FORMAT_BY_EXTENSION = {
-    ".jpg": "JPEG",
-    ".jpeg": "JPEG",
-    ".png": "PNG",
-    ".webp": "WEBP",
-    ".gif": "GIF",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,9 +64,10 @@ def inspect_image_file(file_path: str, *, max_file_size: int = MAX_IMAGE_SIZE) -
     if file_size > max_file_size:
         raise ValueError(f"Image exceeds the {max_file_size:,}-byte limit")
 
-    expected_format = _PIL_FORMAT_BY_EXTENSION.get(path.suffix.lower())
-    if expected_format is None:
+    image_format = IMAGE_FORMATS.get(path.suffix.lower())
+    if image_format is None:
         raise ValueError("Unsupported image format")
+    expected_format = image_format.pillow_format
 
     try:
         with warnings.catch_warnings():
@@ -153,70 +149,67 @@ def encode_image_to_base64(file_path: str) -> str | None:
         return None
 
 
-def get_image_size(file_path: str) -> tuple[int, int]:
-    """
-    Get image dimensions using PIL.
-
-    Args:
-        file_path: Path to the image file
-
-    Returns:
-        Tuple of (width, height). Returns (1024, 1024) as fallback.
-    """
-    try:
-        metadata = inspect_image_file(file_path)
-        return (metadata.width, metadata.height)
-    except (OSError, ValueError) as e:
-        # Real decode/read failure — surface so it's diagnosable rather than
-        # silently pretending the image is 1024x1024.
-        logger.warning(f"Could not read image dimensions for {file_path}: {e}")
-        return (1024, 1024)
-
-
 def get_image_mime_type(file_path: str) -> str:
-    """
-    Get MIME type for image file based on extension.
-
-    Args:
-        file_path: Path to the image file
-
-    Returns:
-        MIME type string (defaults to 'image/jpeg')
-    """
-    ext = Path(file_path).suffix.lower()
-    return IMAGE_MIME_TYPES.get(ext, "image/jpeg")
+    """Return the MIME type of a supported image extension; raise ``ValueError`` for any other extension."""
+    image_format = IMAGE_FORMATS.get(Path(file_path).suffix.lower())
+    if image_format is None:
+        raise ValueError("Unsupported image format")
+    return image_format.mime_type
 
 
-def determine_detail_level(file_path: str, force_detail: str | None = None) -> str:
-    """
-    Determine the appropriate detail level for an image.
-
-    Args:
-        file_path: Path to the image file
-        force_detail: "low" or "high" to force; "auto" / None / anything
-            else triggers size-based auto-detection.
-
-    Returns:
-        "low" or "high" detail level for OpenAI vision API
-    """
-    if force_detail in ("low", "high"):
-        return force_detail
-
-    try:
-        width, height = get_image_size(file_path)
-        file_size = Path(file_path).stat().st_size
-    except OSError:
-        return "low"
-
-    # Use high detail for large images or very small files (which are
-    # likely simple graphics that benefit from closer inspection).
+def detail_for_image(metadata: ImageMetadata, file_size: int) -> str:
+    """Choose a detail level: "high" for large images and very small files (likely simple graphics), else "low"."""
     if (
-        width > AUTO_HIGH_DETAIL_SIZE_THRESHOLD
-        or height > AUTO_HIGH_DETAIL_SIZE_THRESHOLD
+        metadata.width > AUTO_HIGH_DETAIL_SIZE_THRESHOLD
+        or metadata.height > AUTO_HIGH_DETAIL_SIZE_THRESHOLD
         or file_size < AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD
     ):
         return "high"
     return "low"
+
+
+def _encoded_size(data: bytes) -> int:
+    return 4 * ((len(data) + 2) // 3)
+
+
+def normalized_image(file_path: str, metadata: ImageMetadata) -> tuple[bytes, str]:
+    """The image as every provider receives it: ``(bytes, MIME type)`` within the normalized edge and size.
+
+    An image already inside both limits keeps its original bytes. A larger one is scaled to the edge limit (first
+    frame only) and re-encoded: PNG stays PNG while it fits, anything else or an oversized PNG becomes JPEG at quality
+    85 on white, scaled down further until it fits. The output depends only on the input bytes.
+    """
+    original = Path(file_path).read_bytes()
+    if (
+        max(metadata.width, metadata.height) <= NORMALIZED_IMAGE_MAX_EDGE
+        and _encoded_size(original) <= NORMALIZED_IMAGE_MAX_ENCODED_BYTES
+    ):
+        return original, get_image_mime_type(file_path)
+
+    with Image.open(file_path, formats=[IMAGE_FORMATS[Path(file_path).suffix.lower()].pillow_format]) as image:
+        image.seek(0)
+        frame = image.convert("RGBA") if "A" in image.getbands() or image.mode == "P" else image.convert("RGB")
+    scale = min(1.0, NORMALIZED_IMAGE_MAX_EDGE / max(frame.size))
+    as_png = metadata.format == "PNG"
+    while True:
+        size = (max(1, round(frame.width * scale)), max(1, round(frame.height * scale)))
+        resized = frame.resize(size, Image.Resampling.LANCZOS) if size != frame.size else frame
+        buffer = io.BytesIO()
+        if as_png:
+            resized.save(buffer, format="PNG", optimize=True)
+            mime_type = "image/png"
+        else:
+            flattened = Image.new("RGB", resized.size, "white")
+            flattened.paste(resized, mask=resized.getchannel("A") if resized.mode == "RGBA" else None)
+            flattened.save(buffer, format="JPEG", quality=85, optimize=True)
+            mime_type = "image/jpeg"
+        data = buffer.getvalue()
+        if _encoded_size(data) <= NORMALIZED_IMAGE_MAX_ENCODED_BYTES:
+            return data, mime_type
+        if as_png:
+            as_png = False
+        else:
+            scale *= 0.8
 
 
 def validate_image_file(file_path: str) -> bool:
@@ -231,16 +224,6 @@ def validate_image_file(file_path: str) -> bool:
     """
     try:
         inspect_image_file(file_path)
-        return True
-    except (ValueError, OSError):
-        logger.warning(f"Image file failed validation: {file_path}")
-        return False
-
-
-async def validate_image_file_async(file_path: str) -> bool:
-    """Validate image contents without blocking the request event loop."""
-    try:
-        await inspect_image_file_async(file_path)
         return True
     except (ValueError, OSError):
         logger.warning(f"Image file failed validation: {file_path}")

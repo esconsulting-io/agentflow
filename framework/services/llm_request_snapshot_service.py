@@ -15,6 +15,11 @@ near-identical prompt prefix, message array, and tool schema shared across the
 many calls in a conversation are stored once. The message hash remains the
 logical link on the snapshot row.
 
+Inline images are stored as references, never pixels
+(``framework.vision.attachment_images.image_parts_as_references``): an uploaded image as the same
+``attachment_image`` part history holds, any other image as its SHA-256 and media type. Both the stored message
+array and the provider request in ``params`` are stored this way.
+
 Redaction (``framework.security.redaction.redact_value``) is applied before
 hashing and before storing so secrets never land in a blob; bounds are widened
 past the diagnostics defaults so real prompt content is hashed/stored in full
@@ -40,9 +45,11 @@ from framework.artifacts.json_contract import canonical_json_bytes
 from framework.database.connection import get_database, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
+from framework.prompts.context_aggregation import replay_turn_content
 from framework.security.redaction import redact_value
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_service import enqueue_outbox
+from framework.vision.attachment_images import image_parts_as_references
 
 logger = get_logger()
 
@@ -164,6 +171,26 @@ def _sends_a_window_no_root_rebuild_reproduces(messages: list[dict[str, Any]], *
     )
 
 
+def _replay_form_hash(messages: list[dict[str, Any]]) -> bytes:
+    """Hash of ``messages`` with each user turn in the form history replays it.
+
+    A turn's live input carries its attachments' extracted text; its replay defers those bodies to a manifest
+    (``replay_turn_content``). Comparing a rebuild against the live bytes would report drift for every turn with
+    an attachment, so both fidelity checks compare in replay form. Idempotent on already-replayed turns.
+    """
+    return _sha256(
+        _redacted_canonical_bytes(
+            [
+                {**message, "content": replay_turn_content(message["content"])}
+                if normalize_role(message.get("role")) == MessageRole.USER.value
+                and isinstance(message.get("content"), str | list)
+                else message
+                for message in messages
+            ]
+        )
+    )
+
+
 def _reconstructed_hash(system: list[dict[str, Any]], history: list[dict[str, Any]]) -> bytes:
     """Hash of the ``[system prefix, rebuilt history]`` reconstruction.
 
@@ -209,7 +236,7 @@ CaptureReason = Literal[
 
 
 async def _rebuild_capture_reason(
-    *, conversation_id: str | None, system_prefix: list[dict[str, Any]], messages_hash: bytes
+    *, conversation_id: str | None, system_prefix: list[dict[str, Any]], replay_hash: bytes
 ) -> CaptureReason:
     """Did the canonical ``HistoryRebuilder`` reproduce the history we are sending?
 
@@ -232,10 +259,10 @@ async def _rebuild_capture_reason(
         from framework.agents.message_seq import strip_seq_keys
 
         if not conversation_id:
-            matched = _reconstructed_hash(system_prefix, []) == messages_hash
+            matched = _reconstructed_hash(system_prefix, []) == replay_hash
         else:
             rebuilt = await asyncio.wait_for(rebuild(conversation_id), timeout=_CAPTURE_REBUILD_TIMEOUT_S)
-            matched = _reconstructed_hash(system_prefix, strip_seq_keys(rebuilt)) == messages_hash
+            matched = _reconstructed_hash(system_prefix, strip_seq_keys(rebuilt)) == replay_hash
         return "verified" if matched else "mismatch"
     except Exception as exc:  # noqa: BLE001 - a rebuilder fault/timeout must not drop the snapshot
         logger.warning(
@@ -306,6 +333,9 @@ async def record_llm_request_snapshot(
     delegated = getattr(context, "parent_call_id", None) is not None
 
     try:
+        # Records name attachments instead of carrying their pixels; history stores the same references.
+        messages = image_parts_as_references(messages)
+        params = image_parts_as_references(params)
         system_prefix = _system_prefix_messages(messages)
         system_bytes = _redacted_canonical_bytes(system_prefix)
         messages_bytes = _redacted_canonical_bytes(messages)
@@ -324,7 +354,9 @@ async def record_llm_request_snapshot(
             capture_reason = "mid_turn"
         else:
             capture_reason = await _rebuild_capture_reason(
-                conversation_id=conversation_id, system_prefix=system_prefix, messages_hash=messages_hash
+                conversation_id=conversation_id,
+                system_prefix=system_prefix,
+                replay_hash=_replay_form_hash(messages),
             )
         history_scope: HistoryScope = "delegated" if delegated else "conversation"
 
@@ -540,7 +572,9 @@ async def _get_request_snapshots(
             capture_reason=capture_reason,
             fidelity=_snapshot_fidelity(
                 capture_reason=capture_reason,
-                matches_now=reconstructed_hash == stored_messages_hash,
+                # A row without its message blob predates exact message capture; its stored hash is all there is.
+                matches_now=reconstructed_hash
+                == (_replay_form_hash(request_messages) if request_messages is not None else stored_messages_hash),
             ),
             history_scope=history_scope,
         )

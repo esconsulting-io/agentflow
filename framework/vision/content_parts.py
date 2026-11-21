@@ -9,12 +9,13 @@ vision-aware consumers decide whether media is present.
 
 from typing import Any
 
-# Content-part ``type`` values that carry non-text media. ``image_url`` is the
-# only media part the agent core produces today (see
-# ``framework.vision.message_formatter.create_image_content``); ``input_image``
-# is the Responses-API normalized form (see
-# ``framework.llm.litellm_service``). Both are treated as media.
-MEDIA_PART_TYPES = frozenset({"image_url", "input_image"})
+# A durable reference to an uploaded image, resolved to pixels before each model request (see
+# ``framework.vision.attachment_images``).
+ATTACHMENT_IMAGE_PART_TYPE = "attachment_image"
+
+# Content-part ``type`` values that carry non-text media: the image reference, the provider ``image_url`` part and
+# its Responses-API normalized form ``input_image`` (see ``framework.llm.litellm_service``).
+MEDIA_PART_TYPES = frozenset({ATTACHMENT_IMAGE_PART_TYPE, "image_url", "input_image"})
 
 
 def content_has_media(content: Any) -> bool:

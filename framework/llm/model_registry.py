@@ -808,12 +808,29 @@ def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], 
         )
 
 
+def _validate_vision_image_budgets(specs: Mapping[str, ModelSpec], *, source: str) -> None:
+    """Require an image budget for every vision model's provider, so replayed images never exceed its limits."""
+    from framework.vision.types import PROVIDER_IMAGE_BUDGETS
+
+    unbudgeted = sorted(
+        model_id
+        for model_id, spec in specs.items()
+        if spec.supports_vision and spec.provider not in PROVIDER_IMAGE_BUDGETS
+    )
+    if unbudgeted:
+        raise RuntimeError(
+            f"{source} declares vision models whose provider has no image budget in "
+            f"framework.vision.types.PROVIDER_IMAGE_BUDGETS: {unbudgeted}"
+        )
+
+
 def validate_model_specs(specs: Mapping[str, ModelSpec], *, source: str) -> None:
     """Validate model-spec invariants shared by core and extension registries."""
     _validate_default_reasoning_effort_contract(specs, source=source)
+    _validate_vision_image_budgets(specs, source=source)
 
 
-_validate_default_reasoning_effort_contract(_CANONICAL_REGISTRY, source="Code registry")
+validate_model_specs(_CANONICAL_REGISTRY, source="Code registry")
 
 
 # Lookup aliases: the bare "model" id of a canonical "provider/model" id (the

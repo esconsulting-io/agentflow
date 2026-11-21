@@ -8,7 +8,7 @@ full conversation_parts for UI rendering and debugging.
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 import contextlib
 import copy
 from datetime import datetime, timezone
@@ -19,7 +19,7 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 from litellm.exceptions import ContextWindowExceededError as _LitellmContextWindowExceeded
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from config.settings import (
     HISTORY_COMPACTION_THRESHOLD_PCT,
@@ -39,12 +39,20 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
 from framework.models.enums import MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
-from framework.prompts.system_context import conversation_summary_event
+from framework.prompts.system_context import conversation_summary_event, named_context_block
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.services.child_notice_receipts import pinned_receipt_seqs
 from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.async_tasks import fire_and_forget
+from framework.vision.attachment_images import (
+    IMAGE_TOKEN_ESTIMATE,
+    content_image_refs,
+    count_attachment_images,
+    image_placeholder_text,
+    render_summarized_images,
+    without_attachment_images,
+)
 
 logger = get_logger()
 
@@ -228,10 +236,11 @@ def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
     via ``asyncio.to_thread`` — see ``count_message_tokens`` and
     ``fit_recent_tail_to_budget``.
     """
+    # An image reference has no pixels until dispatch; charge each one a fixed provider-independent upper bound.
     return _litellm_token_counter(
         model=model,
-        messages=[_message_for_token_count(message, model) for message in messages],
-    )
+        messages=[without_attachment_images(_message_for_token_count(message, model)) for message in messages],
+    ) + IMAGE_TOKEN_ESTIMATE * count_attachment_images(messages)
 
 
 async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
@@ -480,11 +489,21 @@ class MemoryCheckpointFingerprint(BaseModel):
     retention_policy: str
 
 
+class SummarizedImage(BaseModel):
+    """An uploaded image whose turn a checkpoint summarized; the model can reload it with view_file."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    file_id: str
+    filename: str
+
+
 class MemoryCheckpoint(BaseModel):
     """Persisted checkpoint for incremental conversation summarization."""
 
     summary_text: str = ""
     covered_until_seq: int = 0
+    summarized_images: list[SummarizedImage] = Field(default_factory=list)
     fingerprint: MemoryCheckpointFingerprint | None = None
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -494,6 +513,29 @@ class MemoryCheckpoint(BaseModel):
 # includes a change to the persisted checkpoint shape, since that is what a
 # stored summary means.
 SUMMARY_PROMPT_VERSION = "conversation-summary-v2"
+
+
+def conversation_summary_message(summary_text: str, summarized_images: Sequence[SummarizedImage]) -> dict[str, Any]:
+    """The user-role message that stands for summarized history, naming the images it covers."""
+    content = conversation_summary_event(summary_text)
+    if summarized_images:
+        content += "\n\n" + named_context_block(
+            "summarized_images", render_summarized_images([image.model_dump() for image in summarized_images])
+        )
+    return {"role": MessageRole.USER, "content": content}
+
+
+def summarized_images_after(
+    previous: MemoryCheckpoint | None, summarized_messages: Sequence[Mapping[str, Any]]
+) -> list[SummarizedImage]:
+    """The images a new checkpoint covers: its predecessor's plus those in the newly summarized messages."""
+    images: dict[str, SummarizedImage] = {
+        image.file_id: image for image in (previous.summarized_images if previous is not None else [])
+    }
+    for message in summarized_messages:
+        for ref in content_image_refs(message.get("content")):
+            images.setdefault(ref.file_id, SummarizedImage(file_id=ref.file_id, filename=ref.filename))
+    return list(images.values())
 
 
 def build_memory_checkpoint_fingerprint(*, keep_messages: int, summary_model: str) -> MemoryCheckpointFingerprint:
@@ -1148,10 +1190,9 @@ class ConversationMemoryManager:
             checkpoint_is_stale = covered_count < target_covered_count
             if checkpoint_is_stale and allow_background_checkpoint_refresh:
                 # Stale but usable — return immediately, update in background
-                summary_msg = {
-                    "role": MessageRole.USER,
-                    "content": conversation_summary_event(existing_checkpoint.summary_text),
-                }
+                summary_msg = conversation_summary_message(
+                    existing_checkpoint.summary_text, existing_checkpoint.summarized_images
+                )
                 if can_persist:
                     await self._schedule_background_summarization(
                         old_msgs=old_msgs,
@@ -1186,10 +1227,9 @@ class ConversationMemoryManager:
                 return front + [summary_msg, gap_notice] + recent_msgs
             if not checkpoint_is_stale:
                 # Checkpoint is current — use it directly
-                summary_msg = {
-                    "role": MessageRole.USER,
-                    "content": conversation_summary_event(existing_checkpoint.summary_text),
-                }
+                summary_msg = conversation_summary_message(
+                    existing_checkpoint.summary_text, existing_checkpoint.summarized_images
+                )
                 return front + [summary_msg] + recent_msgs
 
             # Stale checkpoint + disabled background refresh is the manual
@@ -1284,10 +1324,8 @@ class ConversationMemoryManager:
             )
             return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
-        summary_msg = {
-            "role": MessageRole.USER,
-            "content": conversation_summary_event(summary_text),
-        }
+        summarized_images = summarized_images_after(existing_checkpoint, old_msgs)
+        summary_msg = conversation_summary_message(summary_text, summarized_images)
         pruned_history = front + [summary_msg] + recent_msgs
 
         prior_covered_count = (
@@ -1303,6 +1341,7 @@ class ConversationMemoryManager:
                 summary_text=summary_text,
                 covered_until_seq=target_covered_seq,
                 summary_model=summary_model,
+                summarized_images=summarized_images,
             )
             persist_result: dict[str, Any] = {
                 "checkpoint_scope": checkpoint_scope_key or "root",
@@ -1505,6 +1544,7 @@ class ConversationMemoryManager:
                         summary_text=summary_text,
                         covered_until_seq=target_covered_seq,
                         summary_model=summary_model,
+                        summarized_images=summarized_images_after(captured_previous_checkpoint, captured_old_msgs),
                     )
                     root_atomic = checkpoint_scope_key is None and root_issuer is not None
                     if root_atomic:
@@ -1711,10 +1751,18 @@ class ConversationMemoryManager:
 
         return (await resolve_task_model("conversation history compaction")).model
 
-    def _build_checkpoint(self, *, summary_text: str, covered_until_seq: int, summary_model: str) -> MemoryCheckpoint:
+    def _build_checkpoint(
+        self,
+        *,
+        summary_text: str,
+        covered_until_seq: int,
+        summary_model: str,
+        summarized_images: list[SummarizedImage],
+    ) -> MemoryCheckpoint:
         return MemoryCheckpoint(
             summary_text=summary_text.strip(),
             covered_until_seq=covered_until_seq,
+            summarized_images=summarized_images,
             fingerprint=build_memory_checkpoint_fingerprint(
                 keep_messages=self.config.keep_messages, summary_model=summary_model
             ),
@@ -2362,7 +2410,16 @@ Summary:"""
         formatted: list[str] = []
         for msg in messages:
             role = msg.get("role", "unknown")
-            content_text = self._normalize_content(render_child_notice_message(msg).get("content", ""))
+            content = render_child_notice_message(msg).get("content", "")
+            if isinstance(content, list) and all(
+                isinstance(part, dict) and (part.get("type") == "text" or image_placeholder_text(part) is not None)
+                for part in content
+            ):
+                # Text and images read as text: an image becomes a short placeholder, never its pixels.
+                content = "\n".join(
+                    part["text"] if part.get("type") == "text" else image_placeholder_text(part) for part in content
+                )
+            content_text = self._normalize_content(content)
             if role in (MessageRole.USER, "user"):
                 if content_text:
                     formatted.append(f"User: {content_text}")

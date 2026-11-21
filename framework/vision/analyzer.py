@@ -15,7 +15,7 @@ from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUs
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services.service_registry import ServiceRegistry
 from framework.vision.image_utils import get_image_mime_type
-from framework.vision.message_formatter import create_vision_message, is_ready_vision_file
+from framework.vision.message_formatter import create_vision_message
 
 logger = get_logger()
 
@@ -158,36 +158,21 @@ class VisionAnalyzer:
 
     async def describe_images_for_search(
         self,
-        image_contents: list[dict[str, Any]],
+        image_parts: list[dict[str, Any]],
         *,
         model: str,
         max_chars: int,
     ) -> str | None:
-        """Caption a batch of image attachments for a KB-search query.
+        """Caption resolved ``image_url`` parts for a KB-search query in one vision call.
 
-        ``image_contents`` are attachment payload dicts (the shape produced by
-        ``gather_attachment_contents``); non-image entries are ignored. Returns a
-        concise text description of the images in a single vision call, or
-        ``None`` when no usable image content or LLM service is available so the
-        caller can fall back to text-only search. Raises on a genuine vision call
-        failure so the caller can log and degrade rather than silently swallow.
+        Returns the caption, or None when the response has no text; raises when the call itself fails.
         """
-        if not self.llm_service:
-            logger.debug("LLM service not available for image captioning.")
-            return None
-
-        images = [content for content in image_contents if is_ready_vision_file(content)]
-        if not images:
-            return None
-
-        vision_message_content = create_vision_message(
-            text=_SEARCH_CAPTION_PROMPT,
-            file_contents=images,
-            image_detail="low",
-        )
-
+        if not image_parts or any(part.get("type") != "image_url" for part in image_parts):
+            raise ValueError("Search captions need at least one image_url part and no other parts")
         content = await self._complete(
-            vision_message_content, model=model, context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
+            [{"type": "text", "text": _SEARCH_CAPTION_PROMPT}, *image_parts],
+            model=model,
+            context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
         )
         if not content:
             return None

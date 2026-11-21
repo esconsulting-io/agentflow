@@ -8,6 +8,8 @@ Designed from first principles for simplicity, robustness, and extensibility.
 from enum import Enum
 from typing import Any
 
+from framework.vision.types import VISION_FILE_TYPES
+
 # === CORE MESSAGE & EXECUTION ENUMS ===
 
 # Key stamped on parent-agent continuation messages injected mid-task into a
@@ -204,8 +206,8 @@ class FileType(str, Enum):
 
     @classmethod
     def image_types(cls) -> frozenset[str]:
-        """File-type values that represent images (for vision model auto-selection)."""
-        return frozenset({cls.JPG.value, cls.JPEG.value, cls.PNG.value, cls.WEBP.value})
+        """File-type values that represent images: the vision image format table."""
+        return VISION_FILE_TYPES
 
     @classmethod
     def is_supported(cls, extension: str) -> bool:
@@ -218,15 +220,8 @@ class FileType(str, Enum):
         return [ft.value for ft in cls]
 
 
-# === VISION ENUMS ===
-
-
-class VisionDetailLevel(str, Enum):
-    """OpenAI vision API detail levels."""
-
-    LOW = "low"
-    HIGH = "high"
-    AUTO = "auto"
+if not FileType._value2member_map_.keys() >= VISION_FILE_TYPES:
+    raise RuntimeError("Every vision image format must be an accepted attachment FileType")
 
 
 # === OPERATIONAL ENUMS ===

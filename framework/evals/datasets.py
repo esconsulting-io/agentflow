@@ -34,6 +34,16 @@ class EvalTurn(BaseModel):
     reference_cost: float | None = None
     reference_latency_ms: float | None = None
     reference_model: str | None = None
+    # Local replay only (``scripts/eval/run.py --dataset-file``). Files uploaded and attached to this turn, as paths
+    # relative to the dataset file; the model this turn runs on, overriding the run's model; and whether the
+    # conversation history is compacted (summarized) before the turn is sent.
+    attachments: list[StrictStr] = Field(default_factory=list)
+    model: StrictStr | None = None
+    compact_before: bool = False
+
+    @property
+    def uses_local_replay_controls(self) -> bool:
+        return bool(self.attachments) or self.model is not None or self.compact_before
 
 
 class EvalDataset(BaseModel):
@@ -134,6 +144,11 @@ def load_answered_questions(path: Path) -> tuple[list[EvaluationQuestionInput], 
     excluded_scenarios = 0
     for item in raw:
         scenario = EvalDataset.model_validate(item)
+        if any(turn.uses_local_replay_controls for turn in scenario.turns):
+            raise ValueError(
+                f"Scenario {scenario.id!r} uses attachments, a turn model or compaction, which question sets cannot "
+                "carry; run it locally with scripts/eval/run.py --dataset-file"
+            )
         if not scenario.turns or any(not turn.reference_response for turn in scenario.turns):
             excluded_scenarios += 1
             continue

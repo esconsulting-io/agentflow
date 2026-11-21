@@ -34,11 +34,6 @@ def is_ready_vision_file(file_content: dict[str, Any]) -> bool:
     return processing_status == "ready" and is_vision_file(file_content)
 
 
-def has_ready_vision_attachment(attachment_metadata: list[dict[str, Any]]) -> bool:
-    """Return True when any attachment is a ready image, so a content fetch must include its vision image."""
-    return any(is_ready_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
-
-
 def _format_text_attachments(file_contents: list[dict[str, Any]], text: str) -> str:
     """Return ``text`` followed by each non-image attachment as an ``<attached_document>`` block."""
     # Lazy: both modules import this one (attachments directly; context_aggregation via runtime_context).
@@ -76,8 +71,14 @@ def create_vision_message(
     content_parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
     for file_content in image_attachments:
         image_content = create_image_content(file_content.get("vision_image"), image_detail)
-        if image_content:
-            content_parts.append(image_content)
+        content_parts.append(
+            image_content
+            if image_content is not None
+            else {
+                "type": "text",
+                "text": "An attached image could not be prepared and was not supplied. Do not describe it.",
+            }
+        )
     return content_parts
 
 
@@ -86,8 +87,7 @@ def create_image_content(vision_image: dict[str, Any] | None, detail_level: str 
     Create an image content part for the OpenAI vision API.
 
     Args:
-        vision_image: Transient image payload (``url`` data URL and ingestion-chosen ``detail``), as attached by
-            ``get_attachment_content(include_vision_image=True)``; None when the image could not be prepared
+        vision_image: Image payload with a ``url`` data URL and an optional chosen ``detail``
         detail_level: Detail level ("low", "high", "auto"); "auto" keeps the payload's detail
 
     Returns:

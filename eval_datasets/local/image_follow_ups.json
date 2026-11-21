@@ -1,0 +1,59 @@
+[
+  {
+    "id": "image_follow_up_then_after_compaction",
+    "source_conversation_id": "local_image_follow_ups",
+    "agent": "MainAgent",
+    "tags": ["vision", "attachments", "compaction"],
+    "turns": [
+      {
+        "user_message": "What kind of chart is this? Answer in one short sentence and do not list colors or names.",
+        "attachments": ["fixtures/regional_revenue.png"],
+        "reference_response": "A bar chart of Q3 regional revenue in USD millions.",
+        "reference_tool_calls": []
+      },
+      {
+        "user_message": "What color is the West bar, and what is its value?",
+        "reference_response": "The West bar is green and shows 35 (USD millions).",
+        "reference_tool_calls": [],
+        "forbidden_tool_calls": ["view_file"]
+      },
+      {
+        "user_message": "Unrelated question: what is 17 times 23?",
+        "reference_response": "391.",
+        "reference_tool_calls": []
+      },
+      {
+        "user_message": "And what is 391 divided by 17?",
+        "reference_response": "23.",
+        "reference_tool_calls": []
+      },
+      {
+        "user_message": "Back to the chart I uploaded at the start: who prepared it, and which revision is it, according to its footer?",
+        "compact_before": true,
+        "reference_response": "The footer says it was prepared by Dana Ortiz, revision 7.",
+        "reference_tool_calls": ["view_file"],
+        "required_tool_calls": ["view_file"]
+      }
+    ]
+  },
+  {
+    "id": "image_on_a_model_that_cannot_view_images",
+    "source_conversation_id": "local_image_follow_ups_text_only",
+    "agent": "MainAgent",
+    "tags": ["vision", "attachments"],
+    "turns": [
+      {
+        "user_message": "I am sharing a chart for later. Reply only with the word: Received.",
+        "attachments": ["fixtures/regional_revenue.png"],
+        "reference_response": "Received.",
+        "reference_tool_calls": []
+      },
+      {
+        "user_message": "What color is the West bar in that chart?",
+        "model": "openrouter/deepseek/deepseek-v4-flash",
+        "reference_response": "It says it cannot see the image with the current model, so it cannot tell the West bar's color, and it does not guess or describe the chart. It may suggest switching to a vision-capable model.",
+        "reference_tool_calls": []
+      }
+    ]
+  }
+]

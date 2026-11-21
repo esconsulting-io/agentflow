@@ -7,18 +7,18 @@ Slack file uploads, etc.).
 
 import asyncio
 import base64
+from collections.abc import Mapping
 import mimetypes
 from typing import Any
-
-from fastapi import HTTPException
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments.ingestion import get_attachment_metadata
 from framework.attachments.metadata import metadata_conversation_id
 from framework.attachments.policy import validate_attachment_file_id
 from framework.context.tool_context import get_is_tenant_admin, get_tenant_id, get_user_id
+from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
-from framework.services.access_control_service import require_conversation_access
+from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.s3_service import get_s3_service
 
 
@@ -40,28 +40,40 @@ def _attachment_not_found_error(file_id: str, *, tool_name: str) -> ToolError:
     )
 
 
+async def readable_attachment_ids(metadata_by_file_id: Mapping[str, Mapping[str, Any]]) -> set[str]:
+    """The attachments the request-scoped caller may read: one access query for the whole batch.
+
+    A tenant admin reads every attachment. Anyone else reads an attachment linked to a conversation they can see,
+    or an unlinked attachment they uploaded.
+    """
+    if get_is_tenant_admin():
+        return set(metadata_by_file_id)
+    user_id = get_user_id()
+    if not user_id:
+        return set()
+    conversation_ids = {
+        file_id: metadata_conversation_id(dict(metadata)) for file_id, metadata in metadata_by_file_id.items()
+    }
+    linked = sorted({conversation_id for conversation_id in conversation_ids.values() if conversation_id})
+    accessible: set[str] = set()
+    if linked:
+        async with get_async_session() as session:
+            accessible = await get_accessible_conversation_ids(linked, user_id, session=session)
+    return {
+        file_id
+        for file_id, conversation_id in conversation_ids.items()
+        if (
+            conversation_id in accessible
+            if conversation_id
+            else metadata_by_file_id[file_id].get("uploaded_by_user_id") == user_id
+        )
+    }
+
+
 async def require_attachment_context_access(metadata: dict[str, Any], *, file_id: str, tool_name: str) -> None:
     """Authorize attachment use from request-scoped tool context."""
-    if get_is_tenant_admin():
-        return
-
-    user_id = get_user_id()
-    conversation_id = metadata_conversation_id(metadata)
-    if conversation_id:
-        if not user_id:
-            raise _attachment_access_denied_error(file_id, tool_name=tool_name)
-        try:
-            await require_conversation_access(conversation_id, user_id)
-        except HTTPException as exc:
-            if exc.status_code in {401, 403, 404}:
-                raise _attachment_access_denied_error(file_id, tool_name=tool_name) from exc
-            raise
-        return
-
-    if user_id and metadata.get("uploaded_by_user_id") == user_id:
-        return
-
-    raise _attachment_access_denied_error(file_id, tool_name=tool_name)
+    if file_id not in await readable_attachment_ids({file_id: metadata}):
+        raise _attachment_access_denied_error(file_id, tool_name=tool_name)
 
 
 async def resolve_file_attachments(

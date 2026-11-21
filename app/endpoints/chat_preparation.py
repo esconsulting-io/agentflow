@@ -25,7 +25,11 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import GOAL_REMINDER_USER_TURN_INTERVAL
-from framework.agents.conversation_memory import MemoryCheckpoint, is_memory_checkpoint_compatible
+from framework.agents.conversation_memory import (
+    MemoryCheckpoint,
+    conversation_summary_message,
+    is_memory_checkpoint_compatible,
+)
 from framework.agents.message_seq import message_seq
 from framework.context.entity_resolvers import (
     ResolvedMention,
@@ -98,7 +102,6 @@ from framework.prompts.runtime_blocks import (
     route_configured_registered_prompt_blocks,
     route_prompt_blocks,
 )
-from framework.prompts.system_context import conversation_summary_event
 from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
 from framework.prompts.user_templates import (
     render_prompt_block_templates,
@@ -113,7 +116,9 @@ from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_naive
-from framework.vision.message_formatter import has_ready_vision_attachment, is_ready_vision_file
+from framework.vision.attachment_images import count_attachment_images
+from framework.vision.content_parts import extract_text_from_content
+from framework.vision.message_formatter import is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
@@ -718,6 +723,7 @@ ContextLoadingWarningCode = Literal[
     "search_failed",
     "search_timeout",
     "prompt_blocks_degraded",
+    "image_caption_failed",
 ]
 
 
@@ -799,10 +805,10 @@ async def search_knowledge_bases_best_effort(
     if not allowed_kb_ids:
         return KnowledgeSearchOutcome(None, [])
     try:
-        query_text = await build_retrieval_query_text(message, image_contents or [], model=model)
+        query = await build_retrieval_query_text(message, image_contents or [], model=model)
         search = await automatic_knowledge_search(
             kb_ids=allowed_kb_ids,
-            query=query_text,
+            query=query.text,
             options=retrieval_options,
             conversation_history=conversation_history_for_rewrite,
         )
@@ -828,18 +834,27 @@ async def search_knowledge_bases_best_effort(
                 )
             ],
         )
-    warnings = (
-        [
+    warnings: list[ContextLoadingWarning] = []
+    if query.caption_failure is not None:
+        warnings.append(
+            ContextLoadingWarning(
+                source="knowledge_bases",
+                code="image_caption_failed",
+                message=(
+                    f"The attached images could not be described for knowledge-base search ({query.caption_failure}); "
+                    "the search matched the message text only."
+                ),
+            )
+        )
+    if search.load_failures:
+        warnings.append(
             ContextLoadingWarning(
                 source="knowledge_bases",
                 code="search_failed",
                 message="Some knowledge bases could not be loaded for this turn.",
                 requested_count=len(allowed_kb_ids),
             )
-        ]
-        if search.load_failures
-        else []
-    )
+        )
     return KnowledgeSearchOutcome(search.results, warnings)
 
 
@@ -884,10 +899,8 @@ def _prepare_enriched_llm_input(
     file_contents: list[dict[str, Any]],
     all_entities: list[ResolvedMention],
     unavailable: list[UnavailableContextRef],
-) -> tuple[str, dict[str, Any] | None, bool]:
+) -> tuple[str, dict[str, Any] | None]:
     """Build context-tagged text; ``request.model`` already accepts images (``_use_vision_model_for_images``)."""
-    has_images = any(is_ready_vision_file(content) for content in file_contents)
-
     llm_input = message if message is not None else request.message
     user_turn_metadata: dict[str, Any] | None = None
     if kb_results or file_contents or all_entities or unavailable:
@@ -903,14 +916,21 @@ def _prepare_enriched_llm_input(
         )
         llm_input = packed.llm_input
         user_turn_metadata = packed.enrichment_data
-    return llm_input, user_turn_metadata, has_images
+    return llm_input, user_turn_metadata
 
 
 async def _use_vision_model_for_images(
-    request: BaseAgentRequest, file_contents: list[dict[str, Any]], current_user: AuthenticatedPrincipal
+    request: BaseAgentRequest,
+    file_contents: list[dict[str, Any]],
+    history: list[dict[str, Any]],
+    current_user: AuthenticatedPrincipal,
 ) -> None:
-    """Point ``request.model`` at a model that accepts images when the turn carries image attachments."""
-    if any(is_ready_vision_file(content) for content in file_contents):
+    """Point ``request.model`` at a model that accepts images when the turn or its replayed history carries images.
+
+    The resolution is deterministic (the requested model when it can view images, else the tenant's vision model),
+    so every turn while an image stays in history runs on the same model and keeps its cached prompt prefix.
+    """
+    if any(is_ready_vision_file(content) for content in file_contents) or count_attachment_images(history):
         request.model = await resolve_vision_model(current_user.tenant_name, request.model)
 
 
@@ -924,8 +944,10 @@ def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None
         if role not in {"user", "assistant"}:
             continue
         content = message.get("content")
-        if isinstance(content, str) and content.strip():
-            rewrite_history.append({"role": role, "content": content})
+        # An image turn's content is its text parts plus image references; the rewrite reads the text.
+        text = extract_text_from_content(content) if isinstance(content, str | list) else ""
+        if text.strip():
+            rewrite_history.append({"role": role, "content": text})
     return rewrite_history[-ConversationService.REWRITE_HISTORY_TURNS :]
 
 
@@ -1136,16 +1158,13 @@ async def admit_agent_chat_input(
     file_contents = (
         authorized_file_contents
         if authorized_file_contents is not None
-        else await gather_authorized_attachment_contents(
-            request.attachment_ids,
-            current_user,
-            include_vision_image=has_ready_vision_attachment,
-        )
+        else await gather_authorized_attachment_contents(request.attachment_ids, current_user)
     )
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")
-    await _use_vision_model_for_images(request, file_contents, current_user)
-    replay_text, user_turn_metadata, has_images = _prepare_enriched_llm_input(
+    # Admission persists the turn before history is rebuilt; preparation resolves again with the history.
+    await _use_vision_model_for_images(request, file_contents, [], current_user)
+    replay_text, user_turn_metadata = _prepare_enriched_llm_input(
         request,
         message=request.message,
         kb_results=None,
@@ -1166,9 +1185,7 @@ async def admit_agent_chat_input(
             build_user_content(
                 enriched_text=replay_text,
                 file_contents=file_contents,
-                model=request.model,
                 image_detail=request.image_detail,
-                has_images=has_images,
             )
         ),
         attachment_ids=request.attachment_ids,
@@ -1225,11 +1242,7 @@ async def admit_failed_chat_turn_retry(
 
     async with conversation_run_freshness(admission.run_id):
         retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
-        file_contents = await gather_authorized_attachment_contents(
-            request.attachment_ids,
-            current_user,
-            include_vision_image=has_ready_vision_attachment,
-        )
+        file_contents = await gather_authorized_attachment_contents(request.attachment_ids, current_user)
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
         if admission.user_seq is None:
@@ -1292,11 +1305,11 @@ async def validate_regenerate_target(
 def _resolve_checkpoint_window(
     agent: Any,
     conversation: Any,
-) -> tuple[int | None, str | None]:
+) -> tuple[int | None, MemoryCheckpoint | None]:
     """Check if a compatible memory checkpoint can window the parts query.
 
     Extracts the checkpoint from the conversation metadata directly
-    (no additional DB call). Returns (min_seq, summary_text). If no
+    (no additional DB call). Returns (min_seq, checkpoint). If no
     usable checkpoint exists, both are None.
     """
     try:
@@ -1316,7 +1329,7 @@ def _resolve_checkpoint_window(
         ):
             return None, None
 
-        return checkpoint.covered_until_seq, checkpoint.summary_text
+        return checkpoint.covered_until_seq, checkpoint
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Checkpoint window check failed: {e}")
         return None, None
@@ -1430,9 +1443,9 @@ async def _rebuild_chat_history_for_request(
         from framework.agents.agent import Agent
 
         if checkpoint_invalidated:
-            checkpoint_min_seq, summary_text = None, None
+            checkpoint_min_seq, window_checkpoint = None, None
         else:
-            checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
+            checkpoint_min_seq, window_checkpoint = _resolve_checkpoint_window(
                 agent,
                 conversation,
             )
@@ -1440,7 +1453,7 @@ async def _rebuild_chat_history_for_request(
             if checkpoint_min_seq is not None and any(
                 seq <= checkpoint_min_seq for seq in unconsumed_receipt_seqs(conversation_metadata)
             ):
-                checkpoint_min_seq, summary_text = None, None
+                checkpoint_min_seq, window_checkpoint = None, None
 
         try:
             history = await Agent._rebuild_llm_history_from_parts(
@@ -1449,13 +1462,12 @@ async def _rebuild_chat_history_for_request(
                 min_seq=checkpoint_min_seq,
                 conversation=conversation if checkpoint_min_seq is None and not checkpoint_invalidated else None,
             )
-            if summary_text and history is not None:
+            if window_checkpoint is not None and history is not None:
                 # Synthesized summary carries no DB part seq.
-                summary_msg = {
-                    "role": "user",
-                    "content": conversation_summary_event(summary_text),
-                }
-                history.insert(0, summary_msg)
+                history.insert(
+                    0,
+                    conversation_summary_message(window_checkpoint.summary_text, window_checkpoint.summarized_images),
+                )
             return (
                 history,
                 preloaded_last_response,
@@ -1724,11 +1736,7 @@ async def _prepare_agent_chat_run(
     async def _load_file_contents() -> list[dict[str, Any]]:
         if admitted_input is not None:
             return admitted_input.file_contents
-        return await gather_authorized_attachment_contents(
-            request.attachment_ids,
-            current_user,
-            include_vision_image=has_ready_vision_attachment,
-        )
+        return await gather_authorized_attachment_contents(request.attachment_ids, current_user)
 
     file_contents_task = create_preparation_task("attachments", _load_file_contents())
 
@@ -1979,8 +1987,8 @@ async def _prepare_agent_chat_run(
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")
 
-    await _use_vision_model_for_images(request, file_contents, current_user)
-    llm_input, user_turn_metadata, has_images = _prepare_enriched_llm_input(
+    await _use_vision_model_for_images(request, file_contents, conversation_history or [], current_user)
+    llm_input, user_turn_metadata = _prepare_enriched_llm_input(
         request,
         message=model_message,
         kb_results=kb_results,
@@ -2013,9 +2021,7 @@ async def _prepare_agent_chat_run(
     agent_input = build_user_content(
         enriched_text=llm_input,
         file_contents=file_contents,
-        model=request.model,
         image_detail=request.image_detail,
-        has_images=has_images,
     )
     step_start = time.perf_counter()
     # Remember this turn's client timezone so the user's headless runs, SDK
