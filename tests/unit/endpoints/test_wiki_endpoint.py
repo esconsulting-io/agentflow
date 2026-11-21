@@ -12,13 +12,12 @@ import pytest
 from app.endpoints import wiki
 from app.endpoints.personal_scope import PersonalResourceContext
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.database.base import WikiDirectoryTreeEntryData, WikiPageData, WikiPageSummaryData
+from framework.database.base import WikiDirectoryTreeEntryData, WikiPageData
+from framework.execution.runtime_partition import PersonalScopePartition
 from framework.wiki import (
     WikiPageConflict,
     WikiPageMoveCollision,
     WikiPageNotFound,
-    WikiPageSummaryPage,
-    WikiScopePartition,
     WikiSearchMatch,
     WikiSearchPage,
     WikiTreePage,
@@ -62,44 +61,6 @@ def _wiki_test_app() -> FastAPI:
     return app
 
 
-async def test_list_wiki_pages_endpoint_uses_current_user(monkeypatch: pytest.MonkeyPatch) -> None:
-    mock_list = AsyncMock(
-        return_value=WikiPageSummaryPage(
-            entries=[
-                WikiPageSummaryData(
-                    owner_user_id=canonical_test_user_id("auth0|user_test"),
-                    path="home.md",
-                    size_chars=12,
-                    created_at=datetime(2026, 5, 24, 12, 0, 0),
-                    updated_at=datetime(2026, 5, 24, 12, 30, 0),
-                )
-            ],
-            next_cursor="page-cursor",
-            has_more=True,
-        )
-    )
-    monkeypatch.setattr(wiki, "list_wiki_page_summary_page", mock_list)
-
-    scope_partition_key = "scope:v1:tenant-a:account:account-1"
-    response = await wiki.list_wiki_pages_endpoint(
-        context=_personal_context(scope_partition_key),
-        directory="projects",
-        cursor="current-cursor",
-        limit=25,
-    )
-
-    assert response.entries[0].path == "home.md"
-    assert response.next_cursor == "page-cursor"
-    assert response.has_more is True
-    mock_list.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"),
-        directory="projects",
-        cursor="current-cursor",
-        limit=25,
-        partition=WikiScopePartition(scope_partition_key),
-    )
-
-
 async def test_get_wiki_page_endpoint_returns_404_for_missing_page(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wiki, "get_wiki_page", AsyncMock(return_value=None))
 
@@ -134,7 +95,7 @@ async def test_list_wiki_tree_endpoint_uses_current_user(monkeypatch: pytest.Mon
         directory=None,
         cursor=None,
         limit=25,
-        partition=WikiScopePartition(None),
+        partition=PersonalScopePartition(None),
     )
 
 
@@ -181,7 +142,7 @@ async def test_search_wiki_endpoint_returns_exact_paginated_contract(monkeypatch
         directory=None,
         cursor=None,
         limit=25,
-        partition=WikiScopePartition(None),
+        partition=PersonalScopePartition(None),
     )
 
 
@@ -226,7 +187,7 @@ async def test_save_wiki_page_endpoint_passes_cas_timestamp(monkeypatch: pytest.
         "home.md",
         "# Updated",
         expected_updated_at=datetime(2026, 5, 24, 12, 0, 0),
-        partition=WikiScopePartition(None),
+        partition=PersonalScopePartition(None),
     )
 
 
@@ -316,7 +277,8 @@ async def test_move_wiki_page_endpoint_passes_owner_and_cas(monkeypatch: pytest.
         "home.md",
         "archive/home.md",
         expected_updated_at=datetime(2026, 5, 24, 12, 0, 0),
-        partition=WikiScopePartition(None),
+        partition=PersonalScopePartition(None),
+        agent_id=None,
     )
 
 

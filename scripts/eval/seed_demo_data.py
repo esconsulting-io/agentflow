@@ -10,6 +10,7 @@ from pathlib import Path
 
 from framework.database.connection import close_database, tenant_context
 from framework.evals.actor import eval_actor_identity
+from framework.execution.runtime_partition import PersonalScopePartition
 from framework.identity.principal import local_dev_principal_ref
 from framework.wiki import (
     WikiPageExists,
@@ -50,11 +51,12 @@ def _load_wiki_pages(environment_file: Path) -> dict[str, str]:
 async def _seed(*, tenant: str, user_id: str, environment_file: Path) -> None:
     pages = _load_wiki_pages(environment_file)
     async with tenant_context(tenant):
+        partition = PersonalScopePartition.current()
         for path, content in pages.items():
-            if await get_wiki_page(user_id, path) is not None:
+            if await get_wiki_page(user_id, path, partition=partition) is not None:
                 raise RuntimeError(f"Eval data already exists for user {user_id!r} at {path!r}; run cleanup first.")
             try:
-                await upsert_wiki_page(user_id, path, content)
+                await upsert_wiki_page(user_id, path, content, partition=partition)
             except WikiPageExists as exc:
                 raise RuntimeError(f"Eval data was created concurrently for user {user_id!r} at {path!r}.") from exc
     print(f"Seeded {len(pages)} eval wiki page(s) for user {user_id!r} in tenant {tenant!r}.")
@@ -63,15 +65,16 @@ async def _seed(*, tenant: str, user_id: str, environment_file: Path) -> None:
 async def _cleanup(*, tenant: str, user_id: str, environment_file: Path) -> None:
     pages = _load_wiki_pages(environment_file)
     async with tenant_context(tenant):
+        partition = PersonalScopePartition.current()
         for path, expected_content in pages.items():
-            page = await get_wiki_page(user_id, path)
+            page = await get_wiki_page(user_id, path, partition=partition)
             if page is None:
                 continue
             if page.content != expected_content:
                 raise RuntimeError(
                     f"Refusing to delete changed eval page {path!r} for user {user_id!r}; inspect it first."
                 )
-            await delete_wiki_page(user_id, path, expected_updated_at=page.updated_at)
+            await delete_wiki_page(user_id, path, expected_updated_at=page.updated_at, partition=partition)
     print(f"Cleaned up eval wiki page(s) for user {user_id!r} in tenant {tenant!r}.")
 
 

@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
-from sqlalchemy import and_, case, delete, desc, func, literal, or_, select, true, update
+from sqlalchemy import and_, case, delete, desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +30,9 @@ from framework.database.migration_models import WikiPage, WikiPageVersion
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_naive
+
+if TYPE_CHECKING:
+    from framework.memory.maintenance_progress import MaintenanceClaim
 
 logger = get_logger()
 
@@ -136,13 +139,34 @@ def _wiki_page_version_summary(row: Any) -> WikiPageVersionSummaryData:
     )
 
 
+_WIKI_PAGE_SUMMARY_COLUMNS = (
+    WikiPage.owner_user_id,
+    WikiPage.scope_partition_key,
+    WikiPage.path,
+    func.char_length(WikiPage.content).label("size_chars"),
+    WikiPage.created_at,
+    WikiPage.updated_at,
+)
+
+
+def _wiki_page_summary(row: Any) -> WikiPageSummaryData:
+    return WikiPageSummaryData(
+        owner_user_id=row.owner_user_id,
+        scope_partition_key=_wiki_public_partition_key(row.scope_partition_key),
+        path=row.path,
+        size_chars=int(row.size_chars),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
 class _WikiMixin:
     async def get_wiki_page(
         self,
         owner_user_id: str,
         path: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
     ) -> WikiPageData | None:
         """Get a user-owned wiki page by path."""
         try:
@@ -160,84 +184,28 @@ class _WikiMixin:
             _log_wiki_db_error("get_page", e)
             raise
 
-    async def count_wiki_pages(self, owner_user_id: str, *, scope_partition_key: str | None = None) -> int:
-        """Count wiki pages owned by a user."""
-        try:
-            async with self.async_session_factory() as session:
-                storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
-                count = await session.scalar(
-                    select(func.count())
-                    .select_from(WikiPage)
-                    .where(
-                        WikiPage.owner_user_id == owner_user_id,
-                        WikiPage.scope_partition_key == storage_partition_key,
-                    )
-                )
-                return int(count or 0)
-        except SQLAlchemyError as e:
-            _log_wiki_db_error("count_pages", e)
-            raise
-
     async def list_wiki_page_summaries(
         self,
         owner_user_id: str,
         *,
-        scope_partition_key: str | None = None,
-        prefix: str = "",
-        after_path: str | None = None,
+        scope_partition_key: str | None,
         limit: int,
     ) -> list[WikiPageSummaryData]:
-        """List lightweight wiki page metadata, optionally narrowed by path prefix."""
+        """List lightweight wiki page metadata, root pages first, then by path."""
         limit = _validate_positive_query_limit("list_wiki_page_summaries", limit)
         try:
             async with self.async_session_factory() as session:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
-                root_first = case((WikiPage.path.like("%/%"), 1), else_=0)
-                stmt = (
-                    select(
-                        WikiPage.owner_user_id,
-                        WikiPage.scope_partition_key,
-                        WikiPage.path,
-                        func.char_length(WikiPage.content).label("size_chars"),
-                        WikiPage.created_at,
-                        WikiPage.updated_at,
-                    )
+                result = await session.execute(
+                    select(*_WIKI_PAGE_SUMMARY_COLUMNS)
                     .where(
                         WikiPage.owner_user_id == owner_user_id,
                         WikiPage.scope_partition_key == storage_partition_key,
                     )
-                    .order_by(root_first, WikiPage.path)
+                    .order_by(case((WikiPage.path.like("%/%"), 1), else_=0), WikiPage.path)
+                    .limit(limit)
                 )
-                if prefix:
-                    stmt = stmt.where(WikiPage.path.like(f"{_escape_like_pattern(prefix)}%", escape="\\"))
-                if after_path is not None:
-                    after_root_first = 1 if "/" in after_path else 0
-                    stmt = stmt.where(
-                        or_(
-                            root_first > after_root_first,
-                            and_(root_first == after_root_first, WikiPage.path > after_path),
-                        )
-                    )
-                stmt = stmt.limit(limit)
-                result = await session.execute(stmt)
-                return [
-                    WikiPageSummaryData(
-                        owner_user_id=row_owner_user_id,
-                        scope_partition_key=_wiki_public_partition_key(row_scope_partition_key),
-                        path=path,
-                        size_chars=int(size_chars),
-                        created_at=created_at,
-                        updated_at=updated_at,
-                    )
-                    for (
-                        row_owner_user_id,
-                        row_scope_partition_key,
-                        path,
-                        size_chars,
-                        created_at,
-                        updated_at,
-                    ) in result.all()
-                ]
+                return [_wiki_page_summary(row) for row in result.all()]
         except SQLAlchemyError as e:
             _log_wiki_db_error("list_page_summaries", e)
             raise
@@ -246,7 +214,7 @@ class _WikiMixin:
         self,
         owner_user_id: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
         terms: list[str],
         limit: int,
     ) -> list[WikiPageSummaryData]:
@@ -271,14 +239,7 @@ class _WikiMixin:
 
             async with self.async_session_factory() as session:
                 result = await session.execute(
-                    select(
-                        WikiPage.owner_user_id,
-                        WikiPage.scope_partition_key,
-                        WikiPage.path,
-                        func.char_length(WikiPage.content).label("size_chars"),
-                        WikiPage.created_at,
-                        WikiPage.updated_at,
-                    )
+                    select(*_WIKI_PAGE_SUMMARY_COLUMNS)
                     .where(
                         WikiPage.owner_user_id == owner_user_id,
                         WikiPage.scope_partition_key == storage_partition_key,
@@ -287,24 +248,7 @@ class _WikiMixin:
                     .order_by(desc(rank), WikiPage.updated_at.desc(), WikiPage.path)
                     .limit(limit)
                 )
-                return [
-                    WikiPageSummaryData(
-                        owner_user_id=row_owner_user_id,
-                        scope_partition_key=_wiki_public_partition_key(row_scope_partition_key),
-                        path=path,
-                        size_chars=int(size_chars),
-                        created_at=created_at,
-                        updated_at=updated_at,
-                    )
-                    for (
-                        row_owner_user_id,
-                        row_scope_partition_key,
-                        path,
-                        size_chars,
-                        created_at,
-                        updated_at,
-                    ) in result.all()
-                ]
+                return [_wiki_page_summary(row) for row in result.all()]
         except SQLAlchemyError as e:
             _log_wiki_db_error("rank_page_summaries", e)
             raise
@@ -313,7 +257,7 @@ class _WikiMixin:
         self,
         owner_user_id: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
         limit: int,
     ) -> list[WikiDirectorySummaryData]:
         """List top-level wiki directory page counts."""
@@ -345,7 +289,7 @@ class _WikiMixin:
         self,
         owner_user_id: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
         prefix: str = "",
         after_kind: str | None = None,
         after_path: str | None = None,
@@ -392,14 +336,7 @@ class _WikiMixin:
                     )
 
                 page_stmt = (
-                    select(
-                        WikiPage.owner_user_id,
-                        WikiPage.scope_partition_key,
-                        WikiPage.path,
-                        func.char_length(WikiPage.content).label("size_chars"),
-                        WikiPage.created_at,
-                        WikiPage.updated_at,
-                    )
+                    select(*_WIKI_PAGE_SUMMARY_COLUMNS)
                     .where(
                         WikiPage.owner_user_id == owner_user_id,
                         WikiPage.scope_partition_key == storage_partition_key,
@@ -412,12 +349,12 @@ class _WikiMixin:
                 page_result = await session.execute(page_stmt.limit(limit))
                 entries.extend(
                     WikiPageTreeEntryData(
-                        path=path,
-                        size_chars=int(size_chars),
-                        created_at=created_at,
-                        updated_at=updated_at,
+                        path=summary.path,
+                        size_chars=summary.size_chars,
+                        created_at=summary.created_at,
+                        updated_at=summary.updated_at,
                     )
-                    for _, _, path, size_chars, created_at, updated_at in page_result.all()
+                    for summary in map(_wiki_page_summary, page_result.all())
                 )
 
                 entries.sort(key=lambda entry: (entry.kind != "directory", entry.path))
@@ -431,7 +368,7 @@ class _WikiMixin:
         owner_user_id: str,
         query: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
         prefix: str = "",
         after_path: str | None = None,
         limit: int,
@@ -481,14 +418,13 @@ class _WikiMixin:
         path: str,
         content: str,
         *,
-        scope_partition_key: str | None = None,
-        expected_updated_at: datetime | None = None,
-        check_cas: bool = False,
-        maintenance_claim: Any | None = None,
-        history_op: WikiPageHistoryOp = "replaced",
-        agent_id: str | None = None,
+        scope_partition_key: str | None,
+        expected_updated_at: datetime | None,
+        maintenance_claim: MaintenanceClaim | None,
+        history_op: WikiPageHistoryOp,
+        agent_id: str | None,
     ) -> tuple[WikiPageWriteStatus, WikiPageData | None]:
-        """Create or update a wiki page, optionally guarded by ``updated_at`` CAS.
+        """Create a wiki page (``expected_updated_at=None``) or replace it guarded by ``updated_at`` CAS.
 
         Updating an existing page records its prior content as a ``history_op`` version in the same transaction.
         """
@@ -507,13 +443,12 @@ class _WikiMixin:
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
 
-                if check_cas:
-                    if row is None and expected_updated_at is not None:
-                        return "not_found", None
-                    if row is not None and expected_updated_at is None:
-                        return "exists", None
-                    if row is not None and row.updated_at != expected_updated_at:
-                        return "conflict", None
+                if row is None and expected_updated_at is not None:
+                    return "not_found", None
+                if row is not None and expected_updated_at is None:
+                    return "exists", None
+                if row is not None and row.updated_at != expected_updated_at:
+                    return "conflict", None
 
                 if row:
                     _record_wiki_page_version(session, row, history_op, agent_id)
@@ -540,7 +475,7 @@ class _WikiMixin:
                 await session.commit()
                 return "saved", self._wiki_page_to_data(row)
         except IntegrityError:
-            if check_cas and expected_updated_at is None:
+            if expected_updated_at is None:
                 return "exists", None
             raise
         except SQLAlchemyError as e:
@@ -552,9 +487,9 @@ class _WikiMixin:
         owner_user_id: str,
         path: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
         expected_updated_at: datetime,
-        agent_id: str | None = None,
+        agent_id: str | None,
     ) -> WikiPageDeleteStatus:
         """Delete a wiki page guarded by ``updated_at`` CAS, moving its content to the trash in the same transaction."""
         try:
@@ -590,127 +525,75 @@ class _WikiMixin:
         source_path: str,
         destination_path: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
         expected_updated_at: datetime,
+        agent_id: str | None,
     ) -> tuple[WikiPageMoveStatus, WikiPageData | None]:
-        """Atomically move a user-owned wiki page with source CAS and destination exclusion."""
-        try:
-            moved_at = _next_wiki_updated_at(expected_updated_at)
-        except ValueError as exc:
-            raise ValueError("expected_updated_at must be earlier than the maximum supported datetime") from exc
-        storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
-        source = (
-            select(WikiPage.updated_at)
-            .where(
-                WikiPage.owner_user_id == owner_user_id,
-                WikiPage.scope_partition_key == storage_partition_key,
-                WikiPage.path == source_path,
-            )
-            .cte("wiki_move_source")
-        )
-        destination = (
-            select(WikiPage.path)
-            .where(
-                WikiPage.owner_user_id == owner_user_id,
-                WikiPage.scope_partition_key == storage_partition_key,
-                WikiPage.path == destination_path,
-            )
-            .cte("wiki_move_destination")
-        )
-        moved = (
-            update(WikiPage)
-            .where(
-                WikiPage.owner_user_id == owner_user_id,
-                WikiPage.scope_partition_key == storage_partition_key,
-                WikiPage.path == source_path,
-                WikiPage.updated_at == expected_updated_at,
-                ~select(destination.c.path).exists(),
-            )
-            .values(path=destination_path, updated_at=moved_at)
-            .returning(
-                WikiPage.owner_user_id,
-                WikiPage.scope_partition_key,
-                WikiPage.path,
-                WikiPage.content,
-                WikiPage.created_at,
-                WikiPage.updated_at,
-            )
-            .cte("wiki_move_result")
-        )
-        sentinel = select(literal(1).label("value")).cte("wiki_move_sentinel")
-        status_expression = case(
-            (select(moved.c.path).exists(), literal("moved")),
-            (~select(source.c.updated_at).exists(), literal("not_found")),
-            (
-                select(source.c.updated_at).where(source.c.updated_at != expected_updated_at).exists(),
-                literal("conflict"),
-            ),
-            (select(destination.c.path).exists(), literal("collision")),
-            else_=literal("conflict"),
-        )
-        statement = (
-            select(
-                status_expression.label("status"),
-                moved.c.owner_user_id,
-                moved.c.scope_partition_key,
-                moved.c.path,
-                moved.c.content,
-                moved.c.created_at,
-                moved.c.updated_at,
-            )
-            .select_from(sentinel)
-            .outerjoin(moved, true())
-        )
+        """Move a page guarded by ``updated_at`` CAS to a free path, carrying its replace/edit versions along.
 
+        Trash entries at the source path belong to earlier pages there and stay. The moved history keeps the per-page
+        cap of replace/edit versions.
+        """
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(statement)
-                row = result.one()
+                storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
+                row = (
+                    await session.execute(
+                        select(WikiPage)
+                        .where(
+                            WikiPage.owner_user_id == owner_user_id,
+                            WikiPage.scope_partition_key == storage_partition_key,
+                            WikiPage.path == source_path,
+                        )
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if row is None:
+                    return "not_found", None
+                if row.updated_at != expected_updated_at:
+                    return "conflict", None
+                destination_taken = await session.scalar(
+                    select(WikiPage.path).where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
+                        WikiPage.path == destination_path,
+                    )
+                )
+                if destination_taken is not None:
+                    return "collision", None
+
+                row.path = destination_path
+                row.updated_at = _next_wiki_updated_at(row.updated_at)
+                moved_versions = await session.execute(
+                    update(WikiPageVersion)
+                    .where(
+                        WikiPageVersion.owner_user_id == owner_user_id,
+                        WikiPageVersion.scope_partition_key == storage_partition_key,
+                        WikiPageVersion.path == source_path,
+                        WikiPageVersion.op.in_(_WIKI_PAGE_EDIT_OPS),
+                    )
+                    .values(path=destination_path)
+                    .execution_options(synchronize_session=False)
+                )
+                await _prune_wiki_page_edit_versions(session, row)
                 await session.commit()
+                logger.info(
+                    "Wiki page moved",
+                    event="wiki_page_moved",
+                    data={"agent_id": agent_id, "moved_versions": int(moved_versions.rowcount)},
+                )
+                return "moved", self._wiki_page_to_data(row)
         except IntegrityError:
             return "collision", None
         except SQLAlchemyError as e:
             _log_wiki_db_error("move_page", e)
             raise
 
-        status = row.status
-        if status == "moved":
-            if any(
-                value is None
-                for value in (
-                    row.owner_user_id,
-                    row.scope_partition_key,
-                    row.path,
-                    row.content,
-                    row.created_at,
-                    row.updated_at,
-                )
-            ):
-                raise RuntimeError("wiki move returned incomplete page data")
-            return (
-                "moved",
-                WikiPageData(
-                    owner_user_id=row.owner_user_id,
-                    scope_partition_key=_wiki_public_partition_key(row.scope_partition_key),
-                    path=row.path,
-                    content=row.content,
-                    created_at=row.created_at,
-                    updated_at=row.updated_at,
-                ),
-            )
-        if status == "not_found":
-            return "not_found", None
-        if status == "conflict":
-            return "conflict", None
-        if status == "collision":
-            return "collision", None
-        raise RuntimeError(f"wiki move returned unsupported status: {status}")
-
     async def list_wiki_page_versions(
         self,
         owner_user_id: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
         path: str | None,
         deleted_only: bool,
         before: tuple[datetime, str] | None,
@@ -769,7 +652,7 @@ class _WikiMixin:
         owner_user_id: str,
         version_id: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
     ) -> WikiPageVersionData | None:
         """Get one recorded version, only when it belongs to this user and partition."""
         try:
@@ -805,7 +688,7 @@ class _WikiMixin:
         owner_user_id: str,
         version_id: str,
         *,
-        scope_partition_key: str | None = None,
+        scope_partition_key: str | None,
         expected_updated_at: datetime | None,
     ) -> tuple[WikiPageRestoreStatus, WikiPageData | None]:
         """Restore a recorded version to its path in one transaction.

@@ -47,27 +47,41 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
             owner_user_id,
             path,
             "legacy parking marker",
-            check_cas=True,
+            scope_partition_key=None,
+            expected_updated_at=None,
+            maintenance_claim=None,
+            history_op="replaced",
+            agent_id=None,
         )
         legacy_only_status, legacy_only = await database.upsert_wiki_page(
             owner_user_id,
             legacy_only_path,
             "owner-only legacy marker",
-            check_cas=True,
+            scope_partition_key=None,
+            expected_updated_at=None,
+            maintenance_claim=None,
+            history_op="replaced",
+            agent_id=None,
         )
         downtown_status, downtown = await database.upsert_wiki_page(
             owner_user_id,
             path,
             "downtown parking marker",
             scope_partition_key=downtown_partition,
-            check_cas=True,
+            expected_updated_at=None,
+            maintenance_claim=None,
+            history_op="replaced",
+            agent_id=None,
         )
         airport_status, airport = await database.upsert_wiki_page(
             owner_user_id,
             path,
             "airport parking marker",
             scope_partition_key=airport_partition,
-            check_cas=True,
+            expected_updated_at=None,
+            maintenance_claim=None,
+            history_op="replaced",
+            agent_id=None,
         )
 
         assert (legacy_status, legacy_only_status, downtown_status, airport_status) == (
@@ -81,7 +95,9 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
         assert downtown.scope_partition_key == downtown_partition
         assert airport.scope_partition_key == airport_partition
 
-        assert (await database.get_wiki_page(owner_user_id, path)).content == "legacy parking marker"
+        assert (
+            await database.get_wiki_page(owner_user_id, path, scope_partition_key=None)
+        ).content == "legacy parking marker"
         assert (
             await database.get_wiki_page(
                 owner_user_id,
@@ -110,21 +126,6 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
         )
         assert [row.content for row in downtown_rows] == ["downtown parking marker"]
         assert [row.scope_partition_key for row in airport_rows] == [airport_partition]
-        assert (
-            await database.count_wiki_pages(
-                owner_user_id,
-                scope_partition_key=downtown_partition,
-            )
-            == 1
-        )
-        assert (
-            await database.count_wiki_pages(
-                owner_user_id,
-                scope_partition_key=airport_partition,
-            )
-            == 1
-        )
-
         relevant_downtown = await database.list_relevant_wiki_page_summaries(
             owner_user_id,
             scope_partition_key=downtown_partition,
@@ -152,6 +153,7 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
             moved_path,
             scope_partition_key=downtown_partition,
             expected_updated_at=downtown.updated_at,
+            agent_id=None,
         )
         assert move_status == "moved"
         assert moved is not None and moved.scope_partition_key == downtown_partition
@@ -177,7 +179,9 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
             "airport updated marker",
             scope_partition_key=airport_partition,
             expected_updated_at=airport.updated_at,
-            check_cas=True,
+            maintenance_claim=None,
+            history_op="replaced",
+            agent_id=None,
         )
         assert airport_update_status == "saved"
         assert updated_airport is not None and updated_airport.content == "airport updated marker"
@@ -194,6 +198,7 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
             legacy_only_path,
             scope_partition_key=franchise_partition,
             expected_updated_at=legacy_only.updated_at,
+            agent_id=None,
         )
         assert wrong_partition_delete == "not_found"
         missing_in_new_partition = await database.get_wiki_page(
@@ -202,7 +207,9 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
             scope_partition_key=downtown_partition,
         )
         assert missing_in_new_partition is None
-        assert (await database.get_wiki_page(owner_user_id, legacy_only_path)).content == "owner-only legacy marker"
+        assert (
+            await database.get_wiki_page(owner_user_id, legacy_only_path, scope_partition_key=None)
+        ).content == "owner-only legacy marker"
     finally:
         async with database.async_session_factory() as session:
             await session.execute(delete(WikiPage).where(WikiPage.owner_user_id == owner_user_id))
@@ -307,7 +314,10 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
                 path,
                 "# Updated",
                 expected_updated_at=future_updated_at,
-                check_cas=True,
+                scope_partition_key=None,
+                maintenance_claim=None,
+                history_op="replaced",
+                agent_id=None,
             )
 
         assert status == "saved"
@@ -319,7 +329,10 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
             path,
             "# Stale overwrite",
             expected_updated_at=future_updated_at,
-            check_cas=True,
+            scope_partition_key=None,
+            maintenance_claim=None,
+            history_op="replaced",
+            agent_id=None,
         )
         assert (stale_status, stale_page) == ("conflict", None)
 
@@ -338,7 +351,7 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
         await database.close()
 
 
-async def test_wiki_move_statement_preserves_page_and_distinguishes_cas_collision_and_owner_scope() -> None:
+async def test_wiki_move_preserves_page_and_distinguishes_cas_collision_and_owner_scope() -> None:
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
@@ -402,6 +415,8 @@ async def test_wiki_move_statement_preserves_page_and_distinguishes_cas_collisio
             source_path,
             destination_path,
             expected_updated_at=updated_at,
+            scope_partition_key=None,
+            agent_id=None,
         )
 
         assert status == "moved"
@@ -417,18 +432,24 @@ async def test_wiki_move_statement_preserves_page_and_distinguishes_cas_collisio
             stale_source_path,
             f"stale-destination/{suffix}.md",
             expected_updated_at=updated_at - timedelta(seconds=1),
+            scope_partition_key=None,
+            agent_id=None,
         )
         stale_collision_status, stale_collision_page = await database.move_wiki_page(
             owner_user_id,
             collision_source_path,
             collision_destination_path,
             expected_updated_at=updated_at - timedelta(seconds=1),
+            scope_partition_key=None,
+            agent_id=None,
         )
         collision_status, collision_page = await database.move_wiki_page(
             owner_user_id,
             collision_source_path,
             collision_destination_path,
             expected_updated_at=updated_at,
+            scope_partition_key=None,
+            agent_id=None,
         )
 
         assert (stale_status, stale_page) == ("conflict", None)
@@ -492,6 +513,8 @@ async def test_concurrent_wiki_moves_to_same_destination_have_one_winner_and_pre
                     source_path,
                     destination_path,
                     expected_updated_at=updated_at,
+                    scope_partition_key=None,
+                    agent_id=None,
                 )
                 for source_path in source_paths
             )

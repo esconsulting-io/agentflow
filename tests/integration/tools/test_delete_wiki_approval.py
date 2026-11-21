@@ -29,6 +29,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.runtime_partition import PersonalScopePartition
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
@@ -49,6 +50,7 @@ pytestmark = [
     pytest.mark.asyncio(loop_scope="module"),
 ]
 
+_LEGACY = PersonalScopePartition(None)
 _TENANT_PREFIX = "processing-test-delete-wiki-"
 _PAGE_PATH = "projects/acme.md"
 _PAGE_CONTENT = "# Acme\n\nRenewal closes in Q3."
@@ -115,7 +117,7 @@ async def _seed_page(tenant: Tenant) -> str:
     async with tenant_context(tenant.name):
         _bind(tenant)
         try:
-            page = await upsert_wiki_page(tenant.user_id, _PAGE_PATH, _PAGE_CONTENT)
+            page = await upsert_wiki_page(tenant.user_id, _PAGE_PATH, _PAGE_CONTENT, partition=_LEGACY)
         finally:
             clear_context()
     return page.updated_at.isoformat()
@@ -125,7 +127,7 @@ async def _page(tenant: Tenant) -> tuple[str, str] | None:
     async with tenant_context(tenant.name):
         _bind(tenant)
         try:
-            page = await get_wiki_page(tenant.user_id, _PAGE_PATH)
+            page = await get_wiki_page(tenant.user_id, _PAGE_PATH, partition=_LEGACY)
         finally:
             clear_context()
     return None if page is None else (page.content, page.updated_at.isoformat())
@@ -298,6 +300,7 @@ async def test_delete_wiki_rejects_a_page_edited_while_approval_was_pending(tena
                     _PAGE_PATH,
                     edited_content,
                     expected_updated_at=datetime.fromisoformat(token),
+                    partition=_LEGACY,
                 )
             finally:
                 clear_context()
@@ -322,7 +325,9 @@ async def test_delete_wiki_reports_a_page_removed_while_approval_was_pending(ten
         async with tenant_context(tenant.name):
             _bind(tenant)
             try:
-                await delete_wiki_page(tenant.user_id, _PAGE_PATH, expected_updated_at=datetime.fromisoformat(token))
+                await delete_wiki_page(
+                    tenant.user_id, _PAGE_PATH, expected_updated_at=datetime.fromisoformat(token), partition=_LEGACY
+                )
             finally:
                 clear_context()
         await _decide(tenant, ApprovalStatus.APPROVED)(request)

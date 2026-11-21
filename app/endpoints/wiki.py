@@ -15,17 +15,16 @@ from app.endpoints.shared import AGENTFLOW_ERROR_CODE_HEADER, conflict_error
 from framework.database.base import (
     WikiDirectoryTreeEntryData,
     WikiPageData,
-    WikiPageSummaryData,
     WikiPageTreeEntryData,
     WikiPageVersionOp,
     WikiPageVersionSummaryData,
     WikiTreeEntryData,
 )
+from framework.execution.runtime_partition import PersonalScopePartition
 from framework.wiki import (
     MAX_WIKI_CURSOR_CHARS,
     MAX_WIKI_PAGE_CHARS,
     MAX_WIKI_PATH_CHARS,
-    MAX_WIKI_SEARCH_CURSOR_CHARS,
     MAX_WIKI_SEARCH_LINE_CHARS,
     MAX_WIKI_SEARCH_MATCHES,
     MAX_WIKI_SEARCH_QUERY_CHARS,
@@ -35,11 +34,9 @@ from framework.wiki import (
     WikiPageExists,
     WikiPageMoveCollision,
     WikiPageNotFound,
-    WikiScopePartition,
     WikiSearchMatch,
     delete_wiki_page,
     get_wiki_page,
-    list_wiki_page_summary_page,
     list_wiki_tree_page,
     move_wiki_page,
     search_wiki,
@@ -66,13 +63,6 @@ WIKI_PAGE_VERSION_NOT_FOUND_ERROR_CODE = "wiki_page_version_not_found"
 
 class StrictWikiApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-class WikiPageSummaryResponse(StrictWikiApiModel):
-    path: str
-    size_chars: int
-    created_at: datetime
-    updated_at: datetime
 
 
 class WikiPageResponse(StrictWikiApiModel):
@@ -110,20 +100,6 @@ class CompleteWikiPagination(StrictWikiApiModel):
 class ContinuingWikiPagination(StrictWikiApiModel):
     next_cursor: str
     has_more: Literal[True] = True
-
-
-class CompleteWikiPageSummaryListResponse(CompleteWikiPagination):
-    entries: list[WikiPageSummaryResponse]
-
-
-class ContinuingWikiPageSummaryListResponse(ContinuingWikiPagination):
-    entries: list[WikiPageSummaryResponse]
-
-
-WikiPageSummaryListResponse: TypeAlias = Annotated[
-    CompleteWikiPageSummaryListResponse | ContinuingWikiPageSummaryListResponse,
-    Field(discriminator="has_more"),
-]
 
 
 class CompleteWikiTreeListResponse(CompleteWikiPagination):
@@ -202,7 +178,7 @@ class CompleteWikiSearchResponse(CompleteWikiPagination):
 
 class ContinuingWikiSearchResponse(ContinuingWikiPagination):
     matches: list[WikiSearchMatchResponse]
-    next_cursor: str = Field(min_length=1, max_length=MAX_WIKI_SEARCH_CURSOR_CHARS)
+    next_cursor: str = Field(min_length=1, max_length=MAX_WIKI_CURSOR_CHARS)
 
 
 WikiSearchResponse: TypeAlias = Annotated[
@@ -285,20 +261,13 @@ class WikiPageVersionNotFoundResponse(StrictWikiApiModel):
     detail: WikiPageVersionNotFoundDetail
 
 
-def _parse_expected_updated_at(value: str | None):
+def _parse_expected_updated_at(value: str | None) -> datetime | None:
+    if value is None:
+        return None
     try:
         return validate_wiki_expected_updated_at(value)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-
-
-def _summary_response(page: WikiPageSummaryData) -> WikiPageSummaryResponse:
-    return WikiPageSummaryResponse(
-        path=page.path,
-        size_chars=page.size_chars,
-        created_at=page.created_at,
-        updated_at=page.updated_at,
-    )
 
 
 def _page_response(page: WikiPageData) -> WikiPageResponse:
@@ -354,30 +323,6 @@ def _search_match_response(match: WikiSearchMatch) -> WikiSearchMatchResponse:
     )
 
 
-@router.get("/pages", response_model=WikiPageSummaryListResponse)
-async def list_wiki_pages_endpoint(
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
-    directory: Annotated[str | None, Query(description="Optional directory prefix, such as projects")] = None,
-    cursor: Annotated[str | None, Query(max_length=MAX_WIKI_CURSOR_CHARS)] = None,
-    limit: Annotated[int, Query(ge=1, le=MAX_WIKI_API_LIST_LIMIT)] = 100,
-) -> WikiPageSummaryListResponse:
-    try:
-        page = await list_wiki_page_summary_page(
-            context.principal.user_id,
-            directory=directory,
-            cursor=cursor,
-            limit=limit,
-            partition=WikiScopePartition(context.scope_partition_key),
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    entries = [_summary_response(entry) for entry in page.entries]
-    if page.has_more:
-        assert page.next_cursor is not None
-        return ContinuingWikiPageSummaryListResponse(entries=entries, next_cursor=page.next_cursor)
-    return CompleteWikiPageSummaryListResponse(entries=entries)
-
-
 @router.get("/tree", response_model=WikiTreeListResponse)
 async def list_wiki_tree_endpoint(
     context: PersonalResourceContext = Depends(get_personal_resource_context),
@@ -391,7 +336,7 @@ async def list_wiki_tree_endpoint(
             directory=directory,
             cursor=cursor,
             limit=limit,
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -407,7 +352,7 @@ async def search_wiki_endpoint(
     context: PersonalResourceContext = Depends(get_personal_resource_context),
     query: str = Query(..., min_length=1, max_length=MAX_WIKI_SEARCH_QUERY_CHARS),
     directory: str | None = Query(None, description="Optional directory prefix, such as projects/acme"),
-    cursor: str | None = Query(None, max_length=MAX_WIKI_SEARCH_CURSOR_CHARS),
+    cursor: str | None = Query(None, max_length=MAX_WIKI_CURSOR_CHARS),
     limit: int = Query(20, ge=1, le=MAX_WIKI_SEARCH_MATCHES),
 ) -> WikiSearchResponse:
     try:
@@ -417,7 +362,7 @@ async def search_wiki_endpoint(
             directory=directory,
             cursor=cursor,
             limit=limit,
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -437,7 +382,7 @@ async def get_wiki_page_endpoint(
         page = await get_wiki_page(
             context.principal.user_id,
             path,
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -467,7 +412,7 @@ async def save_wiki_page_endpoint(
             request.path,
             request.content,
             expected_updated_at=expected_updated_at,
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
         )
     except WikiPageExists as e:
         raise conflict_error(
@@ -506,15 +451,14 @@ async def move_wiki_page_endpoint(
         expected_updated_at = validate_wiki_expected_updated_at(request.expected_updated_at)
     except ValueError as e:
         return _move_error(status.HTTP_400_BAD_REQUEST, "invalid_move", str(e))
-    if expected_updated_at is None:
-        return _move_error(status.HTTP_400_BAD_REQUEST, "invalid_move", "expected_updated_at is required")
     try:
         page = await move_wiki_page(
             context.principal.user_id,
             request.source_path,
             request.destination_path,
             expected_updated_at=expected_updated_at,
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
+            agent_id=None,
         )
     except WikiPageMoveCollision as e:
         return _move_error(status.HTTP_409_CONFLICT, "destination_exists", str(e))
@@ -553,7 +497,7 @@ async def delete_wiki_page_endpoint(
             context.principal.user_id,
             path,
             expected_updated_at=parsed_expected_updated_at,
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
         )
     except WikiPageConflict as e:
         raise _wiki_page_conflict(path=path, operation="delete") from e
@@ -609,7 +553,7 @@ async def list_wiki_trash_endpoint(
             context.principal.user_id,
             cursor=cursor,
             limit=limit,
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -630,7 +574,7 @@ async def list_wiki_page_versions_endpoint(
             path,
             cursor=cursor,
             limit=limit,
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -650,7 +594,7 @@ async def get_wiki_page_version_endpoint(
         version = await get_wiki_page_version(
             context.principal.user_id,
             str(version_id),
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
         )
     except WikiPageVersionNotFound as e:
         raise _wiki_page_version_not_found(str(version_id)) from e
@@ -682,7 +626,7 @@ async def restore_wiki_page_version_endpoint(
             context.principal.user_id,
             str(version_id),
             expected_updated_at=expected_updated_at,
-            partition=WikiScopePartition(context.scope_partition_key),
+            partition=PersonalScopePartition(context.scope_partition_key),
         )
     except WikiPageVersionNotFound as e:
         raise _wiki_page_version_not_found(str(version_id)) from e

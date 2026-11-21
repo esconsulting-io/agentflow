@@ -6,21 +6,29 @@ import asyncio
 from datetime import datetime
 from html import escape
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from framework.context.tool_context import get_user_id
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
 from framework.evals.context import active_prompt_eval_environment
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
-from framework.execution.runtime_partition import PersonalScopePartitionRequired
+from framework.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_available
 from framework.security.redaction import redact_text
-from framework.wiki import WikiScopePartition, list_wiki_directory_summaries, list_wiki_page_summaries, wiki_service
+from framework.wiki import list_wiki_directory_summaries, list_wiki_page_summaries
 
 MAX_ROOT_PAGES = 12
 MAX_ROOT_PAGE_QUERY_ROWS = MAX_ROOT_PAGES + 1
 MAX_TOP_LEVEL_DIRECTORIES = 12
 MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS = MAX_TOP_LEVEL_DIRECTORIES + 1
+WIKI_UNAVAILABLE_NOTE = (
+    "<available_wiki>\n"
+    "  <unavailable>The user's wiki is temporarily unavailable, so its pages are not listed here. It is not empty: "
+    "do not tell the user it has no pages or create a page to replace one that may already exist.</unavailable>\n"
+    "</available_wiki>"
+)
 
 logger = get_logger()
 
@@ -29,9 +37,9 @@ def _wiki_scope_key() -> str:
     eval_environment = active_prompt_eval_environment() or "live"
     base_key = f"{make_tool_scope_key('load_wiki')()}|eval-environment:{eval_environment}"
     try:
-        scope_partition_key = wiki_service.active_wiki_scope_partition()
+        scope_partition_key = PersonalScopePartition.current().scope_partition_key
     except PersonalScopePartitionRequired:
-        # The builder omits the block for the same reason; never share a key with the legacy map.
+        # The builder renders the uncached unavailable note for the same reason; never share the legacy map's key.
         return f"{base_key}|partition:unavailable"
     if scope_partition_key is None:
         return base_key
@@ -127,21 +135,18 @@ async def render() -> str:
         ]
         return _render_xml(pages, directories)
     try:
-        partition = WikiScopePartition(wiki_service.active_wiki_scope_partition())
+        partition = PersonalScopePartition.current()
         summaries, directories = await asyncio.gather(
             list_wiki_page_summaries(user_id, limit=MAX_ROOT_PAGE_QUERY_ROWS, partition=partition),
             list_wiki_directory_summaries(user_id, limit=MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS, partition=partition),
         )
-        if not summaries and not directories:
-            raise PromptBlockEmpty()
-    except PromptBlockEmpty:
-        raise
-    except Exception as e:  # noqa: BLE001 — prompt rendering should degrade if wiki storage is unavailable
+    except (SQLAlchemyError, PersonalScopePartitionRequired) as e:
         logger.warning(
             "Wiki prompt map unavailable",
             event="prompt.available_wiki_failed",
             data={"error_type": type(e).__name__, "message": redact_text(str(e))},
         )
-        raise PromptBlockEmpty() from e
-
+        raise SkipPromptBlockCache(WIKI_UNAVAILABLE_NOTE, reason="wiki storage or partition unavailable") from e
+    if not summaries and not directories:
+        raise PromptBlockEmpty()
     return _render_xml(summaries, directories)

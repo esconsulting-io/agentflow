@@ -20,8 +20,9 @@ import sqlalchemy as sa
 
 from framework.database.connection import tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.runtime_partition import PersonalScopePartition
 from framework.models.approval_models import ApprovalStatus
-from framework.wiki import WikiPageConflict, WikiPageExists, WikiPageNotFound, WikiScopePartition, get_wiki_page
+from framework.wiki import WikiPageConflict, WikiPageExists, WikiPageNotFound, get_wiki_page
 from framework.wiki.history_service import (
     WikiPageVersionNotFound,
     get_wiki_page_version,
@@ -45,7 +46,7 @@ pytestmark = [
     pytest.mark.asyncio(loop_scope="module"),
 ]
 
-_UNPARTITIONED = WikiScopePartition(None)
+_UNPARTITIONED = PersonalScopePartition(None)
 _OTHER_PARTITION = "external:account:other"
 _AGENT_ID = "agent-wiki-history"
 
@@ -80,8 +81,8 @@ async def _delete(tenant: Tenant, path: str, updated_at: datetime, conversation_
 
 async def test_replace_edit_and_delete_each_record_exactly_one_prior_version(tenant: Tenant) -> None:
     """Fails when a replace, edit or approved delete records no version, more than one, the new content instead of
-    the prior content, loses the prior created_at/updated_at or the acting agent, or when a create or a move records
-    a version."""
+    the prior content, loses the prior created_at/updated_at or the acting agent, when a create or a move records
+    a version, or when a move leaves the page's history at the old path."""
     created = tool_result(await tenant.run(write_wiki, {"path": "notes/plan.md", "content": "v1"}, agent_id=_AGENT_ID))
     assert "Wiki page saved: notes/plan.md" in created
     assert await _versions(tenant) == []
@@ -142,14 +143,17 @@ async def test_replace_edit_and_delete_each_record_exactly_one_prior_version(ten
         )
     )
     assert moved.startswith("Wiki page moved: notes/plan.md -> archive/plan.md")
-    assert len(await _versions(tenant)) == 2
+    assert [(row["path"], row["op"], row["content"]) for row in await _versions(tenant)] == [
+        ("archive/plan.md", "replaced", "v1"),
+        ("archive/plan.md", "edited", "v2 draft"),
+    ]
 
     archived = await tenant.page("archive/plan.md")
     assert archived is not None
     conversation_id = await tenant.create_conversation()
     deleted = tool_result(await _delete(tenant, "archive/plan.md", archived["updated_at"], conversation_id))
     assert deleted == "Wiki page deleted: archive/plan.md. The user can restore it from Wiki › Trash for 30 days."
-    [trashed] = await _versions(tenant, "archive/plan.md")
+    [trashed] = [row for row in await _versions(tenant, "archive/plan.md") if row["op"] == "deleted"]
     assert (trashed["op"], trashed["content"], trashed["created_at"], trashed["updated_at"], trashed["agent_id"]) == (
         "deleted",
         "v2 final",
@@ -205,7 +209,7 @@ async def test_history_and_restore_are_scoped_to_the_owner_and_partition(tenant:
     conversation_id = await tenant.create_conversation()
     tool_result(await _delete(tenant, "projects/acme.md", page["updated_at"], conversation_id))
     [version] = await _versions(tenant)
-    other = WikiScopePartition(_OTHER_PARTITION)
+    other = PersonalScopePartition(_OTHER_PARTITION)
 
     mine = await _in_tenant(tenant, list_wiki_trash_page(tenant.user_id, limit=10, partition=_UNPARTITIONED))
     assert [entry.id for entry in mine.entries] == [version["id"]]
@@ -344,7 +348,7 @@ async def test_retention_caps_page_history_and_purges_expired_versions(tenant: T
     assert [entry.id for entry in first.entries + rest.entries] == [
         row["id"] for row in reversed(await _versions(tenant, "notes/loop.md"))
     ]
-    with pytest.raises(ValueError, match="cursor is invalid"):
+    with pytest.raises(ValueError, match="does not match this wiki listing"):
         await _in_tenant(
             tenant, list_wiki_trash_page(tenant.user_id, cursor=first.next_cursor, limit=3, partition=_UNPARTITIONED)
         )

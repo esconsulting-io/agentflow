@@ -805,6 +805,7 @@ async def test_wiki_curator_model_input_cannot_load_another_users_same_path(conv
     """Composite Wiki ownership must survive all the way into model input."""
     import json
 
+    from framework.execution.runtime_partition import PersonalScopePartition
     from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
     from framework.wiki.wiki_service import upsert_wiki_page
 
@@ -814,9 +815,10 @@ async def test_wiki_curator_model_input_cannot_load_another_users_same_path(conv
     foreign_only_path = f"projects/discuss-{uuid4().hex}.md"
     owner_marker = f"OWNER_WIKI_PROMPT_{uuid4().hex}"
     foreign_marker = f"FOREIGN_WIKI_PROMPT_{uuid4().hex}"
-    await upsert_wiki_page(user, path, owner_marker, expected_updated_at=None)
-    await upsert_wiki_page(foreign_user, path, foreign_marker, expected_updated_at=None)
-    await upsert_wiki_page(foreign_user, foreign_only_path, foreign_marker, expected_updated_at=None)
+    legacy = PersonalScopePartition(None)
+    await upsert_wiki_page(user, path, owner_marker, partition=legacy)
+    await upsert_wiki_page(foreign_user, path, foreign_marker, partition=legacy)
+    await upsert_wiki_page(foreign_user, foreign_only_path, foreign_marker, partition=legacy)
 
     llm = SimpleNamespace(
         create_chat_completion=AsyncMock(

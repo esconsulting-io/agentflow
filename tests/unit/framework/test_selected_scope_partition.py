@@ -9,6 +9,7 @@ import pytest
 from framework.context.tool_context import clear_context, set_auth_principal
 from framework.execution import runtime_partition
 from framework.execution.runtime_partition import (
+    PersonalScopePartition,
     PersonalScopePartitionRequired,
     bound_scope_partition,
     current_personal_scope_partition,
@@ -143,7 +144,7 @@ async def test_admin_chat_memory_and_wiki_writes_land_in_the_selected_partition(
         patch.object(wiki_service, "get_database", AsyncMock(return_value=wiki_db)),
     ):
         await memory_service.list_core_memories("admin-1")
-        await wiki_service.get_wiki_page("admin-1", "ops/notes.md")
+        await wiki_service.get_wiki_page("admin-1", "ops/notes.md", partition=PersonalScopePartition.current())
 
     assert memory_db.list_memories.await_args.kwargs["scope_partition_key"] == expected
     assert wiki_db.get_wiki_page.await_args.kwargs["scope_partition_key"] == expected

@@ -331,6 +331,7 @@ async def test_memory_effect_and_application_evidence_commit_before_cursor_compl
 
 async def test_wiki_effect_and_application_evidence_commit_before_cursor_completion(conversation):
     """The Wiki row and its claim evidence share one transaction."""
+    from framework.execution.runtime_partition import PersonalScopePartition
     from framework.wiki.wiki_service import get_wiki_page, upsert_wiki_page
 
     db, identity, user = conversation
@@ -345,9 +346,10 @@ async def test_wiki_effect_and_application_evidence_commit_before_cursor_complet
         "# Reconciliation\n\nThe durable effect committed.",
         expected_updated_at=None,
         maintenance_claim=frozen,
+        partition=PersonalScopePartition(None),
     )
 
-    assert (await get_wiki_page(user, path)) is not None
+    assert (await get_wiki_page(user, path, partition=PersonalScopePartition(None))) is not None
     parked = await _row(db, identity, "wiki")
     assert parked["completed_seq"] == -1
     assert parked["application_outcome"] == "wiki_updated"
@@ -362,7 +364,8 @@ async def test_wiki_effect_and_application_evidence_commit_before_cursor_complet
 
 async def test_wiki_effect_rolls_back_when_conversation_moves_partitions(conversation, monkeypatch):
     """A stale maintenance claim cannot write conversation content into its former partition."""
-    from framework.wiki.wiki_service import WikiScopePartition, get_wiki_page, upsert_wiki_page
+    from framework.execution.runtime_partition import PersonalScopePartition
+    from framework.wiki.wiki_service import get_wiki_page, upsert_wiki_page
 
     db, identity, user = conversation
     downtown = "scope:v1:sha256:" + "a" * 64
@@ -387,7 +390,7 @@ async def test_wiki_effect_rolls_back_when_conversation_moves_partitions(convers
         await session.commit()
 
     path = f"projects/stale-partition-{identity}.md"
-    former_partition = WikiScopePartition(downtown)
+    former_partition = PersonalScopePartition(downtown)
     with pytest.raises(RuntimeError, match="lost its claim fence"):
         await upsert_wiki_page(
             user,

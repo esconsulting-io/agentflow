@@ -6,6 +6,7 @@ Run them from the repository root after configuring the prerequisites documented
 
 ```bash
 uv run python scripts/manual/api_comprehensive.py
+uv run python scripts/manual/count_legacy_wiki_pages.py
 uv run python scripts/manual/customer_toolkit_performance.py --profile all
 uv run python scripts/manual/kb_adversarial_relevance.py --allow-live-mutations
 uv run python scripts/manual/kb_enrichment.py
@@ -19,6 +20,8 @@ uv run python scripts/manual/responses_api_integration.py
 
 Probe prerequisites:
 
+- `count_legacy_wiki_pages.py`: `DATABASE_URL` and the tenants to inspect (`TENANT`, `TENANT_NAMES`, or
+  database discovery). Read-only; prints per-owner counts of personal Wiki pages in `wiki:unpartitioned:v1`.
 - `customer_toolkit_performance.py`: Deno on `PATH`. Optional profile sizing uses
   `CUSTOMER_TOOLKIT_PERF_SMALL_CALLS`, `CUSTOMER_TOOLKIT_PERF_BURST_CALLS`,
   `CUSTOMER_TOOLKIT_PERF_BURST_CONCURRENCY`, `CUSTOMER_TOOLKIT_PERF_SCALE_CALLS`,

@@ -38,6 +38,26 @@ class PersonalScopePartitionRequired(PermissionError):
 
 
 @dataclass(frozen=True, slots=True)
+class PersonalScopePartition:
+    """The storage partition of one user's personal Wiki/Memory data.
+
+    ``scope_partition_key=None`` addresses the legacy unpartitioned namespace.
+    """
+
+    scope_partition_key: str | None
+
+    def __post_init__(self) -> None:
+        value = self.scope_partition_key
+        if value is not None and (not isinstance(value, str) or not value or value != value.strip()):
+            raise ValueError("scope_partition_key must be a non-empty exact string or null")
+
+    @classmethod
+    def current(cls) -> PersonalScopePartition:
+        """The partition of the current execution; raises ``PersonalScopePartitionRequired`` like the runtime."""
+        return cls(current_personal_scope_partition())
+
+
+@dataclass(frozen=True, slots=True)
 class _BoundScopePartition:
     scope_partition_key: str | None
     creation_scope: ConversationCreationScope | None = None

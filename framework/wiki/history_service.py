@@ -7,30 +7,25 @@ partition and restores them. There is deliberately no agent tool over it: restor
 
 from __future__ import annotations
 
-import base64
 from dataclasses import dataclass
 from datetime import datetime
-import hashlib
-import json
 from typing import Literal
 import uuid
 
 from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.base import WikiPageData, WikiPageVersionData, WikiPageVersionSummaryData
 from framework.database.connection import get_database
+from framework.execution.runtime_partition import PersonalScopePartition
+from framework.wiki.cursors import decode_wiki_cursor, encode_wiki_cursor
 from framework.wiki.wiki_service import (
-    MAX_WIKI_CURSOR_CHARS,
     WikiPageExists,
     WikiPageNotFound,
-    WikiScopePartition,
-    _conflict_error,
-    _invalidate_prompt_cache,
-    _resolved_partition_key,
-    _resolved_partition_kwargs,
-    _scope_partition_kwargs,
-    _validate_list_limit,
-    _validate_pagination,
+    invalidate_wiki_prompt_cache,
+    lost_write_race_error,
+    validate_wiki_cursor,
+    validate_wiki_list_limit,
     validate_wiki_page_path,
+    validate_wiki_pagination,
 )
 
 __all__ = [
@@ -59,53 +54,39 @@ class WikiPageVersionPage:
     has_more: bool
 
     def __post_init__(self) -> None:
-        _validate_pagination(self.next_cursor, self.has_more)
+        validate_wiki_pagination(self.next_cursor, self.has_more)
 
 
-def _validate_version_id(version_id: str) -> str:
+def _validate_version_id(version_id: object) -> str:
+    if not isinstance(version_id, str):
+        raise ValueError("version_id must be a UUID")
     try:
         parsed = uuid.UUID(version_id)
-    except (TypeError, ValueError, AttributeError) as exc:
+    except ValueError as exc:
         raise ValueError("version_id must be a UUID") from exc
     if str(parsed) != version_id:
         raise ValueError("version_id must be a canonical lowercase UUID")
     return version_id
 
 
-def _cursor_scope(
-    user_id: str, scope_partition_key: str | None, listing: Literal["trash", "history"], path: str | None
-) -> str:
-    payload = json.dumps([user_id, scope_partition_key, listing, path], ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(payload.encode()).hexdigest()
-
-
-def _encode_cursor(entry: WikiPageVersionSummaryData, *, scope: str) -> str:
-    payload = json.dumps(
-        {"id": entry.id, "recorded_at": entry.recorded_at.isoformat(), "scope": scope, "version": 1},
-        separators=(",", ":"),
-        sort_keys=True,
+def _cursor_position(
+    cursor: str,
+    *,
+    user_id: str,
+    partition: PersonalScopePartition,
+    listing: Literal["trash", "history"],
+    path: str | None,
+) -> tuple[datetime, str]:
+    position = decode_wiki_cursor(
+        validate_wiki_cursor(cursor), user_id=user_id, partition=partition, listing=listing, filters=(path,)
     )
-    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
-
-
-def _decode_cursor(cursor: str, *, scope: str) -> tuple[datetime, str]:
-    if not isinstance(cursor, str) or not cursor or len(cursor) > MAX_WIKI_CURSOR_CHARS:
+    recorded_at = position.get("recorded_at")
+    if set(position) != {"recorded_at", "id"} or not isinstance(recorded_at, str):
         raise ValueError("cursor is invalid")
     try:
-        padding = "=" * (-len(cursor) % 4)
-        payload = json.loads(base64.b64decode(f"{cursor}{padding}", altchars=b"-_", validate=True).decode())
+        return datetime.fromisoformat(recorded_at), _validate_version_id(position["id"])
     except ValueError as exc:
         raise ValueError("cursor is invalid") from exc
-    if not isinstance(payload, dict) or set(payload) != {"id", "recorded_at", "scope", "version"}:
-        raise ValueError("cursor is invalid")
-    if payload["version"] != 1 or payload["scope"] != scope or not isinstance(payload["recorded_at"], str):
-        raise ValueError("cursor is invalid")
-    version_id = _validate_version_id(payload["id"])
-    try:
-        recorded_at = datetime.fromisoformat(payload["recorded_at"])
-    except ValueError as exc:
-        raise ValueError("cursor is invalid") from exc
-    return recorded_at, version_id
 
 
 async def _list_versions(
@@ -115,16 +96,18 @@ async def _list_versions(
     path: str | None,
     cursor: str | None,
     limit: int,
-    partition: WikiScopePartition | None,
+    partition: PersonalScopePartition,
 ) -> WikiPageVersionPage:
-    _validate_list_limit(limit)
-    scope_partition_key = _resolved_partition_key(partition)
-    scope = _cursor_scope(user_id, scope_partition_key, listing, path)
-    before = _decode_cursor(cursor, scope=scope) if cursor is not None else None
+    validate_wiki_list_limit(limit)
+    before = (
+        _cursor_position(cursor, user_id=user_id, partition=partition, listing=listing, path=path)
+        if cursor is not None
+        else None
+    )
     db = await get_database()
     rows = await db.list_wiki_page_versions(
         user_id,
-        **_scope_partition_kwargs(scope_partition_key),
+        scope_partition_key=partition.scope_partition_key,
         path=path,
         deleted_only=listing == "trash",
         before=before,
@@ -132,7 +115,17 @@ async def _list_versions(
     )
     entries = rows[:limit]
     has_more = len(rows) > limit
-    next_cursor = _encode_cursor(entries[-1], scope=scope) if has_more else None
+    next_cursor = (
+        encode_wiki_cursor(
+            {"id": entries[-1].id, "recorded_at": entries[-1].recorded_at.isoformat()},
+            user_id=user_id,
+            partition=partition,
+            listing=listing,
+            filters=(path,),
+        )
+        if has_more
+        else None
+    )
     return WikiPageVersionPage(entries=entries, next_cursor=next_cursor, has_more=has_more)
 
 
@@ -141,7 +134,7 @@ async def list_wiki_trash_page(
     *,
     cursor: str | None = None,
     limit: int,
-    partition: WikiScopePartition | None = None,
+    partition: PersonalScopePartition,
 ) -> WikiPageVersionPage:
     """List the user's deleted pages in this partition, newest first."""
     return await _list_versions(user_id, listing="trash", path=None, cursor=cursor, limit=limit, partition=partition)
@@ -153,7 +146,7 @@ async def list_wiki_page_history_page(
     *,
     cursor: str | None = None,
     limit: int,
-    partition: WikiScopePartition | None = None,
+    partition: PersonalScopePartition,
 ) -> WikiPageVersionPage:
     """List every recorded version (deleted, replaced or edited) of one page path, newest first."""
     validated_path = validate_wiki_page_path(path)
@@ -166,12 +159,12 @@ async def get_wiki_page_version(
     user_id: str,
     version_id: str,
     *,
-    partition: WikiScopePartition | None = None,
+    partition: PersonalScopePartition,
 ) -> WikiPageVersionData:
     """Read one recorded version owned by the user in this partition."""
     validated_id = _validate_version_id(version_id)
     db = await get_database()
-    version = await db.get_wiki_page_version(user_id, validated_id, **_resolved_partition_kwargs(partition))
+    version = await db.get_wiki_page_version(user_id, validated_id, scope_partition_key=partition.scope_partition_key)
     if version is None:
         raise WikiPageVersionNotFound(validated_id)
     return version
@@ -182,7 +175,7 @@ async def restore_wiki_page_version(
     version_id: str,
     *,
     expected_updated_at: datetime | None,
-    partition: WikiScopePartition | None = None,
+    partition: PersonalScopePartition,
 ) -> WikiPageData:
     """Restore a version to its path; never silently overwrites a live page.
 
@@ -191,11 +184,10 @@ async def restore_wiki_page_version(
     """
     version = await get_wiki_page_version(user_id, version_id, partition=partition)
     db = await get_database()
-    scope_partition_kwargs = _resolved_partition_kwargs(partition)
     status, page = await db.restore_wiki_page_version(
         user_id,
         version.id,
-        **scope_partition_kwargs,
+        scope_partition_key=partition.scope_partition_key,
         expected_updated_at=expected_updated_at,
     )
     if status == "version_not_found":
@@ -205,8 +197,8 @@ async def restore_wiki_page_version(
     if status == "not_found":
         raise WikiPageNotFound(version.path)
     if status == "conflict":
-        raise await _conflict_error(user_id, version.path, scope_partition_kwargs)
+        raise await lost_write_race_error(user_id, version.path, partition)
     if status != "restored" or page is None:
         raise RuntimeError(f"unknown wiki restore status: {status!r}")
-    _invalidate_prompt_cache(user_id)
+    invalidate_wiki_prompt_cache(user_id)
     return page

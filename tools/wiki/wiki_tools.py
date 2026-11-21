@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
+from framework.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import AppliesWhen
@@ -17,9 +18,9 @@ from framework.tools.result_bounding import dumps_tool_message
 from framework.tools.runtime_context import ToolRuntimeContext, require_runtime_user_id
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound
 from framework.wiki import (
+    MAX_WIKI_CURSOR_CHARS,
     MAX_WIKI_PAGE_CHARS,
     MAX_WIKI_PATH_CHARS,
-    MAX_WIKI_SEARCH_CURSOR_CHARS,
     MAX_WIKI_SEARCH_MATCHES,
     MAX_WIKI_SEARCH_QUERY_CHARS,
     MAX_WIKI_UPDATED_AT_CHARS,
@@ -52,7 +53,7 @@ WikiPath = Annotated[
 WikiQuery = Annotated[str, Field(min_length=1, max_length=MAX_WIKI_SEARCH_QUERY_CHARS, pattern=r"\S")]
 WikiContent = Annotated[str, Field(max_length=MAX_WIKI_PAGE_CHARS)]
 WikiLimit = Annotated[int, Field(ge=1, le=MAX_WIKI_SEARCH_MATCHES)]
-WikiCursor = Annotated[str, Field(min_length=1, max_length=MAX_WIKI_SEARCH_CURSOR_CHARS)]
+WikiCursor = Annotated[str, Field(min_length=1, max_length=MAX_WIKI_CURSOR_CHARS)]
 WikiExpectedUpdatedAt = Annotated[
     str,
     Field(
@@ -137,7 +138,7 @@ def _raise_conflict(tool_name: str, error: WikiPageConflict, unchanged: str, inp
     _raise_wiki_error(
         tool_name,
         "WIKI_PAGE_CONFLICT",
-        f"{error.path} changed after you read it (current updated_at {_format_updated_at(error.current_updated_at)}); "
+        f"{error.path} changed after you read it (current updated_at {error.current_updated_at.isoformat()}); "
         f"{unchanged}. Re-read it with load_wiki(action='read') and retry with the new updated_at if the change "
         "still applies.",
         inputs,
@@ -153,15 +154,19 @@ def _raise_not_found(tool_name: str, error: WikiPageNotFound, unchanged: str, in
     )
 
 
-def _format_updated_at(value: datetime) -> str:
-    return value.isoformat()
+def _personal_partition(tool_name: str, inputs: dict[str, object]) -> PersonalScopePartition:
+    """The wiki partition this call acts in; an execution without a verified personal scope cannot use the wiki."""
+    try:
+        return PersonalScopePartition.current()
+    except PersonalScopePartitionRequired as e:
+        _raise_wiki_error(tool_name, "MISSING_CONTEXT", f"{e} The wiki is unavailable in this conversation.", inputs)
 
 
 def _format_page(path: str, content: str, updated_at: datetime, *, start_char: int, max_chars: int) -> str:
     end = min(start_char + max_chars, len(content))
     next_start_char = str(end) if end < len(content) else "null"
     return (
-        f"path: {path}\nupdated_at: {_format_updated_at(updated_at)}\n"
+        f"path: {path}\nupdated_at: {updated_at.isoformat()}\n"
         f"start_char: {start_char}\ntotal_chars: {len(content)}\nnext_start_char: {next_start_char}\n\n"
         f"{content[start_char:end]}"
     )
@@ -292,10 +297,11 @@ async def load_wiki(
     rows = limit if limit is not None else WIKI_DEFAULT_ROWS
 
     user_id = require_runtime_user_id(runtime, "load_wiki")
+    partition = _personal_partition("load_wiki", inputs)
     try:
         if action == "read":
             read_path = path or "home.md"
-            page = await get_wiki_page(user_id, read_path)
+            page = await get_wiki_page(user_id, read_path, partition=partition)
             if page is None:
                 _raise_wiki_error(
                     "load_wiki", "WIKI_PAGE_NOT_FOUND", f"Wiki page not found: {read_path}. {_FIND_PAGE_HINT}", inputs
@@ -323,20 +329,24 @@ async def load_wiki(
                 )
             return result
         if action == "list":
-            tree_page = await list_wiki_tree_page(user_id, directory=path, cursor=cursor, limit=rows)
+            tree_page = await list_wiki_tree_page(
+                user_id, directory=path, cursor=cursor, limit=rows, partition=partition
+            )
             rendered_rows = ["entries:"]
             for row in tree_page.entries:
                 if row.kind == "directory":
                     rendered_rows.append(f"- {row.path}/ ({row.page_count} pages)")
                 else:
                     rendered_rows.append(
-                        f"- {row.path} ({row.size_chars} chars, updated_at {_format_updated_at(row.updated_at)})"
+                        f"- {row.path} ({row.size_chars} chars, updated_at {row.updated_at.isoformat()})"
                     )
             if not tree_page.entries:
                 rendered_rows.append("(none)")
             rendered_rows.extend(_continuation_rows("list", tree_page.has_more, tree_page.next_cursor))
             return "\n".join(rendered_rows)
-        search_page = await search_wiki(user_id, query or "", directory=path, cursor=cursor, limit=rows)
+        search_page = await search_wiki(
+            user_id, query or "", directory=path, cursor=cursor, limit=rows, partition=partition
+        )
         rendered_rows = ["matches:"]
         rendered_rows.extend(f"- {match.render()}" for match in search_page.matches)
         if not search_page.matches:
@@ -388,10 +398,16 @@ async def write_wiki(
 ) -> str:
     inputs = {"path": path, "content": content, "expected_updated_at": expected_updated_at}
     user_id = require_runtime_user_id(runtime, "write_wiki")
+    partition = _personal_partition("write_wiki", inputs)
     try:
-        expected = validate_wiki_expected_updated_at(expected_updated_at)
+        expected = validate_wiki_expected_updated_at(expected_updated_at) if expected_updated_at is not None else None
         page = await upsert_wiki_page(
-            user_id, path, content, expected_updated_at=expected, agent_id=runtime.identity.agent_id
+            user_id,
+            path,
+            content,
+            expected_updated_at=expected,
+            partition=partition,
+            agent_id=runtime.identity.agent_id,
         )
     except WikiPageExists:
         _raise_wiki_error(
@@ -414,7 +430,7 @@ async def write_wiki(
         _raise_wiki_error("write_wiki", "VALIDATION_ERROR", str(e), inputs)
     except SQLAlchemyError:
         _raise_storage_unavailable("write_wiki", "saved", inputs)
-    return f"Wiki page saved: {page.path}\nupdated_at: {_format_updated_at(page.updated_at)}"
+    return f"Wiki page saved: {page.path}\nupdated_at: {page.updated_at.isoformat()}"
 
 
 @tool(
@@ -468,6 +484,7 @@ async def edit_wiki(
         "replace_all": replace_all,
     }
     user_id = require_runtime_user_id(runtime, "edit_wiki")
+    partition = _personal_partition("edit_wiki", inputs)
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
         page, replacements = await edit_wiki_page(
@@ -477,6 +494,7 @@ async def edit_wiki(
             new_text,
             expected_updated_at=expected,
             replace_all=replace_all,
+            partition=partition,
             agent_id=runtime.identity.agent_id,
         )
     except WikiPageConflict as e:
@@ -502,10 +520,7 @@ async def edit_wiki(
         _raise_wiki_error("edit_wiki", "VALIDATION_ERROR", str(e), inputs)
     except SQLAlchemyError:
         _raise_storage_unavailable("edit_wiki", "edited", inputs)
-    return (
-        f"Wiki page edited: {page.path}\nreplacements: {replacements}\n"
-        f"updated_at: {_format_updated_at(page.updated_at)}"
-    )
+    return f"Wiki page edited: {page.path}\nreplacements: {replacements}\nupdated_at: {page.updated_at.isoformat()}"
 
 
 @tool(
@@ -542,6 +557,7 @@ async def move_wiki(
         "expected_updated_at": expected_updated_at,
     }
     user_id = require_runtime_user_id(runtime, "move_wiki")
+    partition = _personal_partition("move_wiki", inputs)
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
         page = await move_wiki_page(
@@ -549,6 +565,8 @@ async def move_wiki(
             source_path,
             destination_path,
             expected_updated_at=expected,
+            partition=partition,
+            agent_id=runtime.identity.agent_id,
         )
     except WikiPageMoveCollision:
         _raise_wiki_error(
@@ -568,8 +586,8 @@ async def move_wiki(
         _raise_storage_unavailable("move_wiki", "moved", inputs)
     return (
         f"Wiki page moved: {source_path} -> {page.path}\n"
-        f"created_at: {_format_updated_at(page.created_at)}\n"
-        f"updated_at: {_format_updated_at(page.updated_at)}"
+        f"created_at: {page.created_at.isoformat()}\n"
+        f"updated_at: {page.updated_at.isoformat()}"
     )
 
 
@@ -596,9 +614,12 @@ async def delete_wiki(
 ) -> str:
     inputs = {"path": path, "expected_updated_at": expected_updated_at}
     user_id = require_runtime_user_id(runtime, "delete_wiki")
+    partition = _personal_partition("delete_wiki", inputs)
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
-        await delete_wiki_page(user_id, path, expected_updated_at=expected, agent_id=runtime.identity.agent_id)
+        await delete_wiki_page(
+            user_id, path, expected_updated_at=expected, partition=partition, agent_id=runtime.identity.agent_id
+        )
     except WikiPageConflict as e:
         _raise_conflict("delete_wiki", e, "nothing was deleted", inputs)
     except WikiPageNotFound as e:
