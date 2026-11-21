@@ -204,7 +204,6 @@ SCOPED_RESOURCE_STRATEGIES: Mapping[str, ResourceDecisionStrategy] = MappingProx
         "artifact_type": "catalog",
         "skill": "catalog",
         "managed_file": "partitioned",
-        "wiki": "partitioned",
         "branding": "configuration",
         "memory_policy": "configuration",
     }

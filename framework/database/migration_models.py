@@ -2110,42 +2110,6 @@ class WikiPageVersion(Base):
     )
 
 
-class ManagedWikiPage(Base):
-    """Published scope-owned wiki content, separate from personal wiki pages."""
-
-    __tablename__ = "managed_wiki_pages"
-    __mapper_args__ = {"eager_defaults": True}
-
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    provider = Column(Text, nullable=False)
-    owner_scope_type = Column(Text, nullable=False)
-    owner_scope_id = Column(Text, nullable=False)
-    path = Column(String(500), nullable=False)
-    content = Column(Text, nullable=False)
-    status = Column(String(16), nullable=False, server_default="draft")
-    created_by_user_id = Column(String(255), nullable=False)
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-
-    __table_args__ = (
-        sa.CheckConstraint("status IN ('draft', 'published')", name="ck_managed_wiki_pages_status"),
-        sa.UniqueConstraint(
-            "provider",
-            "owner_scope_type",
-            "owner_scope_id",
-            "path",
-            name="uq_managed_wiki_pages_owner_path",
-        ),
-        Index(
-            "idx_managed_wiki_pages_visible_owner",
-            "provider",
-            "owner_scope_type",
-            "owner_scope_id",
-            "status",
-        ),
-    )
-
-
 class ArtifactModel(Base):
     """Artifact catalog row (LLM-emitted artifact types).
 

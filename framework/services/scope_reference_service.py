@@ -10,7 +10,6 @@ from framework.database.migration_models import (
     ArtifactModel,
     KBCreationOperationModel,
     KnowledgeBaseModel,
-    ManagedWikiPage,
     PromptBlock,
     ScopedConfigOverrideModel,
     ScopedResourceBindingModel,
@@ -69,10 +68,6 @@ async def has_scope_references_in_session(session: AsyncSession, *, scopes: Sequ
                     TenantMappingModel.external_scope_type,
                     TenantMappingModel.external_scope_id,
                 ),
-            ),
-            (
-                ManagedWikiPage,
-                (ManagedWikiPage.provider, ManagedWikiPage.owner_scope_type, ManagedWikiPage.owner_scope_id),
             ),
             (
                 KnowledgeBaseModel,

@@ -97,7 +97,6 @@
     "GET /api/v1/memories/{memory_id}",
     "GET /api/v1/scopes/options",
     "GET /api/v1/skills/{skill_id}/files/{file_path}",
-    "GET /api/v1/toolkits/{module_name}/export",
-    "GET /api/v1/wiki/managed/pages/{page_id}"
+    "GET /api/v1/toolkits/{module_name}/export"
   ]
 }

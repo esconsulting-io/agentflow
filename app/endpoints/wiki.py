@@ -10,18 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.endpoints.admin_scopes import (
-    ScopeRefRequest,
-    _ensure_known_scope_provider,
-    _plugin_principal,
-    _require_scope_admin,
-    _resolve_effective_path,
-    _scope_ref_from_request,
-    get_scoped_resource_binding_service,
-)
 from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
 from app.endpoints.shared import AGENTFLOW_ERROR_CODE_HEADER, conflict_error
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.base import (
     WikiDirectoryTreeEntryData,
     WikiPageData,
@@ -31,8 +21,6 @@ from framework.database.base import (
     WikiPageVersionSummaryData,
     WikiTreeEntryData,
 )
-from framework.plugins.contracts import PluginProviderUnavailableError, ScopeRef
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from framework.wiki import (
     MAX_WIKI_CURSOR_CHARS,
     MAX_WIKI_PAGE_CHARS,
@@ -66,14 +54,6 @@ from framework.wiki.history_service import (
     list_wiki_trash_page,
     restore_wiki_page_version,
 )
-from framework.wiki.managed_wiki_service import (
-    ManagedWikiPageData,
-    get_managed_wiki_page,
-    get_managed_wiki_page_for_admin,
-    list_managed_wiki_pages,
-    list_managed_wiki_pages_for_admin,
-    upsert_managed_wiki_page,
-)
 
 router = APIRouter(prefix="/wiki", tags=["wiki"])
 
@@ -100,67 +80,6 @@ class WikiPageResponse(StrictWikiApiModel):
     content: str
     created_at: datetime
     updated_at: datetime
-
-
-class ManagedWikiPageResponse(StrictWikiApiModel):
-    id: str
-    provider: str
-    owner_scope_type: str
-    owner_scope_id: str
-    path: str
-    content: str
-    status: Literal["draft", "published"]
-    created_by_user_id: str
-    created_at: datetime
-    updated_at: datetime
-
-
-class ManagedWikiAdminTargetRequest(StrictWikiApiModel):
-    provider_id: str = Field(min_length=1, max_length=64)
-    scope: ScopeRefRequest
-    path: list[ScopeRefRequest] = Field(min_length=1)
-
-
-class ManagedWikiAdminPageQueryRequest(StrictWikiApiModel):
-    target: ManagedWikiAdminTargetRequest
-    page_id: str = Field(min_length=1, max_length=64)
-
-
-class ManagedWikiPageWriteRequest(StrictWikiApiModel):
-    target: ManagedWikiAdminTargetRequest
-    page_path: str = Field(min_length=1, max_length=MAX_WIKI_PATH_CHARS)
-    content: str = Field(min_length=1, max_length=MAX_WIKI_PAGE_CHARS)
-    status: Literal["draft", "published"] = "draft"
-
-
-def _managed_page_response(page: ManagedWikiPageData) -> ManagedWikiPageResponse:
-    return ManagedWikiPageResponse(
-        id=page.id,
-        provider=page.provider,
-        owner_scope_type=page.owner_scope_type,
-        owner_scope_id=page.owner_scope_id,
-        path=page.path,
-        content=page.content,
-        status=page.status,
-        created_by_user_id=page.created_by_user_id,
-        created_at=page.created_at,
-        updated_at=page.updated_at,
-    )
-
-
-async def _managed_admin_path(
-    target: ManagedWikiAdminTargetRequest,
-    current_principal: AuthenticatedPrincipal,
-) -> tuple[ScopeRef, ...]:
-    provider_id = _ensure_known_scope_provider(target.provider_id)
-    scope = _scope_ref_from_request(target.scope, default_provider_id=provider_id)
-    path = [_scope_ref_from_request(ref, default_provider_id=provider_id) for ref in target.path]
-    return await _resolve_effective_path(
-        provider_id=provider_id,
-        principal=_plugin_principal(current_principal),
-        scope=scope,
-        path=path,
-    )
 
 
 class WikiDirectoryTreeEntryResponse(StrictWikiApiModel):
@@ -433,99 +352,6 @@ def _search_match_response(match: WikiSearchMatch) -> WikiSearchMatchResponse:
         snippet=match.snippet,
         match_type=match.match_type,
     )
-
-
-@router.get("/managed/pages", response_model=list[ManagedWikiPageResponse])
-async def list_managed_wiki_pages_endpoint(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> list[ManagedWikiPageResponse]:
-    """List published scope-owned pages authorized by the signed runtime policy."""
-    return [_managed_page_response(page) for page in await list_managed_wiki_pages(current_user)]
-
-
-@router.get("/managed/pages/{page_id}", response_model=ManagedWikiPageResponse)
-async def get_managed_wiki_page_endpoint(
-    page_id: str,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> ManagedWikiPageResponse:
-    try:
-        page = await get_managed_wiki_page(page_id, current_user)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail="Managed wiki page not found") from exc
-    if page is None:
-        raise HTTPException(status_code=404, detail="Managed wiki page not found")
-    return _managed_page_response(page)
-
-
-@router.post("/managed/admin/pages/query", response_model=list[ManagedWikiPageResponse])
-async def list_managed_wiki_pages_for_admin_endpoint(
-    request: ManagedWikiAdminTargetRequest,
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
-) -> list[ManagedWikiPageResponse]:
-    """List inherited published pages plus drafts owned by the selected leaf."""
-    path = await _managed_admin_path(request, current_principal)
-    return [_managed_page_response(page) for page in await list_managed_wiki_pages_for_admin(path)]
-
-
-@router.post("/managed/admin/page/query", response_model=ManagedWikiPageResponse)
-async def get_managed_wiki_page_for_admin_endpoint(
-    request: ManagedWikiAdminPageQueryRequest,
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
-) -> ManagedWikiPageResponse:
-    path = await _managed_admin_path(request.target, current_principal)
-    try:
-        page = await get_managed_wiki_page_for_admin(request.page_id, path)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail="Managed wiki page not found") from exc
-    if page is None:
-        raise HTTPException(status_code=404, detail="Managed wiki page not found")
-    return _managed_page_response(page)
-
-
-@router.put("/managed/page", response_model=ManagedWikiPageResponse)
-async def put_managed_wiki_page_endpoint(
-    request: ManagedWikiPageWriteRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_scope_admin),
-    binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
-) -> ManagedWikiPageResponse:
-    """Create or replace one page owned by the verified selected leaf."""
-    resolved_path = await _managed_admin_path(request.target, current_user)
-    owner = resolved_path[-1]
-    try:
-        page = await upsert_managed_wiki_page(
-            provider=owner.provider,
-            owner_scope_type=owner.scope_type,
-            owner_scope_id=owner.scope_id,
-            path=request.page_path,
-            content=request.content,
-            status=request.status,
-            actor_user_id=current_user.user_id,
-        )
-        existing_binding = await binding_service.list_bindings(
-            provider=owner.provider,
-            scope_type=owner.scope_type,
-            scope_id=owner.scope_id,
-            resource_type="wiki",
-            resource_id=page.id,
-        )
-        if not existing_binding:
-            await binding_service.upsert_binding(
-                provider=owner.provider,
-                scope_type=owner.scope_type,
-                scope_id=owner.scope_id,
-                resource_type="wiki",
-                resource_id=page.id,
-                binding_action="add",
-                binding_document={},
-                inheritance_policy="inherit",
-                included_external_scope_ids=[],
-                excluded_external_scope_ids=[],
-            )
-    except PluginProviderUnavailableError as exc:
-        raise HTTPException(status_code=503, detail="Scope reference validation is temporarily unavailable.") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _managed_page_response(page)
 
 
 @router.get("/pages", response_model=WikiPageSummaryListResponse)

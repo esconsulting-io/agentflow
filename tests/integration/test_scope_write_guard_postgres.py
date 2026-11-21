@@ -24,7 +24,6 @@ from framework.database.migration_models import (
     KBCreationAttemptModel,
     KBCreationOperationModel,
     KnowledgeBaseModel,
-    ManagedWikiPage,
     PromptBlock,
     PromptConfig,
     ScopedConfigOverrideModel,
@@ -51,7 +50,6 @@ from framework.services.scoped_resource_binding_service import (
     upsert_scoped_resource_binding_in_session,
 )
 from framework.services.tenant_mapping_service import TenantMappingService
-from framework.wiki import managed_wiki_service
 from tests.fixtures.catalog_ownership import drain_receipt
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -60,8 +58,6 @@ _REFERENCE_WRITERS = (
     "patch",
     "binding",
     "mapping",
-    "wiki-draft",
-    "wiki-published",
     "kb-admission",
     "kb-save",
     "prompt-create",
@@ -305,16 +301,6 @@ class _Store:
                 external_scope_id=self.scope.scope_id,
                 agentflow_tenant="scope_guard",
             )
-        elif kind in {"wiki-draft", "wiki-published"}:
-            await managed_wiki_service.upsert_managed_wiki_page(
-                provider=self.provider,
-                owner_scope_type=self.scope.scope_type,
-                owner_scope_id=self.scope.scope_id,
-                path=f"{self.scope.scope_id}.md",
-                content="# Owned page",
-                status="draft" if kind == "wiki-draft" else "published",
-                actor_user_id=f"writer-{self.scope.scope_id}",
-            )
         elif kind == "kb-admission":
             await self.begin_kb()
         elif kind == "kb-save":
@@ -369,7 +355,6 @@ class _Store:
                     sa.exists().where(ScopedConfigOverrideModel.provider == self.provider),
                     sa.exists().where(ScopedResourceBindingModel.provider == self.provider),
                     sa.exists().where(TenantMappingModel.provider == self.provider),
-                    sa.exists().where(ManagedWikiPage.provider == self.provider),
                     sa.exists().where(KnowledgeBaseModel.owner_provider == self.provider),
                     sa.exists().where(KBCreationOperationModel.owner_provider == self.provider),
                     sa.exists().where(PromptBlock.owner_scope["provider"].astext == self.provider),
@@ -404,7 +389,6 @@ async def store(monkeypatch: pytest.MonkeyPatch):
     snapshot = plugin_registry.snapshot()
     plugin_registry.register_provider("scope_resolver", provider, guard)
     store = _Store(provider, scope, sessions, state, guard)
-    monkeypatch.setattr(managed_wiki_service, "get_database", store.database)
     monkeypatch.setattr(knowledge_base, "get_database", store.database)
     monkeypatch.setattr(creation, "get_async_session", store.session)
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
@@ -414,7 +398,7 @@ async def store(monkeypatch: pytest.MonkeyPatch):
     finally:
         plugin_registry.restore(snapshot)
         async with engine.begin() as connection:
-            for model in (ScopedConfigOverrideModel, ScopedResourceBindingModel, TenantMappingModel, ManagedWikiPage):
+            for model in (ScopedConfigOverrideModel, ScopedResourceBindingModel, TenantMappingModel):
                 await connection.execute(sa.delete(model).where(model.provider == provider))
             for model in (KnowledgeBaseModel, KBCreationOperationModel):
                 await connection.execute(sa.delete(model).where(model.owner_provider == provider))
@@ -483,8 +467,6 @@ async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str
 @pytest.mark.parametrize(
     "kind",
     [
-        "wiki-draft",
-        "wiki-published",
         "kb-admission",
         "kb-save",
         "prompt-create",
@@ -550,7 +532,6 @@ async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str)
     "kind",
     [
         "binding",
-        "wiki-draft",
         "kb-admission",
         "kb-save",
         "prompt-create",
@@ -614,7 +595,6 @@ async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: s
     "kind",
     [
         "binding",
-        "wiki-draft",
         "kb-admission",
         "kb-save",
         "prompt-create",
@@ -917,19 +897,6 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
     invalidate.assert_not_called()
     async with store.sessions() as session:
         assert not await store.has_reference(session)
-
-
-async def test_archived_owner_cannot_replace_an_existing_managed_wiki_page(store: _Store) -> None:
-    await store.write("wiki-draft")
-    async with store.sessions.begin() as archive:
-        await archive.execute(store.state.update().values(archived=True))
-    with pytest.raises(ValueError, match="Scope is unavailable"):
-        await store.write("wiki-published")
-    async with store.sessions() as observer:
-        assert (
-            await observer.scalar(sa.select(ManagedWikiPage.status).where(ManagedWikiPage.provider == store.provider))
-            == "draft"
-        )
 
 
 async def test_archived_owner_cannot_update_a_saved_kb(store: _Store) -> None:

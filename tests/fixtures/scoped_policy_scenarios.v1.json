@@ -83,7 +83,6 @@
     {"resource_type": "artifact_type", "strategy": "catalog"},
     {"resource_type": "skill", "strategy": "catalog"},
     {"resource_type": "managed_file", "strategy": "partitioned"},
-    {"resource_type": "wiki", "strategy": "partitioned"},
     {"resource_type": "branding", "strategy": "configuration"},
     {"resource_type": "memory_policy", "strategy": "configuration"}
   ],

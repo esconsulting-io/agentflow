@@ -13,7 +13,6 @@ from framework.database.migration_models import (
     ArtifactModel,
     KBCreationOperationModel,
     KnowledgeBaseModel,
-    ManagedWikiPage,
     PromptBlock,
     ScopedConfigOverrideModel,
     ScopedResourceBindingModel,
@@ -29,7 +28,6 @@ _SOURCES = {
     "override": (ScopedConfigOverrideModel, ("provider", "scope_type", "scope_id")),
     "binding": (ScopedResourceBindingModel, ("provider", "scope_type", "scope_id")),
     "mapping": (TenantMappingModel, ("provider", "external_scope_type", "external_scope_id")),
-    "wiki": (ManagedWikiPage, ("provider", "owner_scope_type", "owner_scope_id")),
     "kb": (KnowledgeBaseModel, ("owner_provider", "owner_scope_type", "owner_scope_id")),
     "operation": (KBCreationOperationModel, ("owner_provider", "owner_scope_type", "owner_scope_id")),
     "prompt": (PromptBlock, None),
@@ -86,7 +84,6 @@ class _Store:
             "override": {"override_document": {}},
             "binding": {"resource_type": "agent", "resource_id": unique},
             "mapping": {"agentflow_tenant": "scope_guard"},
-            "wiki": {"path": f"{unique}.md", "content": "owned", "created_by_user_id": unique},
             "kb": {"id": uuid.uuid4(), "name": unique, "config": {}, "is_active": False},
             "operation": {
                 "tenant_id": "scope_guard",
@@ -204,12 +201,6 @@ async def test_related_binding_ids_match_their_provider_independently_of_owner_t
     assert not await has_scope_references_in_session(store.session, scopes=[other_provider])
 
 
-@pytest.mark.parametrize("status", ["draft", "published"])
-async def test_both_wiki_states_retain_ownership(store: _Store, status: str) -> None:
-    await store.seed("wiki", status=status)
-    assert await has_scope_references_in_session(store.session, scopes=[store.scope])
-
-
 @pytest.mark.parametrize("is_active", [True, False])
 async def test_prompt_tombstone_releases_ownership_but_unavailable_active_block_retains_it(
     store: _Store, is_active: bool
@@ -241,7 +232,7 @@ async def test_retained_operation_ownership_only_ends_after_ready_or_expiry(stor
 
 
 async def test_query_sees_caller_uncommitted_ownership_without_committing_it(store: _Store) -> None:
-    await store.seed("wiki")
+    await store.seed("override")
     assert await has_scope_references_in_session(store.session, scopes=[store.scope])
     async with store.sessions() as observer:
         assert not await has_scope_references_in_session(observer, scopes=[store.scope])
