@@ -35,6 +35,7 @@ from app.endpoints.sse_event_shapes import conversation_recovery_stream_url
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config import settings as settings_module
 from framework.agent_request_options import (
+    AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_MESSAGE_MAX_CHARS,
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
@@ -1687,7 +1688,12 @@ class AgentPromptPreviewDefinition(BaseModel):
     @field_validator("knowledge_base_ids", "skill_ids", "artifact_type_ids")
     @classmethod
     def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
-        return validate_resource_uuid_ids(value, info.field_name) or []
+        maximum = (
+            AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS
+            if info.field_name == "artifact_type_ids"
+            else REQUEST_ID_LIST_MAX_ITEMS
+        )
+        return validate_resource_uuid_ids(value, info.field_name, max_items=maximum) or []
 
 
 class SystemPromptPreviewRequest(BaseModel):

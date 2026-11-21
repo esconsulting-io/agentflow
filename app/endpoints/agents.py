@@ -38,6 +38,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.agent_request_options import (
+    AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     validate_exact_non_empty_string,
@@ -302,7 +303,12 @@ class AgentCreateRequest(_AgentSettings):
     @field_validator("skill_ids", "artifact_type_ids", "knowledge_base_ids")
     @classmethod
     def validate_uuid_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
-        return validate_resource_uuid_ids(value, info.field_name) if value is not None else None
+        maximum = (
+            AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS
+            if info.field_name == "artifact_type_ids"
+            else AGENT_REQUEST_ID_LIST_MAX_ITEMS
+        )
+        return validate_resource_uuid_ids(value, info.field_name, max_items=maximum) if value is not None else None
 
     @field_validator("guardrail_ids", "mention_type_ids", "parent_ids")
     @classmethod

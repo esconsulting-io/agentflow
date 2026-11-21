@@ -6,6 +6,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
+from app.endpoints.shared import AgentPromptPreviewDefinition
 
 _NAME = {"name": "Research helper", "description": "Researches an account"}
 _CREATED_BLOCK = {
@@ -144,3 +145,21 @@ def test_update_writes_only_the_sent_fields_and_clears_empty_criteria() -> None:
     assert AgentUpdateRequest(reflection_model=None).updates() == {"reflection_model": None}
     assert AgentUpdateRequest(reflection_criteria="").updates() == {"reflection_criteria": None}
     assert AgentUpdateRequest(available=False).updates() == {"available": False}
+
+
+@pytest.mark.parametrize(
+    "model, settings",
+    [
+        (AgentCreateRequest, _NAME),
+        (AgentPromptPreviewDefinition, {**_NAME, "voice": "default", "style": "default", "verbosity": "medium"}),
+    ],
+)
+def test_agent_authoring_preserves_a_large_assigned_artifact_catalog(model, settings) -> None:
+    """A 62-artifact system agent must preview or clone without dropping assignments."""
+    artifact_ids = [str(uuid.UUID(int=index + 1)) for index in range(62)]
+    request = model(**settings, artifact_type_ids=artifact_ids)
+    assert request.artifact_type_ids == artifact_ids
+
+    oversized = [str(uuid.UUID(int=index + 1)) for index in range(1001)]
+    with pytest.raises(ValidationError, match="artifact_type_ids.*cannot contain more than 1000 entries"):
+        model(**settings, artifact_type_ids=oversized)
