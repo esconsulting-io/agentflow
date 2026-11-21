@@ -58,10 +58,11 @@ def _raise_loader_error(error_type: str, message: str, name: str) -> NoReturn:
     icon="book",
     description=(
         "Return the full tag contract (required fields, attributes, examples) of an authored artifact type "
-        "listed in <available_artifacts>, as markdown. Call it before you first emit that type's tag in a "
-        "conversation, passing name exactly as the <name> shown there; ARTIFACT_TYPE_NOT_FOUND lists "
-        "the valid names. Not needed for a type already loaded in this conversation, for a self-closing ref "
-        "tag over a cached tool result, or for tool-produced types (ARTIFACT_TYPE_NOT_AUTHORED): for an HTML "
+        "listed in <available_artifacts>, as markdown. Before first creating that type in a conversation, "
+        "load its spec, whether using a tag or create_artifact, inline rows or a cached-result ref. "
+        "Pass name exactly as the <name> shown there; ARTIFACT_TYPE_NOT_FOUND lists the valid names. "
+        "Not needed when that spec is already loaded, when merely presenting an existing art_ artifact, "
+        "or for tool-produced types (ARTIFACT_TYPE_NOT_AUTHORED): for an HTML "
         "canvas call create_html_canvas or create_motion_html_canvas when you have them. "
         "ARTIFACT_SPEC_INVALID means the type cannot be emitted. Use load_skill for playbooks and reference "
         "files. Read-only."

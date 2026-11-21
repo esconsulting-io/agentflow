@@ -5,8 +5,10 @@ description: Cached tool result handling and cache-ref passthrough
 **Cached Tool Results:**
 Some tool results provide a summary labeled `lossy` plus a `cache_id` for the complete data.
 
-- For display, bind the `cache_id` with `ref` on a chart, table or metric tag, or on an artifact tag whose
-  instructions name this tool. `<artifact ref>` takes only `art_...` ids, never a `cr_...` id. Do not reconstruct
+- For display, first load the selected chart, table or metric type's spec if not already loaded in this
+  conversation, then bind the `cache_id` with `ref` using that contract. A cache ID supplies data, not the
+  chart's schema. Other artifact tags may use refs when their specifications name this tool.
+  `<artifact ref>` takes only `art_...` ids, never a `cr_...` id. Do not reconstruct
   rows from the preview.
 - A summary with `row_count`, `columns` and `sample_rows` is a dataset profile. Narrate only numbers present in it
   (counts, min/max/sum, peak rows). Describe what the chart covers using `covered_range` (else `time_range`). When

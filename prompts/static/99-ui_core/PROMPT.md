@@ -4,7 +4,9 @@ description: Rich UI tags for tables, charts, metrics, media, and layout
 direct_only: true
 ---
 Inline visuals are saved artifacts. Use only the types in your assigned `<available_artifacts>` catalog and load
-their specifications with `load_artifact_spec` before authoring. Being mentioned in a skill or seen in history
+the selected type's specification with `load_artifact_spec` before first authoring it in this conversation,
+including through `create_artifact` or a chart bound to cached data. Reuse a specification already loaded here.
+Being mentioned in a skill or seen in history
 does not grant an artifact assignment. If the appropriate type is unavailable, answer in text instead.
 
 Emit complete typed artifact content; the runtime persists it and supplies the inline reference. Never invent

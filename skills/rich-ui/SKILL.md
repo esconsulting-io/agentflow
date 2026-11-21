@@ -11,8 +11,11 @@ tags:
 # Rich UI composition
 
 Standalone charts, tables, metrics and media are catalog artifacts. This skill does not grant an assignment.
-Choose a type from your current available-artifacts catalog and load its spec; its typed content schema owns
-its data source, presentation options, limits, validation and update contract. Do not use a historical raw XML
+For a standalone chart, table or metric, choose its exact type from the available-artifacts catalog and call
+`load_artifact_spec` if that type's specification is not already loaded in this conversation. This applies to
+both inline rows and cached-result refs, whether using a content tag or `create_artifact`. This composition
+skill is not a prerequisite for a standalone chart and does not replace its specification. The specification owns
+the data source, presentation options, limits, validation and update contract. Do not use a historical raw XML
 shape or an unavailable type merely because it appears in a prior message.
 
 Use `<split>…</split>` for two compared children and `<carousel>…</carousel>` for three or more related children.

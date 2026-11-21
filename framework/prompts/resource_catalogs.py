@@ -20,9 +20,11 @@ _SKILL_INSTRUCTION = (
 
 _ARTIFACT_INSTRUCTION = (
     "These are the artifact types you can emit; each entry is a one-line summary. "
-    "Before emitting any authored-XML type for the first time in a conversation, you MUST call "
+    "Before creating an artifact of a type whose spec is not already loaded in this conversation, call "
     'load_artifact_spec(name="<name>") with the exact catalog name; '
-    "never infer its tag body from the summary. "
+    "then follow the returned contract. This includes charts, tables and metrics, whether you emit a tag "
+    "or call create_artifact, and whether their data comes from inline rows or a cached-result ref. "
+    "A summary, search result or historical chart is data or a locator, not the authoring schema. "
     "When the user names a saved artifact type, match its <label> to the corresponding <name>, "
     "load that type's spec, and emit its required runtime data in that exact tag. "
     "A generic canvas generator cannot instantiate a saved artifact renderer. "
@@ -30,11 +32,9 @@ _ARTIFACT_INSTRUCTION = (
     "pass its returned content_hash and wait for saved=true before claiming an edit. "
     "An artifact reference only presents existing content and cannot save changes. "
     "If the requested type is unavailable, explain that instead of substituting another type. "
-    "These authored-XML types (drafts, report, tables, canvases, magazine) have exact contracts "
-    "and malformed tags are rejected. "
-    "Types you surface with a self-closing ref tag after a tool returns a cache_id, and tool-driven "
-    "types, need no spec load — their summary plus your cached-results instructions already cover them; "
-    "still call load_artifact_spec if you are genuinely unsure of a tag's schema."
+    'Presenting an existing artifact with <artifact ref="art_..." /> needs no spec load because it creates '
+    "no new content. Tool-produced types follow their producer tool's contract. "
+    "Skills teach procedures and composition; load_artifact_spec supplies the selected artifact's exact schema."
 )
 
 _KNOWLEDGE_BASE_INSTRUCTION = (
