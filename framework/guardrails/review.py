@@ -14,12 +14,14 @@ _STATUS_PRIORITY: dict[str, int] = {
     GuardrailEvaluationStatus.FLAGGED: 2,
     GuardrailEvaluationStatus.FAILED_OPEN: 3,
     GuardrailEvaluationStatus.FAILED_CLOSED: 4,
-    GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED: 5,
-    GuardrailEvaluationStatus.BLOCK_PENDING: 6,
-    GuardrailEvaluationStatus.BLOCK_APPLYING: 7,
-    GuardrailEvaluationStatus.BLOCKED: 8,
+    GuardrailEvaluationStatus.SUPERSEDED: 5,
+    GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED: 6,
+    GuardrailEvaluationStatus.BLOCK_PENDING: 7,
+    GuardrailEvaluationStatus.BLOCK_APPLYING: 8,
+    GuardrailEvaluationStatus.BLOCKED: 9,
 }
 _REVIEWABLE_STATUSES = frozenset(_STATUS_PRIORITY)
+_PROMPT_BACKGROUND_EVALUATION_KEY = "prompt:background"
 
 _REVIEW_KEYS = (
     "status",
@@ -155,7 +157,12 @@ def _review_from_evaluations(evaluations: dict[str, Any]) -> dict[str, Any] | No
 
 
 def guardrail_review_from_run_metadata(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Extract a review payload from conversation_runs.metadata, if review-worthy."""
+    """Extract a review payload from conversation_runs.metadata, if review-worthy.
+
+    A positive background prompt verdict is stored as ``evaluations["prompt:background"]`` and then settled in
+    ``evaluation`` (``block_pending`` → ``blocked`` | ``superseded`` | ``blocked_not_applied``). The settlement is the
+    later state of that same verdict, so its fields replace the verdict's and the review reports how the block settled.
+    """
     if not isinstance(metadata, dict):
         return None
     guardrails = metadata.get("guardrails")
@@ -165,7 +172,10 @@ def guardrail_review_from_run_metadata(metadata: dict[str, Any] | None) -> dict[
     candidates = dict(evaluations) if isinstance(evaluations, dict) else {}
     settlement = guardrails.get("evaluation")
     if isinstance(settlement, dict):
-        candidates["prompt:settlement"] = settlement
+        verdict = candidates.get(_PROMPT_BACKGROUND_EVALUATION_KEY)
+        candidates[_PROMPT_BACKGROUND_EVALUATION_KEY] = (
+            {**verdict, **settlement} if isinstance(verdict, dict) else settlement
+        )
     return _review_from_evaluations(candidates)
 
 
