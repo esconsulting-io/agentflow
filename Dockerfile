@@ -91,7 +91,6 @@ ENV LOG_LEVEL=INFO \
     PYTHONPATH=/app \
     HOST=0.0.0.0 \
     PORT=8000 \
-    DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb \
     DD_SERVICE=agentflow \
     DD_VERSION=unknown \
     DD_RUNTIME_METRICS_ENABLED=true \
@@ -117,7 +116,6 @@ RUN python scripts/prefetch_semantic_model.py \
 
 RUN mkdir -p /app/uploads/knowledge_bases \
     && mkdir -p /app/uploads/attachments \
-    && mkdir -p /app/uploads/.cache/duckdb \
     && mkdir -p /app/logs \
     && chown -R agentflow:agentflow /app
 
@@ -152,7 +150,6 @@ RUN python scripts/prefetch_semantic_model.py \
 
 RUN mkdir -p /app/uploads/knowledge_bases \
     && mkdir -p /app/uploads/attachments \
-    && mkdir -p /app/uploads/.cache/duckdb \
     && mkdir -p /app/logs \
     && chown -R agentflow:agentflow /app
 

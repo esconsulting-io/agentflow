@@ -33,7 +33,6 @@ dependencies = [
     # CVE-2026-116588 and CVE-2026-116589: query obfuscation and IAST denial of service.
     "ddtrace>=4.15.6",
     "docstring-parser>=0.15",
-    "duckdb>=0.10.0",
     "extruct>=0.18.0",
     "fastapi>=0.109.0",
     "greenlet>=3.0.0",

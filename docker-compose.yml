@@ -29,7 +29,6 @@ services:
       - HOST=0.0.0.0
       - PORT=8000
       - UV_PROJECT_ENVIRONMENT=/opt/venv
-      - DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb
       # Database connection. Use AGENTFLOW_ALLOW_NO_DATABASE=true only for health/docs-only bootstraps.
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
       - AGENTFLOW_ALLOW_NO_DATABASE=${AGENTFLOW_ALLOW_NO_DATABASE:-false}
@@ -62,8 +61,6 @@ services:
       # Persistent storage for uploads and knowledge bases
       - agentflow_uploads:/app/uploads
       - agentflow_logs:/app/logs
-      # Persist DuckDB file-backed database
-      - agentflow_duckdb:/app/uploads/.cache/duckdb
       # Mount your .env for production settings (copy .env.sample to .env and configure)
       - ./.env:/app/.env:ro
     networks:
@@ -321,8 +318,6 @@ volumes:
   agentflow_uploads:
     driver: local
   agentflow_logs:
-    driver: local
-  agentflow_duckdb:
     driver: local
   redis_data:
     driver: local
