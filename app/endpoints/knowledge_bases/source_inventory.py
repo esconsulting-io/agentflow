@@ -70,7 +70,8 @@ async def list_knowledge_base_sources(
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "source_inventory_untracked",
-            "This knowledge base needs original-file reconciliation before source management.",
+            "This knowledge base has files added before file tracking. Its content stays searchable; "
+            "recreate the knowledge base to change its files.",
         )
     return KnowledgeBaseSourcesResponse(
         kb_id=knowledge_base_id,

@@ -92,7 +92,10 @@ async def admit_reindex_sources_in_session(
         .all()
     )
     if not rows:
-        raise SourceGenerationConflict("Original files must be reconciled before this knowledge base can be rebuilt.")
+        raise SourceGenerationConflict(
+            "This knowledge base has no tracked files to rebuild. A knowledge base with files added before "
+            "file tracking must be recreated to change its files."
+        )
     if any(row["state"] in {"uploaded", "queued", "processing"} or row["replaces_document_id"] for row in rows):
         raise SourceGenerationConflict(
             "Files are already processing. Wait for them to finish and refresh the file list."
@@ -105,7 +108,10 @@ async def admit_reindex_sources_in_session(
         ),
         {"kb_id": kb_id},
     ):
-        raise SourceGenerationConflict("Original files must be reconciled before this knowledge base can be rebuilt.")
+        raise SourceGenerationConflict(
+            "This knowledge base has files added before file tracking, so it cannot be rebuilt. "
+            "Recreate the knowledge base to change its files."
+        )
     return await advance_source_generations_in_session(
         session,
         kb_id=kb_id,
@@ -167,7 +173,10 @@ async def submit_uploaded_source_job(
             ),
             {"kb_id": kb_id},
         ):
-            raise SourceGenerationConflict("Original files must be reconciled before this knowledge base can change.")
+            raise SourceGenerationConflict(
+                "This knowledge base has files added before file tracking. "
+                "Recreate the knowledge base to change its files."
+            )
         existing = await create_job_in_session(
             session,
             job_id=job_id,

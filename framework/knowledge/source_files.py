@@ -502,16 +502,6 @@ async def list_source_files(
     return (await read_source_file_page(kb_id=kb_id, after_document_id=after_document_id, limit=limit)).sources
 
 
-async def source_custody_exists(*, kb_id: UUID) -> bool:
-    """Identify retained custody, including tombstones, before legacy mutations do any work."""
-    async with get_async_session() as session:
-        return (
-            await session.execute(
-                sa.text("SELECT EXISTS (SELECT 1 FROM kb_source_files WHERE kb_id=:id)"), {"id": kb_id}
-            )
-        ).scalar_one()
-
-
 async def read_source_file_page(
     *,
     kb_id: UUID,

@@ -13,7 +13,6 @@ import argparse
 import asyncio
 from collections import Counter
 import os
-import re
 import uuid
 
 import httpx
@@ -60,9 +59,9 @@ def _auth_headers() -> dict[str, str]:
 def _source_files(payload: dict) -> list[str]:
     sources: list[str] = []
     for document in payload["documents"]:
-        source = document.get("metadata", {}).get("source_file")
-        assert isinstance(source, str) and source, f"Search result has no source_file: {document}"
-        sources.append(re.sub(r"^[0-9a-f]{8}_", "", source.rsplit("/", 1)[-1], count=1))
+        filename = document["metadata"]["original_filename"]
+        assert isinstance(filename, str) and filename, f"Search result has no original_filename: {document}"
+        sources.append(filename)
     return sources
 
 
@@ -79,6 +78,37 @@ async def _search(client: httpx.AsyncClient, kb_id: str, query: str, *, search_t
     payload = response.json()
     assert payload["total_results"] == len(payload["documents"])
     return payload
+
+
+async def _upload(client: httpx.AsyncClient, kb_id: str, documents: dict[str, bytes]) -> dict:
+    """Queue files through the retained-source route and wait for the ingestion job to finish."""
+    response = await client.post(
+        f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}/documents",
+        files=[("files", (filename, content, "text/plain")) for filename, content in documents.items()],
+    )
+    assert response.status_code == 202, response.text
+    job_id = response.json()["job_id"]
+    for _ in range(180):
+        job = await client.get(f"{BASE_URL}/api/v1/batches/{job_id}")
+        assert job.status_code == 200, job.text
+        payload = job.json()
+        if payload["status"] in {"completed", "failed", "cancelled"}:
+            return payload
+        await asyncio.sleep(1)
+    raise AssertionError(f"Ingestion job {job_id} did not finish")
+
+
+async def _remove(client: httpx.AsyncClient, kb_id: str, filename: str) -> None:
+    """Retire the one retained source with this original filename at its current generation."""
+    inventory = await client.get(f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}/sources", params={"limit": 1000})
+    assert inventory.status_code == 200, inventory.text
+    matches = [source for source in inventory.json()["sources"] if source["original_filename"] == filename]
+    assert len(matches) == 1, f"Expected one retained source named {filename}: {matches}"
+    removed = await client.delete(
+        f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}/sources/{matches[0]['document_id']}",
+        params={"generation": matches[0]["generation"]},
+    )
+    assert removed.status_code == 204, removed.text
 
 
 async def main() -> None:
@@ -112,13 +142,10 @@ async def main() -> None:
             assert detail.status_code == 200, detail.text
             assert detail.json()["name"] == kb_name
 
-            rejected_append = await client.post(
-                f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}/update-files",
-                data={"action": "append"},
-                files=[("files", ("empty.txt", b"", "text/plain"))],
-            )
-            assert rejected_append.status_code == 422, rejected_append.text
-            assert rejected_append.json()["detail"] == "Failed to append 'empty.txt': No chunks extracted from file"
+            empty_upload = await _upload(client, kb_id, {"empty.txt": b""})
+            assert empty_upload["status"] == "completed", empty_upload
+            assert empty_upload["empty_items"] == 1 and empty_upload["indexed_items"] == 0, empty_upload
+            await _remove(client, kb_id, "empty.txt")
 
             _assert_exact_sources(await _search(client, kb_id, "ORBIT-7319"), ["orbital_maintenance.txt"])
             _assert_exact_sources(
@@ -139,20 +166,11 @@ async def main() -> None:
                 [],
             )
 
-            append = await client.post(
-                f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}/update-files",
-                data={"action": "append"},
-                files=[
-                    ("files", (filename, content.encode(), "text/plain"))
-                    for filename, content in UPDATED_DOCUMENT.items()
-                ],
+            appended = await _upload(
+                client, kb_id, {filename: content.encode() for filename, content in UPDATED_DOCUMENT.items()}
             )
-            assert append.status_code == 200, append.text
-            remove = await client.post(
-                f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}/update-files-json",
-                json={"action": "remove", "remove_filenames": ["retention_legacy.txt"]},
-            )
-            assert remove.status_code == 200, remove.text
+            assert appended["status"] == "completed" and appended["indexed_items"] == 1, appended
+            await _remove(client, kb_id, "retention_legacy.txt")
             _assert_exact_sources(await _search(client, kb_id, "IRIS-NEW-90"), ["retention_current.txt"])
             _assert_exact_sources(await _search(client, kb_id, "IRIS-OLD-45", search_type="keyword"), [])
 
@@ -164,7 +182,7 @@ async def main() -> None:
             assert missing.status_code == 404, missing.text
             listing = await client.get(f"{BASE_URL}/api/v1/knowledge-bases")
             assert deleted_kb_id not in {item["id"] for item in listing.json()}
-            print("PASS adversarial KB lifecycle: precision, recall, update, rejection, and deletion")
+            print("PASS adversarial KB lifecycle: precision, recall, upload, empty file, removal, and deletion")
         finally:
             if kb_id is not None:
                 deleted = await client.delete(f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}")

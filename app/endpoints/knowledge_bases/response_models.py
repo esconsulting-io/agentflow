@@ -130,18 +130,6 @@ class KnowledgeBaseContentPage(BaseModel):
     filter: KnowledgeBaseContentFilter
 
 
-class KnowledgeBaseFilesUpdateResponse(BaseModel):
-    """Result of appending, replacing, or removing a knowledge base's source files."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    message: str
-    action: Literal["append", "replace", "remove"]
-    files: int = Field(..., description="Source files in the knowledge base after the update")
-    chunks: int = Field(..., description="Indexed chunks in the knowledge base after the update")
-    status: Literal["completed"]
-
-
 class KnowledgeBaseTemplateSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

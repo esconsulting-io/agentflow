@@ -33,7 +33,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
             "url-save",
             "retry",
             "update",
-            "content",
         )
         for unavailable in (False, True)
     ]
@@ -64,9 +63,7 @@ async def test_scope_write_errors_have_safe_http_responses(
         source_paths=[],
         _tenant="scope_guard",
         save_to_database=failing_write,
-        remove_files=failing_write,
         to_dict=Mock(),
-        get_stats=followup,
     )
     monkeypatch.setattr(
         creation,
@@ -101,8 +98,6 @@ async def test_scope_write_errors_have_safe_http_responses(
     monkeypatch.setattr(operations, "retry_operation", failing_write)
     monkeypatch.setattr(update, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(update, "knowledge_base_detail", followup)
-    monkeypatch.setattr(update, "_reject_retained_source_update", AsyncMock())
-    monkeypatch.setattr(update, "_resolve_remove_targets", AsyncMock(return_value=["source.txt"]))
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(router)
@@ -122,11 +117,6 @@ async def test_scope_write_errors_have_safe_http_responses(
         path, kwargs = f"/knowledge-base-operations/{uuid.uuid4()}/retry", {"json": {"expected_version": 1}}
     elif seam == "update":
         method, path, kwargs = "PATCH", f"/knowledge-bases/{kb_id}", {"json": {"description": "after"}}
-    elif seam == "content":
-        path, kwargs = (
-            f"/knowledge-bases/{kb_id}/update-files-json",
-            {"json": {"action": "remove", "remove_filenames": ["source.txt"]}},
-        )
     async with AsyncClient(
         transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
     ) as client:

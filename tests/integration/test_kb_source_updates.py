@@ -251,23 +251,43 @@ async def test_remove_empty_source_invalidates_exact_generation_and_does_not_rem
     assert repeated.status_code == 409
 
 
-@pytest.mark.parametrize("route", ["update-files", "update-files-json"])
-async def test_legacy_mutation_routes_reject_managed_custody_before_storage_or_provider_work(
-    source_kb,
-    update_world,
-    route,
-):
+async def test_untracked_file_kb_stays_searchable_and_file_changes_name_recreation(source_kb, update_world):
+    """A file KB indexed before file tracking keeps its chunks; each file change tells the user to recreate it."""
     kb, database = source_kb
     owner, store = update_world
-    original, _target = await _incumbent(kb, database, owner)
-    kwargs = {"data": {"action": "append"}, "files": [("files", ("Unsafe.txt", b"Unsafe addition", "text/plain"))]}
-    if route == "update-files-json":
-        kwargs = {"json": {"action": "remove", "remove_filenames": [original.original_filename]}}
-    response = await _request(owner, "POST", f"/knowledge-bases/{kb.id}/{route}", **kwargs)
-    assert response.status_code == 409, response.text
-    assert response.json()["code"] == "retained_source_action_required"
-    assert store.objects == {} and store.downloads == [] and store.deletions == []
-    assert await _chunks(kb) == [(original.document_id, "Original searchable evidence")]
+    await _set_access(kb, owner)
+    legacy = _source(kb.id, "legacy")
+    await _write(database, legacy, None)
+    recreate = "Recreate the knowledge base to change its files."
+
+    upload = await _request(
+        owner,
+        "POST",
+        f"/knowledge-bases/{kb.id}/documents",
+        files=[("files", ("Addition.txt", b"New evidence", "text/plain"))],
+    )
+    assert upload.status_code == 409, upload.text
+    assert upload.json() == {
+        "code": "source_upload_conflict",
+        "message": f"This knowledge base has files added before file tracking. {recreate}",
+        "details": None,
+    }
+    reindex = await _request(owner, "POST", f"/knowledge-bases/{kb.id}/reindex")
+    assert reindex.status_code == 409, reindex.text
+    assert reindex.json()["code"] == "reindex_conflict"
+    assert reindex.json()["message"] == (
+        "This knowledge base has no tracked files to rebuild. A knowledge base with files added before "
+        "file tracking must be recreated to change its files."
+    )
+    inventory = await _request(owner, "GET", f"/knowledge-bases/{kb.id}/sources")
+    assert inventory.status_code == 409, inventory.text
+    assert inventory.json()["code"] == "source_inventory_untracked"
+    assert inventory.json()["message"].endswith("recreate the knowledge base to change its files.")
+
+    assert store.objects == {} and len(store.deletions) == 1
+    assert await list_source_files(kb_id=UUID(kb.id)) == []
+    assert await _chunks(kb) == [(legacy.document_id, "Original searchable evidence")]
+    assert (await database.fetch_document_chunks(legacy.document_id))[0].content == "Original searchable evidence"
 
 
 async def test_lost_admission_acknowledgement_never_deletes_accepted_originals(
