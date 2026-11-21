@@ -160,7 +160,7 @@ class _WeatherClient:
         ({"action": "read", "path": "projects/launch.md", "limit": 20, "query": "/", "cursor": "/"}, "value_error"),
         ({"action": "read", "cursor": "next-page"}, "value_error"),
         ({"action": "search"}, "value_error"),
-        ({"action": "search", "query": "   "}, "string_pattern_mismatch"),
+        ({"action": "search", "query": "   "}, "value_error"),
     ],
 )
 def test_load_wiki_rejects_inapplicable_arguments_at_the_tool_boundary(

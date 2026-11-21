@@ -8,10 +8,17 @@ import json
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 
+from framework.agents import history_rebuilder
+from framework.agents.history_rebuilder import serialize_tool_call_arguments
 from framework.context.tool_context import clear_context
-from framework.database.connection import tenant_context
+from framework.database.connection import get_database, tenant_context
+from framework.database.migration_models import Conversation, ConversationPart
+from framework.execution import runtime_partition
+from framework.execution.runtime_partition import PERSONAL_SCOPE_REQUIRED_DETAIL
 from framework.models.approval_models import ApprovalStatus
+from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.tools.runtime_context import ToolExecutionContext, ToolRuntimeContext
 from framework.wiki import MAX_WIKI_PAGE_CHARS
 from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
@@ -57,12 +64,10 @@ async def test_load_wiki_reads_lists_and_searches(tenant: Tenant) -> None:
     await tenant.seed_page("projects/initech.md", "# Initech\nNo renewal yet.")
 
     assert tool_result(await tenant.run(load_wiki, {})) == (
-        f"path: home.md\nupdated_at: {_ts(home['updated_at'])}\n"
-        f"start_char: 0\ntotal_chars: {len(home['content'])}\nnext_start_char: null\n\n{home['content']}"
+        f"path: home.md\nupdated_at: {_ts(home['updated_at'])}\n\n{home['content']}"
     )
     assert tool_result(await tenant.run(load_wiki, {"action": "read", "path": "projects/acme.md"})) == (
-        f"path: projects/acme.md\nupdated_at: {_ts(acme['updated_at'])}\n"
-        f"start_char: 0\ntotal_chars: {len(acme['content'])}\nnext_start_char: null\n\n{acme['content']}"
+        f"path: projects/acme.md\nupdated_at: {_ts(acme['updated_at'])}\n\n{acme['content']}"
     )
 
     first = tool_result(await tenant.run(load_wiki, {"action": "list", "path": "projects", "limit": 2}))
@@ -104,14 +109,15 @@ async def test_load_wiki_reads_lists_and_searches(tenant: Tenant) -> None:
 
 
 async def test_load_wiki_rejects_invalid_arguments(tenant: Tenant) -> None:
-    """Fails when a directory read, a traversal path, a read limit or a search without query is accepted or not
-    reported as a VALIDATION_ERROR."""
+    """Fails when a directory read, a traversal path, an over-wide search, a read limit, a search without query or a
+    retired read-paging argument is accepted or not reported with its error type."""
     cases: list[tuple[dict[str, Any], str]] = [
         (
             {"action": "read", "path": "projects"},
             "path for action='read' must end with .md; use action='list' to browse a directory.",
         ),
         ({"action": "read", "path": "../x.md"}, "path cannot contain empty, '.', or '..' segments"),
+        ({"action": "search", "query": "acme", "limit": 51}, "limit cannot exceed 50"),
     ]
     for arguments, message in cases:
         error = tool_error(await tenant.run(load_wiki, arguments))
@@ -121,6 +127,12 @@ async def test_load_wiki_rejects_invalid_arguments(tenant: Tenant) -> None:
         ({"action": "read", "limit": 5}, "limit is only valid when action is one of 'list', 'search'"),
         ({"action": "search"}, "query is required when action is 'search'"),
         ({"action": "list", "query": "acme"}, "query is only valid when action is 'search'"),
+        ({"action": "read", "path": "projects/acme.md", "start_char": 4096}, "start_char"),
+        ({"action": "read", "path": "projects/acme.md", "max_chars": 4096}, "max_chars"),
+        (
+            {"action": "read", "path": "projects/acme.md", "expected_updated_at": "2026-10-02T02:12:16"},
+            "expected_updated_at",
+        ),
     ]
     for arguments, rule in boundary_cases:
         error = tool_error(await tenant.run(load_wiki, arguments))
@@ -458,64 +470,114 @@ async def test_wiki_storage_failure_and_missing_identity_are_typed(tenant: Tenan
     assert error_summary(tool_error(events)) == ("MISSING_CONTEXT", "load_wiki requires an authenticated user.", False)
 
 
-async def test_load_wiki_pages_exact_text_and_rejects_a_changed_page(tenant: Tenant, monkeypatch) -> None:
-    """Fails when paged reads do not reassemble the exact page, a page that changed between pages is served, or a
-    page the tool-result budget would truncate is returned instead of asking for a smaller max_chars."""
-    content = "## 東京\n  Keep indentation.\n" * 700
+async def test_load_wiki_reads_a_whole_page_in_one_call(tenant: Tenant) -> None:
+    """Fails when a read of the largest page a user can store is sliced, capped or altered instead of returned whole,
+    or a list limit is held to the search maximum."""
+    line = "## 東京\n  Keep indentation.\n"
+    content = line * (MAX_WIKI_PAGE_CHARS // len(line))
     page = await tenant.seed_page("notes/tokyo.md", content)
 
-    fragments: list[str] = []
-    start_char = 0
-    token: str | None = None
-    while True:
-        arguments: dict[str, Any] = {"action": "read", "path": "notes/tokyo.md", "start_char": start_char}
-        if token is not None:
-            arguments["expected_updated_at"] = token
-        result = tool_result(await tenant.run(load_wiki, arguments))
-        header, fragment = result.split("\n\n", 1)
-        fields = dict(line.split(": ", 1) for line in header.splitlines())
-        assert fields["path"] == "notes/tokyo.md"
-        assert fields["start_char"] == str(start_char)
-        assert fields["total_chars"] == str(len(content))
-        fragments.append(fragment)
-        token = fields["updated_at"]
-        if fields["next_start_char"] == "null":
-            break
-        start_char = int(fields["next_start_char"])
-    assert "".join(fragments) == content
-    assert token == _ts(page["updated_at"])
-
-    missing_token = tool_error(
-        await tenant.run(load_wiki, {"action": "read", "path": "notes/tokyo.md", "start_char": 4096})
+    assert tool_result(await tenant.run(load_wiki, {"action": "read", "path": "notes/tokyo.md"})) == (
+        f"path: notes/tokyo.md\nupdated_at: {_ts(page['updated_at'])}\n\n{content}"
     )
-    assert error_summary(missing_token) == (
-        "VALIDATION_ERROR",
-        "expected_updated_at is required for subsequent read pages.",
-        False,
-    )
+    listed = tool_result(await tenant.run(load_wiki, {"action": "list", "path": "notes", "limit": 51}))
+    assert listed.splitlines()[1].startswith("- notes/tokyo.md (")
 
-    await tenant.run(write_wiki, {"path": "notes/tokyo.md", "content": "# Replaced", "expected_updated_at": token})
-    changed = tool_error(
-        await tenant.run(
-            load_wiki, {"action": "read", "path": "notes/tokyo.md", "start_char": 4096, "expected_updated_at": token}
+
+async def test_wiki_tools_without_a_verified_partition_are_missing_context(tenant: Tenant, monkeypatch) -> None:
+    """Fails when, with personal scope partitioning on and no verified scope, a wiki tool reads or writes the legacy
+    namespace instead of failing with MISSING_CONTEXT."""
+    await tenant.seed_page("home.md", "# Home")
+    monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+
+    read = tool_error(await tenant.run(load_wiki, {}))
+    write = tool_error(await tenant.run(write_wiki, {"path": "notes/a.md", "content": "# A"}))
+
+    for error in (read, write):
+        assert error_summary(error) == (
+            "MISSING_CONTEXT",
+            f"{PERSONAL_SCOPE_REQUIRED_DETAIL} The wiki is unavailable in this conversation.",
+            False,
         )
-    )
-    assert error_summary(changed) == (
-        "VALIDATION_ERROR",
-        "Wiki page changed; restart at start_char=0 without expected_updated_at.",
-        False,
-    )
+    assert await tenant.page("notes/a.md") is None
 
-    import tools.wiki.wiki_tools as wiki_tools_module
 
-    monkeypatch.setattr(wiki_tools_module, "WIKI_READ_RESULT_MAX_CHARS", 256)
-    await tenant.seed_page("notes/wide.md", "東京" * 500)
-    too_wide = tool_error(await tenant.run(load_wiki, {"action": "read", "path": "notes/wide.md", "max_chars": 500}))
-    assert error_summary(too_wide) == (
-        "VALIDATION_ERROR",
-        "Wiki page exceeds the tool-result budget; request smaller max_chars.",
-        False,
+async def test_conversation_with_a_paged_load_wiki_call_replays_and_continues(tenant: Tenant) -> None:
+    """Fails when a stored load_wiki call that used the retired start_char/max_chars arguments breaks history replay,
+    or the conversation cannot continue with a whole-page read."""
+    page = await tenant.seed_page("projects/acme.md", "# Acme\nRenewal closes September 30.")
+    conversation_id = await tenant.create_conversation()
+    root_call_id = f"{conversation_id}-root"
+    call_id = f"{conversation_id}-load-wiki"
+    old_arguments = {"action": "read", "path": "projects/acme.md", "start_char": 0, "max_chars": 4096}
+    old_result = (
+        f"path: projects/acme.md\nupdated_at: {_ts(page['updated_at'])}\nstart_char: 0\n"
+        f"total_chars: {len(page['content'])}\nnext_start_char: null\n\n{page['content']}"
     )
-    narrow = tool_result(await tenant.run(load_wiki, {"action": "read", "path": "notes/wide.md", "max_chars": 32}))
-    assert "next_start_char: 32" in narrow
-    assert narrow.split("\n\n", 1)[1] == ("東京" * 500)[:32]
+    started_at = datetime(2026, 10, 4)
+    async with tenant_context(tenant.name):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            session.add_all(
+                [
+                    ConversationPart(
+                        id=f"{conversation_id}-user",
+                        conversation_id=conversation_id,
+                        part_type="user",
+                        seq=1,
+                        content="When does Acme renew?",
+                        started_at=started_at,
+                    ),
+                    ConversationPart(
+                        id=f"{conversation_id}-text",
+                        conversation_id=conversation_id,
+                        part_type="agent_text",
+                        seq=2,
+                        content="Checking the wiki.",
+                        call_id=root_call_id,
+                        started_at=started_at,
+                    ),
+                    ConversationPart(
+                        id=call_id,
+                        conversation_id=conversation_id,
+                        part_type="tool_request",
+                        seq=3,
+                        call_id=call_id,
+                        parent_call_id=root_call_id,
+                        root_call_id=root_call_id,
+                        tool_name="load_wiki",
+                        input_data=old_arguments,
+                        status="completed",
+                        started_at=started_at,
+                    ),
+                    ConversationPart(
+                        id=f"{call_id}-response",
+                        conversation_id=conversation_id,
+                        part_type="tool_response",
+                        seq=4,
+                        call_id=call_id,
+                        parent_call_id=root_call_id,
+                        root_call_id=root_call_id,
+                        tool_name="load_wiki",
+                        output_data=tool_result_to_storage(old_result),
+                        extra_metadata=tool_result_storage_metadata(old_result),
+                        status="completed",
+                        started_at=started_at,
+                    ),
+                ]
+            )
+            await session.execute(
+                sa.update(Conversation).where(Conversation.id == conversation_id).values(append_seq=4)
+            )
+            await session.commit()
+        async with db.async_session_factory() as session, session.begin():
+            history = await history_rebuilder.rebuild_in_session(conversation_id, session)
+
+    [replayed_call] = [call for message in history for call in message.get("tool_calls") or []]
+    assert replayed_call["function"] == {"name": "load_wiki", "arguments": serialize_tool_call_arguments(old_arguments)}
+    [replayed_result] = [message for message in history if message["role"] == "tool"]
+    assert (replayed_result["tool_call_id"], json.loads(replayed_result["content"])) == (call_id, old_result)
+
+    assert tool_result(await tenant.run(load_wiki, {"action": "read", "path": "projects/acme.md"})) == (
+        f"path: projects/acme.md\nupdated_at: {_ts(page['updated_at'])}\n\n{page['content']}"
+    )
