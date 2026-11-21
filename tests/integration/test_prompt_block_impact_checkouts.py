@@ -122,10 +122,12 @@ async def test_impact_uses_one_checkout_at_one_and_twenty_references_and_authori
             assert len(statements) == 1  # No reference enumeration for an inaccessible block.
             principal = principal.model_copy(
                 update={
+                    "runtime_provider": "test",
                     "runtime_scope_path": (
+                        {"provider": "test", "scopeType": "tenant", "scopeId": "tenant"},
                         {"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},
                         {"provider": "test", "scopeType": "account", "scopeId": "account-a"},
-                    )
+                    ),
                 }
             )
             checkouts.clear()

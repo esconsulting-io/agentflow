@@ -29,6 +29,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.services.catalog_scope_policy import catalog_owner_path
 
 
 @router.post(
@@ -93,6 +94,9 @@ async def create_kb_from_url(
     It is not assigned to any agent.
     """
     selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
+    creation_scope = selected_scope_path[-1] if selected_scope_path else None
+    owner_path = catalog_owner_path(selected_scope_path or ())
+    owner_scope = owner_path[-1] if owner_path else None
     budget_context = current_user.runtime_budget_context
     if budget_context is None:
         raise HTTPException(
@@ -137,7 +141,7 @@ async def create_kb_from_url(
         overlap_percentage=overlap_percentage,
         vector_db_type=vector_db_type,
         chunking_strategy=chunking_strategy,
-        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
+        owner_scope=owner_scope,
     )
     await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
 
@@ -182,7 +186,7 @@ async def create_kb_from_url(
                 "include_patterns": include_list,
             }
         },
-        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
+        owner_scope=owner_scope,
     )
 
     with knowledge_base_scope_write_errors():
@@ -191,6 +195,7 @@ async def create_kb_from_url(
             user_id=current_user.user_id,
             tenant_id=current_user.tenant_name,
             budget_context=budget_context,
+            creation_scope=creation_scope,
         )
     logger.info(f"Queued KB '{name}' website crawl as job {job_id}: {website_url}")
     return KnowledgeBaseCreateJobResponse(knowledge_base_id=kb.id, job_id=job_id)

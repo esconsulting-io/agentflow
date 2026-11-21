@@ -145,21 +145,3 @@ async def get_knowledge_base(db, id_or_name: str) -> KnowledgeBase | None:
         if result
         else None
     )
-
-
-async def list_unbound_knowledge_base_ids(db) -> list[str]:
-    """Return active legacy KBs that have never entered scoped governance."""
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa_text(
-                "SELECT kb.id::text FROM knowledge_bases kb "
-                "WHERE kb.is_active = true AND kb.available = true "
-                "AND kb.owner_provider IS NULL "
-                "AND NOT EXISTS ("
-                "SELECT 1 FROM scoped_resource_bindings binding "
-                "WHERE binding.resource_type = 'knowledge_base' "
-                "AND binding.resource_id = kb.id::text"
-                ") ORDER BY kb.id"
-            )
-        )
-        return [str(row[0]) for row in result.all()]

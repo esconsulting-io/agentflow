@@ -139,7 +139,7 @@ async def test_runtime_session_owner_boundary_allows_inherited_reads_but_only_lo
     assert not knowledge_base_scope_allows(scope, kb_id="kb-product", owner_scope=product, manage=True)
     assert knowledge_base_scope_allows(scope, kb_id="kb-account", owner_scope=account, manage=True)
     assert not knowledge_base_scope_allows(scope, kb_id="kb-sibling", owner_scope=sibling, manage=False)
-    assert not knowledge_base_scope_allows(scope, kb_id="kb-ownerless", owner_scope=None, manage=False)
+    assert knowledge_base_scope_allows(scope, kb_id="kb-ownerless", owner_scope=None, manage=False)
 
 
 @pytest.mark.asyncio

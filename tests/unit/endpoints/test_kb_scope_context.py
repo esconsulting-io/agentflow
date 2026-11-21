@@ -7,7 +7,6 @@ from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import authorization as authorization_module
 from app.endpoints.knowledge_bases.authorization import (
     get_authorized_kb_from_database,
@@ -62,40 +61,6 @@ def _path() -> tuple[ScopeRef, ...]:
     )
 
 
-async def test_strict_mode_rejects_missing_scope_for_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict")
-
-    with pytest.raises(ApiError) as exc_info:
-        await resolve_knowledge_base_scope(_request(), _principal())
-
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.body.message == "Knowledge-base scope selection is required."
-
-
-async def test_strict_creation_mode_rejects_only_missing_creation_scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict_creation")
-    principal = _principal()
-
-    assert await resolve_knowledge_base_scope(_request(), principal) is None
-
-    with pytest.raises(ApiError) as exc_info:
-        await authorization_module.selected_knowledge_base_operation_scope(_request(), principal)
-
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.body.message == "Knowledge-base scope selection is required."
-
-
-async def test_invalid_scope_enforcement_mode_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strcit")
-
-    with pytest.raises(ApiError) as exc_info:
-        await resolve_knowledge_base_scope(_request(), _principal())
-
-    assert exc_info.value.status_code == 503
-    assert exc_info.value.body.code == "knowledge_base_scope_unavailable"
-    assert "is invalid" in exc_info.value.body.message
-
-
 def _binding(resource_id: str, scope: ScopeRef | None = None) -> ScopedResourceBinding:
     owner = scope or _path()[2]
     return ScopedResourceBinding(
@@ -138,7 +103,7 @@ class _Session:
         return None
 
 
-async def test_owner_boundary_allows_inheritance_but_denies_sibling_ancestor_unrelated_and_unknown(
+async def test_owner_boundary_allows_inheritance_and_tenant_wide_but_denies_sibling_and_unrelated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     context = KnowledgeBaseScopeProjection(authority=KnowledgeBaseScopeAuthority(selected_path=_path()))
@@ -157,7 +122,7 @@ async def test_owner_boundary_allows_inheritance_but_denies_sibling_ancestor_unr
         id="unrelated-hq-kb",
         owner_scope=ScopeRef(provider="fabrikam", scope_type="hq", scope_id="franchise"),
     )
-    unknown = SimpleNamespace(id="unknown-kb", owner_scope=None)
+    tenant_wide = SimpleNamespace(id="tenant-kb", owner_scope=None)
 
     assert _allows(context, inherited, manage=False)
     assert not _allows(context, inherited, manage=True)
@@ -168,7 +133,8 @@ async def test_owner_boundary_allows_inheritance_but_denies_sibling_ancestor_unr
     )
     assert not _allows(hq_context, descendant_from_hq, manage=False)
     assert not _allows(context, unrelated_hq, manage=False)
-    assert not _allows(context, unknown, manage=False)
+    assert _allows(context, tenant_wide, manage=False)
+    assert not _allows(context, tenant_wide, manage=True)
 
 
 async def test_path_binding_narrows_reads_but_not_owner_management() -> None:
@@ -376,7 +342,6 @@ async def test_unauthorized_scope_selector_is_rejected_before_kb_lookup(
 
 
 async def test_tenant_runtime_empty_kb_scope_survives_background_serialization(monkeypatch) -> None:
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
     monkeypatch.setattr(authorization_module, "knowledge_base_owner_scope_path", AsyncMock(return_value=None))
     principal = _principal(
         token_use=RUNTIME_SESSION_TOKEN_USE,
@@ -391,22 +356,15 @@ async def test_tenant_runtime_empty_kb_scope_survives_background_serialization(m
     saved = await resolve_knowledge_base_scope(_request(), principal)
     assert saved is not None
     restored = KnowledgeBaseScopeProjection.from_payload(saved.to_payload())
-    assert restored.authority.deny_all is True
+    assert restored.authority.deny_all is False
+    assert restored.authority.selected_path == ()
     assert restored.effective_kb_ids == frozenset()
     assert not restored.allows(kb_id="legacy", owner_scope=None, manage=False)
 
 
-@pytest.mark.parametrize("mode", ["compatible", "strict_creation", "strict"])
-async def test_tenant_runtime_creation_obeys_owner_rollout_phase(monkeypatch, mode) -> None:
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", mode)
+async def test_tenant_runtime_creation_has_no_selected_scope() -> None:
     principal = _principal(token_use=RUNTIME_SESSION_TOKEN_USE, runtime_scope_path=())
-    if mode == "compatible":
-        assert await authorization_module.selected_knowledge_base_operation_scope(_request(), principal) == (
-            None,
-            principal,
-        )
-    else:
-        with pytest.raises(ApiError) as error:
-            await authorization_module.selected_knowledge_base_operation_scope(_request(), principal)
-        assert error.value.status_code == 403
-        assert error.value.body.message == "Knowledge-base scope selection is required."
+    assert await authorization_module.selected_knowledge_base_operation_scope(_request(), principal) == (
+        None,
+        principal,
+    )

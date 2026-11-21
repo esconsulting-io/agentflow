@@ -14,8 +14,8 @@ from framework.prompts.block_registry import PromptBlockRegistration, PromptBloc
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER, prompt_block_registrations_with_overrides
-from framework.prompts.scope_policy import can_manage_prompt_block
 from framework.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
+from framework.services.catalog_scope_policy import can_manage_catalog_owner
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
@@ -190,7 +190,7 @@ def prompt_block_catalog_item(
         source_kind=source_kind,
         ownership=ownership,
         owner_scope=row.owner_scope if row is not None else None,
-        can_manage=can_manage_prompt_block({"owner_scope": row.owner_scope if row is not None else None}),
+        can_manage=can_manage_catalog_owner(row.owner_scope if row is not None else None),
         lane=prompt_block_lane(block_type=block_type, message=message, tags=tags),
         body=body,
         message=message,

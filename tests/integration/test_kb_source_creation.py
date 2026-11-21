@@ -219,6 +219,7 @@ async def create_from_staged(kb, sources, storage, tenant: str) -> str:
         user_id=canonical_test_user_id("source-creation-owner"),
         tenant_id=tenant,
         budget_context=tenant_budget_context(tenant),
+        creation_scope=None,
     )
     await run_creation_job(submission.job_id)
     return submission.job_id

@@ -23,7 +23,9 @@ from framework.knowledge.source_files import SourceFileInput, admit_initial_sour
 from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contracts import ScopeRef
 from framework.services import ServiceRegistry
+from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 
 logger = get_logger()
 
@@ -186,10 +188,24 @@ def _creation_job_metadata(
     )
 
 
-async def _insert_queued_row(session: AsyncSession, kb: KnowledgeBase) -> None:
-    """Insert the inactive KB row in the creation transaction, so no row can exist without its job."""
+async def _insert_queued_row(session: AsyncSession, kb: KnowledgeBase, creation_scope: ScopeRef | None) -> None:
+    """Insert the inactive KB row in the creation transaction, so no row can exist without its job.
+
+    A KB created under a selected scope is bound to that scope in the same transaction, so it is available where it
+    was created whether or not that scope owns it.
+    """
     await kb.save_to_database(is_active=False, processing_status="queued", session=session)
     await session.flush()
+    if creation_scope is not None:
+        await upsert_scoped_resource_binding_in_session(
+            session,
+            provider=creation_scope.provider,
+            scope_type=creation_scope.scope_type,
+            scope_id=creation_scope.scope_id,
+            resource_type="knowledge_base",
+            resource_id=kb.id,
+            binding_action="add",
+        )
 
 
 async def submit_file_creation_job(
@@ -199,6 +215,7 @@ async def submit_file_creation_job(
     user_id: str,
     tenant_id: str,
     budget_context: BudgetContext,
+    creation_scope: ScopeRef | None,
 ) -> SourceJobSubmission:
     """Insert the inactive KB, admit its stored originals and queue the ``kb_reindex`` job, in one transaction.
 
@@ -207,7 +224,7 @@ async def submit_file_creation_job(
     """
     job_id = str(uuid.uuid4())
     async with get_async_session() as session:
-        await _insert_queued_row(session, kb)
+        await _insert_queued_row(session, kb, creation_scope)
         versions = await admit_initial_source_files_in_session(
             session,
             kb_id=uuid.UUID(kb.id),
@@ -236,6 +253,7 @@ async def submit_website_creation_job(
     user_id: str,
     tenant_id: str,
     budget_context: BudgetContext,
+    creation_scope: ScopeRef | None,
 ) -> str:
     """Insert the inactive website KB and queue the ``kb_refresh`` job that crawls it, in one transaction."""
     metadata = _creation_job_metadata(
@@ -243,7 +261,7 @@ async def submit_website_creation_job(
     )
     job_id = str(uuid.uuid4())
     async with get_async_session() as session:
-        await _insert_queued_row(session, kb)
+        await _insert_queued_row(session, kb, creation_scope)
         existing = await create_job_in_session(
             session, job_id=job_id, user_id=user_id, items=[{"kb_id": kb.id}], metadata=metadata
         )

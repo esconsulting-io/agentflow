@@ -847,14 +847,22 @@ async def test_scoped_library_denies_sibling_reads_and_inherited_writes(fake_db)
     fake_db.rows[row.name] = row
     account = _user().model_copy(
         update={
+            "runtime_provider": "test",
             "runtime_scope_path": (
+                {"provider": "test", "scopeType": "tenant", "scopeId": "tenant"},
                 {"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},
                 {"provider": "test", "scopeType": "account", "scopeId": "account-a"},
-            )
+            ),
         }
     )
     sibling = _user().model_copy(
-        update={"runtime_scope_path": ({"provider": "test", "scopeType": "hq", "scopeId": "hq-b"},)}
+        update={
+            "runtime_provider": "test",
+            "runtime_scope_path": (
+                {"provider": "test", "scopeType": "tenant", "scopeId": "tenant"},
+                {"provider": "test", "scopeType": "hq", "scopeId": "hq-b"},
+            ),
+        }
     )
     assert (await get_prompt_block(row.name, current_user=account)).body == "body"
     with pytest.raises(ApiError) as hidden:
@@ -877,7 +885,13 @@ async def test_scoped_library_denies_sibling_reads_and_inherited_writes(fake_db)
 async def test_creation_uses_authenticated_selected_scope(fake_db):
     owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
     user = _user().model_copy(
-        update={"runtime_scope_path": ({"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},)}
+        update={
+            "runtime_provider": "test",
+            "runtime_scope_path": (
+                {"provider": "test", "scopeType": "tenant", "scopeId": "tenant"},
+                {"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},
+            ),
+        }
     )
     result = await create_prompt_block(PromptBlockCreateRequest(name="hq_custom", body="HQ rules"), current_user=user)
     assert result.owner_scope == owner

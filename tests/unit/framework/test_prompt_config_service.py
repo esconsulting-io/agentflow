@@ -522,7 +522,13 @@ async def test_scoped_reset_preview_preserves_the_owned_visibility_ceiling(fake_
         ),
     ]
     token = current_auth_principal.set(
-        SimpleNamespace(runtime_scope_path=({"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},))
+        SimpleNamespace(
+            runtime_provider="test",
+            runtime_scope_path=(
+                {"provider": "test", "scopeType": "tenant", "scopeId": "tenant"},
+                {"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},
+            ),
+        )
     )
     try:
         service = PromptConfigService()
@@ -555,7 +561,13 @@ async def test_scoped_draft_projection_excludes_sibling_shared_and_agent_rows(fa
         ),
     ]
     token = current_auth_principal.set(
-        SimpleNamespace(runtime_scope_path=({"provider": "test", "scopeType": "hq", "scopeId": "hq-b"},))
+        SimpleNamespace(
+            runtime_provider="test",
+            runtime_scope_path=(
+                {"provider": "test", "scopeType": "tenant", "scopeId": "tenant"},
+                {"provider": "test", "scopeType": "hq", "scopeId": "hq-b"},
+            ),
+        )
     )
     try:
         _, projected = await PromptConfigService().preview_tenant_prompt_state(

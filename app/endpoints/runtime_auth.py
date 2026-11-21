@@ -25,9 +25,7 @@ from app.middleware.auth0_middleware import (
 )
 import config.settings as config_settings
 from framework.budget import BudgetContext
-from framework.database.connection import get_database
 from framework.execution.runtime_session_tokens import RuntimeSessionError
-from framework.knowledge_bases.registry import list_unbound_knowledge_base_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -56,15 +54,6 @@ class RuntimeAuthRoute(APIRoute):
 
 
 router = APIRouter(tags=["auth"], route_class=RuntimeAuthRoute)
-
-RuntimeKnowledgeBaseCatalogLoader = Callable[[], Awaitable[list[str]]]
-
-
-def get_runtime_knowledge_base_catalog_loader() -> RuntimeKnowledgeBaseCatalogLoader:
-    async def load() -> list[str]:
-        return await list_unbound_knowledge_base_ids(await get_database())
-
-    return load
 
 
 class RuntimeScopeRefRequest(BaseModel):
@@ -285,9 +274,6 @@ async def exchange_runtime_auth(
     request: Request,
     body: Annotated[RuntimeAuthExchangeRequest, Body(default_factory=RuntimeAuthExchangeRequest)],
     effective_service: Annotated[ScopedConfigEffectiveService, Depends(get_scoped_config_effective_service)],
-    knowledge_base_catalog_loader: Annotated[
-        RuntimeKnowledgeBaseCatalogLoader, Depends(get_runtime_knowledge_base_catalog_loader)
-    ],
 ) -> RuntimeAuthExchangeResponse:
     """Exchange a plugin-authenticated runtime assertion for an AgentFlow session."""
     metadata = _metadata_from_body(body)
@@ -312,7 +298,6 @@ async def exchange_runtime_auth(
         principal=principal,
         requested_scope=requested_scope,
         effective_service=effective_service,
-        knowledge_base_catalog_loader=knowledge_base_catalog_loader,
     )
     scoped_context = runtime_sessions.build_runtime_scoped_context(
         principal=principal,
@@ -342,9 +327,6 @@ async def exchange_runtime_auth(
 async def refresh_runtime_auth(
     current_principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
     effective_service: Annotated[ScopedConfigEffectiveService, Depends(get_scoped_config_effective_service)],
-    knowledge_base_catalog_loader: Annotated[
-        RuntimeKnowledgeBaseCatalogLoader, Depends(get_runtime_knowledge_base_catalog_loader)
-    ],
 ) -> RuntimeAuthExchangeResponse:
     """Revalidate mapped tenant and scope authority, then rotate a live user session.
 
@@ -390,7 +372,6 @@ async def refresh_runtime_auth(
         principal=principal,
         requested_scope=requested_scope,
         effective_service=effective_service,
-        knowledge_base_catalog_loader=knowledge_base_catalog_loader,
         mapping_failure_is_fatal=not raw_scope_path,
         require_tenant_mapping=prior_scoped_context.get("tenantMapping") is not None,
     )

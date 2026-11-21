@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import datetime, timezone
 import time
@@ -28,7 +27,6 @@ from framework.execution.runtime_sessions import RuntimeSessionSnapshot
 from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.identity.display import extract_standard_profile_name
 from framework.identity.principal import PrincipalRef
-from framework.knowledge_bases.registry import list_unbound_knowledge_base_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -47,7 +45,6 @@ from framework.services.scoped_config_effective_service import (
 
 logger = get_logger()
 DEFAULT_RUNTIME_SESSION_SCOPES = ("agentflow:conversations", "agentflow:agent:chat")
-RuntimeKnowledgeBaseCatalogLoader = Callable[[], Awaitable[list[str]]]
 
 
 class RuntimeSessionResult(BaseModel):
@@ -239,7 +236,6 @@ async def resolve_runtime_context(
     principal: AuthPrincipal,
     requested_scope: ScopeRef | None,
     effective_service: ScopedConfigEffectiveService,
-    knowledge_base_catalog_loader: RuntimeKnowledgeBaseCatalogLoader,
     mapping_failure_is_fatal: bool = False,
     require_tenant_mapping: bool = False,
 ) -> tuple[
@@ -357,7 +353,6 @@ async def resolve_runtime_context(
         tenant_name=tenant_name,
         scope_path=scope_path,
         effective_service=effective_service,
-        knowledge_base_catalog_loader=knowledge_base_catalog_loader,
     )
     return tenant_name, mapping, scope_path, effective_config, budget_context, warnings
 
@@ -368,9 +363,7 @@ async def prepare_runtime_context(
     tenant_name: str,
     scope_path: ScopePath | None,
     effective_service: ScopedConfigEffectiveService,
-    knowledge_base_catalog_loader: RuntimeKnowledgeBaseCatalogLoader,
 ) -> tuple[EffectiveScopedConfig | None, BudgetContext]:
-    _ = knowledge_base_catalog_loader  # Retained as a dependency seam during strict-owner rollout.
     effective_config: EffectiveScopedConfig | None = None
     try:
         async with tenant_context(tenant_name):
@@ -471,7 +464,7 @@ async def _persist_runtime_snapshot(
 ) -> RuntimeSessionSnapshot:
     """Write one row fencing the session by generation and by scoped policy."""
 
-    from framework.database.connection import get_database, tenant_context
+    from framework.database.connection import tenant_context
     from framework.execution.runtime_sessions import (
         issue_runtime_snapshot_in_session,
         runtime_principal_key,
@@ -720,15 +713,11 @@ async def issue_machine_runtime_session(request: MachineRuntimeSessionRequest) -
         asserted_scope=request.scope_path,
     )
 
-    async def catalog() -> list[str]:
-        return await list_unbound_knowledge_base_ids(await get_database())
-
     effective_config, budget_context = await prepare_runtime_context(
         principal=principal,
         tenant_name=request.tenant_name,
         scope_path=request.scope_path,
         effective_service=ScopedConfigEffectiveService(),
-        knowledge_base_catalog_loader=catalog,
     )
     context = build_runtime_scoped_context(
         principal=principal,

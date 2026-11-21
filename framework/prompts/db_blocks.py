@@ -16,7 +16,7 @@ from framework.prompts.block_registry import (
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
 from framework.prompts.runtime_blocks import configured_dynamic_block_names
-from framework.prompts.scope_policy import can_read_prompt_block
+from framework.services.catalog_scope_policy import can_read_catalog_owner
 
 logger = get_logger()
 
@@ -50,7 +50,7 @@ def filter_db_prompt_blocks_for_agent(
     """Apply the same agent and availability filtering as ``load_db_prompt_blocks`` to preloaded rows."""
     filtered: list[BlockT] = []
     for block in blocks:
-        if not can_read_prompt_block({"owner_scope": block.owner_scope}):
+        if not can_read_catalog_owner(block.owner_scope):
             continue
         if not include_unavailable and not block.available:
             continue

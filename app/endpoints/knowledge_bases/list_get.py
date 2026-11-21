@@ -106,9 +106,7 @@ async def knowledge_base_summaries(
     is_tenant_admin: bool,
 ) -> list[KnowledgeBaseSummary]:
     """Catalog summaries for rows read by ``read_catalog_rows``, with the agents the caller can see."""
-    scope_authority = (
-        KnowledgeBaseScopeAuthority(selected_path=owner_scope_path) if owner_scope_path is not None else None
-    )
+    scope_authority = KnowledgeBaseScopeAuthority(selected_path=owner_scope_path or ())
     agents_by_kb = visible_agent_associations(
         await (await get_database()).get_agent_refs_by_kb([row["id"] for row in rows]), principal=current_user
     )
@@ -132,22 +130,20 @@ async def knowledge_base_summaries(
 def _owner_fields(
     owner_scope: ScopeRef | None,
     *,
-    scope_authority: KnowledgeBaseScopeAuthority | None,
+    scope_authority: KnowledgeBaseScopeAuthority,
     can_write: bool,
 ) -> dict[str, object]:
-    if scope_authority is not None:
-        return {
-            "owner_scope": owner_scope,
-            "scope_relation": scope_authority.relation(owner_scope),
-            "editable": scope_authority.can_manage_owner(owner_scope) and can_write,
-        }
-    return {"owner_scope": owner_scope, "scope_relation": "unknown", "editable": owner_scope is None and can_write}
+    return {
+        "owner_scope": owner_scope,
+        "scope_relation": scope_authority.relation(owner_scope),
+        "editable": scope_authority.can_manage_owner(owner_scope) and can_write,
+    }
 
 
 def _catalog_fields(
     row: RowMapping,
     *,
-    scope_authority: KnowledgeBaseScopeAuthority | None,
+    scope_authority: KnowledgeBaseScopeAuthority,
     can_write: bool,
     agents: list[AgentRef],
 ) -> dict[str, Any]:
@@ -234,9 +230,7 @@ async def authorized_knowledge_base_detail(
 ) -> KnowledgeBaseDetail:
     """Detail of a KB the caller is already authorized to read, including a provisional (not yet published) KB."""
     owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
-    scope_authority = (
-        KnowledgeBaseScopeAuthority(selected_path=owner_scope_path) if owner_scope_path is not None else None
-    )
+    scope_authority = KnowledgeBaseScopeAuthority(selected_path=owner_scope_path or ())
     is_tenant_admin = await is_tenant_admin_user_principal(current_user, detail=_KB_ADMIN_DETAIL)
     db = await get_database()
     async with db.async_session_factory() as session:

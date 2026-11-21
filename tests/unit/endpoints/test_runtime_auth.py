@@ -53,10 +53,6 @@ def _replace_provider(kind: ProviderKind, provider_id: str, provider: object) ->
     plugin_registry.restore({**providers, kind: {**providers[kind], provider_id: provider}})
 
 
-async def _empty_ids() -> list[str]:
-    return []
-
-
 @pytest.mark.asyncio
 async def test_signed_customer_session_cannot_discover_or_execute_admin_only_agent(configured_runtime, monkeypatch):
     from types import SimpleNamespace
@@ -442,7 +438,6 @@ def _test_app(
     app = FastAPI()
     app.include_router(runtime_auth.router, prefix="/api/v1")
     app.dependency_overrides[runtime_auth.get_scoped_config_effective_service] = lambda: effective_service
-    app.dependency_overrides[runtime_auth.get_runtime_knowledge_base_catalog_loader] = lambda: lambda: _empty_ids()
     _ = snapshot_service  # persistence is patched at the module seam, not injected
 
     @app.get("/api/v1/probe")
@@ -1123,11 +1118,6 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
     )
     app = _test_app(effective_service, configured_runtime.snapshot_service)
 
-    async def legacy_knowledge_bases() -> list[str]:
-        return ["kb-legacy-unbound"]
-
-    app.dependency_overrides[runtime_auth.get_runtime_knowledge_base_catalog_loader] = lambda: legacy_knowledge_bases
-
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchange = await client.post(
             "/api/v1/auth/runtime/exchange",
@@ -1708,7 +1698,6 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
         tenant_name="runtime_tenant",
         scope_path=path,
         effective_service=service,
-        knowledge_base_catalog_loader=_empty_ids,
     )
     context = runtime_sessions.build_runtime_scoped_context(
         principal=principal,

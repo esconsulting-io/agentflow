@@ -54,9 +54,13 @@ from framework.prompts.block_registry import (
 )
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
-from framework.prompts.scope_policy import can_manage_prompt_block, can_read_prompt_block, selected_block_owner
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.catalog_scope_policy import (
+    can_manage_catalog_owner,
+    can_read_catalog_owner,
+    catalog_creation_owner,
+)
 
 logger = get_logger()
 router = APIRouter(tags=["prompt-blocks"])
@@ -494,10 +498,10 @@ async def _prompt_block_row_mutation(block_name: str, current_user: Authenticate
 
 
 def _require_block_management(row: Any, principal: AuthenticatedPrincipal) -> None:
-    block = {"owner_scope": row.owner_scope if row is not None else None}
-    if not can_read_prompt_block(block, principal):
+    owner_scope = row.owner_scope if row is not None else None
+    if not can_read_catalog_owner(owner_scope, principal):
         raise _not_found(row.name)
-    if not can_manage_prompt_block(block, principal):
+    if not can_manage_catalog_owner(owner_scope, principal):
         raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", "Edit this shared block at its creation scope.")
 
 
@@ -577,7 +581,7 @@ def _block_fields(name: str, row: PromptBlockData | None, principal: Authenticat
         "id": name,
         "name": name,
         "source": "custom" if prompt_block_registry.get_block(name) is None else "system",
-        "editable": can_manage_prompt_block({"owner_scope": fields["owner_scope"]}, principal),
+        "editable": can_manage_catalog_owner(fields["owner_scope"], principal),
         **fields,
     }
 
@@ -627,9 +631,7 @@ async def list_prompt_blocks(current_user: PromptBlockAdmin) -> list[PromptBlock
     """Code-registered blocks (with any tenant override merged in) and tenant-created blocks the caller can read."""
     db = await get_database()
     db_rows = await db.list_prompt_blocks(include_body=False)
-    readable_rows = {
-        row.name: row for row in db_rows if can_read_prompt_block({"owner_scope": row.owner_scope}, current_user)
-    }
+    readable_rows = {row.name: row for row in db_rows if can_read_catalog_owner(row.owner_scope, current_user)}
     registered_names = [registration.name for registration in prompt_block_registry.get_all_blocks()]
     blocks = [
         *(_block_fields(name, readable_rows.get(name), current_user) for name in registered_names),
@@ -657,7 +659,7 @@ async def list_prompt_blocks(current_user: PromptBlockAdmin) -> list[PromptBlock
 )
 async def create_prompt_block(request: PromptBlockCreateRequest, current_user: PromptBlockAdmin) -> PromptBlockDetail:
     """Create a scoped fixed-text block or template, or a tenant override of a code-registered static block."""
-    owner_scope = selected_block_owner(current_user)
+    owner_scope = catalog_creation_owner(current_user)
     reg = prompt_block_registry.get_block(request.name)
     if reg is not None and owner_scope is not None:
         raise ApiError(
@@ -720,7 +722,7 @@ async def get_prompt_block(
 ) -> PromptBlockDetail:
     """The block's metadata and body; a tenant override is merged over its code registration."""
     db_row = await _db_prompt_block(prompt_block_id, owner_agent_id)
-    if db_row is not None and not can_read_prompt_block({"owner_scope": db_row.owner_scope}, current_user):
+    if db_row is not None and not can_read_catalog_owner(db_row.owner_scope, current_user):
         raise _not_found(prompt_block_id)
     if db_row is None and prompt_block_registry.get_block(prompt_block_id) is None:
         raise _not_found(prompt_block_id)
@@ -1096,7 +1098,7 @@ async def preview_prompt_block(
     db = await get_database()
     await _bind_preview_agent_context(preview_agent_name, db)
     db_row = await db.get_prompt_block(block_name)
-    if db_row is not None and not can_read_prompt_block({"owner_scope": db_row.owner_scope}, current_user):
+    if db_row is not None and not can_read_catalog_owner(db_row.owner_scope, current_user):
         raise _not_found(block_name)
     reg = prompt_block_registry.get_block(block_name)
     static_body: str | None = None

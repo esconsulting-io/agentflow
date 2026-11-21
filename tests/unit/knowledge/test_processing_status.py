@@ -7,6 +7,7 @@ from app.endpoints.knowledge_bases.list_get import _catalog_fields
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -45,7 +46,7 @@ def test_catalog_and_runtime_report_only_recorded_status(source_type, status):
         "has_source_inventory": False,
         "visible_processing_status": None,
     }
-    fields = _catalog_fields(row, scope_authority=None, can_write=False, agents=[])
+    fields = _catalog_fields(row, scope_authority=KnowledgeBaseScopeAuthority(), can_write=False, agents=[])
     assert fields["processing_status"] == status
     assert kb.to_dict()["processing_status"] == status
 

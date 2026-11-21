@@ -12,6 +12,7 @@ from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import list_get as list_get_endpoint, update as update_endpoint
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 KB_ID = UUID("00000000-0000-4000-8000-0000000000b1")
@@ -355,7 +356,9 @@ def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:
         "visible_processing_status": None,
     }
 
-    fields = list_get_endpoint._catalog_fields(row, scope_authority=None, can_write=False, agents=[])
+    fields = list_get_endpoint._catalog_fields(
+        row, scope_authority=KnowledgeBaseScopeAuthority(), can_write=False, agents=[]
+    )
     assert fields["requires_reindex"] is True
 
 

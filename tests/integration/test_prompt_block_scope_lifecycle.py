@@ -74,17 +74,24 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
             user_id=canonical_test_user_id("auth0|block-scope-test"), tenant_name="contoso"
         ).model_copy(
             update={
+                "runtime_provider": "test",
                 "runtime_scope_path": (
+                    {"provider": "test", "scopeType": "tenant", "scopeId": "tenant"},
                     {"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},
                     {"provider": "test", "scopeType": "account", "scopeId": "account-a"},
-                )
+                ),
             }
         )
         current_auth_principal.set(account)
         loaded = await db_blocks.load_db_prompt_blocks()
         assert next(block for block in loaded if block.name == block_name).body == "Private HQ instructions"
         sibling = account.model_copy(
-            update={"runtime_scope_path": ({"provider": "test", "scopeType": "hq", "scopeId": "hq-b"},)}
+            update={
+                "runtime_scope_path": (
+                    {"provider": "test", "scopeType": "tenant", "scopeId": "tenant"},
+                    {"provider": "test", "scopeType": "hq", "scopeId": "hq-b"},
+                )
+            }
         )
         current_auth_principal.set(sibling)
         visible = await db_blocks.load_db_prompt_blocks()

@@ -7,7 +7,6 @@ from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, Knowle
 from framework.plugins.contracts import ScopeRef
 from framework.services.knowledge_base_scope_service import (
     runtime_knowledge_base_assignment_authorizer,
-    runtime_visible_knowledge_base_scope,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -81,26 +80,14 @@ async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_s
     finally:
         clear_context()
 
-    assert authorization.readable_ids == frozenset({HQ_KB, ACCOUNT_KB})
+    # A saved projection without bindings reaches tenant-wide KBs; the signed catalog binds only HQ and account KBs.
+    tenant_wide = {OWNERLESS_KB} if saved_scope else set()
+    assert authorization.readable_ids == frozenset({HQ_KB, ACCOUNT_KB, *tenant_wide})
     assert authorization.manageable_ids == frozenset({ACCOUNT_KB})
 
 
 @pytest.mark.asyncio
-async def test_strict_worker_without_saved_scope_denies_every_knowledge_base(monkeypatch) -> None:
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict")
-    clear_context()
-
-    authorizer = await runtime_knowledge_base_assignment_authorizer()
-    authorization = await authorizer([HQ_KB, ACCOUNT_KB])
-
-    assert authorization.readable_ids == frozenset()
-    assert authorization.manageable_ids == frozenset()
-    assert await runtime_visible_knowledge_base_scope([HQ_KB, ACCOUNT_KB]) == []
-
-
-@pytest.mark.asyncio
-async def test_compatible_worker_without_saved_scope_only_sees_ownerless_legacy(monkeypatch) -> None:
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
+async def test_worker_without_saved_scope_only_sees_tenant_wide_knowledge_bases() -> None:
     clear_context()
     authorizer = await runtime_knowledge_base_assignment_authorizer()
     authorization = await authorizer([HQ_KB, ACCOUNT_KB, SIBLING_KB, OWNERLESS_KB], _Session())
@@ -147,7 +134,6 @@ async def test_authorization_rejects_malformed_ids_before_database_access(monkey
     from framework.services import knowledge_base_scope_service
     from tests.fixtures.principals import authenticated_principal_fixture
 
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
     clear_context()
     database = AsyncMock(side_effect=AssertionError("Malformed IDs must fail before checkout"))
     if surface == "runtime":

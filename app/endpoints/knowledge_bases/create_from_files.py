@@ -64,6 +64,7 @@ from framework.llm.litellm_service import (
     RunBudgetReached,
 )
 from framework.plugins.contracts import PluginProviderUnavailableError
+from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
@@ -224,6 +225,9 @@ async def create_kb_from_files(
     not assigned to any agent.
     """
     selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
+    creation_scope = selected_scope_path[-1] if selected_scope_path else None
+    owner_path = catalog_owner_path(selected_scope_path or ())
+    owner_scope = owner_path[-1] if owner_path else None
     budget_context = current_user.runtime_budget_context
     if budget_context is None:
         raise HTTPException(
@@ -262,7 +266,7 @@ async def create_kb_from_files(
             overlap_percentage=overlap_percentage,
             vector_db_type=vector_db_type,
             chunking_strategy=chunking_strategy,
-            owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
+            owner_scope=owner_scope,
         )
         await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
 
@@ -370,7 +374,7 @@ async def create_kb_from_files(
             created_by_user_id=current_user.user_id,
             tenant=current_user.tenant_name,
             source_config=file_source_config,
-            owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
+            owner_scope=owner_scope,
             kb_id=str(target_kb_id),
         )
         # Resolve the tenant's effective embedding model, which the sources' processing fingerprint includes.
@@ -396,6 +400,7 @@ async def create_kb_from_files(
             user_id=current_user.user_id,
             tenant_id=current_user.tenant_name,
             budget_context=budget_context,
+            creation_scope=creation_scope,
         )
 
         # The description needs only the file names, so it does not wait for ingestion.

@@ -40,7 +40,7 @@ def _row(**overrides: object) -> dict[str, object]:
 
 
 def _summary(row: dict[str, object], **kwargs: object) -> KnowledgeBaseSummary:
-    fields = {"scope_authority": None, "can_write": False, "agents": [], **kwargs}
+    fields = {"scope_authority": KnowledgeBaseScopeAuthority(), "can_write": False, "agents": [], **kwargs}
     return KnowledgeBaseSummary.model_validate(_catalog_fields(row, **fields))  # type: ignore[arg-type]
 
 
@@ -63,7 +63,7 @@ def test_catalog_row_exposes_tenant_wide_availability_and_standard_fields():
     assert summary.available is False
     assert summary.embedding_model == "openai/text-embedding-3-large"
     assert summary.owner_scope == ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
-    assert summary.scope_relation == "unknown"
+    assert summary.scope_relation == "out_of_scope"
     assert summary.editable is False
     assert summary.source == "custom"
     assert summary.default_for_new_agent is False
@@ -76,11 +76,11 @@ def test_only_system_kb_rows_are_system_sourced():
     assert _summary(_row(managed_by="something_else")).source == "custom"
 
 
-def test_ownerless_legacy_catalog_row_is_editable_when_caller_can_write():
+def test_tenant_wide_catalog_row_is_editable_when_caller_can_write():
     summary = _summary(_row(), can_write=True)
 
     assert summary.owner_scope is None
-    assert summary.scope_relation == "unknown"
+    assert summary.scope_relation == "tenant"
     assert summary.editable is True
 
 

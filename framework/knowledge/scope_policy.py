@@ -1,35 +1,32 @@
-"""Provider-neutral knowledge-base ownership relations.
+"""Knowledge-base owner relations and the execution-carried read ceiling.
 
-An explicit owner is the maximum visibility boundary. Bindings and ordinary
-content permissions may narrow access later, but a missing owner never grants
-product-wide access.
+Owner reach follows the shared rule in ``framework.services.catalog_scope_policy``: an ownerless KB is tenant-wide
+and an owned KB is reachable from its owner scope and the scopes below it. Bindings and content permissions narrow
+access further.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import os
 from typing import Any, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
+from framework.services.catalog_scope_policy import (
+    owner_is_manageable,
+    owner_is_readable,
+    scope_refs_from_runtime_path,
+)
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
 
-KnowledgeBaseScopeRelation = Literal["unknown", "local", "inherited", "out_of_scope"]
+KnowledgeBaseScopeRelation = Literal["tenant", "local", "inherited", "out_of_scope"]
 KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY = "knowledge_base_scope"
-KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV = "AGENTFLOW_KB_SCOPE_ENFORCEMENT"
-KnowledgeBaseScopeEnforcementMode = Literal["compatible", "strict_creation", "strict"]
-_SCOPE_ENFORCEMENT_MODES = frozenset({"compatible", "strict_creation", "strict"})
 
 
 class KnowledgeBaseOwnerError(ValueError):
     """Persisted or resolved ownership data is incomplete or inconsistent."""
-
-
-class KnowledgeBaseScopeEnforcementError(RuntimeError):
-    """The configured KB rollout phase is invalid and access must fail closed."""
 
 
 async def validate_knowledge_base_owner_in_session(session: AsyncSession, owner_scope: ScopeRef | None) -> None:
@@ -39,24 +36,6 @@ async def validate_knowledge_base_owner_in_session(session: AsyncSession, owner_
             await validate_scope_writes_in_session(session, (ScopeWriteRequest(scope=owner_scope),))
         except ValueError:
             raise KnowledgeBaseOwnerError("Scope is unavailable") from None
-
-
-def knowledge_base_scope_enforcement_mode() -> KnowledgeBaseScopeEnforcementMode:
-    """Return the rollout phase shared by HTTP requests and background workers."""
-    mode = os.getenv(KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV, "compatible").strip().lower()
-    if mode not in _SCOPE_ENFORCEMENT_MODES:
-        raise KnowledgeBaseScopeEnforcementError(
-            f"{KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV} must be compatible, strict_creation, or strict"
-        )
-    return cast(KnowledgeBaseScopeEnforcementMode, mode)
-
-
-def strict_knowledge_base_creation_enabled() -> bool:
-    return knowledge_base_scope_enforcement_mode() in {"strict_creation", "strict"}
-
-
-def strict_knowledge_base_reads_enabled() -> bool:
-    return knowledge_base_scope_enforcement_mode() == "strict"
 
 
 def owner_scope_from_columns(
@@ -80,34 +59,8 @@ def owner_scope_from_columns(
         raise KnowledgeBaseOwnerError("Knowledge-base owner scope is invalid") from exc
 
 
-def scope_refs_from_runtime_path(path: object) -> tuple[ScopeRef, ...]:
-    """Parse a signed runtime path; invalid or mixed-provider paths deny all."""
-    if not isinstance(path, Sequence) or isinstance(path, (str, bytes)):
-        return ()
-    refs: list[ScopeRef] = []
-    allowed_keys = {"provider", "scopeType", "scopeId", "displayName", "description", "parent", "metadata"}
-    for raw in path:
-        if not isinstance(raw, Mapping):
-            return ()
-        if set(raw) - allowed_keys:
-            return ()
-        values = (raw.get("provider"), raw.get("scopeType"), raw.get("scopeId"))
-        if any(not isinstance(value, str) or not value or value != value.strip() for value in values):
-            return ()
-        provider, scope_type, scope_id = (cast(str, value) for value in values)
-        try:
-            refs.append(ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id))
-        except ValueError:
-            return ()
-    if not refs or len(set(refs)) != len(refs):
-        return ()
-    if any(ref.provider != refs[0].provider for ref in refs):
-        return ()
-    return tuple(refs)
-
-
 def runtime_principal_can_read_owner(principal: object, owner_scope: ScopeRef | None) -> bool:
-    """Apply the ownership ceiling for runtime and legacy unscoped callers."""
+    """Apply the ownership ceiling for runtime callers and callers with no signed scope."""
     from framework.context.tool_context import get_knowledge_base_scope
     from framework.execution.scoped_runtime import has_runtime_scope_context
 
@@ -118,7 +71,7 @@ def runtime_principal_can_read_owner(principal: object, owner_scope: ScopeRef | 
         if not has_runtime_scope_context(principal):
             return True
     if not has_runtime_scope_context(principal):
-        return owner_scope is None
+        return owner_is_readable(owner_scope, ())
     selected_path = scope_refs_from_runtime_path(getattr(principal, "runtime_scope_path", ()))
     return bool(selected_path) and KnowledgeBaseScopeAuthority(selected_path=selected_path).can_read_owner(owner_scope)
 
@@ -126,22 +79,19 @@ def runtime_principal_can_read_owner(principal: object, owner_scope: ScopeRef | 
 def runtime_principal_can_read_knowledge_base(principal: object, kb_id: str, owner_scope: ScopeRef | None) -> bool:
     """Intersect the principal's owner ceiling with a saved execution projection."""
     from framework.context.tool_context import get_knowledge_base_scope
-    from framework.execution.scoped_runtime import has_runtime_scope_context
 
     if not runtime_principal_can_read_owner(principal, owner_scope):
         return False
     projection = get_knowledge_base_scope()
-    if projection is not None:
-        return projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=False)
-    return not strict_knowledge_base_reads_enabled() or has_runtime_scope_context(principal)
+    return projection is None or projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=False)
 
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeBaseScopeAuthority:
     """Owner relation at one canonical provider path.
 
-    ``inventory`` is reserved for operator tooling: it can report every row,
-    including unknown owners, but it never grants lifecycle management.
+    An empty ``selected_path`` is a caller with no selected scope. ``inventory`` is reserved for operator tooling: it
+    reads every row but never grants lifecycle management.
     """
 
     selected_path: tuple[ScopeRef, ...] = ()
@@ -164,30 +114,21 @@ class KnowledgeBaseScopeAuthority:
         return self.selected_path[-1] if self.selected_path else None
 
     def relation(self, owner_scope: ScopeRef | None) -> KnowledgeBaseScopeRelation:
-        if owner_scope is None:
-            return "unknown"
-        if self.deny_all or owner_scope not in self.selected_path:
+        if self.deny_all or not owner_is_readable(owner_scope, self.selected_path):
             return "out_of_scope"
+        if owner_scope is None:
+            return "tenant"
         return "local" if owner_scope == self.selected_scope else "inherited"
 
     def can_read_owner(self, owner_scope: ScopeRef | None) -> bool:
         if self.deny_all:
             return False
-        if self.inventory:
-            return True
-        return self.relation(owner_scope) in {"local", "inherited"}
+        return self.inventory or owner_is_readable(owner_scope, self.selected_path)
 
     def can_manage_owner(self, owner_scope: ScopeRef | None) -> bool:
-        if self.deny_all or self.inventory or owner_scope is None:
+        if self.deny_all or self.inventory:
             return False
-        return owner_scope == self.selected_scope
-
-    def owner_fields(self, owner_scope: ScopeRef | None) -> dict[str, object]:
-        return {
-            "owner_scope": owner_scope.model_dump() if owner_scope is not None else None,
-            "scope_relation": self.relation(owner_scope),
-            "can_manage": self.can_manage_owner(owner_scope),
-        }
+        return owner_is_manageable(owner_scope, self.selected_path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,18 +234,11 @@ def _optional_exact_id_set(value: object, field_name: str) -> frozenset[str] | N
 
 __all__ = [
     "KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY",
-    "KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV",
     "KnowledgeBaseOwnerError",
     "KnowledgeBaseScopeAuthority",
-    "KnowledgeBaseScopeEnforcementError",
-    "KnowledgeBaseScopeEnforcementMode",
     "KnowledgeBaseScopeProjection",
     "KnowledgeBaseScopeRelation",
-    "knowledge_base_scope_enforcement_mode",
     "owner_scope_from_columns",
-    "scope_refs_from_runtime_path",
-    "strict_knowledge_base_creation_enabled",
-    "strict_knowledge_base_reads_enabled",
     "validate_knowledge_base_owner_in_session",
     "runtime_principal_can_read_owner",
     "runtime_principal_can_read_knowledge_base",

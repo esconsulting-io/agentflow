@@ -31,17 +31,23 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
     suffix = uuid4().hex
     name, tenant = f"template_{suffix}", f"template_tenant_{suffix}"
     agent_ids = [f"template_agent_{suffix}_{index}" for index in range(2)]
+    # A tenant-scope caller has no selection; hq and account sit below the directory root.
     path = []
     if scope_type != "tenant":
+        path.append({"provider": "test", "scopeType": "tenant", "scopeId": "tenant"})
         path.append({"provider": "test", "scopeType": "hq", "scopeId": "hq-a"})
     if scope_type == "account":
         path.append({"provider": "test", "scopeType": "account", "scopeId": "account-a"})
-    owner = None if not path else {"provider": "test", "scope_type": scope_type, "scope_id": path[-1]["scopeId"]}
+    owner = (
+        None
+        if scope_type == "tenant"
+        else {"provider": "test", "scope_type": scope_type, "scope_id": path[-1]["scopeId"]}
+    )
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|shared-template"),
         tenant_name=tenant,
         token_scopes=["agentflow:admin"],
-    ).model_copy(update={"runtime_scope_path": tuple(path)})
+    ).model_copy(update={"runtime_provider": "test" if path else None, "runtime_scope_path": tuple(path)})
     token = current_auth_principal.set(principal)
 
     async def get_database():
@@ -113,9 +119,9 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
 
             if scope_type != "tenant":
                 sibling_path = (
-                    [{"provider": "test", "scopeType": "hq", "scopeId": "hq-b"}]
+                    [path[0], {"provider": "test", "scopeType": "hq", "scopeId": "hq-b"}]
                     if scope_type == "hq"
-                    else [path[0], {"provider": "test", "scopeType": "account", "scopeId": "account-b"}]
+                    else [*path[:2], {"provider": "test", "scopeType": "account", "scopeId": "account-b"}]
                 )
                 principal = principal.model_copy(update={"runtime_scope_path": tuple(sibling_path)})
                 assert (await client.get(f"/api/v1/prompt-blocks/{name}")).status_code == 404

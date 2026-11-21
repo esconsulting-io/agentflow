@@ -20,10 +20,9 @@ from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeAuthority,
     KnowledgeBaseScopeProjection,
     owner_scope_from_columns,
-    scope_refs_from_runtime_path,
-    strict_knowledge_base_reads_enabled,
 )
 from framework.plugins.contracts import ScopeRef
+from framework.services.catalog_scope_policy import scope_refs_from_runtime_path
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorization,
     KnowledgeBaseAssignmentAuthorizer,
@@ -33,12 +32,14 @@ from framework.services.knowledge_base_assignments import (
 def runtime_session_knowledge_base_projection(principal: AuthenticatedPrincipal) -> KnowledgeBaseScopeProjection:
     """The KB ceiling signed into a runtime principal: its scope path, narrowed to its governed KB catalog.
 
-    A principal without a valid signed path reads no scoped KB.
+    A tenant-level principal (no signed path) has no selected scope and reads tenant-wide KBs; a principal whose signed
+    path is present but invalid reads none.
     """
     path = scope_refs_from_runtime_path(principal.runtime_scope_path)
+    invalid_path = bool(principal.runtime_scope_path) and not path
     governed = runtime_resource_type_is_governed(principal, resource_type="knowledge_base")
     return KnowledgeBaseScopeProjection(
-        authority=KnowledgeBaseScopeAuthority(selected_path=path, deny_all=not path),
+        authority=KnowledgeBaseScopeAuthority(selected_path=path, deny_all=invalid_path),
         effective_kb_ids=(
             frozenset(runtime_effective_resources(principal).knowledge_bases or ()) if governed else None
         ),
@@ -54,9 +55,10 @@ def knowledge_base_scope_allows(
     owner_scope: ScopeRef | None,
     manage: bool,
 ) -> bool:
-    """Apply a scope ceiling to one KB. Without a ceiling, only ownerless KBs are in reach."""
+    """Apply a scope ceiling to one KB. Without a ceiling the caller has no selected scope."""
     if projection is None:
-        return owner_scope is None
+        authority = KnowledgeBaseScopeAuthority()
+        return authority.can_manage_owner(owner_scope) if manage else authority.can_read_owner(owner_scope)
     return projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=manage)
 
 
@@ -108,11 +110,6 @@ def knowledge_base_scope_authorizer(
     return authorize
 
 
-async def _deny_all(kb_ids: list[str], session: Any | None = None) -> KnowledgeBaseAssignmentAuthorization:
-    del kb_ids, session
-    return KnowledgeBaseAssignmentAuthorization(frozenset(), frozenset())
-
-
 async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignmentAuthorizer:
     """Batch KB reach for the current execution: its bound projection, else the signed principal's ceiling."""
     projection = get_knowledge_base_scope()
@@ -123,8 +120,6 @@ async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignm
             or runtime_resource_type_is_governed(principal, resource_type="knowledge_base")
         ):
             projection = runtime_session_knowledge_base_projection(principal)
-    if projection is None and strict_knowledge_base_reads_enabled():
-        return _deny_all
     return knowledge_base_scope_authorizer(projection)
 
 

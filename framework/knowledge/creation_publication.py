@@ -2,9 +2,8 @@
 
 A created knowledge base stays inactive while its ``kb_reindex`` (files) or ``kb_refresh`` (website) job runs. When
 the job succeeds it becomes active; when the job fails or is cancelled it is kept as an empty index whose processing
-status is ``failed``, so its owner sees the failure in the management catalog and can retry or delete it. Either
-way a scoped creation is bound to its owner scope in the same transaction. Creation never assigns the new
-knowledge base to an agent.
+status is ``failed``, so its owner sees the failure in the management catalog and can retry or delete it. Creation
+never assigns the new knowledge base to an agent.
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.knowledge.processing_status import with_processing_status
-from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.security.redaction import redact_text
 
 CREATION_JOB_CONFIG_KEY = "creation"
@@ -37,30 +35,13 @@ async def _lock_unpublished(session: AsyncSession, kb_id: str) -> Any:
     return (
         await session.execute(
             sa.text(
-                "SELECT config, is_active, source_index_empty, owner_provider, owner_scope_type, owner_scope_id, "
+                "SELECT config, is_active, source_index_empty, "
                 "EXISTS (SELECT 1 FROM kb_documents d WHERE d.kb_id = knowledge_bases.id) AS has_chunks "
                 "FROM knowledge_bases WHERE id = CAST(:kb_id AS uuid) FOR UPDATE"
             ),
             {"kb_id": kb_id},
         )
     ).one_or_none()
-
-
-async def _bind_owner_scope(session: AsyncSession, kb_id: str, row: Any) -> None:
-    owner_scope = owner_scope_from_columns(row.owner_provider, row.owner_scope_type, row.owner_scope_id)
-    if owner_scope is None:
-        return
-    from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
-
-    await upsert_scoped_resource_binding_in_session(
-        session,
-        provider=owner_scope.provider,
-        scope_type=owner_scope.scope_type,
-        scope_id=owner_scope.scope_id,
-        resource_type="knowledge_base",
-        resource_id=kb_id,
-        binding_action="add",
-    )
 
 
 async def _write_terminal_row(
@@ -91,7 +72,6 @@ async def publish_created_knowledge_base_in_session(
     if not row.has_chunks:
         return False
     await _write_terminal_row(session, kb_id, is_active=True, source_config=source_config)
-    await _bind_owner_scope(session, kb_id, row)
     return True
 
 
@@ -111,4 +91,3 @@ async def fail_created_knowledge_base_in_session(session: AsyncSession, *, kb_id
         website_config["needs_refresh"] = True
         source_config["website"] = website_config
     await _write_terminal_row(session, kb_id, is_active=False, source_config=source_config)
-    await _bind_owner_scope(session, kb_id, row)

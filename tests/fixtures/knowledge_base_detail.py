@@ -2,6 +2,7 @@
 
 from app.endpoints.knowledge_bases.list_get import _catalog_fields
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 
 
 def knowledge_base_detail_fixture(knowledge_base_id: str, *, available: bool = True) -> KnowledgeBaseDetail:
@@ -29,7 +30,7 @@ def knowledge_base_detail_fixture(knowledge_base_id: str, *, available: bool = T
     }
     return KnowledgeBaseDetail.model_validate(
         {
-            **_catalog_fields(row, scope_authority=None, can_write=True, agents=[]),
+            **_catalog_fields(row, scope_authority=KnowledgeBaseScopeAuthority(), can_write=True, agents=[]),
             "processing_stats": {"total_characters": 0, "total_words": 0, "avg_chunk_size": 0.0},
             "files_without_readable_content": [],
         }

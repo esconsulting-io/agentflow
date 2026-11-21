@@ -85,18 +85,16 @@ async def knowledge_base_catalog_access(
     if scope is not None and scope.effective_kb_ids is not None:
         params["scoped_kb_ids"] = sorted(scope.effective_kb_ids)
         sql += " AND k.id::text = ANY(CAST(:scoped_kb_ids AS text[]))"
-    if owner_path is None:
-        sql += " AND k.owner_provider IS NULL AND k.owner_scope_type IS NULL AND k.owner_scope_id IS NULL"
-    else:
-        owner_clauses = []
-        for index, owner in enumerate(owner_path):
-            params[f"owner_provider_{index}"] = owner.provider
-            params[f"owner_scope_type_{index}"] = owner.scope_type
-            params[f"owner_scope_id_{index}"] = owner.scope_id
-            owner_clauses.append(
-                f"(k.owner_provider = :owner_provider_{index} "
-                f"AND k.owner_scope_type = :owner_scope_type_{index} "
-                f"AND k.owner_scope_id = :owner_scope_id_{index})"
-            )
-        sql += f" AND ({' OR '.join(owner_clauses)})"
+    # Owner reach (``owner_is_readable``): tenant-wide KBs, plus KBs owned by a scope on the selected path.
+    owner_clauses = ["(k.owner_provider IS NULL AND k.owner_scope_type IS NULL AND k.owner_scope_id IS NULL)"]
+    for index, owner in enumerate(owner_path or ()):
+        params[f"owner_provider_{index}"] = owner.provider
+        params[f"owner_scope_type_{index}"] = owner.scope_type
+        params[f"owner_scope_id_{index}"] = owner.scope_id
+        owner_clauses.append(
+            f"(k.owner_provider = :owner_provider_{index} "
+            f"AND k.owner_scope_type = :owner_scope_type_{index} "
+            f"AND k.owner_scope_id = :owner_scope_id_{index})"
+        )
+    sql += f" AND ({' OR '.join(owner_clauses)})"
     return KnowledgeBaseCatalogAccess(sql + access_sql, params, owner_path, is_admin)

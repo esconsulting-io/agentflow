@@ -153,9 +153,8 @@ async def test_system_kb_catalog_sync_serializes_the_entire_transaction(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_postgres(monkeypatch) -> None:
-    """Compatibility may read legacy rows, but cannot recover a sibling by omitting scope."""
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
+async def test_omitted_scope_catalog_and_assignments_exclude_owned_knowledge_bases_postgres(monkeypatch) -> None:
+    """A caller with no selected scope reads tenant-wide KBs and cannot recover an owned one by omitting scope."""
     async with _disposable_migration_database() as database_url:
         await _alembic(database_url, "upgrade", "head")
         engine = create_async_engine(database_url.replace("+psycopg", "+asyncpg"))

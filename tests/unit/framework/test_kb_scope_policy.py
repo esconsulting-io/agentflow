@@ -10,9 +10,9 @@ from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeProjection,
     owner_scope_from_columns,
     runtime_principal_can_read_owner,
-    scope_refs_from_runtime_path,
 )
 from framework.plugins.contracts import ScopeRef
+from framework.services.catalog_scope_policy import scope_refs_from_runtime_path
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -31,10 +31,10 @@ FRANCHISE_HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="franchis
         (DOWNTOWN, "local", True, True),
         (AIRPORT, "out_of_scope", False, False),
         (FRANCHISE_HQ, "out_of_scope", False, False),
-        (None, "unknown", False, False),
+        (None, "tenant", True, False),
     ],
 )
-def test_account_owner_relations_fail_closed(
+def test_account_owner_relations(
     owner: ScopeRef | None,
     relation: str,
     can_read: bool,
@@ -47,18 +47,22 @@ def test_account_owner_relations_fail_closed(
     assert authority.can_manage_owner(owner) is can_manage
 
 
-def test_product_and_hq_manage_only_their_exact_owner_scope() -> None:
+def test_root_manages_tenant_wide_and_hq_manages_only_its_exact_owner_scope() -> None:
+    unselected = KnowledgeBaseScopeAuthority()
     product = KnowledgeBaseScopeAuthority((PRODUCT,))
     hq = KnowledgeBaseScopeAuthority((PRODUCT, NATIONAL_HQ))
 
-    assert product.owner_fields(PRODUCT)["can_manage"] is True
+    assert unselected.can_manage_owner(None) is True
+    assert unselected.can_read_owner(PRODUCT) is False
+    assert product.can_manage_owner(None) is True
     assert product.can_read_owner(NATIONAL_HQ) is False
-    assert hq.owner_fields(NATIONAL_HQ)["can_manage"] is True
-    assert hq.owner_fields(PRODUCT)["scope_relation"] == "inherited"
-    assert hq.owner_fields(PRODUCT)["can_manage"] is False
+    assert hq.can_manage_owner(NATIONAL_HQ) is True
+    assert hq.can_manage_owner(None) is False
+    assert hq.relation(PRODUCT) == "inherited"
+    assert hq.can_manage_owner(PRODUCT) is False
 
 
-def test_inventory_can_report_unknowns_without_granting_management() -> None:
+def test_inventory_reads_every_owner_without_granting_management() -> None:
     authority = KnowledgeBaseScopeAuthority(inventory=True)
 
     assert authority.can_read_owner(None)
@@ -158,14 +162,14 @@ def test_signed_runtime_path_parser_denies_invalid_paths() -> None:
     )
 
 
-def test_runtime_owner_ceiling_treats_omitted_scope_as_ownerless_only() -> None:
+def test_runtime_owner_ceiling_without_a_signed_scope_reads_only_tenant_wide() -> None:
     principal = SimpleNamespace(runtime_provider=None, runtime_scope_path=())
 
     assert runtime_principal_can_read_owner(principal, None) is True
     assert runtime_principal_can_read_owner(principal, DOWNTOWN) is False
 
 
-def test_runtime_owner_ceiling_allows_ancestors_and_local_but_not_siblings_or_unknowns() -> None:
+def test_runtime_owner_ceiling_allows_tenant_wide_ancestors_and_local_but_not_siblings() -> None:
     principal = SimpleNamespace(
         runtime_provider="fabrikam",
         runtime_scope_path=(
@@ -178,7 +182,7 @@ def test_runtime_owner_ceiling_allows_ancestors_and_local_but_not_siblings_or_un
     assert runtime_principal_can_read_owner(principal, PRODUCT) is True
     assert runtime_principal_can_read_owner(principal, DOWNTOWN) is True
     assert runtime_principal_can_read_owner(principal, AIRPORT) is False
-    assert runtime_principal_can_read_owner(principal, None) is False
+    assert runtime_principal_can_read_owner(principal, None) is True
 
 
 def test_runtime_owner_ceiling_denies_a_malformed_nonempty_path() -> None:

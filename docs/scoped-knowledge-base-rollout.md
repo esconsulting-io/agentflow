@@ -1,14 +1,26 @@
 # Scoped knowledge-base ownership rollout
 
-Knowledge-base owner scope is a security boundary. Product-wide visibility is
-represented by an explicit product owner tuple. A null tuple means
-**unclassified legacy data** and must never be interpreted as product-global.
+Knowledge-base owner scope follows the same rule as skills, artifact types and
+prompt blocks (`framework/services/catalog_scope_policy.py`):
 
-The `0224_scoped_knowledge_base_ownership` migration is additive: it adds
-nullable owner columns, validates all-or-none tuple constraints, and prevents a
-classified owner from being changed or cleared. Nullable columns allow the
-inventory and reviewed backfill to run before strict reads are enabled; they do
-not define supported steady-state behavior.
+- An ownerless KB (null owner tuple) is tenant-wide. Every caller may reach it,
+  and a caller with no selected scope or with the directory root selected
+  manages it.
+- An owned KB belongs to one scope below the root. A caller whose selected path
+  contains that scope reaches it; only a caller with exactly that scope selected
+  manages it.
+- A KB created with no selection or at the root is ownerless; one created below
+  the root is owned by the selected leaf. A KB created under a selected scope is
+  bound to that scope in its creation transaction.
+
+Under a selected scope, the scope's effective KB bindings narrow reach further,
+and content permissions (`is_public`, creator, tenant admin) apply as usual.
+Migration `0362_root_owned_knowledge_bases_tenant_wide` cleared the owner of KBs
+owned by a root scope, so they are tenant-wide.
+
+The `0224_scoped_knowledge_base_ownership` migration added the owner columns,
+validates all-or-none tuple constraints, and prevents an owner from being
+changed outside a migration.
 
 ## Preflight
 
@@ -26,8 +38,8 @@ stable resource identifiers, code-declared system-KB identity, owner/binding
 facts, and counts; it does not emit KB names, source paths, or content. Tenant
 metadata is never accepted as system-KB evidence.
 
-An owner inventory is ready for strict reads only when every KB has either a
-complete owner tuple or an enforced quarantine receipt.
+The owner inventory can move tenant-wide KBs into an owner scope or quarantine
+them.
 
 ## Reviewed classification manifest
 
@@ -35,7 +47,7 @@ Do not infer ownership from a missing binding, a single binding, creator
 identity, `is_public`, or tenant metadata. An active exact-scope binding is
 required for ordinary KB assignment. A code-declared system-KB ID may instead
 support product-scope assignment; it cannot support an HQ/account assignment.
-A reviewed manifest must cover every unknown in each targeted tenant exactly
+A reviewed manifest must cover every tenant-wide KB in each targeted tenant exactly
 once:
 
 ```json
@@ -121,43 +133,17 @@ retention process.
 3. Stop every old API, worker, scheduler, and recovery process.
 4. Apply core and extension migrations to every tenant database.
 5. Require the exact-head audit to pass everywhere.
-6. Capture the read-only owner inventory and obtain reviewed classifications.
-7. Apply the manifest in bounded batches; investigate any stale-row failure.
-8. Require zero unknowns.
-9. Run the legacy local-upload audit and quarantine reviewed ownerless
+6. Optionally capture the read-only owner inventory and apply reviewed
+   classifications for tenant-wide KBs that belong to one scope.
+7. Run the legacy local-upload audit and quarantine reviewed ownerless
    directories under a recorded change ID.
-10. Deploy only owner-aware API and worker images, then enable strict creation.
-11. Enable strict reads and run product/HQ/account/sibling canaries through the
-   exact composed image.
-12. Observe denial, quarantine, ownerless, snapshot-revocation, and cache
-    telemetry before advancing rollout.
+8. Deploy owner-aware API and worker images and run product/HQ/account/sibling
+   canaries through the exact composed image.
+9. Observe denial, quarantine, snapshot-revocation, and cache telemetry.
 
-Do not roll back to an image that treats null ownership as tenant-global. A
-compatible rollback must understand explicit owners and keep ownerless reads
-disabled. The migration refuses to downgrade after any owner, creation intent,
+The `0224` migration refuses to downgrade after any owner, creation intent,
 or quarantine/classification receipt exists. The
 `ALLOW_DESTRUCTIVE_KB_OWNER_DOWNGRADE=1` override discards that boundary and is
 only for an explicitly approved snapshot-restoration procedure. Database
 restoration requires the approved pre-cutover snapshot and the same invariant
 checks.
-
-Wikis and memories remain disabled throughout this rollout. Their enablement is
-a separate change gated on green composed-image KB isolation evidence and zero
-ownerless active resources.
-
-## Scope enforcement phases
-
-Set `AGENTFLOW_KB_SCOPE_ENFORCEMENT` identically on every API and worker replica:
-
-- `compatible` (the default) permits ownerless legacy requests without a
-  selected scope. Classified KBs always require their authorized scope.
-- `strict_creation` requires an authorized scope for new KB creation while
-  ownerless legacy reads remain available during the reviewed backfill.
-- `strict` requires an authorized selected or signed runtime scope for every KB
-  access path. Requests cannot bypass isolation by omitting the scope headers.
-
-Unknown values fail closed with `503`. Promote to `strict_creation` only at step
-8 above and to `strict` only at step 9, after every targeted tenant reports zero
-unknown owners. Roll back only to `strict_creation`; returning to `compatible`
-also permits ownerless creation. Neither compatibility phase permits classified
-owners to bypass scope selection.

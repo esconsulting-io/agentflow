@@ -22,8 +22,8 @@ from framework.prompts.configuration import (
     validate_prompt_block_ids,
     validate_prompt_custom_instructions,
 )
-from framework.prompts.scope_policy import can_read_prompt_block, selected_block_owner
 from framework.prompts.user_templates import validate_user_prompt_template
+from framework.services.catalog_scope_policy import can_read_catalog_owner, catalog_creation_owner
 
 _PROMPT_CONFIG_READ_TIMEOUT_SECONDS = 10.0
 _RUNTIME_CONFIGURATION_SOURCES: dict[str, Literal["system", "user"]] = {
@@ -149,8 +149,7 @@ class PromptConfigService:
         projected: list[PromptBlockDefinition] = [
             row
             for row in rows
-            if can_read_prompt_block({"owner_scope": row.owner_scope})
-            and not (row.name in drafted and row.owner_agent_id == agent_id)
+            if can_read_catalog_owner(row.owner_scope) and not (row.name in drafted and row.owner_agent_id == agent_id)
         ]
         projected.extend(
             PromptBlockDefinition(
@@ -192,7 +191,7 @@ class PromptConfigService:
         rows: list[Any],
         block_mutations: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        rows = [row for row in rows if can_read_prompt_block({"owner_scope": row.owner_scope})]
+        rows = [row for row in rows if can_read_catalog_owner(row.owner_scope)]
         shared_by_name = {row.name: row for row in rows if row.owner_agent_id is None}
         owned_by_name = {row.name: row for row in rows if row.owner_agent_id == agent_id}
         registrations_by_name = {
@@ -312,7 +311,7 @@ class PromptConfigService:
                 "action": "upsert",
                 "owner_scope": base.owner_scope
                 if base is not None and base.owner_agent_id is not None
-                else selected_block_owner(),
+                else catalog_creation_owner(),
                 "block_id": block_id,
                 "expected_revision": mutation.get("expected_revision"),
                 "body": body,

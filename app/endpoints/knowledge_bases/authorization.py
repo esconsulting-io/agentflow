@@ -34,19 +34,12 @@ from framework.execution.scoped_runtime import has_runtime_scope_context, runtim
 from framework.knowledge.access_policy import can_read_knowledge_base, can_write_knowledge_base
 from framework.knowledge.kb_lookup import load_knowledge_base_for_runtime, load_knowledge_base_without_initialization
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.scope_policy import (
-    KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV,
-    KnowledgeBaseScopeAuthority,
-    KnowledgeBaseScopeEnforcementError,
-    KnowledgeBaseScopeProjection,
-    scope_refs_from_runtime_path,
-    strict_knowledge_base_creation_enabled,
-    strict_knowledge_base_reads_enabled,
-)
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath, ScopeRef
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import PluginProviderNotFoundError
 from framework.services.access_control_service import verify_conversation_access
+from framework.services.catalog_scope_policy import scope_refs_from_runtime_path
 from framework.services.conversation_service import ConversationService
 from framework.services.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorizer
 from framework.services.knowledge_base_scope_service import (
@@ -62,20 +55,6 @@ _OWNER_PATH_STATE_KEY = "_agentflow_kb_owner_scope_path"
 _SCOPE_STATE_KEY = "_agentflow_kb_scope"
 _SCOPE_LOCK_STATE_KEY = "_agentflow_kb_scope_lock"
 _INVALID_SCOPE_DETAIL = "Knowledge-base scope is invalid."
-
-
-def _require_selected_scope(*, creation: bool) -> None:
-    """Refuse an unscoped request when the enforcement mode requires a selected scope."""
-    try:
-        required = strict_knowledge_base_creation_enabled() if creation else strict_knowledge_base_reads_enabled()
-    except KnowledgeBaseScopeEnforcementError as exc:
-        raise ApiError(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "knowledge_base_scope_unavailable",
-            f"{KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV} is invalid; knowledge-base access is unavailable.",
-        ) from exc
-    if required:
-        raise KnowledgeBaseAccessDenied("Knowledge-base scope selection is required.")
 
 
 async def _verified_header_scope(
@@ -125,13 +104,11 @@ async def knowledge_base_owner_scope_path(
 
     Runtime-session tokens carry a sealed scope path. Other principals use the Admin-selected scope headers, verified
     against the caller's scope authority, or a scope path that ``get_execution_principal`` already verified. ``None``
-    is the ownerless namespace, refused when the enforcement mode requires a selected scope.
+    means no scope is selected.
     """
     if request is not None and hasattr(request.state, _OWNER_PATH_STATE_KEY):
         return getattr(request.state, _OWNER_PATH_STATE_KEY)
     path = await _verified_owner_scope_path(request, current_user)
-    if path is None:
-        _require_selected_scope(creation=False)
     if request is not None:
         setattr(request.state, _OWNER_PATH_STATE_KEY, path)
     return path
@@ -143,13 +120,9 @@ async def selected_knowledge_base_operation_scope(
 ) -> tuple[tuple[ScopeRef, ...] | None, AuthenticatedPrincipal]:
     """Verify the selected owner and resolve funding for paid KB operations."""
     if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
-        selected_path = await knowledge_base_owner_scope_path(request, current_user)
-        if selected_path is None:
-            _require_selected_scope(creation=True)
-        return selected_path, current_user
+        return await knowledge_base_owner_scope_path(request, current_user), current_user
     resolved = await _verified_header_scope(request, current_user)
     if resolved is None:
-        _require_selected_scope(creation=True)
         return None, current_user
     provider_id, scope_path = resolved
     try:
@@ -204,7 +177,7 @@ async def resolve_knowledge_base_scope(
     """Return the caller's KB read/manage ceiling, resolved once per request.
 
     A selected scope reads its own and ancestor-owned KBs that its effective bindings enable; a runtime-session token
-    reads within its signed path and governed catalog. ``None`` means no scope is selected: only ownerless KBs are in
+    reads within its signed path and governed catalog. ``None`` means no scope is selected: only tenant-wide KBs are in
     reach. Concurrent callers on one request share a single resolution.
     """
     if request is None:
@@ -241,7 +214,7 @@ async def get_authorized_kb_from_database(
     ``management`` loads persisted metadata without opening the index, includes published empty indexes, and shows
     an unavailable KB to its creator. Otherwise the KB is loaded with its search runtime connected, and an unavailable
     KB only for writers and tenant admins. ``request`` carries the selected scope; ``None`` means the caller's
-    signed or ownerless scope.
+    signed scope, or no selection.
     """
     owner_path = await knowledge_base_owner_scope_path(request, current_user)
     is_admin = await _is_tenant_admin(current_user)
@@ -253,10 +226,8 @@ async def get_authorized_kb_from_database(
         raise KnowledgeBaseNotFound(kb_id)
     if management and not (kb.available or write or is_admin or kb.created_by_user_id == current_user.user_id):
         raise KnowledgeBaseNotFound(kb_id)
-    if owner_path is None:
-        in_scope = kb.owner_scope is None
-    elif write:
-        in_scope = KnowledgeBaseScopeAuthority(selected_path=owner_path).can_manage_owner(kb.owner_scope)
+    if write:
+        in_scope = KnowledgeBaseScopeAuthority(selected_path=owner_path or ()).can_manage_owner(kb.owner_scope)
     else:
         in_scope = knowledge_base_scope_allows(
             await resolve_knowledge_base_scope(request, current_user),
@@ -326,7 +297,7 @@ async def resolve_history_for_rewrite(
 
 
 async def knowledge_base_name_exists(name: str, *, owner_scope: ScopeRef | None) -> bool:
-    """Return whether an active KB already uses ``name`` within ``owner_scope`` (``None``: the ownerless namespace)."""
+    """Return whether an active KB already uses ``name`` within ``owner_scope`` (``None``: tenant-wide KBs)."""
     if owner_scope is None:
         owner_match = sa.and_(
             KnowledgeBaseModel.owner_provider.is_(None),

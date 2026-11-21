@@ -28,7 +28,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import list_source_files
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tests.integration.test_kb_source_creation import _stage, create_from_staged, pipeline as pipeline, run_creation_job
+from tests.integration.test_kb_source_creation import pipeline as pipeline, run_creation_job
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -273,18 +273,59 @@ async def test_failed_file_creation_keeps_every_original_with_its_error(cleanup)
     assert payload["knowledge_base_id"] in {item["id"] for item in listing.json()}
 
 
-async def test_scoped_creation_binds_the_knowledge_base_to_its_owner_scope(processing_tenant, pipeline, tmp_path):
-    owner = ScopeRef(provider="external", scope_type="account", scope_id=f"account-{uuid4().hex[:8]}")
-    kb = KnowledgeBase(
-        name=f"scoped-{uuid4()}", description="Scoped", tenant=processing_tenant, source_type="file", owner_scope=owner
+@pytest.mark.parametrize("owned", [True, False], ids=["below-root", "at-root"])
+async def test_scoped_creation_binds_the_knowledge_base_to_its_creation_scope(processing_tenant, owned):
+    """A KB created below the root is owned by and bound to that scope; one created at the root is tenant-wide and
+    bound to the root. The binding is written with the queued row, so the KB is available where it was created while
+    its job runs and after it finishes."""
+    from framework.budget.providers import tenant_budget_context
+
+    scope = (
+        ScopeRef(provider="external", scope_type="account", scope_id=f"account-{uuid4().hex[:8]}")
+        if owned
+        else ScopeRef(provider="external", scope_type="product", scope_id=f"product-{uuid4().hex[:8]}")
     )
-    sources = _stage(kb, tmp_path, [("Scoped.txt", b"Scoped supplier evidence for the account.")])
+    kb = create_kb_instance(
+        name=f"scoped-{uuid4()}",
+        description="",
+        source_paths=[SEED],
+        source_type="website",
+        tags_list=[],
+        group="Knowledge Bases",
+        icon=None,
+        icon_color=None,
+        animation_type=None,
+        chunk_size=None,
+        overlap_percentage=0.125,
+        chunking_strategy="html",
+        vector_db_type="pgvector",
+        kb_meta=None,
+        chunk_context_model=None,
+        enrichment_schema=None,
+        multi_vector_fields=None,
+        reranker_model=None,
+        default_title_alpha=None,
+        default_field_alphas_map=None,
+        tenant=processing_tenant,
+        source_config={"website": {"max_crawl_depth": 0, "crawl_delay": 0}},
+        owner_scope=scope if owned else None,
+    )
     job_id = None
     try:
-        job_id = await create_from_staged(kb, sources, pipeline.storage, processing_tenant)
-        assert (await get_status(job_id))["status"] == "completed"
-        assert (await _kb_row(kb.id))["is_active"] is True
+        job_id = await submit_website_creation_job(
+            kb=kb,
+            user_id=canonical_test_user_id("auth0|kb-creator"),
+            tenant_id=processing_tenant,
+            budget_context=tenant_budget_context(processing_tenant),
+            creation_scope=scope,
+        )
         async with get_async_session() as session:
+            owner = (
+                await session.execute(
+                    sa.text("SELECT owner_scope_type, owner_scope_id FROM knowledge_bases WHERE id = :id"),
+                    {"id": UUID(kb.id)},
+                )
+            ).one()
             bindings = (
                 await session.execute(
                     sa.text(
@@ -294,9 +335,9 @@ async def test_scoped_creation_binds_the_knowledge_base_to_its_owner_scope(proce
                     {"id": kb.id},
                 )
             ).all()
-        assert [tuple(row) for row in bindings] == [("external", "account", owner.scope_id, "add")]
+        assert tuple(owner) == ((scope.scope_type, scope.scope_id) if owned else (None, None))
+        assert [tuple(row) for row in bindings] == [("external", scope.scope_type, scope.scope_id, "add")]
     finally:
-        await kb.close()
         async with get_async_session() as session:
             await session.execute(sa.text("DELETE FROM batch_jobs WHERE id = :id"), {"id": job_id})
             await session.execute(_DELETE_BINDINGS, {"id": kb.id})
@@ -492,6 +533,7 @@ async def test_process_death_before_the_job_commits_leaves_no_row(processing_ten
             user_id=canonical_test_user_id("auth0|kb-creator"),
             tenant_id=processing_tenant,
             budget_context=tenant_budget_context(processing_tenant),
+            creation_scope=None,
         )
     assert await _rows_named(name) == 0
 
