@@ -185,3 +185,46 @@ async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeyp
 
     assert exc.value.status_code == 400
     assert "Invalid chunking_strategy" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_embedding_model_validation_rejects_model_without_known_dimension() -> None:
+    from framework.extensions import register_platform_model_policy
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.llm.model_registry import ModelSpec
+
+    model_id = "openai/vendor-embedding-unknown-dim"
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_platform_model_policy(
+            "kb-dimension-test",
+            model_specs={
+                model_id: ModelSpec(
+                    name="Vendor embedding",
+                    context_window=8191,
+                    provider="openai",
+                    description="Extension embedding model LiteLLM has no metadata for",
+                    released_at="2026-01-01",
+                )
+            },
+            platform_model_replacements={},
+        )
+
+        with pytest.raises(HTTPException) as exc:
+            await validate_kb_embedding_model(model_id, None)
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == (
+        f"Embedding model '{model_id}' has no known vector dimension, so a knowledge base cannot index with it. "
+        "Choose an embedding model whose dimension LiteLLM publishes."
+    )
+
+
+@pytest.mark.asyncio
+async def test_embedding_model_validation_accepts_every_supported_catalog_model() -> None:
+    from framework.llm.model_registry import get_supported_embedding_model_ids
+
+    for model_id in get_supported_embedding_model_ids():
+        await validate_kb_embedding_model(model_id, None)

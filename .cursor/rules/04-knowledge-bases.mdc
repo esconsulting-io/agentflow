@@ -58,7 +58,7 @@ framework/knowledge/
 ## Document Sources
 - **PDF**: `sources/pdf.py` — enhanced PDF parsing
 - **Office**: `sources/docx.py`, `sources/xlsx.py`, `sources/pptx.py`
-- **Web**: `sources/url.py`, `sources/website.py`, `sources/url_metadata_extractor.py`
+- **Web**: `sources/website.py` (the only web source type; stored `url` KBs fail to load with `RemovedKnowledgeSourceTypeError`)
 - **Generic**: `sources/file.py` — universal file handling
 
 Native Word extraction retains paragraphs, nested tables and selected block content controls in document order.

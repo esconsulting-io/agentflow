@@ -7,7 +7,6 @@ import pytest
 from framework.knowledge.base import BaseKnowledgeSource, SourceDocumentUnavailableError
 from framework.knowledge.chunking import BaseChunker, ChunkingOverrides, get_document_type_config
 from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.knowledge.sources.url import UrlKnowledgeSource
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 
 pytestmark = pytest.mark.unit
@@ -32,37 +31,6 @@ def test_source_document_contract_rejects_conflicting_publication() -> None:
 
     with pytest.raises(ValueError, match="published more than once"):
         source._record_source_document("https://example.test", "second extraction")
-
-
-@pytest.mark.asyncio
-async def test_url_loader_publishes_extraction_before_chunking(monkeypatch: pytest.MonkeyPatch) -> None:
-    source = UrlKnowledgeSource(
-        ["https://example.test"],
-        chunking_config=get_document_type_config("url"),
-        kb_metadata={"source_file": "caller-controlled-value"},
-    )
-
-    async def fetch(_session, url: str):
-        assert url == "https://example.test"
-        return "Exact extracted URL content", {"title": "Example"}
-
-    async def chunk(content: str, file_path, metadata: dict, *, enable_llm_enrichment: bool):
-        source_file = metadata["source_file"]
-        assert file_path is None  # URLs are not files; no file metadata extraction
-        assert source.get_source_document(source_file).content == content
-        assert source_file == "https://example.test"
-        assert enable_llm_enrichment is False
-        return [
-            SimpleNamespace(id="chunk", content="transformed chunk", metadata={}, token_count=2, character_count=17)
-        ]
-
-    monkeypatch.setattr(source, "_fetch_url_content", fetch)
-    monkeypatch.setattr(source.chunker, "chunk_text_with_metadata", chunk)
-
-    documents = [document async for document in source.load()]
-
-    assert len(documents) == 1
-    assert source.get_source_document("https://example.test").content == "Exact extracted URL content"
 
 
 @pytest.mark.asyncio

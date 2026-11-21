@@ -64,7 +64,7 @@ from framework.knowledge.constants import (
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.enrichment import EnrichmentSchema
 from framework.knowledge.exceptions import IndexingError, SearchError, SearchTimeoutError
-from framework.knowledge.kb_config import KBConfig
+from framework.knowledge.kb_config import REMOVED_SOURCE_TYPES, KBConfig, RemovedKnowledgeSourceTypeError
 
 # Import VDB types
 from framework.knowledge.kb_persistence import (
@@ -94,7 +94,6 @@ from framework.knowledge.source_files import (
 )
 from framework.knowledge.source_text import persist_source_text
 from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.knowledge.sources.url import UrlKnowledgeSource
 
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
@@ -667,17 +666,13 @@ class KnowledgeBase:
 
     def _create_source(self) -> BaseKnowledgeSource:
         """Factory method to create the appropriate knowledge source."""
+        if self.source_type in REMOVED_SOURCE_TYPES:
+            raise RemovedKnowledgeSourceTypeError(kb_name=self.name, source_type=self.source_type)
         if not self.source_paths:
             raise ValueError(f"No source paths provided for knowledge base '{self.name}'")
 
         enrichment_kwargs = self._enrichment_source_kwargs()
 
-        if self.source_type == "url":
-            return UrlKnowledgeSource(
-                urls=self.source_paths,
-                chunking_config=self._create_chunking_config(),
-                **enrichment_kwargs,
-            )
         if self.source_type == "website":
             if not self.source_paths or len(self.source_paths) != 1:
                 raise ValueError("Website source type requires exactly one starting URL")
@@ -821,6 +816,8 @@ class KnowledgeBase:
             existing index was reused or initialization only opened the
             database connection.
         """
+        if self.source_type in REMOVED_SOURCE_TYPES:
+            raise RemovedKnowledgeSourceTypeError(kb_name=self.name, source_type=self.source_type)
         await self._require_eval_read_scope()
         if self._eval_source is not None:
             load_source = False

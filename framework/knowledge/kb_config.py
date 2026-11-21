@@ -8,6 +8,24 @@ into an immutable dataclass for better organization and type safety.
 from dataclasses import dataclass, field
 from typing import Any
 
+REMOVED_SOURCE_TYPES = frozenset({"url"})
+
+
+class RemovedKnowledgeSourceTypeError(ValueError):
+    """A stored knowledge base uses a source type that AgentFlow no longer supports.
+
+    Raised when such a KB is initialized for search or asked to build from its source. Metadata-only
+    loads still succeed, so the KB stays listable and deletable.
+    """
+
+    def __init__(self, *, kb_name: str, source_type: str) -> None:
+        self.kb_name = kb_name
+        self.source_type = source_type
+        super().__init__(
+            f"Knowledge base '{kb_name}' uses the removed '{source_type}' source type. "
+            "Recreate it as a website knowledge base and delete this one."
+        )
+
 
 @dataclass
 class KBConfig:

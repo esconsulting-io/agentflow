@@ -52,23 +52,9 @@ _PAID_EXITS = (
         "arm_provider_dispatch_accounting",
     ),
     _PaidExit(
-        "Document embedding batch",
+        "Document and query embedding",
         "framework/knowledge/embedders/litellm_embedder.py",
-        "_embed_batch",
-        "aembedding_with_exact_provider_receipt",
-        "arm_provider_dispatch_accounting",
-    ),
-    _PaidExit(
-        "Single query embedding",
-        "framework/knowledge/embedders/litellm_embedder.py",
-        "_embed_query_resolved",
-        "aembedding_with_exact_provider_receipt",
-        "arm_provider_dispatch_accounting",
-    ),
-    _PaidExit(
-        "Batched query embedding",
-        "framework/knowledge/embedders/litellm_embedder.py",
-        "embed_queries",
+        "_dispatch_embedding",
         "aembedding_with_exact_provider_receipt",
         "arm_provider_dispatch_accounting",
     ),
@@ -109,7 +95,7 @@ _RAW_PAID_TRANSPORT_OWNERS = {
         {"_aembedding_single_attempt": 1, "aembedding_with_exact_provider_receipt": 2}
     ),
     ("framework/knowledge/embedders/litellm_embedder.py", "aembedding_with_exact_provider_receipt"): Counter(
-        {"_embed_batch": 1, "_embed_query_resolved": 1, "embed_queries": 1}
+        {"_dispatch_embedding": 1}
     ),
     ("framework/knowledge/rerankers/litellm_reranker.py", "litellm.arerank"): Counter({"rerank": 1}),
     ("framework/services/xai_tts_service.py", "client.post"): Counter(

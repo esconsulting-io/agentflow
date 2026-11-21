@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal, TypedDict
 from urllib.parse import urlparse
 
-WEB_SOURCE_TYPES = frozenset({"html", "url", "website"})
+WEB_SOURCE_TYPES = frozenset({"html", "website"})
 FILE_SOURCE_TYPES = frozenset({"file", "pdf", "docx", "powerpoint", "excel"})
 
 

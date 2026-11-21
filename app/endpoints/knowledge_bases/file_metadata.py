@@ -12,7 +12,6 @@ _SOURCE_TYPE_FILE_TYPES = {
     "html": "HTML",
     "pdf": "PDF",
     "powerpoint": "PPTX",
-    "url": "HTML",
     "website": "HTML",
 }
 

@@ -21,7 +21,6 @@ Benefits:
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
-import contextlib
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -31,7 +30,6 @@ import litellm
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from openai import AsyncOpenAI
 
-from framework.billing.bedrock_billing_dimensions import BedrockBillingDimensionError, bedrock_pricing_model_id
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import (
     PROVIDER_COST_RECEIPT_HIDDEN_KEY,
@@ -43,6 +41,7 @@ from framework.billing.provider_receipts import (
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseEmbedder
 from framework.knowledge.internals.concurrency import semaphore_gather
+from framework.llm.embedding_dimensions import embedding_model_dimension
 from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.litellm_service import (
     LLMUsageAccountingError,
@@ -58,7 +57,7 @@ from framework.llm.litellm_service import (
     record_raw_embedding_usage,
     require_provider_execution_accounting,
 )
-from framework.llm.usage_helpers import embedding_input_cost_per_token, model_cost_candidates
+from framework.llm.usage_helpers import embedding_input_cost_per_token
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
     ResolvedTenantModel,
@@ -228,10 +227,10 @@ class LiteLLMEmbedder(BaseEmbedder):
         self._embedding_dim = self._dimension_for_model(self.effective_model)
         return self.effective_model
 
-    def _dimension_for_model(self, model: str) -> int:
+    def _dimension_for_model(self, model: str) -> int | None:
         if self.dimensions and self._supports_dimensions(model):
             return self.dimensions
-        return self._default_dimension(model)
+        return embedding_model_dimension(model)
 
     async def _resolve_model(self, tenant_id: str | None) -> ResolvedTenantModel:
         if not self.resolve_tenant_model_policy:
@@ -414,49 +413,12 @@ class LiteLLMEmbedder(BaseEmbedder):
             )
 
     @staticmethod
-    def _default_dimension(model: str) -> int:
-        """Return the known embedding dimension for a model, or a safe default.
-
-        Prefer LiteLLM's model metadata when available to avoid stale hardcoded
-        mappings as providers add new embedding model variants.
-        """
-        metadata_models = [model]
-        if model.startswith(("bedrock/", "bedrock/converse/")):
-            with contextlib.suppress(BedrockBillingDimensionError):
-                metadata_models.append(bedrock_pricing_model_id(model))
-        candidates = dict.fromkeys(
-            candidate for metadata_model in metadata_models for candidate in model_cost_candidates(metadata_model)
-        )
-        for candidate in candidates:
-            data = litellm.model_cost.get(candidate, {})
-            output_vector_size = data.get("output_vector_size")
-            if isinstance(output_vector_size, int) and output_vector_size > 0:
-                return output_vector_size
-
-        m = model.lower()
-        if "text-embedding-3-large" in m:
-            return 3072
-        if "text-embedding-3-small" in m or "text-embedding-ada-002" in m:
-            return 1536
-        if "cohere" in m:
-            return 1024
-        if "voyage" in m:
-            return 1024
-        if "titan-embed-text-v2" in m:
-            return 1024
-        if "titan-embed-image-v1" in m:
-            return 1024
-        if "titan-embed" in m:
-            return 1536
-        return 768
-
-    @staticmethod
     def _supports_dimensions(model: str) -> bool:
         normalized = model.lower()
         return "text-embedding-3" in normalized or "cohere.embed-v4" in normalized or "cohere/embed-v4" in normalized
 
     async def initialize(self) -> None:
-        """Initialize embedder (no-op — dimension is resolved from model name)."""
+        """Initialize embedder (no-op — dimension is resolved from model metadata)."""
 
     async def embed_documents(self, documents: list[str], batch_size: int = 256) -> list[list[float]]:
         """
@@ -549,10 +511,33 @@ class LiteLLMEmbedder(BaseEmbedder):
         slot once.
         """
 
-        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         kwargs = self._document_embedding_kwargs(resolved_model.model, documents)
         self._apply_request_timeout(kwargs)
+        response = await self._dispatch_embedding(
+            kwargs,
+            tenant_id=tenant_id,
+            resolved_model=resolved_model,
+            input_count=len(documents),
+        )
+        return [item["embedding"] for item in response.data]
 
+    async def _dispatch_embedding(
+        self,
+        kwargs: dict[str, Any],
+        *,
+        tenant_id: str | None,
+        resolved_model: "ResolvedTenantModel",
+        input_count: int,
+        on_provider_dispatch: Callable[[], None] | None = None,
+    ) -> Any:
+        """Send one embedding request and durably account for its outcome.
+
+        Resolves tenant credentials and the provider charge plan, arms dispatch
+        accounting, calls the provider once, and records the attempt as billed,
+        failed, or outcome-uncertain before returning or re-raising. The caller
+        builds ``kwargs`` and consumes the logical request's RPM slot.
+        """
+        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         request_start = time.perf_counter()
         provider_started = False
         provider_request_id = attach_provider_request_correlation(kwargs, resolved_model.model)
@@ -590,6 +575,8 @@ class LiteLLMEmbedder(BaseEmbedder):
                 resolved_model_name=resolved_model.model,
             )
             provider_started = True
+            if on_provider_dispatch is not None:
+                on_provider_dispatch()
             response = await aembedding_with_exact_provider_receipt(
                 single_attempt=self.request_timeout_seconds is not None, **kwargs
             )
@@ -600,7 +587,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 resolved_model=resolved_model.model,
                 requested_model=self.model,
                 response=None,
-                input_count=len(documents),
+                input_count=input_count,
                 input_type=kwargs.get("input_type"),
                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                 success=False,
@@ -616,25 +603,24 @@ class LiteLLMEmbedder(BaseEmbedder):
             else:
                 await accounting
             raise
-        else:
-            await await_cancellation_safe(
-                self._safe_record_embedding_usage(
-                    tenant_id=tenant_id,
-                    resolved_model=resolved_model.model,
-                    requested_model=self.model,
-                    response=response,
-                    input_count=len(documents),
-                    input_type=kwargs.get("input_type"),
-                    duration_ms=int((time.perf_counter() - request_start) * 1000),
-                    success=True,
-                    credential_version_reference=credentials.credential_version_id,
-                    charge_plan=charge_plan,
-                    provider_request_id=provider_request_id,
-                    usage_event_key=usage_event_key,
-                    provider_dispatch_attempt=provider_dispatch_attempt,
-                )
+        await await_cancellation_safe(
+            self._safe_record_embedding_usage(
+                tenant_id=tenant_id,
+                resolved_model=resolved_model.model,
+                requested_model=self.model,
+                response=response,
+                input_count=input_count,
+                input_type=kwargs.get("input_type"),
+                duration_ms=int((time.perf_counter() - request_start) * 1000),
+                success=True,
+                credential_version_reference=credentials.credential_version_id,
+                charge_plan=charge_plan,
+                provider_request_id=provider_request_id,
+                usage_event_key=usage_event_key,
+                provider_dispatch_attempt=provider_dispatch_attempt,
             )
-            return [item["embedding"] for item in response.data]
+        )
+        return response
 
     def _embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
@@ -699,94 +685,15 @@ class LiteLLMEmbedder(BaseEmbedder):
         if emit_cache_metric:
             self._emit_cache_metric(hit=False)
 
-        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         await admit_llm_request(tenant_id)
-
         kwargs = self._query_embedding_kwargs(resolved_model.model, [query])
-
-        request_start = time.perf_counter()
-        provider_started = False
-        provider_request_id = attach_provider_request_correlation(kwargs, resolved_model.model)
-        usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-        provider_dispatch_attempt: ProviderDispatchAttempt | None = None
-        charge_plan: ProviderChargePlan | None = None
-        try:
-            credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model.model)
-            kwargs.update(credentials.params)
-            charge_plan = (
-                await capture_provider_charge_plan(
-                    model=resolved_model.model,
-                    operation="embedding",
-                    credentials=credentials,
-                    effective_at=datetime.now(timezone.utc),
-                    request_dimensions=(
-                        {"region": str(kwargs["aws_region_name"])} if kwargs.get("aws_region_name") else {}
-                    ),
-                )
-                if tenant_id is not None
-                else None
-            )
-            if charge_plan is None or charge_plan.rate_card is None:
-                self._require_embedding_pricing(resolved_model.model)
-
-            provider_dispatch_attempt = await arm_provider_dispatch_accounting(
-                tenant_id=tenant_id,
-                model=resolved_model.model,
-                usage_event_key=usage_event_key,
-                operation="embedding",
-                provider_request_id=provider_request_id,
-                charge_plan=charge_plan,
-                request_params=kwargs,
-                requested_model_name=self.model,
-                resolved_model_name=resolved_model.model,
-            )
-            provider_started = True
-            if on_provider_dispatch is not None:
-                on_provider_dispatch()
-            response = await aembedding_with_exact_provider_receipt(
-                single_attempt=self.request_timeout_seconds is not None, **kwargs
-            )
-        except (asyncio.CancelledError, Exception) as exc:
-            provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
-            accounting = self._safe_record_embedding_usage(
-                tenant_id=tenant_id,
-                resolved_model=resolved_model.model,
-                requested_model=self.model,
-                response=None,
-                input_count=1,
-                input_type=kwargs.get("input_type"),
-                duration_ms=int((time.perf_counter() - request_start) * 1000),
-                success=False,
-                error_type=type(exc).__name__,
-                provider_outcome_uncertain=provider_outcome_uncertain,
-                provider_request_id=provider_request_id,
-                usage_event_key=usage_event_key,
-                provider_dispatch_attempt=provider_dispatch_attempt,
-                charge_plan=charge_plan,
-            )
-            if isinstance(exc, asyncio.CancelledError):
-                await await_cancellation_safe(accounting)
-            else:
-                await accounting
-            raise
-        else:
-            await await_cancellation_safe(
-                self._safe_record_embedding_usage(
-                    tenant_id=tenant_id,
-                    resolved_model=resolved_model.model,
-                    requested_model=self.model,
-                    response=response,
-                    input_count=1,
-                    input_type=kwargs.get("input_type"),
-                    duration_ms=int((time.perf_counter() - request_start) * 1000),
-                    success=True,
-                    credential_version_reference=credentials.credential_version_id,
-                    charge_plan=charge_plan,
-                    provider_request_id=provider_request_id,
-                    usage_event_key=usage_event_key,
-                    provider_dispatch_attempt=provider_dispatch_attempt,
-                )
-            )
+        response = await self._dispatch_embedding(
+            kwargs,
+            tenant_id=tenant_id,
+            resolved_model=resolved_model,
+            input_count=1,
+            on_provider_dispatch=on_provider_dispatch,
+        )
         embedding = response.data[0]["embedding"]
 
         self._query_cache[cache_key] = list(embedding)
@@ -892,86 +799,11 @@ class LiteLLMEmbedder(BaseEmbedder):
 
             await admit_llm_request(tenant_id)
             kwargs = self._query_embedding_kwargs(resolved_model.model, miss_queries)
-
-            require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
-            credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model.model)
-            kwargs.update(credentials.params)
-            charge_plan = (
-                await capture_provider_charge_plan(
-                    model=resolved_model.model,
-                    operation="embedding",
-                    credentials=credentials,
-                    effective_at=datetime.now(timezone.utc),
-                    request_dimensions=(
-                        {"region": str(kwargs["aws_region_name"])} if kwargs.get("aws_region_name") else {}
-                    ),
-                )
-                if tenant_id is not None
-                else None
-            )
-            if charge_plan is None or charge_plan.rate_card is None:
-                self._require_embedding_pricing(resolved_model.model)
-
-            request_start = time.perf_counter()
-            provider_started = False
-            provider_request_id = attach_provider_request_correlation(kwargs, resolved_model.model)
-            usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-            provider_dispatch_attempt: ProviderDispatchAttempt | None = None
-            try:
-                provider_dispatch_attempt = await arm_provider_dispatch_accounting(
-                    tenant_id=tenant_id,
-                    model=resolved_model.model,
-                    usage_event_key=usage_event_key,
-                    operation="embedding",
-                    provider_request_id=provider_request_id,
-                    charge_plan=charge_plan,
-                    request_params=kwargs,
-                    requested_model_name=self.model,
-                    resolved_model_name=resolved_model.model,
-                )
-                provider_started = True
-                response = await aembedding_with_exact_provider_receipt(
-                    single_attempt=self.request_timeout_seconds is not None, **kwargs
-                )
-            except (asyncio.CancelledError, Exception) as exc:
-                provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
-                accounting = self._safe_record_embedding_usage(
-                    tenant_id=tenant_id,
-                    resolved_model=resolved_model.model,
-                    requested_model=self.model,
-                    response=None,
-                    input_count=len(miss_queries),
-                    input_type=kwargs.get("input_type"),
-                    duration_ms=int((time.perf_counter() - request_start) * 1000),
-                    success=False,
-                    error_type=type(exc).__name__,
-                    provider_outcome_uncertain=provider_outcome_uncertain,
-                    provider_request_id=provider_request_id,
-                    usage_event_key=usage_event_key,
-                    provider_dispatch_attempt=provider_dispatch_attempt,
-                    charge_plan=charge_plan,
-                )
-                if isinstance(exc, asyncio.CancelledError):
-                    await await_cancellation_safe(accounting)
-                else:
-                    await accounting
-                raise
-            await await_cancellation_safe(
-                self._safe_record_embedding_usage(
-                    tenant_id=tenant_id,
-                    resolved_model=resolved_model.model,
-                    requested_model=self.model,
-                    response=response,
-                    input_count=len(miss_queries),
-                    input_type=kwargs.get("input_type"),
-                    duration_ms=int((time.perf_counter() - request_start) * 1000),
-                    success=True,
-                    credential_version_reference=credentials.credential_version_id,
-                    charge_plan=charge_plan,
-                    provider_request_id=provider_request_id,
-                    usage_event_key=usage_event_key,
-                    provider_dispatch_attempt=provider_dispatch_attempt,
-                )
+            response = await self._dispatch_embedding(
+                kwargs,
+                tenant_id=tenant_id,
+                resolved_model=resolved_model,
+                input_count=len(miss_queries),
             )
 
             for offset, item in enumerate(response.data):
@@ -1019,7 +851,8 @@ class LiteLLMEmbedder(BaseEmbedder):
         Get embedding dimension for this model.
 
         Returns:
-            Embedding dimension or None if not yet determined
+            The requested output dimension when the model accepts one, else the
+            model's native dimension from LiteLLM metadata, else ``None``.
         """
         return self._embedding_dim
 

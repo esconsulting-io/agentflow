@@ -43,6 +43,7 @@ from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.llm.embedding_dimensions import embedding_model_dimension
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     get_default_enabled_model_ids,
@@ -856,6 +857,11 @@ class TenantLLMService:
         """Validate a KB-pinned embedding model without applying the tenant default."""
         if model not in get_supported_embedding_model_ids():
             raise TenantModelPolicyError(f"Unsupported embedding model '{model}'.")
+        if embedding_model_dimension(model) is None:
+            raise TenantModelPolicyError(
+                f"Embedding model '{model}' has no known vector dimension, so a knowledge base cannot index with it. "
+                "Choose an embedding model whose dimension LiteLLM publishes."
+            )
 
         if not tenant_id:
             return

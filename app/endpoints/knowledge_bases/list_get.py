@@ -157,7 +157,7 @@ def _catalog_fields(
     source_config = config.get("source_config") or {}
     website_cfg = source_config.get("website") or {}
     processing_status = get_processing_status(source_config)
-    if source_type not in {"url", "website"} and row["has_source_inventory"]:
+    if source_type != "website" and row["has_source_inventory"]:
         # The persisted job state is global; catalog processing reflects only the caller's visible originals.
         processing_status = row["visible_processing_status"]
     owner_scope = owner_scope_from_columns(row["owner_provider"], row["owner_scope_type"], row["owner_scope_id"])
@@ -178,7 +178,7 @@ def _catalog_fields(
         "icon_color": config.get("icon_color"),
         "animation_type": config.get("animation_type"),
         "source_type": source_type,
-        "source_paths": config.get("source_paths") if source_type in {"url", "website"} else [],
+        "source_paths": config.get("source_paths") if source_type == "website" else [],
         "vector_db_type": config.get("vector_db_type"),
         "chunk_size": config.get("chunk_size"),
         "overlap_percentage": config.get("overlap_percentage"),

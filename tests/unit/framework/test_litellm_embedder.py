@@ -14,16 +14,16 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
         ("openai/text-embedding-3-small", 1536),
         ("openai/text-embedding-ada-002", 1536),
         ("cohere/embed-english-v3.0", 1024),
-        ("voyage/voyage-02", 1024),
-        ("voyage/voyage-3", 1024),
         ("OPENAI/TEXT-EMBEDDING-3-LARGE", 3072),
         ("bedrock/amazon.titan-embed-text-v1", 1536),
         ("bedrock/amazon.titan-embed-text-v2:0", 1024),
         ("openrouter/openai/text-embedding-3-small", 1536),
-        ("custom/unknown-embedder", 768),
+        ("custom/unknown-embedder", None),
     ],
 )
-async def test_initialize_uses_static_model_dimension_without_probe(monkeypatch, model: str, expected_dimension: int):
+async def test_initialize_uses_static_model_dimension_without_probe(
+    monkeypatch, model: str, expected_dimension: int | None
+):
     embedder = LiteLLMEmbedder(model=model)
     probe_mock = AsyncMock(side_effect=AssertionError("initialize() must not call external embedding API"))
     monkeypatch.setattr("framework.knowledge.embedders.litellm_embedder.litellm.aembedding", probe_mock)

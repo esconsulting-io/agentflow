@@ -308,10 +308,10 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec]) -> dict[str
             upsert_config = dict(spec.config)
             source_config = upsert_config.get("source_config") or {}
             upsert_config["source_config"] = with_processing_status(source_config, get_processing_status(source_config))
-            # Persist source_paths in the row config for url/website seeds so
+            # Persist source_paths in the row config for website seeds so
             # load_from_database() rehydrates the URL — system KBs have no
             # tenant and can't fall back to save_to_database() for this.
-            if spec.source_path and spec.config.get("source_type") in {"url", "website"}:
+            if spec.source_path and spec.config.get("source_type") == "website":
                 upsert_config["source_paths"] = [spec.source_path]
             params = {
                 "id": spec.id,
