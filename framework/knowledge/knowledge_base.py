@@ -24,7 +24,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 import contextlib
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import inspect
@@ -146,6 +146,16 @@ def _document_id_for_source_identity(source_identity: str) -> str:
     if not isinstance(source_identity, str) or not source_identity:
         raise ValueError("source_identity must be a non-empty string")
     return hashlib.sha256(source_identity.encode()).hexdigest()[:32]
+
+
+@dataclass(frozen=True, slots=True)
+class _ChunkVectors:
+    """Contextualized chunks with their content, title, and per-field embeddings, index-aligned."""
+
+    chunks: list[BaseDocument]
+    embeddings: list[list[float]]
+    title_embeddings: list[list[float] | None] | None
+    field_embeddings: dict[str, list[list[float] | None]]
 
 
 class KnowledgeBase:
@@ -986,77 +996,8 @@ class KnowledgeBase:
                         f"KnowledgeBase '{self.id}' must be persisted before source documents can be indexed"
                     )
                 self._apply_global_chunk_numbering(docs_to_embed)
-                final_docs = await self._apply_contextual_retrieval(docs_to_embed)
-
-                contents = [doc.content.replace("\x00", "\ufffd") for doc in final_docs]
-
-                await self.embedder.initialize()  # type: ignore[attr-defined]
-
-                # Assemble chunk contents plus every non-empty optional field
-                # value into ONE embed_documents call so tenant budget/RPM
-                # capacity is reserved once per logical request (mirroring the
-                # chat path); the embedder batches internally.
-                texts_to_embed = list(contents)
-                optional_field_positions: dict[str, list[tuple[int, int]]] = {}
-
-                def _queue_optional_values(field_key: str, values: list[Any]) -> None:
-                    positions: list[tuple[int, int]] = []
-                    for value_index, value in enumerate(values):
-                        if isinstance(value, str):
-                            text = value.strip()
-                        elif value is None:
-                            text = ""
-                        else:
-                            text = str(value).strip()
-                        if text:
-                            positions.append((value_index, len(texts_to_embed)))
-                            texts_to_embed.append(text)
-                    optional_field_positions[field_key] = positions
-
-                if self.multi_vector_fields:
-                    requested_fields = set(self.multi_vector_fields)
-                    if requested_fields & {"title", "section_title"}:
-                        titles = [
-                            d.metadata.get("document_title") or d.metadata.get("section_title") or ""
-                            for d in final_docs
-                        ]
-                        _queue_optional_values("title", titles)
-
-                    for field in self.multi_vector_fields:
-                        if field in ("title", "section_title"):
-                            continue
-                        _queue_optional_values(field, [d.metadata.get(field, "") for d in final_docs])
-
-                # Retry transient errors with backoff so a single blip doesn't
-                # terminalize the whole build (same shape as the enrichment
-                # processor). RetryManager's default list retries only typed
-                # transient errors; auth errors and framework budget errors
-                # (RuntimeError subclasses) propagate immediately.
-                retry_config = RetryManager.configure_retry(
-                    strategy=RetryStrategy.EXPONENTIAL,
-                    max_retries=3,
-                )
-                all_embeddings = await RetryManager.execute_with_retry(
-                    self.embedder.embed_documents,
-                    retry_config,
-                    texts_to_embed,
-                )
-                if len(all_embeddings) != len(texts_to_embed):
-                    raise RuntimeError(
-                        f"Embedding provider returned {len(all_embeddings)} vectors for {len(texts_to_embed)} texts"
-                    )
-
-                embeddings = all_embeddings[: len(contents)]
-                title_embeddings: list[list[float] | None] | None = None
-                additional_field_embeddings: dict[str, list[list[float] | None]] = {}
-                for field_key, positions in optional_field_positions.items():
-                    field_embeddings: list[list[float] | None] = [None] * len(final_docs)
-                    for value_index, text_index in positions:
-                        field_embeddings[value_index] = all_embeddings[text_index]
-                    if field_key == "title":
-                        title_embeddings = field_embeddings
-                    else:
-                        additional_field_embeddings[field_key] = field_embeddings
+                vectors = await self._embed_chunks(docs_to_embed)
+                final_docs = vectors.chunks
 
                 doc_groups = defaultdict(list)
                 for i, doc in enumerate(final_docs):
@@ -1070,15 +1011,15 @@ class KnowledgeBase:
                 document_batches: list[DocumentChunkBatch] = []
                 for source_file, doc_indices in doc_groups.items():
                     doc_chunks = [doc for _, doc in doc_indices]
-                    doc_embeddings = [embeddings[i] for i, _ in doc_indices]
+                    doc_embeddings = [vectors.embeddings[i] for i, _ in doc_indices]
                     doc_title_embeddings = None
-                    if title_embeddings is not None:
-                        doc_title_embeddings = [title_embeddings[i] for i, _ in doc_indices]
+                    if vectors.title_embeddings is not None:
+                        doc_title_embeddings = [vectors.title_embeddings[i] for i, _ in doc_indices]
 
                     doc_additional_field_embeddings: dict[str, list[list[float] | None]] | None = None
-                    if additional_field_embeddings:
+                    if vectors.field_embeddings:
                         doc_additional_field_embeddings = {}
-                        for field, embs in additional_field_embeddings.items():
+                        for field, embs in vectors.field_embeddings.items():
                             doc_additional_field_embeddings[field] = [embs[i] for i, _ in doc_indices]
 
                     effective_source_file = doc_chunks[0].metadata.get("source_file") if doc_chunks else source_file
@@ -1530,11 +1471,8 @@ class KnowledgeBase:
                     if source_record.media_type is not None:
                         chunk.metadata["media_type"] = source_record.media_type
 
-            chunks = await self._apply_contextual_retrieval(chunks)
-
-            await self.embedder.initialize()
-            contents = [chunk.content for chunk in chunks]
-            embeddings = await self.embedder.embed_documents(contents)
+            vectors = await self._embed_chunks(chunks)
+            chunks = vectors.chunks
 
             existing = (
                 source_record.published_generation is not None
@@ -1557,10 +1495,12 @@ class KnowledgeBase:
             await self.vector_db.add_document_chunks(
                 document_id=document_id,
                 chunks=chunks,
-                embeddings=embeddings,
+                embeddings=vectors.embeddings,
                 file_hash=file_hash,
                 s3_key=s3_key,
                 source_file=indexed_source_file,
+                title_embeddings=vectors.title_embeddings,
+                additional_field_embeddings=vectors.field_embeddings,
                 source_version=source_version,
                 job_ownership=job_ownership,
             )
@@ -1646,9 +1586,8 @@ class KnowledgeBase:
             if not chunks:
                 return {"status": "error", "message": "No chunks extracted from file"}
 
-            await self.embedder.initialize()
-            contents = [chunk.content for chunk in chunks]
-            embeddings = await self.embedder.embed_documents(contents)
+            vectors = await self._embed_chunks(chunks)
+            chunks = vectors.chunks
             self._stamp_cache_fingerprint(chunks)
             s3_key = await self._upload_local_source_object(file_path)
 
@@ -1664,10 +1603,12 @@ class KnowledgeBase:
                 await self.vector_db.add_document_chunks(
                     document_id=document_id,
                     chunks=chunks,
-                    embeddings=embeddings,
+                    embeddings=vectors.embeddings,
                     file_hash=file_hash,
                     s3_key=s3_key,
                     source_file=str(file_path),
+                    title_embeddings=vectors.title_embeddings,
+                    additional_field_embeddings=vectors.field_embeddings,
                 )
             except Exception:  # noqa: BLE001 - compensate the uploaded object, then preserve the indexing failure
                 if s3_key and existing is None:
@@ -1827,6 +1768,84 @@ class KnowledgeBase:
 
     async def delete_by_metadata(self, metadata_filter: dict) -> int:
         return await self.vector_db.delete_by_metadata(metadata_filter)
+
+    async def _embed_chunks(self, documents: list[BaseDocument]) -> _ChunkVectors:
+        """Contextualize chunks, then embed their content and every configured field vector.
+
+        Every indexing path uses this, so a chunk gets the same vectors however
+        its file arrived. Chunk contents plus every non-empty optional field
+        value go into ONE embed_documents call so tenant budget/RPM capacity is
+        reserved once per logical request (mirroring the chat path); the
+        embedder batches internally.
+        """
+        final_docs = await self._apply_contextual_retrieval(documents)
+        contents = [doc.content.replace("\x00", "\ufffd") for doc in final_docs]
+
+        await self.embedder.initialize()  # type: ignore[attr-defined]
+
+        texts_to_embed = list(contents)
+        optional_field_positions: dict[str, list[tuple[int, int]]] = {}
+
+        def _queue_optional_values(field_key: str, values: list[Any]) -> None:
+            positions: list[tuple[int, int]] = []
+            for value_index, value in enumerate(values):
+                if isinstance(value, str):
+                    text = value.strip()
+                elif value is None:
+                    text = ""
+                else:
+                    text = str(value).strip()
+                if text:
+                    positions.append((value_index, len(texts_to_embed)))
+                    texts_to_embed.append(text)
+            optional_field_positions[field_key] = positions
+
+        if self.multi_vector_fields:
+            requested_fields = set(self.multi_vector_fields)
+            if requested_fields & {"title", "section_title"}:
+                titles = [d.metadata.get("document_title") or d.metadata.get("section_title") or "" for d in final_docs]
+                _queue_optional_values("title", titles)
+
+            for field in self.multi_vector_fields:
+                if field in ("title", "section_title"):
+                    continue
+                _queue_optional_values(field, [d.metadata.get(field, "") for d in final_docs])
+
+        # Retry transient errors with backoff so a single blip doesn't
+        # terminalize the whole build (same shape as the enrichment
+        # processor). RetryManager's default list retries only typed
+        # transient errors; auth errors and framework budget errors
+        # (RuntimeError subclasses) propagate immediately.
+        retry_config = RetryManager.configure_retry(
+            strategy=RetryStrategy.EXPONENTIAL,
+            max_retries=3,
+        )
+        all_embeddings = await RetryManager.execute_with_retry(
+            self.embedder.embed_documents,
+            retry_config,
+            texts_to_embed,
+        )
+        if len(all_embeddings) != len(texts_to_embed):
+            raise RuntimeError(
+                f"Embedding provider returned {len(all_embeddings)} vectors for {len(texts_to_embed)} texts"
+            )
+
+        title_embeddings: list[list[float] | None] | None = None
+        field_embeddings: dict[str, list[list[float] | None]] = {}
+        for field_key, positions in optional_field_positions.items():
+            values: list[list[float] | None] = [None] * len(final_docs)
+            for value_index, text_index in positions:
+                values[value_index] = all_embeddings[text_index]
+            if field_key == "title":
+                title_embeddings = values
+            else:
+                field_embeddings[field_key] = values
+        return _ChunkVectors(
+            chunks=final_docs,
+            embeddings=all_embeddings[: len(contents)],
+            title_embeddings=title_embeddings,
+            field_embeddings=field_embeddings,
+        )
 
     async def _apply_contextual_retrieval(self, documents: list[BaseDocument]) -> list[BaseDocument]:
         """Apply contextual retrieval if enabled (Anthropic technique)."""
