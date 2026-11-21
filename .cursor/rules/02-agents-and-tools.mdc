@@ -257,8 +257,10 @@ argument whose type accepts `None`.
   `JsonSchemaModelArgument` / `JsonSchemaModelId` arguments as `chat_model`, optional string `Literal`/enum
   arguments as `enum`, each with
   `nullable` and the `resolved_default` an omitted argument runs with). Classification reads the type, never the name.
-- A model-retirement migration must also move model ids stored in `tools.configuration.locked_arguments`, because a
-  lock that no longer validates removes the tool from agents until an admin clears it.
+- A model-retirement revision declares a `ModelRetirement` and calls `retire_models` from
+  `migrations/model_retirement.py`, which moves every saved model choice, including locked values in
+  `tools.configuration.locked_arguments`, to the same replacement; a lock that no longer validates removes the tool
+  from agents until an admin clears it.
 - An LLM-using tool exposes its model as a plain optional argument (`model: JsonSchemaModelArgument | None`, whose
   model-facing schema is a plain string rather than the catalog enum,
   `reasoning_effort: ReasoningEffortValue | None`), resolves an explicit model with `allow_fallback=False`, and passes

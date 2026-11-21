@@ -1,4 +1,8 @@
-"""Migration 0351 leaves a tenant that used Gemini 2.5 Pro or 2.5 Flash valid against the current catalog."""
+"""Migration 0351 leaves a tenant that used Gemini 2.5 Pro or 2.5 Flash valid against the current catalog.
+
+The migration runs the shared ``migrations/model_retirement.py`` steps, so these tests also cover every retirement
+revision built on them.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +22,9 @@ from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import get_model_spec
 from framework.models.agent_models import AgentConfig
 from framework.services.tenant_llm_service import TenantLLMService
+from framework.tools.tool_manager import ToolManager
 from tests.fixtures.session_database import record_provisioned_database
+from tools.internal import html_canvas as html_canvas_module
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -357,3 +363,90 @@ def test_enabled_retired_model_is_replaced_without_any_saved_choice() -> None:
     # Each retired id in a saved selection gains its replacement once.
     assert migrated == {"enabled": [FLASH_38], "byo_allowed": [FLASH_38, FLASH_LITE_35]}
     TenantLLMService._validate_enabled_model_ids(migrated["enabled"])
+
+
+def test_locked_model_moves_to_replacement_and_tool_stays_with_its_agent() -> None:
+    """Fails when a workspace lock on a retired model is left in place (the tool would leave every agent), when
+    the lock moves anywhere but the retirement's replacement, when the replacement is not enabled for the tenant,
+    or when other locks and configuration change."""
+    canvas = html_canvas_module.create_html_canvas.get()
+    motion = html_canvas_module.create_motion_html_canvas.get()
+    configurations = {
+        canvas.name: {
+            "locked_arguments": {"model": FLASH_25, "reasoning_effort": "high"},
+            "require_approval": True,
+            "approval_timeout": 120,
+        },
+        motion.name: {"locked_arguments": {"model": RETAINED, "aspect_ratio": "9:16"}},
+    }
+
+    def tool_rows(connection: sa.Connection) -> list[sa.Row]:
+        return connection.execute(
+            sa.text("SELECT name, configuration FROM tools WHERE name = ANY(:names) ORDER BY name"),
+            {"names": list(configurations)},
+        ).all()
+
+    def state(connection: sa.Connection) -> dict[str, object]:
+        return {
+            "configurations": {row.name: row.configuration for row in tool_rows(connection)},
+            "updated_at": dict(
+                connection.execute(
+                    sa.text("SELECT name, updated_at FROM tools WHERE name = ANY(:names)"),
+                    {"names": list(configurations)},
+                )
+                .tuples()
+                .all()
+            ),
+            "enabled": connection.execute(sa.text("SELECT llm_enabled_models FROM tenant_config")).scalar_one(),
+        }
+
+    def agent_tools(rows: list[sa.Row]) -> ToolManager:
+        manager = ToolManager("MainAgent")
+        manager.register_tool(canvas)
+        manager.register_tool(motion)
+        manager.apply_catalog_policies("MainAgent", rows)
+        return manager
+
+    with _database_before_revision() as (config, engine):
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO tenant_config (id, llm_enabled_models)
+                    VALUES ('00000000-0000-0000-0000-000000000001', CAST(:enabled AS jsonb))
+                    ON CONFLICT (id) DO UPDATE SET llm_enabled_models = EXCLUDED.llm_enabled_models
+                    """
+                ),
+                {"enabled": json.dumps([RETAINED])},
+            )
+            for name, configuration in configurations.items():
+                connection.execute(
+                    sa.text(
+                        """
+                        INSERT INTO tools (id, name, configuration, source, created_at, updated_at)
+                        VALUES (:id, :name, CAST(:configuration AS jsonb), 'system', :at, :at)
+                        ON CONFLICT (name) DO UPDATE SET configuration = EXCLUDED.configuration,
+                                                         updated_at = EXCLUDED.updated_at
+                        """
+                    ),
+                    {"id": uuid4(), "name": name, "configuration": json.dumps(configuration), "at": _FIXED_TIME},
+                )
+            # Before the migration the retired lock no longer validates, so the agent loses the tool.
+            assert agent_tools(tool_rows(connection)).get_tool(canvas.name) is None
+        migrated = _upgrade_twice(config, engine, state)
+        with engine.connect() as connection:
+            manager = agent_tools(tool_rows(connection))
+
+    assert migrated["configurations"] == {
+        canvas.name: {
+            "locked_arguments": {"model": FLASH_LITE_35, "reasoning_effort": "high"},
+            "require_approval": True,
+            "approval_timeout": 120,
+        },
+        motion.name: configurations[motion.name],
+    }
+    assert {name for name, at in migrated["updated_at"].items() if str(at) != "2026-01-01 00:00:00"} == {canvas.name}
+    assert migrated["enabled"] == [RETAINED, FLASH_LITE_35]
+    assert manager.get_tool(canvas.name) is canvas
+    assert manager.get_locked_arguments(canvas.name) == {"model": FLASH_LITE_35, "reasoning_effort": "high"}
+    assert manager.get_locked_arguments(motion.name) == configurations[motion.name]["locked_arguments"]
