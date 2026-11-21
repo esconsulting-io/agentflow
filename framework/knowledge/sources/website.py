@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 import ipaddress
 from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
@@ -14,6 +15,7 @@ from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
+    UrlHostResolutionError,
     assert_url_fetch_allowed,
     fetch_text_with_safe_redirects,
     parse_http_url,
@@ -39,6 +41,14 @@ ROBOTS_USER_AGENT = "AgentFlowBot"
 
 class WebsiteIngestionError(RuntimeError):
     """Website crawling yielded no usable HTML documents or was refused by robots.txt."""
+
+
+@dataclass(frozen=True)
+class _RobotsUnreachable:
+    """robots.txt answered 5xx or the host was unreachable: RFC 9309 §2.3.1.4 complete disallow."""
+
+    robots_url: str
+    reason: str
 
 
 class WebsiteKnowledgeSource(BaseKnowledgeSource):
@@ -79,7 +89,8 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.visited_urls: set[str] = set()
         self.urls_to_visit: list[tuple[str, int]] = []  # (url, depth)
         self.crawl_errors: list[dict[str, str | int]] = []
-        self._robots_parsers: dict[str, RobotFileParser | None] = {}  # host -> parser (None = allow all)
+        # host -> parsed rules, None (robots.txt unavailable: allow all) or unreachable (disallow all)
+        self._robots_parsers: dict[str, RobotFileParser | _RobotsUnreachable | None] = {}
 
         # Extract netlocs for same-origin crawl restriction. Keep this
         # port-sensitive so a crawl from example.com:8080 cannot discover
@@ -134,17 +145,24 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         delays = [
             delay
             for parser in self._robots_parsers.values()
-            if parser is not None and (delay := parser.crawl_delay(ROBOTS_USER_AGENT)) is not None
+            if isinstance(parser, RobotFileParser) and (delay := parser.crawl_delay(ROBOTS_USER_AGENT)) is not None
         ]
         return min(float(max(delays)), self.max_robots_crawl_delay) if delays else 0.0
 
-    async def _fetch_robots_parser(self, session: aiohttp.ClientSession, robots_url: str) -> RobotFileParser | None:
-        """Fetch robots.txt through the SSRF-safe stack; ``None`` means no rules (allow all).
+    async def _fetch_robots_parser(
+        self, session: aiohttp.ClientSession, robots_url: str
+    ) -> RobotFileParser | _RobotsUnreachable | None:
+        """Fetch robots.txt through the SSRF-safe stack and classify it per RFC 9309 §2.3.1.
+
+        2xx yields parsed rules; 4xx (unavailable) yields ``None``, which allows all;
+        5xx, DNS failure, connection failure or timeout (unreachable) yields
+        ``_RobotsUnreachable``, which disallows the whole host.
 
         RobotFileParser must never fetch on its own: its ``read()`` uses blocking
         urllib with no SSRF protection, so we feed it the body via ``parse()``.
-        An unreachable robots.txt never fails the crawl: an unsafe seed host is
-        surfaced by the seed page fetch itself.
+        A URL-policy refusal (non-public address, off-host redirect, redirect limit,
+        oversized body) allows all here: an unsafe seed host is surfaced by the seed
+        page fetch itself, and every page fetch re-applies the same policy.
         """
         try:
             response = await fetch_text_with_safe_redirects(
@@ -155,23 +173,32 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 allowed_hosts=self.allowed_crawl_hosts,
                 allowed_netlocs=self.allowed_crawl_netlocs,
             )
-        except Exception as e:  # noqa: BLE001 — network/unsafe-URL errors; an unsafe seed fails at the seed fetch
-            logger.warning(f"Could not fetch {robots_url} ({e}); crawling without robots.txt rules")
+        except (UrlHostResolutionError, aiohttp.ClientError, TimeoutError) as e:
+            reason = str(e) or type(e).__name__
+            logger.warning(f"Could not reach {robots_url} ({reason}); treating the host as disallowed")
+            return _RobotsUnreachable(robots_url, reason)
+        except UnsafeUrlError as e:
+            logger.warning(f"Refused to fetch {robots_url} ({e}); crawling without robots.txt rules")
             return None
 
-        if response.status == 200:
+        if 200 <= response.status < 300:
             parser = RobotFileParser()
             parser.parse(response.text.splitlines())
             return parser
         if 400 <= response.status < 500:
             logger.info(f"No robots.txt at {robots_url} (HTTP {response.status}); crawling without robots.txt rules")
             return None
-        logger.warning(f"Fetching {robots_url} failed (HTTP {response.status}); crawling without robots.txt rules")
-        return None
+        logger.warning(f"Fetching {robots_url} failed (HTTP {response.status}); treating the host as disallowed")
+        return _RobotsUnreachable(robots_url, f"HTTP {response.status}")
+
+    def _robots_rules_for(self, parsed) -> RobotFileParser | _RobotsUnreachable | None:  # noqa: ANN001
+        return self._robots_parsers.get((parsed.hostname or "").rstrip(".").lower())
 
     def _robots_allows(self, parsed) -> bool:  # noqa: ANN001
-        parser = self._robots_parsers.get((parsed.hostname or "").rstrip(".").lower())
-        return parser is None or parser.can_fetch(ROBOTS_USER_AGENT, parsed.geturl())
+        rules = self._robots_rules_for(parsed)
+        if isinstance(rules, _RobotsUnreachable):
+            return False
+        return rules is None or rules.can_fetch(ROBOTS_USER_AGENT, parsed.geturl())
 
     def _should_crawl_url(self, url: str, depth: int) -> bool:
         """Determine if a URL should be crawled."""
@@ -328,7 +355,15 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         connector = TCPConnector(resolver=PublicNetworkResolver())
         async with aiohttp.ClientSession(connector=connector) as session:
             robots_crawl_delay = await self._load_robots_rules(session)
-            if not self._robots_allows(parse_http_url(self.start_url)):
+            parsed_start = parse_http_url(self.start_url)
+            seed_rules = self._robots_rules_for(parsed_start)
+            if isinstance(seed_rules, _RobotsUnreachable):
+                raise WebsiteIngestionError(
+                    f"robots.txt for {self.primary_domain} could not be fetched ({seed_rules.reason}), so crawling "
+                    f"is not allowed (RFC 9309 treats an unreachable robots.txt as disallowing the whole site). "
+                    f"Try again once {seed_rules.robots_url} is reachable."
+                )
+            if not self._robots_allows(parsed_start):
                 raise WebsiteIngestionError(
                     f"robots.txt on {self.primary_domain} disallows crawling {self.start_url} "
                     f"for user agent {ROBOTS_USER_AGENT}"

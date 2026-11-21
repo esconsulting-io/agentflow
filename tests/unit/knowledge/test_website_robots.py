@@ -1,9 +1,13 @@
-"""Website crawler robots.txt compliance: disallow rules, seed refusal, and crawl-delay."""
+"""Website crawler robots.txt compliance: disallow rules, seed refusal, fetch-failure handling, and crawl-delay."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import logging
 
+import aiohttp
+from aiohttp import web
 import pytest
 
 from framework.knowledge.chunking import get_document_type_config
@@ -194,3 +198,86 @@ async def test_robots_agent_specific_rules_override_wildcard(monkeypatch: pytest
 
     assert "https://example.test/private/x" not in calls
     assert set(results) == {"https://example.test", "https://example.test/pricing"}
+
+
+async def _allow_loopback(url: str) -> str:
+    """Admit the loopback test server; every other URL-policy check stays in force."""
+    return url
+
+
+@pytest.fixture
+def loopback_fetch_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("framework.knowledge.sources.url_safety.assert_url_fetch_allowed", _allow_loopback)
+    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_loopback)
+    monkeypatch.setattr("framework.knowledge.sources.website.PublicNetworkResolver", aiohttp.DefaultResolver)
+
+
+@asynccontextmanager
+async def _site(robots_status: int) -> AsyncIterator[tuple[str, list[str]]]:
+    """Serve a real local site whose robots.txt answers ``robots_status``; yield its base URL and page hits."""
+    page_hits: list[str] = []
+
+    async def robots(_request: web.Request) -> web.Response:
+        return web.Response(status=robots_status, text="User-agent: *\nDisallow: /\n" if robots_status == 200 else "")
+
+    async def page(request: web.Request) -> web.Response:
+        page_hits.append(request.path)
+        return web.Response(text=PAGE_HTML, content_type="text/html")
+
+    app = web.Application()
+    app.router.add_get("/robots.txt", robots)
+    app.router.add_get("/{tail:.*}", page)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+    try:
+        yield f"http://127.0.0.1:{port}/", page_hits
+    finally:
+        await runner.cleanup()
+
+
+def _loopback_source(url: str) -> WebsiteKnowledgeSource:
+    return WebsiteKnowledgeSource(
+        url, chunking_config=get_document_type_config("website"), max_depth=0, max_pages=1, delay_between_requests=0
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("loopback_fetch_policy")
+@pytest.mark.parametrize("robots_status", [500, 503])
+async def test_robots_server_error_disallows_crawl(robots_status: int) -> None:
+    """RFC 9309 §2.3.1.4: a 5xx robots.txt is unreachable, which means complete disallow."""
+    async with _site(robots_status) as (url, page_hits):
+        with pytest.raises(WebsiteIngestionError) as raised:
+            await _loopback_source(url)._crawl_website()
+
+    assert str(raised.value) == (
+        f"robots.txt for {url.removeprefix('http://').rstrip('/')} could not be fetched (HTTP {robots_status}), "
+        "so crawling is not allowed (RFC 9309 treats an unreachable robots.txt as disallowing the whole site). "
+        f"Try again once {url}robots.txt is reachable."
+    )
+    assert page_hits == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("loopback_fetch_policy")
+async def test_robots_client_error_allows_crawl() -> None:
+    """RFC 9309 §2.3.1.3: a 4xx robots.txt is unavailable, which means crawling is allowed."""
+    async with _site(404) as (url, page_hits):
+        results = await _loopback_source(url)._crawl_website()
+
+    assert list(results) == [url]
+    assert page_hits == ["/"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("loopback_fetch_policy")
+async def test_robots_unreachable_host_disallows_crawl() -> None:
+    """RFC 9309 §2.3.1.4: a refused connection is unreachable, which means complete disallow."""
+    async with _site(404) as (url, _page_hits):
+        pass  # the server is stopped: its port now refuses connections
+
+    with pytest.raises(WebsiteIngestionError, match=r"^robots\.txt for 127\.0\.0\.1:\d+ could not be fetched \("):
+        await _loopback_source(url)._crawl_website()
