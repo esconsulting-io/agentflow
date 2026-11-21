@@ -15,6 +15,7 @@ from framework.services.agent_relationship_authority_service import (
     get_active_sub_agent_relationships,
     require_active_sub_agent_relationships,
 )
+from framework.tools import assigned_catalog
 from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -74,7 +75,7 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
 
     monkeypatch.setattr(agent_relationship_authority_service, "_relationship_fingerprint", fingerprint_without_lease)
     monkeypatch.setattr(db, "_agent_to_data", map_without_lease)
-    monkeypatch.setattr("framework.integrations.availability.filter_required_integration_tools", availability)
+    monkeypatch.setattr(assigned_catalog, "filter_required_integration_tools", availability)
     event.listen(engine, "before_cursor_execute", query)
     event.listen(engine, "checkout", checkout)
     event.listen(engine, "connect", connect)
