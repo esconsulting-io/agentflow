@@ -1,7 +1,8 @@
 """Attachment ingestion, metadata persistence, content reads, search, and deletion.
 
-Ingestion stores the original in S3, records a ``processing`` row, parses and token-counts the text, then records the
-terminal processing state. Metadata lives in the tenant ``attachments`` table.
+Ingestion stores the original in S3, records a ``processing`` row, parses the original once and stores the extracted
+text next to it (``extracted_text``), token-counts the preview, then records the terminal processing state. Reads
+return the stored extraction. Metadata lives in the tenant ``attachments`` table.
 """
 
 import asyncio
@@ -19,12 +20,19 @@ import uuid
 import litellm
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.attachments.extracted_text import (
+    METADATA_ONLY_IMAGE_SOURCES,
+    StoredExtraction,
+    extract_attachment_text,
+    extracted_text_key,
+    file_sha256,
+    load_extraction,
+    store_extraction,
+)
 from framework.attachments.parsers import (
     MAX_TEXT_LENGTH,
-    FileParser,
-    ImageParser,
+    AttachmentParseError,
     TextParser,
-    get_parser,
     truncate_context_text,
 )
 from framework.attachments.policy import (
@@ -263,17 +271,6 @@ async def count_attachment_tokens(text: str) -> int:
         raise AttachmentTokenCountError(f"Token counting failed for model '{_TOKEN_COUNT_MODEL}': {e}") from e
 
 
-async def _parse_attachment(parser: FileParser, file_path: str, *, full: bool = False) -> dict[str, Any]:
-    """Parse an attachment through the parser's explicit preview/full contract."""
-    return await (parser.parse_full(file_path) if full else parser.parse(file_path))
-
-
-def _parser_returned_error(parsed_content: dict[str, Any]) -> bool:
-    """Recognize the error-shaped result a parser returns for a file it cannot read."""
-    summary = str(parsed_content.get("summary") or "")
-    return summary.startswith("Error reading ")
-
-
 def _conservative_attachment_token_estimate(text: str) -> int:
     """Return a safe upper bound when local token counting is unavailable."""
     return max(1, len(text.encode("utf-8")))
@@ -334,14 +331,7 @@ async def ingest_file(
 
     file_type = FileType(ext)
 
-    content_hash = None
-    if file_type == FileType.PPTX:
-
-        def hash_original() -> str:
-            with Path(file_path).open("rb") as original:
-                return hashlib.file_digest(original, "sha256").hexdigest()
-
-        content_hash = await asyncio.to_thread(hash_original)
+    content_hash = await asyncio.to_thread(file_sha256, file_path)
 
     file_id = str(uuid.uuid4())
     s3_service = get_s3_service(normalized_tenant)
@@ -389,18 +379,18 @@ async def ingest_file(
     )
 
     try:
-        # Exports and requested inspection images store original pixels without
-        # a separate vision-caption call. Their consumers read the image directly.
-        if source in {"chart_png", "artifact_image"}:
-            if not isinstance(get_parser(file_path), ImageParser):
-                raise ValueError(f"{source} source requires an image upload, got {file_type.value}")
-            parsed_content = ImageParser().parse_metadata_only(file_path, original_filename)
-        else:
-            parser = get_parser(file_path)
-            parsed_content = await _parse_attachment(parser, file_path)
-
-        if _parser_returned_error(parsed_content):
-            raise ValueError(str(parsed_content.get("summary") or "Attachment parsing failed"))
+        # The one parse of this original; every later read returns the stored extraction.
+        extraction = await store_extraction(
+            s3_service,
+            await extract_attachment_text(
+                file_path,
+                original_key=s3_key,
+                original_sha256=content_hash,
+                file_name=original_filename,
+                source=source,
+            ),
+        )
+        parsed_content = extraction.preview_content()
 
         # Count parsed text for prompt budgeting. A document over the per-file
         # inline limit remains a valid stored original; the prompt formatter
@@ -434,7 +424,7 @@ async def ingest_file(
         processing_error_code = None
         processing_error = None
         if (
-            source not in {"chart_png", "artifact_image"}
+            source not in METADATA_ONLY_IMAGE_SOURCES
             and file_type.value in VISION_FILE_TYPES
             and file_size > MAX_IMAGE_SIZE
         ):
@@ -876,18 +866,18 @@ async def get_attachment_content(
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """
-    Get full content (metadata + parsed content) for an attachment from S3.
+    Get an attachment's metadata and its stored extracted text.
 
     Args:
         file_id: The attachment file ID
         tenant: Tenant name for S3 bucket scoping (required for S3 access)
-        full: Parse the complete original instead of the bounded preview used
-            for chat context and document previews.
+        full: Return the complete extracted text instead of the bounded preview
+            used for chat context and document previews.
         include_vision_image: Include transient base64 image content for
             vision model requests. The regular attachment content response
             omits this large payload unless explicitly requested.
-        source_text: Preserve original UTF-8 source through the bounded text parser
-            instead of format-specific extraction for a code preview.
+        source_text: Return the original's bounded UTF-8 source instead of its
+            extracted text, for a code preview.
         metadata: Optional pre-fetched, authorized attachment metadata to
             reuse instead of querying it again.
 
@@ -920,8 +910,6 @@ async def get_attachment_content(
             }
 
         s3_key = resolved_metadata.get("s3_key")
-
-        # Get file from S3 (no local fallback)
         if not s3_key:
             raise ValueError(f"Attachment {normalized_file_id} has no S3 key")
 
@@ -930,8 +918,6 @@ async def get_attachment_content(
             raise ValueError("PowerPoint attachment is missing its original checksum; re-upload the file")
 
         try:
-            s3_service = get_s3_service(normalized_tenant)
-
             if resolved_metadata.get("file_type") == ".pptx":
                 from framework.knowledge.sources.slide_deck import load_slide_deck
 
@@ -952,55 +938,50 @@ async def get_attachment_content(
                         "content": content,
                     }
 
-            # Download file from S3 to temp location
-            temp_file_path = await s3_service.download_file(s3_key)
+            if source_text:
+                content = await _read_source_text(normalized_tenant, s3_key)
+            else:
+                extraction = await _stored_extraction(normalized_tenant, resolved_metadata)
+                content = extraction.full_content() if full else extraction.preview_content()
 
-            try:
-                # Parse the downloaded file
-                parser = TextParser() if source_text else get_parser(temp_file_path)
-                content = await _parse_attachment(parser, temp_file_path, full=full)
-                vision_image = (
-                    await _build_vision_image_payload(temp_file_path, resolved_metadata)
-                    if include_vision_image
-                    else None
-                )
-            finally:
-                # Always clean up temp file, even if parsing fails
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    logger.warning(
-                        "Failed to clean up temporary attachment file",
-                        event="attachment.content.cleanup_failed",
-                        exc_info=True,
-                    )
+            vision_image = None
+            if include_vision_image and is_vision_attachment_metadata(resolved_metadata):
+                vision_image = await _read_vision_image(normalized_tenant, s3_key, resolved_metadata)
 
             logger.info(
-                "Attachment content retrieved from S3",
+                "Attachment content retrieved",
                 event="attachment.content.retrieved",
                 data={
                     "include_vision_image": include_vision_image,
                     "vision_image_included": vision_image is not None,
                 },
             )
-
-            if _parser_returned_error(content):
-                error_message = (
-                    "We couldn't extract text from this file. The original remains available by attachment UUID "
-                    "and can still be downloaded."
-                )
-                resolved_metadata = {
-                    **resolved_metadata,
-                    "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
-                    "processing_error_code": ATTACHMENT_ERROR_PARSE_FAILED,
-                    "processing_error": error_message,
-                }
-                content = {"text": "", "structured": None, "summary": error_message}
-
             payload = {"metadata": resolved_metadata, "content": content}
             if vision_image is not None:
                 payload["vision_image"] = vision_image
             return payload
+        except AttachmentParseError:
+            error_message = (
+                "We couldn't extract text from this file. The original remains available by attachment UUID "
+                "and can still be downloaded."
+            )
+            unavailable = {
+                "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
+                "processing_error_code": ATTACHMENT_ERROR_PARSE_FAILED,
+                "processing_error": error_message,
+            }
+            if not source_text:
+                await _merge_attachment_metadata(normalized_file_id, unavailable)
+            logger.warning(
+                "Attachment text could not be extracted on read",
+                event="attachment.content.parse_unavailable",
+                data={"source_text": source_text},
+                exc_info=True,
+            )
+            return {
+                "metadata": {**resolved_metadata, **unavailable},
+                "content": {"text": "", "structured": None, "summary": error_message},
+            }
         except Exception as e:
             logger.error(
                 "Attachment content retrieval from S3 failed",
@@ -1011,12 +992,94 @@ async def get_attachment_content(
             raise RuntimeError(f"Failed to read attachment content for {normalized_file_id}") from e
 
 
+async def _stored_extraction(tenant: str, metadata: dict[str, Any]) -> StoredExtraction:
+    """Return an attachment's stored extraction, extracting and storing it once for a row ingested before it existed.
+
+    A row from before stored text may also lack its checksum; the first read records it so later reads find the
+    stored object without downloading the original.
+    """
+    s3_key = metadata["s3_key"]
+    content_hash = metadata["content_hash"]
+    s3_service = get_s3_service(tenant)
+    if content_hash is not None:
+        stored = await load_extraction(s3_service, s3_key, content_hash)
+        if stored is not None:
+            return stored
+
+    temp_file_path = await s3_service.download_file(s3_key)
+    try:
+        original_sha256 = await asyncio.to_thread(file_sha256, temp_file_path)
+        if content_hash is not None and original_sha256 != content_hash:
+            raise ValueError("Attachment original does not match its recorded checksum")
+        stored = None if content_hash is not None else await load_extraction(s3_service, s3_key, original_sha256)
+        if stored is None:
+            stored = await store_extraction(
+                s3_service,
+                await extract_attachment_text(
+                    temp_file_path,
+                    original_key=s3_key,
+                    original_sha256=original_sha256,
+                    file_name=metadata["original_name"],
+                    source=metadata["source"],
+                ),
+            )
+    finally:
+        _remove_temp_file(temp_file_path)
+
+    if content_hash is None:
+        await _merge_attachment_metadata(metadata["file_id"], {"content_hash": original_sha256})
+    logger.info(
+        "Stored extracted text for an attachment ingested before stored text",
+        event="attachment.content.extracted_on_first_read",
+        data={"checksum_recorded": content_hash is None},
+    )
+    return stored
+
+
+async def _read_source_text(tenant: str, s3_key: str) -> dict[str, Any]:
+    """The bounded UTF-8 source of an original, for the viewer's code preview; this reads bytes and extracts nothing."""
+    temp_file_path = await get_s3_service(tenant).download_file(s3_key)
+    try:
+        return await TextParser().parse(temp_file_path)
+    finally:
+        _remove_temp_file(temp_file_path)
+
+
+async def _read_vision_image(tenant: str, s3_key: str, metadata: dict[str, Any]) -> dict[str, str] | None:
+    """The transient base64 image payload of an image original for a vision model request."""
+    temp_file_path = await get_s3_service(tenant).download_file(s3_key)
+    try:
+        return await _build_vision_image_payload(temp_file_path, metadata)
+    finally:
+        _remove_temp_file(temp_file_path)
+
+
+def _remove_temp_file(temp_file_path: str) -> None:
+    try:
+        os.remove(temp_file_path)
+    except OSError:
+        logger.warning(
+            "Failed to clean up temporary attachment file",
+            event="attachment.content.cleanup_failed",
+            exc_info=True,
+        )
+
+
+async def _merge_attachment_metadata(file_id: str, patch: dict[str, Any]) -> None:
+    """Set the given metadata keys on an attachment row, leaving its other keys as they are."""
+    from framework.database.connection import get_database
+
+    db = await get_database()
+    if not await db.merge_attachment_metadata(file_id, patch):
+        raise RuntimeError(f"Attachment metadata row not found or has no metadata: {file_id}")
+
+
 async def fetch_attachment_bytes(file_id: str, tenant: str | None = None) -> bytes:
     """Fetch the raw binary contents of an attachment from S3.
 
     Used by callers that need the original bytes (DOCX export embedding chart
     PNGs, future direct file relays). Distinct from
-    :func:`get_attachment_content`, which re-parses the file into LLM-ready
+    :func:`get_attachment_content`, which returns the stored extracted
     text, and from :func:`resolve_file_attachments`, which base64-encodes for
     email/Slack relays.
 
@@ -1185,21 +1248,23 @@ async def _delete_attachment_data(
     tenant: str,
 ) -> None:
     s3_key = metadata.get("s3_key")
-    slide_asset_key = None
+    content_hash = metadata.get("content_hash")
+    derived_keys: list[str] = []
     if s3_key and s3_key.lower().endswith(".pptx"):
         from framework.knowledge.sources.slide_deck import asset_key
 
-        content_hash = metadata.get("content_hash")
         if not isinstance(content_hash, str):
             raise ValueError("PowerPoint attachment is missing its original checksum; re-upload the file")
-        slide_asset_key = asset_key(s3_key, content_hash)
+        derived_keys.append(asset_key(s3_key, content_hash))
+    if s3_key and content_hash is not None:
+        derived_keys.append(extracted_text_key(s3_key, content_hash))
 
     if s3_key:
         try:
             s3_service = get_s3_service(tenant)
             await s3_service.delete_file(s3_key)
-            if slide_asset_key is not None:
-                await s3_service.delete_file(slide_asset_key)
+            for derived_key in derived_keys:
+                await s3_service.delete_file(derived_key)
             logger.debug(f"Deleted S3 file: {s3_key}")
         except Exception as e:
             raise RuntimeError(f"Failed to delete S3 object for attachment {file_id}") from e

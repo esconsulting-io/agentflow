@@ -20,6 +20,7 @@ from framework.attachments.parsers import (
     MAX_PREVIEW_COLUMNS,
     MAX_PREVIEW_ROWS,
     MAX_TEXT_LENGTH,
+    AttachmentParseError,
     CSVParser,
     DocxParser,
     ExcelParser,
@@ -252,11 +253,9 @@ async def test_async_text_like_parsers_offload_file_parsing(
 
 
 @pytest.mark.asyncio
-async def test_json_parser_handles_missing_file(tmp_path) -> None:
-    result = await JSONParser().parse(str(tmp_path / "missing.json"))
-
-    assert result["summary"] == "Error reading JSON file"
-    assert "No such file" in result["text"] or "cannot find" in result["text"]
+async def test_json_parser_raises_a_parse_error_for_a_missing_file(tmp_path) -> None:
+    with pytest.raises(AttachmentParseError, match="Could not read JSON file"):
+        await JSONParser().parse(str(tmp_path / "missing.json"))
 
 
 def _write_pdf(path: Path, pages: list[list[str]]) -> bytes:
@@ -284,7 +283,7 @@ async def test_pdf_parser_joins_page_text_in_page_and_line_order(tmp_path) -> No
 
 
 @pytest.mark.asyncio
-async def test_pdf_parser_reports_encrypted_pdf_and_raises_for_corrupt_pdf(tmp_path) -> None:
+async def test_pdf_parser_raises_a_parse_error_for_encrypted_and_corrupt_pdfs(tmp_path) -> None:
     encrypted = tmp_path / "encrypted.pdf"
     writer = PdfWriter(clone_from=io.BytesIO(_write_pdf(tmp_path / "plain.pdf", [["secret body"]])))
     writer.encrypt("owner-password")
@@ -293,15 +292,11 @@ async def test_pdf_parser_reports_encrypted_pdf_and_raises_for_corrupt_pdf(tmp_p
     corrupt = tmp_path / "corrupt.pdf"
     corrupt.write_bytes(b"%PDF-1.4\nnot a pdf body\n")
 
-    result = await PDFParser().parse(str(encrypted))
-    with pytest.raises(RuntimeError, match="Data format error"):
+    with pytest.raises(AttachmentParseError, match="PDF is encrypted and cannot be read without a password"):
+        await PDFParser().parse(str(encrypted))
+    with pytest.raises(AttachmentParseError, match="Data format error"):
         await PDFParser().parse(str(corrupt))
 
-    assert result == {
-        "text": "Error reading PDF file: PDF is encrypted and cannot be read without a password",
-        "structured": None,
-        "summary": "Error reading PDF file",
-    }
     # A failed open releases the process-wide PDFium lock for the next document.
     assert (await PDFParser().parse(str(tmp_path / "plain.pdf")))["text"] == "secret body\n"
 

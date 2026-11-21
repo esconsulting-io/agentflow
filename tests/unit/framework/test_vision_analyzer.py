@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 from PIL import Image
 import pytest
 
-from framework.attachments import ingestion as ingestion_module
+from framework.attachments import extracted_text as extracted_text_module, ingestion as ingestion_module
 from framework.attachments.parsers import ImageParser
 from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject, budget_context_scope
 from framework.budget.contributed_context import attach_budget_guardrail_identity
@@ -134,9 +134,9 @@ async def test_analyze_image_rejects_text_only_formatter_output(monkeypatch: pyt
     )
     monkeypatch.setattr(analyzer_module, "create_vision_message", lambda **_kwargs: [{"type": "text", "text": "image"}])
 
-    result = await analyzer_module.VisionAnalyzer().analyze_image_from_bytes(b"unused", "Describe this image.")
+    with pytest.raises(analyzer_module.VisionAnalysisError, match="Vision image content is unavailable"):
+        await analyzer_module.VisionAnalyzer().analyze_image_from_bytes(b"unused", "Describe this image.")
 
-    assert result == "Vision analysis failed: Vision image content is unavailable."
     completion.assert_not_awaited()
 
 
@@ -262,6 +262,12 @@ def stored_original(monkeypatch):
             uploaded.append(path)
             return "attachments/owned-original"
 
+        async def upload_bytes_if_absent(self, *_args, **_kwargs):
+            return True
+
+        async def file_exists(self, _key):
+            return True
+
         async def delete_file(self, *_args, **_kwargs):
             raise AssertionError("the durable original must be retained")
 
@@ -277,10 +283,10 @@ def stored_original(monkeypatch):
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=Database()))
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", AsyncMock(return_value=1))
-    original_get_parser = ingestion_module.get_parser
+    original_get_parser = extracted_text_module.get_parser
     # Exercise the configured helper; startup service-registration timing is a separate boundary.
     monkeypatch.setattr(
-        ingestion_module,
+        extracted_text_module,
         "get_parser",
         lambda path: ImageParser() if path.endswith(".png") else original_get_parser(path),
     )

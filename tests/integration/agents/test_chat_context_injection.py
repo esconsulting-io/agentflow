@@ -3,6 +3,7 @@ import hashlib
 import os
 from unittest.mock import AsyncMock
 
+from botocore.exceptions import ClientError
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod
@@ -1171,11 +1172,32 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
             downloaded.write_text("Text body of document")
             return str(downloaded)
 
+        stored_objects: dict[str, bytes] = {}
+
+        async def download_stored(key, *, max_bytes):  # noqa: ARG001
+            if key not in stored_objects:
+                raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "missing"}}, "GetObject")
+            return stored_objects[key]
+
+        async def upload_if_absent(content, key, *, content_type):  # noqa: ARG001
+            created = key not in stored_objects
+            stored_objects.setdefault(key, content)
+            return created
+
+        async def original_exists(key):
+            return key == attachment_key
+
         def attachment_storage(tenant):
             assert tenant == SESSION_TENANT
-            return SimpleNamespace(download_file=download_attachment)
+            return SimpleNamespace(
+                download_file=download_attachment,
+                download_bytes=download_stored,
+                upload_bytes_if_absent=upload_if_absent,
+                file_exists=original_exists,
+            )
 
-        # Keep persisted metadata, authorization and parsing real; only S3 bytes are local.
+        # Keep persisted metadata, authorization and parsing real; only S3 objects are local. The row predates
+        # stored text, so the turn extracts it once and stores it next to the original.
         monkeypatch.setattr(ingestion, "get_s3_service", attachment_storage)
         complete = mock_llm.create_chat_completion
         authorities = []

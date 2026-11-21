@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from botocore.exceptions import ClientError
 import pytest
 from sqlalchemy import text
 
@@ -284,8 +285,30 @@ async def test_custom_agent_finds_and_reads_deferred_attachment_without_write_to
         path.write_text(content)
         return str(path)
 
+    stored_objects: dict[str, bytes] = {}
+
+    async def download_stored(key, *, max_bytes):  # noqa: ARG001
+        if key not in stored_objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "missing"}}, "GetObject")
+        return stored_objects[key]
+
+    async def upload_if_absent(content, key, *, content_type):  # noqa: ARG001
+        created = key not in stored_objects
+        stored_objects.setdefault(key, content)
+        return created
+
+    async def original_exists(key):
+        return key == "test/evidence.txt"
+
+    # The row predates stored text, so the first read extracts it once and stores it next to the original.
     monkeypatch.setattr(
-        "framework.attachments.ingestion.get_s3_service", lambda _tenant: SimpleNamespace(download_file=download)
+        "framework.attachments.ingestion.get_s3_service",
+        lambda _tenant: SimpleNamespace(
+            download_file=download,
+            download_bytes=download_stored,
+            upload_bytes_if_absent=upload_if_absent,
+            file_exists=original_exists,
+        ),
     )
     found = await dispatch(agent, conversation_id, user_id, "search_attachments", {"query": "evidence"})
     assert file_id in found

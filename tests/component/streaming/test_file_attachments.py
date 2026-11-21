@@ -8,6 +8,7 @@ import pytest
 
 from framework.attachments.ingestion import count_attachment_tokens
 from framework.attachments.parsers import CSVParser, ImageParser, JSONParser, TextParser, get_parser
+from framework.vision.analyzer import VisionAnalysisError
 from framework.vision.types import MAX_IMAGE_SIZE
 
 pytestmark = [pytest.mark.core]
@@ -72,13 +73,13 @@ async def test_json_parser_preserves_structured_content(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_image_parser_preserves_metadata_without_vision_analysis(tmp_path, monkeypatch):
+async def test_image_parser_keeps_metadata_when_vision_analysis_fails(tmp_path, monkeypatch):
     file_path = tmp_path / "square.png"
     Image.new("RGB", (100, 100), color="red").save(file_path)
     parser = ImageParser()
 
     async def _no_analysis(_file_path, *, prompt):  # noqa: ARG001
-        return None
+        raise VisionAnalysisError("Vision response had no content")
 
     monkeypatch.setattr(parser.vision_analyzer, "analyze_image_from_path", _no_analysis)
 

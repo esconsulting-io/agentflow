@@ -28,6 +28,10 @@ _SEARCH_CAPTION_PROMPT = (
 )
 
 
+class VisionAnalysisError(Exception):
+    """The vision provider produced no description of an image."""
+
+
 async def _image_usage_context() -> LLMUsageContext:
     """Resolve ordinary library image spend without replacing trusted operation funding."""
     principal = get_auth_principal()
@@ -94,25 +98,20 @@ class VisionAnalyzer:
         return response.choices[0].message.content.strip()
 
     async def analyze_image_from_path(self, file_path: str, prompt: str, detail_level: str = "high") -> str:
-        """
-        Analyzes an image from a file path using a vision-capable LLM.
-        """
+        """Describe the image at ``file_path`` with a vision-capable LLM; raise ``VisionAnalysisError`` on failure."""
         try:
             with open(file_path, "rb") as f:
                 image_bytes = f.read()
-
-            return await self.analyze_image_from_bytes(
-                image_bytes=image_bytes,
-                prompt=prompt,
-                mime_type=get_image_mime_type(file_path),
-                detail_level=detail_level,
-            )
-        except FileNotFoundError:
-            logger.error(f"Vision analysis failed: File not found at {file_path}")
-            return "Vision analysis failed: File not found."
+            mime_type = get_image_mime_type(file_path)
         except (ValueError, OSError) as e:
-            logger.error(f"Error reading image file for vision analysis: {e}")
-            return "Vision analysis failed: Could not read image file."
+            raise VisionAnalysisError("Could not read the image file for vision analysis") from e
+
+        return await self.analyze_image_from_bytes(
+            image_bytes=image_bytes,
+            prompt=prompt,
+            mime_type=mime_type,
+            detail_level=detail_level,
+        )
 
     async def analyze_image_from_bytes(
         self,
@@ -121,12 +120,9 @@ class VisionAnalyzer:
         mime_type: str = "image/png",
         detail_level: str = "high",
     ) -> str:
-        """
-        Analyzes an image from byte data using a vision-capable LLM.
-        """
+        """Describe image bytes with a vision-capable LLM; raise ``VisionAnalysisError`` when no description results."""
         if not self.llm_service:
-            logger.debug("LLM service not available for vision analysis.")
-            return "Vision analysis unavailable: LLM service not configured."
+            raise VisionAnalysisError("LLM service is not configured")
 
         try:
             img_base64 = base64.b64encode(image_bytes).decode("utf-8")
@@ -154,13 +150,11 @@ class VisionAnalyzer:
             usage_context = await _image_usage_context()
             resolved = await resolve_task_model("image analysis", require_vision=True)
             content = await self._complete(vision_message_content, model=resolved.model, context=usage_context)
-            if content is None:
-                return "Vision analysis failed: No content in response."
-            return content
-
         except (ValueError, OSError) as e:
-            logger.error(f"Error during vision analysis: {e}")
-            return f"Vision analysis failed: {e}"
+            raise VisionAnalysisError(f"Vision analysis failed: {e}") from e
+        if content is None:
+            raise VisionAnalysisError("Vision response had no content")
+        return content
 
     async def describe_images_for_search(
         self,

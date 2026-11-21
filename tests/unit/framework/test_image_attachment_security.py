@@ -11,7 +11,7 @@ from PIL import Image
 import pytest
 
 from framework.attachments import parsers as parsers_module
-from framework.attachments.parsers import ImageParser
+from framework.attachments.parsers import AttachmentParseError, ImageParser
 from framework.vision.image_utils import inspect_image_file
 from framework.vision.types import MAX_IMAGE_DIMENSION, MAX_IMAGE_FRAMES
 
@@ -74,13 +74,8 @@ async def test_truncated_attachment_never_reaches_vision(
 
     monkeypatch.setattr(parser.vision_analyzer, "analyze_image_from_path", _unexpected_analysis)
 
-    result = await parser.parse(str(image_path))
-
-    assert result == {
-        "text": f"Error reading image file: {image_path.name}",
-        "structured": None,
-        "summary": "Error reading image file",
-    }
+    with pytest.raises(AttachmentParseError, match="Could not decode image file"):
+        await parser.parse(str(image_path))
 
 
 @pytest.mark.asyncio
@@ -94,10 +89,8 @@ async def test_decompression_bomb_header_never_reaches_vision(tmp_path, monkeypa
 
     monkeypatch.setattr(parser.vision_analyzer, "analyze_image_from_path", _unexpected_analysis)
 
-    result = await parser.parse(str(image_path))
-
-    assert result["summary"] == "Error reading image file"
-    assert result["structured"] is None
+    with pytest.raises(AttachmentParseError, match="Could not decode image file"):
+        await parser.parse(str(image_path))
 
 
 @pytest.mark.asyncio
@@ -111,10 +104,8 @@ async def test_dimension_limit_rejects_valid_skinny_image_before_vision(tmp_path
 
     monkeypatch.setattr(parser.vision_analyzer, "analyze_image_from_path", _unexpected_analysis)
 
-    result = await parser.parse(str(image_path))
-
-    assert result["summary"] == "Error reading image file"
-    assert result["structured"] is None
+    with pytest.raises(AttachmentParseError, match="Could not decode image file"):
+        await parser.parse(str(image_path))
 
 
 @pytest.mark.asyncio
@@ -136,10 +127,8 @@ async def test_frame_limit_rejects_animated_webp_before_vision(tmp_path, monkeyp
 
     monkeypatch.setattr(parser.vision_analyzer, "analyze_image_from_path", _unexpected_analysis)
 
-    result = await parser.parse(str(image_path))
-
-    assert result["summary"] == "Error reading image file"
-    assert result["structured"] is None
+    with pytest.raises(AttachmentParseError, match="Could not decode image file"):
+        await parser.parse(str(image_path))
 
 
 @pytest.mark.asyncio
@@ -157,7 +146,5 @@ async def test_image_processing_timeout_fails_closed(tmp_path, monkeypatch) -> N
     monkeypatch.setattr(parsers_module, "inspect_image_file_async", _timed_out)
     monkeypatch.setattr(parser.vision_analyzer, "analyze_image_from_path", _unexpected_analysis)
 
-    result = await parser.parse(str(image_path))
-
-    assert result["summary"] == "Error reading image file"
-    assert result["structured"] is None
+    with pytest.raises(AttachmentParseError, match="Could not decode image file"):
+        await parser.parse(str(image_path))

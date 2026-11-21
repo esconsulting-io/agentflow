@@ -3264,6 +3264,26 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to update attachment {attachment_id} metadata: {e}")
             raise
 
+    async def merge_attachment_metadata(self, attachment_id: str, patch: dict[str, Any]) -> bool:
+        """Set the keys of ``patch`` in an attachment's metadata in one UPDATE, keeping every other key."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE attachments
+                        SET extra_metadata = extra_metadata::jsonb || CAST(:patch AS jsonb)
+                        WHERE id = :attachment_id AND extra_metadata IS NOT NULL
+                        """
+                    ),
+                    {"patch": json.dumps(patch), "attachment_id": attachment_id},
+                )
+                await session.commit()
+                return (result.rowcount or 0) > 0
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to merge attachment {attachment_id} metadata: {e}")
+            raise
+
     async def delete_attachment(self, attachment_id: str) -> bool:
         """Delete an attachment record."""
         return await self._delete_by_id(Attachment, attachment_id, "attachment")

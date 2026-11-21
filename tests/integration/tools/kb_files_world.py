@@ -3,8 +3,9 @@
 Every suite runs on a freshly provisioned, migrated and bootstrapped tenant database with the production ingestion,
 storage, access-policy and tool code. External services are replaced at their transport boundary and nowhere else:
 
-* S3: the tenant S3 client's botocore ``before-call`` hook stores and serves objects in memory and counts every
-  operation. ``failing`` makes reads fail as an unreachable endpoint does.
+* S3: the tenant S3 client's botocore ``before-call`` hook stores, serves and deletes objects in memory and counts
+  every operation. A create-only put of an existing key and a read of a missing key fail as S3 fails them.
+  ``failing`` makes reads fail as an unreachable endpoint does.
 * Embeddings (KB suites only): LiteLLM's OpenAI client sends requests through ``litellm.aclient_session``, an
   ``httpx.AsyncClient`` backed by a deterministic bag-of-words provider.
 """
@@ -65,11 +66,18 @@ class InMemoryS3:
         self.operations[operation] += 1
         key = params["url_path"]
         if operation == "PutObject":
+            if params["headers"].get("If-None-Match") == "*" and key in self.objects:
+                return self._error(params, 412, "PreconditionFailed")
             body = params["body"]
             self.objects[key] = body if isinstance(body, bytes) else body.read()
             return AWSResponse(params["url"], 200, {}, None), {"ETag": '"etag"'}
+        if operation == "DeleteObject":
+            self.objects.pop(key, None)
+            return AWSResponse(params["url"], 204, {}, None), {}
         if self.failing and operation in {"GetObject", "HeadObject"}:
             raise EndpointConnectionError(endpoint_url=params["url"])
+        if operation in {"GetObject", "HeadObject"} and key not in self.objects:
+            return self._error(params, 404, "NoSuchKey" if operation == "GetObject" else "404")
         if operation in {"GetObject", "HeadObject"} and key in self.objects:
             content = self.objects[key]
             parsed: dict[str, Any] = {
@@ -82,6 +90,13 @@ class InMemoryS3:
                 parsed["Body"] = StreamingBody(io.BytesIO(content), len(content))
             return AWSResponse(params["url"], 200, {}, None), parsed
         raise AssertionError(f"Unexpected S3 {operation} for {key}")
+
+    @staticmethod
+    def _error(params: dict[str, Any], status: int, code: str) -> tuple[AWSResponse, dict[str, Any]]:
+        return AWSResponse(params["url"], status, {}, None), {
+            "Error": {"Code": code, "Message": code},
+            "ResponseMetadata": {"HTTPStatusCode": status},
+        }
 
     def reads(self) -> int:
         return self.operations["GetObject"] + self.operations["HeadObject"]

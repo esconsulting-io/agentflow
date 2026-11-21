@@ -13,12 +13,13 @@ import re
 from typing import Any, Protocol, runtime_checkable
 
 from bs4 import BeautifulSoup
+import pypdfium2 as pdfium
 
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.utils.timeout_utils import run_with_timeout
-from framework.vision.analyzer import VisionAnalyzer
+from framework.vision.analyzer import VisionAnalysisError, VisionAnalyzer
 from framework.vision.image_utils import ImageMetadata, inspect_image_file, inspect_image_file_async
 from framework.vision.types import MAX_IMAGE_SIZE
 
@@ -45,6 +46,10 @@ MAX_PREVIEW_CELL_CHARS = 200
 # small, highly compressible workbook cannot materialize a frame orders of
 # magnitude larger than the upload it came from.
 MAX_PREVIEW_COLUMNS = 50
+
+
+class AttachmentParseError(Exception):
+    """A parser could not extract text from a file it supports."""
 
 
 def truncate_context_text(text: str, max_length: int | None = MAX_TEXT_LENGTH) -> str:
@@ -276,13 +281,8 @@ class PDFParser:
                 },
                 page_truncated or (max_length is not None and raw_text_length > max_length),
             )
-        except (OSError, ValueError) as e:
-            logger.error(f"Error parsing PDF file {file_path}: {e}")
-            return {
-                "text": f"Error reading PDF file: {str(e)}",
-                "structured": None,
-                "summary": "Error reading PDF file",
-            }
+        except (OSError, ValueError, pdfium.PdfiumError) as e:
+            raise AttachmentParseError(f"Could not read PDF file: {e}") from e
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         return await self._parse(file_path, MAX_TEXT_LENGTH)
@@ -311,12 +311,7 @@ class TextParser:
         try:
             return await asyncio.to_thread(_parse_text_file, file_path, max_length)
         except (OSError, ValueError) as e:
-            logger.error(f"Error parsing text file {file_path}: {e}")
-            return {
-                "text": f"Error reading text file: {str(e)}",
-                "structured": None,
-                "summary": "Error reading text file",
-            }
+            raise AttachmentParseError(f"Could not read text file: {e}") from e
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         return await self._parse(file_path, MAX_TEXT_LENGTH)
@@ -374,12 +369,7 @@ class CSVParser:
                 wrap_errors=False,
             )
         except (OSError, ValueError) as e:
-            logger.error(f"Error parsing CSV file {file_path}: {e}")
-            return {
-                "text": f"Error reading CSV file: {str(e)}",
-                "structured": None,
-                "summary": "Error reading CSV file",
-            }
+            raise AttachmentParseError(f"Could not read CSV file: {e}") from e
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         return await self._parse(file_path, full=False)
@@ -395,11 +385,7 @@ class JSONParser:
         try:
             return await asyncio.to_thread(_parse_json_file, file_path, max_length)
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError) as e:
-            logger.error(f"Error parsing JSON file {file_path}: {e}")
-            return {
-                "text": f"Error reading JSON file: {str(e)}",
-                "summary": "Error reading JSON file",
-            }
+            raise AttachmentParseError(f"Could not read JSON file: {e}") from e
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         return await self._parse(file_path, MAX_TEXT_LENGTH)
@@ -413,26 +399,24 @@ class DocxParser:
 
     async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
         try:
-            import docx
 
-            doc = docx.Document(file_path)
-            raw_text = "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
+            def read_sync() -> tuple[str, int]:
+                import docx
 
+                doc = docx.Document(file_path)
+                return "\n".join([p.text for p in doc.paragraphs if p.text.strip()]), len(doc.paragraphs)
+
+            raw_text, paragraph_count = await asyncio.to_thread(read_sync)
             return _mark_preview_truncated(
                 {
                     "text": truncate_context_text(raw_text, max_length),
                     "structured": None,
-                    "summary": f"DOCX with {len(doc.paragraphs)} paragraphs",
+                    "summary": f"DOCX with {paragraph_count} paragraphs",
                 },
                 max_length is not None and len(raw_text) > max_length,
             )
         except (OSError, ValueError) as e:
-            logger.error(f"Error parsing DOCX file {file_path}: {e}")
-            return {
-                "text": f"Error reading DOCX file: {str(e)}",
-                "structured": None,
-                "summary": "Error reading DOCX file",
-            }
+            raise AttachmentParseError(f"Could not read DOCX file: {e}") from e
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         return await self._parse(file_path, MAX_TEXT_LENGTH)
@@ -529,12 +513,7 @@ class ExcelParser:
                 wrap_errors=False,
             )
         except (OSError, ValueError) as e:
-            logger.error(f"Error parsing Excel file {file_path}: {e}")
-            return {
-                "text": f"Error reading Excel file: {str(e)}",
-                "structured": None,
-                "summary": "Error reading Excel file",
-            }
+            raise AttachmentParseError(f"Could not read Excel file: {e}") from e
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         return await self._parse(file_path, full=False)
@@ -555,12 +534,7 @@ class HTMLParser:
         try:
             return await asyncio.to_thread(_parse_html_file, file_path, max_length)
         except (OSError, ValueError) as e:
-            logger.error(f"Error parsing HTML file {file_path}: {e}")
-            return {
-                "text": f"Error reading HTML file: {str(e)}",
-                "structured": None,
-                "summary": "Error reading HTML file",
-            }
+            raise AttachmentParseError(f"Could not read HTML file: {e}") from e
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         return await self._parse(file_path, MAX_TEXT_LENGTH)
@@ -583,8 +557,8 @@ class ImageParser:
                 file_path,
                 max_file_size=MAX_ATTACHMENT_FILE_SIZE_BYTES,
             )
-        except (OSError, TimeoutError, ValueError):
-            return self._invalid_image_result(file_name)
+        except (OSError, TimeoutError, ValueError) as e:
+            raise AttachmentParseError(f"Could not decode image file {file_name}") from e
 
         parsed_data = self._metadata_result(file_name, image_metadata)
         # The attachment policy allows 100 MiB originals, while the vision
@@ -594,25 +568,24 @@ class ImageParser:
         if file_size > MAX_IMAGE_SIZE:
             return parsed_data
 
-        # The analyzer reports provider failures as text rather than raising; such text is not a description.
+        # A vision provider failure leaves the image readable by its metadata; it is not a parse failure.
+        analysis_prompt = (
+            "Analyze this image and provide a detailed description, "
+            "including any text, objects, or scenes you can identify."
+        )
         try:
-            analysis_prompt = (
-                "Analyze this image and provide a detailed description, "
-                "including any text, objects, or scenes you can identify."
-            )
             vision_summary = await self.vision_analyzer.analyze_image_from_path(file_path, prompt=analysis_prompt)
+        except VisionAnalysisError as e:
+            logger.warning(
+                f"Vision analysis unavailable for {file_name}; keeping image metadata only",
+                event="attachment.image.vision_unavailable",
+                data={"error_class": type(e.__cause__ or e).__name__},
+            )
+            return parsed_data
 
-            if (
-                vision_summary
-                and "Vision analysis failed" not in vision_summary
-                and "unavailable" not in vision_summary
-            ):
-                parsed_data["text"] = vision_summary
-                parsed_data["summary"] = f"Image analysis: {vision_summary[:100]}..."
-                parsed_data["structured"]["vision_analysis"] = vision_summary
-        except (OSError, ValueError) as e:
-            logger.debug(f"Vision analysis skipped for {file_name}: {e}")
-
+        parsed_data["text"] = vision_summary
+        parsed_data["summary"] = f"Image analysis: {vision_summary[:100]}..."
+        parsed_data["structured"]["vision_analysis"] = vision_summary
         return parsed_data
 
     async def parse_full(self, file_path: str) -> dict[str, Any]:
@@ -626,8 +599,8 @@ class ImageParser:
                 file_name,
                 inspect_image_file(file_path, max_file_size=MAX_ATTACHMENT_FILE_SIZE_BYTES),
             )
-        except (OSError, ValueError):
-            return self._invalid_image_result(file_name)
+        except (OSError, ValueError) as e:
+            raise AttachmentParseError(f"Could not decode image file {file_name}") from e
 
     @staticmethod
     def _metadata_result(file_name: str, metadata: ImageMetadata) -> dict[str, Any]:
@@ -640,15 +613,6 @@ class ImageParser:
                 "format": metadata.format,
             },
             "summary": summary,
-        }
-
-    @staticmethod
-    def _invalid_image_result(file_name: str) -> dict[str, Any]:
-        logger.warning(f"Could not safely decode image attachment {file_name}")
-        return {
-            "text": f"Error reading image file: {file_name}",
-            "structured": None,
-            "summary": "Error reading image file",
         }
 
 

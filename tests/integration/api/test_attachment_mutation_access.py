@@ -34,13 +34,23 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.database
 
 
 class _RecordingS3:
-    """Stands in for tenant storage; attachment routes only upload and delete objects."""
+    """Stands in for tenant storage; attachment routes upload originals and their stored text, and delete both."""
 
     def __init__(self) -> None:
         self.deleted: list[str] = []
+        self.uploaded: set[str] = set()
 
     async def upload_file(self, _local_path, prefix, *parts, metadata=None, content_type=None):  # noqa: ARG002
-        return "/".join((prefix, *parts))
+        key = "/".join((prefix, *parts))
+        self.uploaded.add(key)
+        return key
+
+    async def upload_bytes_if_absent(self, _content, key, *, content_type):  # noqa: ARG002
+        self.uploaded.add(key)
+        return True
+
+    async def file_exists(self, key: str) -> bool:
+        return key in self.uploaded
 
     async def delete_file(self, key: str) -> None:
         self.deleted.append(key)
@@ -196,7 +206,9 @@ async def test_only_the_uploader_or_a_tenant_admin_deletes_a_file(shared_convers
     assert (await _delete(conv.owner, file_id)).status_code == 200
     assert (await _delete(conv.admin, agent_file_id, agent_id=conv.agent_id)).status_code == 200
     assert await _stored_ids(conv.conversation_id) == set()
-    assert len(conv.s3.deleted) == 2
+    # Both originals, plus the stored text of the uploaded file (the fixture row was never read).
+    assert len(conv.s3.deleted) == 3
+    assert len([key for key in conv.s3.deleted if key.endswith(".text-v1.json")]) == 1
 
 
 async def test_workflow_reviewer_adds_files_while_review_is_active(shared_conversation):
