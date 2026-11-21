@@ -23,8 +23,6 @@ from framework.database.migration_models import KBSourceFileModel
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document
 from framework.knowledge.kb_lookup import (
-    list_knowledge_bases,
-    load_knowledge_base_by_name,
     load_knowledge_base_for_runtime,
     load_knowledge_base_without_initialization,
 )
@@ -648,8 +646,7 @@ async def test_full_rebuild_publishes_empty_sources_and_deactivates_only_an_empt
     try:
         # A previously cached runtime cannot bypass the published row's state.
         assert await load_knowledge_base_for_runtime(kb.id) is None
-        assert await load_knowledge_base_by_name(kb.name) is None
-        assert await list_knowledge_bases(kb_ids=[kb.id], include_unavailable=True) == []
+        assert await load_knowledge_base_for_runtime(kb.id, include_unavailable=True) is None
     finally:
         kb_registry.unregister(kb.id, kb.name)
     async with get_async_session() as session:

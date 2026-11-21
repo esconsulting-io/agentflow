@@ -2524,55 +2524,6 @@ class KnowledgeBase:
 
             return kb
 
-    @classmethod
-    async def load_from_database_by_name(
-        cls,
-        name: str,
-        *,
-        include_unavailable: bool = False,
-        owner_scope: ScopeRef | None = None,
-        metadata_only: bool = False,
-        include_empty: bool = False,
-    ) -> KnowledgeBase | None:
-        """Load KB from PostgreSQL by name within one owner boundary."""
-        db = await get_database()
-
-        async with db.async_session_factory() as session:
-            query = sa.select(KnowledgeBaseModel).where(
-                KnowledgeBaseModel.name == name,
-            )
-            published = KnowledgeBaseModel.is_active.is_(True)
-            if include_empty:
-                published = sa.or_(published, KnowledgeBaseModel.source_index_empty.is_(True))
-            query = query.where(published)
-            if owner_scope is None:
-                query = query.where(
-                    KnowledgeBaseModel.owner_provider.is_(None),
-                    KnowledgeBaseModel.owner_scope_type.is_(None),
-                    KnowledgeBaseModel.owner_scope_id.is_(None),
-                )
-            else:
-                query = query.where(
-                    KnowledgeBaseModel.owner_provider == owner_scope.provider,
-                    KnowledgeBaseModel.owner_scope_type == owner_scope.scope_type,
-                    KnowledgeBaseModel.owner_scope_id == owner_scope.scope_id,
-                )
-            if not include_unavailable:
-                query = query.where(KnowledgeBaseModel.available.is_(True))
-            result = await session.execute(query)
-            record = result.scalar_one_or_none()
-
-            if not record:
-                return None
-
-            # Delegate to load_from_database with the found ID
-            return await cls.load_from_database(
-                str(record.id),
-                include_unavailable=include_unavailable,
-                metadata_only=metadata_only,
-                include_empty=include_empty,
-            )
-
     async def list_documents(
         self,
         metadata_filters: dict[str, Any] | None = None,

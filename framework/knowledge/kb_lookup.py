@@ -10,11 +10,11 @@ initialized embedder — and the embedder's per-instance query-embedding LRU
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import AsyncIterator, Sequence
+import uuid
 
 import sqlalchemy as sa
 
@@ -23,7 +23,6 @@ from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
-from framework.plugins.contracts import ScopeRef
 
 logger = get_logger()
 
@@ -183,61 +182,26 @@ def _is_stale(cached: KnowledgeBase, record: KnowledgeBaseModel) -> bool:
     return record_updated_at > cached_updated_at
 
 
-async def load_knowledge_base(
-    kb_id: str,
-    *,
-    include_unavailable: bool = False,
-) -> KnowledgeBase | None:
-    """Load a knowledge base by UUID or name and initialize its configured sources."""
-    return await _load_knowledge_base(
-        kb_id,
-        include_unavailable=include_unavailable,
-        load_source=True,
-    )
-
-
 async def load_knowledge_base_for_runtime(
     kb_id: str,
     *,
     include_unavailable: bool = False,
 ) -> KnowledgeBase | None:
-    """Load a KB with only the connection and search runtime initialized."""
-    return await _load_knowledge_base(
-        kb_id,
-        include_unavailable=include_unavailable,
-        load_source=False,
-    )
+    """Load the KB with UUID ``kb_id`` with only the connection and search runtime initialized.
 
-
-async def _load_knowledge_base(
-    kb_id: str,
-    *,
-    include_unavailable: bool,
-    load_source: bool,
-) -> KnowledgeBase | None:
-    import uuid as _uuid
-
-    try:
-        _uuid.UUID(kb_id)
-    except ValueError:
-        return await _load_knowledge_base_by_name(
-            kb_id,
-            include_unavailable=include_unavailable,
-            load_source=load_source,
-        )
-
+    ``kb_id`` must be a UUID; any other value raises ``ValueError``.
+    """
     from framework.database.connection import get_database
 
+    query = sa.select(KnowledgeBaseModel).where(
+        KnowledgeBaseModel.id == uuid.UUID(kb_id),
+        KnowledgeBaseModel.is_active.is_(True),
+    )
+    if not include_unavailable:
+        query = query.where(KnowledgeBaseModel.available.is_(True))
     db = await get_database()
     async with db.async_session_factory() as session:
-        query = sa.select(KnowledgeBaseModel).where(
-            KnowledgeBaseModel.id == kb_id,
-            KnowledgeBaseModel.is_active.is_(True),
-        )
-        if not include_unavailable:
-            query = query.where(KnowledgeBaseModel.available.is_(True))
-        result = await session.execute(query)
-        record = result.scalar_one_or_none()
+        record = (await session.execute(query)).scalar_one_or_none()
 
     if not record:
         return None
@@ -245,132 +209,23 @@ async def _load_knowledge_base(
     return await resolve_knowledge_base_record(
         record,
         include_unavailable=include_unavailable,
-        load_source=load_source,
+        load_source=False,
     )
 
 
 async def load_knowledge_base_without_initialization(
     kb_id: str, *, include_unavailable: bool = True, include_empty: bool = False
 ) -> KnowledgeBase | None:
-    """Load persisted KB metadata without registering or initializing its source."""
-    import uuid as _uuid
+    """Load the persisted metadata of the KB with UUID ``kb_id`` without registering or initializing its source.
 
-    try:
-        _uuid.UUID(kb_id)
-    except ValueError:
-        return await KnowledgeBase.load_from_database_by_name(
-            kb_id,
-            include_unavailable=include_unavailable,
-            include_empty=include_empty,
-            metadata_only=True,
-        )
+    ``kb_id`` must be a UUID; any other value raises ``ValueError``.
+    """
     return await KnowledgeBase.load_from_database(
-        kb_id,
+        str(uuid.UUID(kb_id)),
         include_unavailable=include_unavailable,
         include_empty=include_empty,
         metadata_only=True,
     )
-
-
-async def load_knowledge_base_by_name(
-    name: str,
-    *,
-    include_unavailable: bool = False,
-    owner_scope: ScopeRef | None = None,
-) -> KnowledgeBase | None:
-    """Load one unambiguous KB name within its immutable owner boundary."""
-    return await _load_knowledge_base_by_name(
-        name,
-        include_unavailable=include_unavailable,
-        load_source=True,
-        owner_scope=owner_scope,
-    )
-
-
-async def _load_knowledge_base_by_name(
-    name: str,
-    *,
-    include_unavailable: bool,
-    load_source: bool,
-    owner_scope: ScopeRef | None = None,
-) -> KnowledgeBase | None:
-    from framework.database.connection import get_database
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        query = sa.select(KnowledgeBaseModel).where(
-            KnowledgeBaseModel.name == name,
-            KnowledgeBaseModel.is_active.is_(True),
-        )
-        if owner_scope is None:
-            query = query.where(
-                KnowledgeBaseModel.owner_provider.is_(None),
-                KnowledgeBaseModel.owner_scope_type.is_(None),
-                KnowledgeBaseModel.owner_scope_id.is_(None),
-            )
-        else:
-            query = query.where(
-                KnowledgeBaseModel.owner_provider == owner_scope.provider,
-                KnowledgeBaseModel.owner_scope_type == owner_scope.scope_type,
-                KnowledgeBaseModel.owner_scope_id == owner_scope.scope_id,
-            )
-        if not include_unavailable:
-            query = query.where(KnowledgeBaseModel.available.is_(True))
-        result = await session.execute(query)
-        record = result.scalar_one_or_none()
-
-    if not record:
-        return None
-
-    return await resolve_knowledge_base_record(
-        record,
-        include_unavailable=include_unavailable,
-        load_source=load_source,
-    )
-
-
-async def list_knowledge_bases(
-    *,
-    limit: int = 100,
-    kb_ids: list[str] | None = None,
-    include_unavailable: bool = False,
-) -> list[KnowledgeBase]:
-    """List knowledge bases from the database, optionally filtered by UUID or name.
-
-    Catalog callers tolerate a KB that fails to load: it is logged and left
-    out. Callers that must report load failures use
-    :func:`resolve_knowledge_base_records` instead.
-    """
-    import uuid as _uuid
-
-    from framework.database.connection import get_database
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.is_active.is_(True))
-        if not include_unavailable:
-            query = query.where(KnowledgeBaseModel.available.is_(True))
-        if kb_ids:
-            uuid_ids = []
-            for kid in kb_ids:
-                with contextlib.suppress(ValueError, AttributeError):
-                    uuid_ids.append(_uuid.UUID(kid))
-            clauses = [KnowledgeBaseModel.name.in_(kb_ids)]
-            if uuid_ids:
-                clauses.append(KnowledgeBaseModel.id.in_(uuid_ids))
-            query = query.where(sa.or_(*clauses))
-        query = query.limit(limit)
-        result = await session.execute(query)
-        kb_records = list(result.scalars().all())
-
-    kbs, failures = await resolve_knowledge_base_records(kb_records, include_unavailable=include_unavailable)
-    for failure in failures:
-        logger.warning(
-            f"Failed to load KB {failure.kb_id} ({failure.kb_name}): {failure.message}",
-            event="kb_lookup.load_failed",
-            data={"kb_id": failure.kb_id, "error_type": failure.error_type},
-        )
-    return kbs
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,8 +248,6 @@ async def list_agent_knowledge_base_records(
     ``agent_id`` limits the rows to the agent's active assignments; ``kb_ids``
     limits them to those UUIDs. At least one of the two is required.
     """
-    import uuid as _uuid
-
     from framework.database.connection import get_database
     from framework.database.migration_models import AgentKnowledgeBases
 
@@ -416,7 +269,7 @@ async def list_agent_knowledge_base_records(
             ),
         )
     if kb_ids is not None:
-        query = query.where(KnowledgeBaseModel.id.in_([_uuid.UUID(kb_id) for kb_id in kb_ids]))
+        query = query.where(KnowledgeBaseModel.id.in_([uuid.UUID(kb_id) for kb_id in kb_ids]))
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(query.order_by(KnowledgeBaseModel.id))

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -1365,16 +1366,23 @@ async def _canonical_resource_binding_identity(
     resolved_path: tuple[ScopeRef, ...],
     allow_unresolved: bool = False,
 ) -> tuple[str | None, str | None]:
-    """Resolve every KB binding operation to the same stable UUID identity."""
+    """Resolve every KB binding operation to the KB's UUID; a KB ``resource_id`` that is not a UUID is a 422."""
     if resource_type is None or resource_type.strip().lower().replace("-", "_") != "knowledge_base":
         return resource_type, resource_id
     if resource_id is None:
         return "knowledge_base", None
+    try:
+        kb_id = str(UUID(resource_id))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Knowledge base resource_id must be a UUID",
+        ) from exc
 
-    kb = await load_knowledge_base_without_initialization(resource_id)
+    kb = await load_knowledge_base_without_initialization(kb_id)
     if kb is None:
         if allow_unresolved:
-            return "knowledge_base", resource_id
+            return "knowledge_base", kb_id
         raise HTTPException(status_code=404, detail=f"Knowledge base '{resource_id}' not found")
     # A descendant may narrow or restore visibility for an inherited KB, but
     # this binding never grants lifecycle authority. Direct KB writes still
@@ -1382,7 +1390,7 @@ async def _canonical_resource_binding_identity(
     authority = KnowledgeBaseScopeAuthority(selected_path=resolved_path)
     if not authority.can_read_owner(getattr(kb, "owner_scope", None)):
         if allow_unresolved:
-            return "knowledge_base", resource_id
+            return "knowledge_base", kb_id
         raise HTTPException(status_code=404, detail=f"Knowledge base '{resource_id}' not found")
     return "knowledge_base", str(kb.id)
 

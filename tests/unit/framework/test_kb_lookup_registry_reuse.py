@@ -2,10 +2,10 @@
 registry-cached KnowledgeBase and its warm embedder, so the query is
 embedded via the provider exactly once across turns (audit H6).
 
-These drive the real ``kb_lookup.list_knowledge_bases`` →
+These drive the real ``kb_lookup.resolve_knowledge_base_records`` →
 ``resolve_knowledge_base_record`` → ``kb_registry`` path and the real ``LiteLLMEmbedder``
-query LRU. Only the I/O boundaries are stubbed (the DB session, the
-one-time ``load_from_database``/``initialize``, and ``litellm.aembedding``)
+query LRU. Only the I/O boundaries are stubbed (the one-time
+``load_from_database``/``initialize`` and ``litellm.aembedding``)
 — exactly the pattern used by the sibling kb_lookup / embedder tests.
 """
 
@@ -86,6 +86,12 @@ class _Db:
 
     def async_session_factory(self):
         return _Session(self._rows)
+
+
+async def _runtime_kbs(rows: list[SimpleNamespace]) -> list[KnowledgeBase]:
+    kbs, failures = await kb_lookup.resolve_knowledge_base_records(rows)
+    assert failures == []
+    return kbs
 
 
 def _record(kb_id: str, name: str, updated_at: datetime) -> SimpleNamespace:
@@ -213,10 +219,6 @@ async def test_two_retrievals_reuse_cached_kb_and_embedder(monkeypatch, _mock_em
 
     updated_at = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
     rows = [_record("kb-1", "KB One", updated_at)]
-    monkeypatch.setattr(
-        "framework.database.connection.get_database",
-        AsyncMock(return_value=_Db(rows)),
-    )
 
     built = _real_kb("kb-1", "KB One", updated_at, source_paths=["https://example.com/docs"])
     load_calls = 0
@@ -231,13 +233,13 @@ async def test_two_retrievals_reuse_cached_kb_and_embedder(monkeypatch, _mock_em
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load_once))
 
     # Turn 1
-    kbs_turn1 = await kb_lookup.list_knowledge_bases(kb_ids=["kb-1"])
+    kbs_turn1 = await _runtime_kbs(rows)
     assert [kb.id for kb in kbs_turn1] == ["kb-1"]
     assert kbs_turn1[0].updated_at is not None
     await kbs_turn1[0].embedder.embed_query("what is the policy?")
 
     # Turn 2 — same conversation, same query
-    kbs_turn2 = await kb_lookup.list_knowledge_bases(kb_ids=["kb-1"])
+    kbs_turn2 = await _runtime_kbs(rows)
     assert [kb.id for kb in kbs_turn2] == ["kb-1"]
     await kbs_turn2[0].embedder.embed_query("what is the policy?")
 
@@ -298,10 +300,6 @@ async def test_kb_config_change_invalidates_cached_instance(monkeypatch, _mock_e
 
     t0 = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
     rows = [_record("kb-1", "KB One", t0)]
-    monkeypatch.setattr(
-        "framework.database.connection.get_database",
-        AsyncMock(return_value=_Db(rows)),
-    )
 
     instances: list[KnowledgeBase] = []
 
@@ -314,18 +312,18 @@ async def test_kb_config_change_invalidates_cached_instance(monkeypatch, _mock_e
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
 
-    first = (await kb_lookup.list_knowledge_bases(kb_ids=["kb-1"]))[0]
+    first = (await _runtime_kbs(rows))[0]
     first._vector_db = SimpleNamespace(close=AsyncMock())  # type: ignore[attr-defined]
 
     # No config change → cache hit, same instance, no extra load.
-    again = (await kb_lookup.list_knowledge_bases(kb_ids=["kb-1"]))[0]
+    again = (await _runtime_kbs(rows))[0]
     assert again is first
     assert len(instances) == 1
 
     # Simulate a KB config update bumping the DB-managed updated_at.
     rows[0].updated_at = t0 + timedelta(minutes=5)
 
-    refreshed = (await kb_lookup.list_knowledge_bases(kb_ids=["kb-1"]))[0]
+    refreshed = (await _runtime_kbs(rows))[0]
     assert refreshed is not first
     assert len(instances) == 2
     # The stale instance was evicted from the registry in favor of the fresh one.
@@ -343,7 +341,6 @@ async def test_concurrent_cold_runtime_loads_single_flight(monkeypatch):
     )
     updated_at = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
     rows = [_record("kb-1", "KB One", updated_at)]
-    monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=_Db(rows)))
 
     load_started = asyncio.Event()
     release_load = asyncio.Event()
@@ -360,7 +357,7 @@ async def test_concurrent_cold_runtime_loads_single_flight(monkeypatch):
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
 
-    tasks = [asyncio.create_task(kb_lookup.list_knowledge_bases()) for _ in range(8)]
+    tasks = [asyncio.create_task(_runtime_kbs(rows)) for _ in range(8)]
     await load_started.wait()
     release_load.set()
     results = await asyncio.gather(*tasks)
@@ -476,10 +473,6 @@ async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mo
 
     t0 = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
     rows = [_record("kb-1", "KB One", t0)]
-    monkeypatch.setattr(
-        "framework.database.connection.get_database",
-        AsyncMock(return_value=_Db(rows)),
-    )
 
     first = _real_kb("kb-1", "KB One", t0)
     first._vector_db = SimpleNamespace(close=AsyncMock())  # type: ignore[attr-defined]
@@ -494,11 +487,11 @@ async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mo
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
 
-    cached = (await kb_lookup.list_knowledge_bases(kb_ids=["kb-1"]))[0]
+    cached = (await _runtime_kbs(rows))[0]
     assert cached is first
 
     rows[0].updated_at = t0 + timedelta(minutes=5)
-    after_failed_refresh = (await kb_lookup.list_knowledge_bases(kb_ids=["kb-1"]))[0]
+    after_failed_refresh = (await _runtime_kbs(rows))[0]
 
     assert after_failed_refresh is first
     assert kb_registry.get_by_id("kb-1") is first
@@ -559,10 +552,6 @@ async def test_cached_kb_with_naive_timestamp_can_still_be_reused(monkeypatch, _
 
     aware_updated_at = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
     rows = [_record("kb-1", "KB One", aware_updated_at)]
-    monkeypatch.setattr(
-        "framework.database.connection.get_database",
-        AsyncMock(return_value=_Db(rows)),
-    )
 
     built = _real_kb("kb-1", "KB One", aware_updated_at.replace(tzinfo=None))
     load_calls = 0
@@ -575,8 +564,8 @@ async def test_cached_kb_with_naive_timestamp_can_still_be_reused(monkeypatch, _
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
 
-    first = (await kb_lookup.list_knowledge_bases(kb_ids=["kb-1"]))[0]
-    second = (await kb_lookup.list_knowledge_bases(kb_ids=["kb-1"]))[0]
+    first = (await _runtime_kbs(rows))[0]
+    second = (await _runtime_kbs(rows))[0]
 
     assert first is second
     assert load_calls == 1
@@ -726,12 +715,13 @@ async def test_selected_eval_source_failure_is_not_reported_as_empty_catalog(mon
 
     error = ToolError("source unavailable", tool_name="retrieval", error_type="SOURCE_UNAVAILABLE")
     rows = [_record("kb-id", "Knowledge", datetime.now(timezone.utc))]
-    monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=_Db(rows)))
     monkeypatch.setattr("framework.evals.knowledge.resolve_knowledge_source", AsyncMock(side_effect=error))
     monkeypatch.setattr("framework.evals.knowledge.knowledge_cache_namespace", lambda: namespace)
     if namespace is None:
-        assert await kb_lookup.list_knowledge_bases() == []
+        kbs, failures = await kb_lookup.resolve_knowledge_base_records(rows)
+        assert kbs == []
+        assert [(failure.kb_id, failure.error_type) for failure in failures] == [("kb-id", "ToolError")]
     else:
         with pytest.raises(ToolError) as raised:
-            await kb_lookup.list_knowledge_bases()
+            await kb_lookup.resolve_knowledge_base_records(rows)
         assert raised.value is error

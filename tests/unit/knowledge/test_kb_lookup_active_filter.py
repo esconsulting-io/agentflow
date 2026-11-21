@@ -47,28 +47,14 @@ def _sql(statement: object) -> str:
 
 
 @pytest.mark.asyncio
-async def test_kb_lookup_list_filters_inactive_rows(monkeypatch):
+async def test_kb_lookup_runtime_load_filters_inactive_rows(monkeypatch):
     statements: list[object] = []
     monkeypatch.setattr(
         "framework.database.connection.get_database",
         AsyncMock(return_value=_Db(statements)),
     )
 
-    assert await kb_lookup.list_knowledge_bases() == []
-
-    assert "knowledge_bases.is_active is true" in _sql(statements[0])
-    assert "knowledge_bases.available is true" in _sql(statements[0])
-
-
-@pytest.mark.asyncio
-async def test_kb_lookup_by_name_filters_inactive_rows(monkeypatch):
-    statements: list[object] = []
-    monkeypatch.setattr(
-        "framework.database.connection.get_database",
-        AsyncMock(return_value=_Db(statements)),
-    )
-
-    assert await kb_lookup.load_knowledge_base_by_name("hidden") is None
+    assert await kb_lookup.load_knowledge_base_for_runtime("550e8400-e29b-41d4-a716-446655440000") is None
 
     assert "knowledge_bases.is_active is true" in _sql(statements[0])
     assert "knowledge_bases.available is true" in _sql(statements[0])
@@ -96,7 +82,12 @@ async def test_management_lookup_can_include_unavailable_rows(monkeypatch):
         AsyncMock(return_value=_Db(statements)),
     )
 
-    assert await kb_lookup.list_knowledge_bases(include_unavailable=True) == []
+    assert (
+        await kb_lookup.load_knowledge_base_for_runtime(
+            "550e8400-e29b-41d4-a716-446655440000", include_unavailable=True
+        )
+        is None
+    )
 
     assert "knowledge_bases.is_active is true" in _sql(statements[0])
     assert "knowledge_bases.available is true" not in _sql(statements[0])

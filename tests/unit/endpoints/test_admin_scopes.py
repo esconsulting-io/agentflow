@@ -1082,7 +1082,7 @@ async def test_budget_patch_rejects_noncanonical_account_ancestry(
                     "scope_type": "account",
                     "scope_id": "sibling-account",
                     "resource_type": "knowledge_base",
-                    "resource_id": "kb-sibling",
+                    "resource_id": "33333333-3333-3333-3333-333333333333",
                 }
             },
         ),
@@ -1095,7 +1095,7 @@ async def test_budget_patch_rejects_noncanonical_account_ancestry(
                     "scope_type": "account",
                     "scope_id": "sibling-account",
                     "resource_type": "knowledge_base",
-                    "resource_id": "kb-sibling",
+                    "resource_id": "33333333-3333-3333-3333-333333333333",
                 }
             },
         ),
@@ -1165,7 +1165,7 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
             "scope_type": "account",
             "scope_id": "account-1",
             "resource_type": "knowledge-base",
-            "resource_id": "kb-account",
+            "resource_id": "11111111-1111-1111-1111-111111111111",
         },
     )
     assert filtered_response.status_code == 200
@@ -1184,7 +1184,7 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
             "scope_type": "account",
             "scope_id": "account-1",
             "resource_type": "knowledge-base",
-            "resource_id": "kb-account",
+            "resource_id": "11111111-1111-1111-1111-111111111111",
             "binding": "override",
             "binding_document": {"mode": "selected"},
             "included_external_scope_ids": ["account-1"],
@@ -1216,7 +1216,7 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
             "scope_type": "account",
             "scope_id": "account-1",
             "resource_type": "knowledge_base",
-            "resource_id": "kb-account",
+            "resource_id": "11111111-1111-1111-1111-111111111111",
         },
     )
 
@@ -1242,7 +1242,7 @@ async def test_resource_binding_list_and_delete_can_clean_up_an_unresolvable_kb_
         "scope_type": "account",
         "scope_id": "account-1",
         "resource_type": "knowledge-base",
-        "resource_id": "deleted-kb-id",
+        "resource_id": "22222222-2222-2222-2222-222222222222",
     }
 
     list_response = await scope_api_client.client.get(
@@ -1256,14 +1256,14 @@ async def test_resource_binding_list_and_delete_can_clean_up_an_unresolvable_kb_
 
     assert list_response.status_code == 200
     assert scope_api_client.binding_service.lists[-1]["resource_type"] == "knowledge_base"
-    assert scope_api_client.binding_service.lists[-1]["resource_id"] == "deleted-kb-id"
+    assert scope_api_client.binding_service.lists[-1]["resource_id"] == "22222222-2222-2222-2222-222222222222"
     assert delete_response.status_code == 200
     assert scope_api_client.binding_service.deletes[-1] == (
         "teams",
         "account",
         "account-1",
         "knowledge_base",
-        "deleted-kb-id",
+        "22222222-2222-2222-2222-222222222222",
     )
 
 
@@ -1279,7 +1279,7 @@ async def test_resource_binding_cannot_grant_sibling_knowledge_base(
         "load_knowledge_base_without_initialization",
         AsyncMock(
             return_value=SimpleNamespace(
-                id="kb-sibling",
+                id="33333333-3333-3333-3333-333333333333",
                 owner_scope=ScopeRef(provider="teams", scope_type="hq", scope_id="hq-2"),
             )
         ),
@@ -1292,7 +1292,7 @@ async def test_resource_binding_cannot_grant_sibling_knowledge_base(
             "scope_type": "account",
             "scope_id": "account-1",
             "resource_type": resource_type,
-            "resource_id": "kb-sibling",
+            "resource_id": "33333333-3333-3333-3333-333333333333",
         },
     )
 
@@ -1322,7 +1322,7 @@ async def test_resource_binding_cannot_grant_sibling_knowledge_base(
                 "scope_type": "account",
                 "scope_id": "unresolved",
                 "resource_type": "knowledge_base",
-                "resource_id": "kb-account",
+                "resource_id": "11111111-1111-1111-1111-111111111111",
                 "binding_action": "add",
             },
         ),
@@ -1420,7 +1420,7 @@ async def test_binding_ownership_barrier_returns_exact_error(scope_api_client, m
         "scope_type": "account",
         "scope_id": "account-1",
         "resource_type": "knowledge_base",
-        "resource_id": "kb-account",
+        "resource_id": "11111111-1111-1111-1111-111111111111",
     }
     if method == "put":
         response = await scope_api_client.client.put("/api/v1/admin/scopes/resource-bindings", json=payload)
