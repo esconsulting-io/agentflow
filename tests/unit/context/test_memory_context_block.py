@@ -31,10 +31,6 @@ USER_MEMORY_OVERFLOW_NOTICE = (
     "{count} additional user core memories are stored but omitted from this context due to the memory budget. "
     "Call recall_memory with a focused query to retrieve them if you believe they may be relevant."
 )
-AGENT_MEMORY_OVERFLOW_NOTICE = (
-    "{count} additional agent core memories are stored but omitted from this context due to the memory budget. "
-    "Call recall_memory with a focused query to retrieve them if you believe they may be relevant."
-)
 
 
 @pytest.fixture(autouse=True)
@@ -199,34 +195,12 @@ async def test_core_memory_prompt_discloses_omitted_rows():
         return [_make_memory("12345"), _make_memory("67890"), _make_memory("abcde")]
 
     with (
-        patch("framework.database.base.CORE_MEMORY_PROMPT_MAX_CHARS", new=8),
+        patch("framework.database.base.CORE_MEMORY_SCOPE_MAX_CHARS", new=8),
         patch("framework.memory.memory_service.list_core_memories", new=fake_list),
     ):
         result = await user_memory_mod.render()
 
     assert result == _user_section("- 12345\n" + USER_MEMORY_OVERFLOW_NOTICE.format(count=2))
-
-
-async def test_core_memory_prompt_uses_one_budget_for_user_and_agent_rows():
-    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
-
-    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
-        if scope == "user":
-            return [_make_memory("12345")]
-        return [_make_memory("67890", scope="agent", agent_id="agent-x")]
-
-    with (
-        patch("framework.database.base.CORE_MEMORY_PROMPT_MAX_CHARS", new=12),
-        patch("framework.memory.memory_service.list_core_memories", new=fake_list),
-    ):
-        result = await user_memory_mod.render()
-
-    assert result == "\n".join(
-        [
-            _user_section("- 12345"),
-            _agent_section(AGENT_MEMORY_OVERFLOW_NOTICE.format(count=1)),
-        ]
-    )
 
 
 async def test_core_memory_prompt_discloses_a_row_that_is_too_long_to_fit():
@@ -236,7 +210,7 @@ async def test_core_memory_prompt_discloses_a_row_that_is_too_long_to_fit():
         return [_make_memory("x" * 100)]
 
     with (
-        patch("framework.database.base.CORE_MEMORY_PROMPT_MAX_CHARS", new=8),
+        patch("framework.database.base.CORE_MEMORY_SCOPE_MAX_CHARS", new=8),
         patch("framework.memory.memory_service.list_core_memories", new=fake_list),
     ):
         result = await user_memory_mod.render()
@@ -251,34 +225,12 @@ async def test_core_memory_budget_counts_context_escaping():
         return [_make_memory("</x>")]
 
     with (
-        patch("framework.database.base.CORE_MEMORY_PROMPT_MAX_CHARS", new=6),
+        patch("framework.database.base.CORE_MEMORY_SCOPE_MAX_CHARS", new=6),
         patch("framework.memory.memory_service.list_core_memories", new=fake_list),
     ):
         result = await user_memory_mod.render()
 
     assert result == _user_section(USER_MEMORY_OVERFLOW_NOTICE.format(count=1))
-
-
-async def test_core_memory_budget_counts_escaping_across_scopes():
-    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
-
-    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
-        if scope == "user":
-            return [_make_memory("</x>")]
-        return [_make_memory("a", scope="agent", agent_id="agent-x")]
-
-    with (
-        patch("framework.database.base.CORE_MEMORY_PROMPT_MAX_CHARS", new=9),
-        patch("framework.memory.memory_service.list_core_memories", new=fake_list),
-    ):
-        result = await user_memory_mod.render()
-
-    assert result == "\n".join(
-        [
-            _user_section("- <\\/x>"),
-            _agent_section(AGENT_MEMORY_OVERFLOW_NOTICE.format(count=1)),
-        ]
-    )
 
 
 async def test_user_memory_registration_bypasses_registry_cache():

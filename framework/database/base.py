@@ -918,7 +918,9 @@ class MemoryCreateResult(BaseModel):
     outcome: MemoryCreateOutcome
 
 
-CORE_MEMORY_PROMPT_MAX_CHARS = 20_000
+# Core memory budget of one scope (the user, or one agent for the user): enforced on every core write and applied
+# to each scope when the prompt renders it.
+CORE_MEMORY_SCOPE_MAX_CHARS = 20_000
 
 
 def memory_prompt_line(content: str) -> str:

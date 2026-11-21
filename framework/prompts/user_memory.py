@@ -86,11 +86,10 @@ def _render_memory_sections(
     user_memories: list[MemoryData],
     agent_memories: list[MemoryData],
 ) -> list[str]:
-    from framework.database.base import CORE_MEMORY_PROMPT_MAX_CHARS, memory_prompt_length
+    from framework.database.base import CORE_MEMORY_SCOPE_MAX_CHARS
     from framework.memory.memory_service import format_memory_contents_with_rows
     from framework.prompts.system_context import escape_context_body
 
-    remaining_chars = CORE_MEMORY_PROMPT_MAX_CHARS
     sections: list[str] = []
     for tag, memories, notice, provenance in (
         (
@@ -110,12 +109,12 @@ def _render_memory_sections(
     ):
         if not memories:
             continue
-        row_content, included = format_memory_contents_with_rows(memories, max_chars=remaining_chars)
+        # Each scope renders against the same per-scope budget its core writes are checked against.
+        row_content, included = format_memory_contents_with_rows(memories, max_chars=CORE_MEMORY_SCOPE_MAX_CHARS)
         omitted_count = len(memories) - len(included)
         content = row_content
         if omitted_count:
             content = "\n".join(part for part in (content, notice.format(count=omitted_count)) if part)
-        remaining_chars -= memory_prompt_length([memory.content for memory in included])
         if not content:
             continue
         sections.append(f"<{tag}>\n{provenance}\n{escape_context_body(content)}\n</{tag}>")

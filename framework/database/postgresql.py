@@ -74,7 +74,7 @@ from framework.database.base import (
     CONVERSATION_PART_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     CONVERSATION_TENANT_GRANTEE_ID,
-    CORE_MEMORY_PROMPT_MAX_CHARS,
+    CORE_MEMORY_SCOPE_MAX_CHARS,
     HNSW_EF_SEARCH,
     HNSW_EF_SEARCH_MAX,
     SHORTHAND_MEMORY_PREFIX,
@@ -6380,7 +6380,7 @@ class PostgreSQLDatabase(
                         owner_user_id,
                         scope=scope,
                         agent_id=agent_id,
-                        max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                        max_chars=CORE_MEMORY_SCOPE_MAX_CHARS,
                         scope_partition_key=scope_partition_key,
                         replacement_content=content,
                     )
@@ -6519,7 +6519,7 @@ class PostgreSQLDatabase(
                             owner_user_id,
                             scope=row.scope,
                             agent_id=row.agent_id,
-                            max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                            max_chars=CORE_MEMORY_SCOPE_MAX_CHARS,
                             scope_partition_key=scope_partition_key,
                             replacing_memory_id=str(row.id),
                             replacement_content=final_content,
@@ -6948,7 +6948,7 @@ class PostgreSQLDatabase(
                         owner_user_id,
                         scope=scope,
                         agent_id=agent_id,
-                        max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                        max_chars=CORE_MEMORY_SCOPE_MAX_CHARS,
                         scope_partition_key=scope_partition_key,
                     )
                 await self._write_memory_embeddings(
