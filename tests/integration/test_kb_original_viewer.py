@@ -225,14 +225,15 @@ async def test_original_download_distinguishes_integrity_from_storage_outage(sou
     response = await _request(owner, kb.id, source.document_id)
     if failure == "oversize":
         assert response.status_code == 413, response.text
-        assert response.json()["detail"] == {
+        assert response.json() == {
             "code": "kb_source_object_too_large",
             "message": "Original file exceeds the 100MB read limit.",
+            "details": None,
         }
         assert store.calls == [("HEAD", source.object_key)]
         return
     assert response.status_code == (503 if failure == "outage" else 409), response.text
-    assert response.json()["detail"]["code"] == (
+    assert response.json()["code"] == (
         "kb_source_store_unavailable" if failure == "outage" else "kb_source_object_unavailable"
     )
     if failure in {"missing", "outage", "size"}:
@@ -252,8 +253,12 @@ async def test_text_original_preserves_empty_and_unicode_source_bytes(source_kb,
         await session.commit()
     response = await _request(owner, kb.id, source.document_id, route="viewer")
     if content == b"\xff":
-        assert response.status_code == 400, response.text
-        assert response.json()["detail"] == "Original file is not valid UTF-8 text. Download the original to view it."
+        assert response.status_code == 422, response.text
+        assert response.json() == {
+            "code": "document_not_utf8",
+            "message": "Original file is not valid UTF-8 text. Download the original to view it.",
+            "details": None,
+        }
         download = await _request(owner, kb.id, source.document_id)
         assert download.status_code == 200 and download.content == b"\xff"
         return
@@ -342,23 +347,32 @@ async def test_original_reader_authority_does_not_widen_paused_kb_access(
     if status == 200:
         assert response.content == store.objects[source.object_key]
     else:
-        assert response.json()["detail"] == f"Knowledge base '{kb.id}' not found"
+        assert response.json()["code"] == "knowledge_base_not_found"
         assert store.calls == []
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("kb_id", " padded "), ("document_id", " padded "), ("document_id", ""), ("file_path", " padded ")],
+    [("kb_id", " padded "), ("kb_id", "Quarterly handbook"), ("document_id", " padded "), ("document_id", "")],
 )
-async def test_original_locator_rejects_missing_or_padded_values_before_storage(source_kb, owner, store, field, value):
-    """Viewer identifiers are exact: padding and path-only access cannot repair a malformed locator."""
+async def test_original_locator_rejects_missing_padded_or_named_values_before_storage(
+    source_kb, owner, store, field, value
+):
+    """Viewer identifiers are exact: a KB is addressed by UUID only, and a padded locator is not repaired."""
     kb, database = source_kb
     await _set_access(kb, owner)
     source, _version = await _admit(kb, database, store)
     args = {"kb_id": kb.id, "document_id": source.document_id, field: value}
     response = await _request(owner, route="viewer", **args)
-    assert response.status_code == 400, response.text
-    assert response.json()["detail"] == (
-        f"{field} is required" if value == "" else f"{field} cannot include leading or trailing whitespace"
-    )
+    assert response.status_code == 422, response.text
+    if field == "kb_id":
+        assert [error["loc"] for error in response.json()["detail"]] == [["query", "kb_id"]]
+    else:
+        assert response.json() == {
+            "code": "document_query_invalid",
+            "message": f"{field} is required"
+            if value == ""
+            else f"{field} cannot include leading or trailing whitespace",
+            "details": {"parameter": field},
+        }
     assert store.calls == []

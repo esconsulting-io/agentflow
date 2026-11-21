@@ -13,6 +13,7 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from app.api_errors import ApiError
 from app.endpoints import (
     chat_preparation as prep_mod,
     detached_stream as det_mod,
@@ -4278,7 +4279,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     _patch_kb_search(monkeypatch, search_knowledge_bases)
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await exec_mod.chat_with_agent(
             _build_request(exec_mod, knowledge_bases=["allowed-kb", "denied-kb"]),
             id="AnyAgent",
@@ -4287,7 +4288,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
         )
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == (
+    assert exc_info.value.body.message == (
         "One or more requested knowledge bases are not assigned to this agent. Denied knowledge base IDs: denied-kb"
     )
     search_knowledge_bases.assert_not_awaited()

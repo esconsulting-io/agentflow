@@ -6,6 +6,7 @@ from typing import Any, Literal, TypedDict
 from urllib.parse import urlparse
 
 WEB_SOURCE_TYPES = frozenset({"html", "url", "website"})
+FILE_SOURCE_TYPES = frozenset({"file", "pdf", "docx", "powerpoint", "excel"})
 
 
 class KnowledgeBaseViewerLocator(TypedDict):

@@ -2,7 +2,7 @@
 
 `read_policy_sql_predicate` is the single SQL source for the admin/public/owner
 read policy consumed by both `framework/knowledge_bases/registry.py` and
-`app/endpoints/knowledge_bases/helpers.py`. These tests execute the fragment
+`app/endpoints/knowledge_bases/authorization.py`. These tests execute the fragment
 against a real (in-memory) database and compare row-for-row with
 `can_read_knowledge_base` so any drift between the two forms fails loudly.
 """

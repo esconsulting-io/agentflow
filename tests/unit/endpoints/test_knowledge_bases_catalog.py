@@ -4,13 +4,14 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_assignment_routes, knowledge_bases_catalog as catalog
-from app.endpoints.knowledge_bases import helpers
+from app.endpoints.knowledge_bases import authorization
+from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.knowledge_bases import KnowledgeBase
@@ -176,7 +177,7 @@ async def test_agent_kb_assignment_rejects_unreadable_or_unavailable_kb_as_not_f
     monkeypatch.setattr(
         catalog,
         "get_authorized_kb_from_database",
-        AsyncMock(side_effect=HTTPException(status_code=404, detail="Knowledge base not found")),
+        AsyncMock(side_effect=KnowledgeBaseNotFound(str(KB_ID))),
     )
     attach = AsyncMock()
     monkeypatch.setattr(catalog, "attach_agent_resource_with_required_tools", attach)
@@ -194,7 +195,7 @@ async def test_agent_kb_assignment_rejects_unreadable_or_unavailable_kb_as_not_f
 async def test_signed_scope_denial_is_not_found_without_mutation(monkeypatch, operation: str) -> None:
     # The real authorization helper runs; only the row load is stubbed.
     monkeypatch.setattr(
-        helpers,
+        authorization,
         "load_knowledge_base_for_runtime",
         AsyncMock(return_value=KnowledgeBase(id=str(KB_ID), name="Denied", description=None)),
     )

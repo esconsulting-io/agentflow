@@ -9,9 +9,10 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
+from app.api_errors import ApiError
 from app.asgi import app
 from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
-from app.endpoints.knowledge_bases.helpers import resolve_history_for_rewrite
+from app.endpoints.knowledge_bases.authorization import resolve_history_for_rewrite
 from app.endpoints.knowledge_bases.processors import validate_kb_config
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
 from config.settings import DEFAULT_EMBEDDING_MODEL
@@ -123,12 +124,12 @@ async def test_chat_turn_kb_authorization_refuses_unassigned_out_of_scope_and_un
             403,
             f"No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: {scoped.id}",
         ),
-        ([readable, private], 404, f"Knowledge base '{private.id}' not found"),
-        ([unavailable], 404, f"Knowledge base '{unavailable.id}' not found"),
+        ([readable, private], 404, f"Knowledge base '{private.id}' not found."),
+        ([unavailable], 404, f"Knowledge base '{unavailable.id}' not found."),
     ]:
-        with pytest.raises(HTTPException) as refused:
+        with pytest.raises(ApiError) as refused:
             await _authorize(agent_id, [str(kb.id) for kb in requested], principal)
-        assert (refused.value.status_code, refused.value.detail) == (status_code, detail)
+        assert (refused.value.status_code, refused.value.body.message) == (status_code, detail)
 
 
 async def test_chat_turn_kb_authorization_applies_signed_runtime_decisions(processing_tenant, forbid_kb_loads):
@@ -139,10 +140,10 @@ async def test_chat_turn_kb_authorization_applies_signed_runtime_decisions(proce
         user_id=canonical_test_user_id("kb-authz-reader"), tenant_name=processing_tenant
     )
 
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises(ApiError) as refused:
         await _authorize(agent_id, [str(kb.id)], _with_denials(owner, [str(kb.id)], resource_type="knowledge_base"))
 
-    assert (refused.value.status_code, refused.value.detail) == (404, f"Knowledge base '{kb.id}' not found")
+    assert (refused.value.status_code, refused.value.body.message) == (404, f"Knowledge base '{kb.id}' not found.")
     assert await _authorize(agent_id, [str(kb.id)], _with_denials(owner, [])) == [str(kb.id)]
 
 
@@ -242,14 +243,17 @@ async def test_query_rewrite_against_an_unreadable_conversation_is_not_found(pro
     """Fails when query rewrite against a conversation the caller cannot read silently drops the history."""
     conversation_id = str(uuid4())
 
-    with pytest.raises(HTTPException) as missing:
+    with pytest.raises(ApiError) as missing:
         await resolve_history_for_rewrite(
             conversation_id=conversation_id,
             enable_query_rewrite=True,
             user_id=canonical_test_user_id("kb-authz-reader"),
         )
 
-    assert (missing.value.status_code, missing.value.detail) == (404, f"Conversation '{conversation_id}' not found")
+    assert (missing.value.status_code, missing.value.body.message) == (
+        404,
+        f"Conversation '{conversation_id}' not found.",
+    )
 
 
 _ATHENS = {"provider": "fake", "scopeType": "account", "scopeId": "athens"}
@@ -389,7 +393,7 @@ async def test_sources_route_follows_the_selected_scope_bindings(source_kb, proc
         assert [source["document_id"] for source in response.json()["sources"]] == ["doc-1"]
     else:
         assert response.status_code == 404, response.text
-        assert response.json()["detail"] == f"Knowledge base '{kb.id}' not found"
+        assert response.json()["code"] == "knowledge_base_not_found"
 
 
 async def test_chat_turn_kb_authorization_follows_selected_scope_bindings(processing_tenant, forbid_kb_loads):
@@ -400,9 +404,9 @@ async def test_chat_turn_kb_authorization_follows_selected_scope_bindings(proces
     principal = _verified_scope_principal(processing_tenant)
 
     assert await _authorize(agent_id, [str(bound.id)], principal) == [str(bound.id)]
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises(ApiError) as refused:
         await _authorize(agent_id, [str(bound.id), str(unbound.id)], principal)
-    assert (refused.value.status_code, refused.value.detail) == (
+    assert (refused.value.status_code, refused.value.body.message) == (
         403,
         "One or more requested knowledge bases are not assigned to this agent. "
         f"Denied knowledge base IDs: {unbound.id}",
@@ -424,9 +428,12 @@ async def test_chat_turn_kb_authorization_lets_admins_read_private_but_not_unava
     )
 
     assert await _authorize(agent_id, [str(private.id)], admin) == [str(private.id)]
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises(ApiError) as refused:
         await _authorize(agent_id, [str(unavailable.id)], admin)
-    assert (refused.value.status_code, refused.value.detail) == (404, f"Knowledge base '{unavailable.id}' not found")
+    assert (refused.value.status_code, refused.value.body.message) == (
+        404,
+        f"Knowledge base '{unavailable.id}' not found.",
+    )
 
 
 async def test_chat_turn_kb_authorization_refuses_kbs_the_eval_attempt_does_not_select(
@@ -473,9 +480,12 @@ async def test_chat_turn_kb_authorization_refuses_kbs_the_eval_attempt_does_not_
 
     with eval_attempt_binding_scope(binding):
         assert await _authorize(agent_id, [str(selected.id)], principal) == [str(selected.id)]
-        with pytest.raises(HTTPException) as refused:
+        with pytest.raises(ApiError) as refused:
             await _authorize(agent_id, [str(selected.id), str(unselected.id)], principal)
-    assert (refused.value.status_code, refused.value.detail) == (404, f"Knowledge base '{unselected.id}' not found")
+    assert (refused.value.status_code, refused.value.body.message) == (
+        404,
+        f"Knowledge base '{unselected.id}' not found.",
+    )
 
 
 async def test_chat_turn_kb_authorization_follows_a_governed_runtime_catalog(processing_tenant, forbid_kb_loads):
@@ -485,9 +495,9 @@ async def test_chat_turn_kb_authorization_follows_a_governed_runtime_catalog(pro
     principal = _governed_runtime_principal(processing_tenant, [str(signed.id)])
 
     assert await _authorize(agent_id, [str(signed.id)], principal) == [str(signed.id)]
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises(ApiError) as refused:
         await _authorize(agent_id, [str(unsigned.id)], principal)
-    assert (refused.value.status_code, refused.value.detail) == (
+    assert (refused.value.status_code, refused.value.body.message) == (
         403,
         f"No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: {unsigned.id}",
     )
@@ -515,10 +525,7 @@ async def _search(principal, kb_ids: list[str]):
 
 
 def _assert_refused(response) -> None:
-    assert (response.status_code, response.json()["detail"]) == (
-        404,
-        "One or more selected knowledge bases are unavailable.",
-    ), response.text
+    assert (response.status_code, response.json()["code"]) == (404, "knowledge_bases_unavailable"), response.text
 
 
 @pytest.mark.parametrize("bound", [True, False])

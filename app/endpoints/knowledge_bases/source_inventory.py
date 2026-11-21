@@ -4,11 +4,12 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Query, Request
+from fastapi import Depends, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
@@ -43,7 +44,11 @@ class KnowledgeBaseSourcesResponse(BaseModel):
     next_cursor: StrictStr | None
 
 
-@router.get("/{knowledge_base_id}/sources", response_model=KnowledgeBaseSourcesResponse)
+@router.get(
+    "/{knowledge_base_id}/sources",
+    response_model=KnowledgeBaseSourcesResponse,
+    responses=api_error_responses(403, 404, 409, 422),
+)
 async def list_knowledge_base_sources(
     request: Request,
     knowledge_base_id: KnowledgeBaseIdPath,
@@ -53,9 +58,7 @@ async def list_knowledge_base_sources(
 ) -> KnowledgeBaseSourcesResponse:
     kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=request, management=True)
     if after is not None and after != after.strip():
-        raise HTTPException(
-            status_code=422, detail={"code": "invalid_source_cursor", "message": "Use an exact cursor."}
-        )
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_source_cursor", "Use an exact cursor.")
     page = await read_source_file_page(
         kb_id=knowledge_base_id,
         after_document_id=after,
@@ -64,12 +67,10 @@ async def list_knowledge_base_sources(
         denied_file_names=tuple(runtime_denied_managed_file_names(current_user)),
     )
     if not page.inventory_managed:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "source_inventory_untracked",
-                "message": "This knowledge base needs original-file reconciliation before source management.",
-            },
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "source_inventory_untracked",
+            "This knowledge base needs original-file reconciliation before source management.",
         )
     return KnowledgeBaseSourcesResponse(
         kb_id=knowledge_base_id,

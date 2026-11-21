@@ -2,10 +2,11 @@ import io
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-from fastapi import HTTPException, UploadFile
+from fastapi import UploadFile
 from pydantic import ValidationError
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import update as update_module
 from app.endpoints.knowledge_bases.update import (
     UpdateKnowledgeBaseFilesJsonRequest,
@@ -83,7 +84,7 @@ def test_parse_remove_filenames_form_requires_json_array():
     assert _parse_remove_filenames_form('["own.txt"]') == ["own.txt"]
 
     for value in (None, "own.txt", '"own.txt"', '[" own.txt"]'):
-        with pytest.raises(HTTPException) as exc:
+        with pytest.raises(ApiError) as exc:
             _parse_remove_filenames_form(value)
 
         assert exc.value.status_code == 400
@@ -110,14 +111,14 @@ def test_append_content_result_must_report_success() -> None:
     _require_successful_content_update({"status": "added"}, path="new.txt")
     _require_successful_content_update({"status": "skipped"}, path="existing.txt")
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         _require_successful_content_update(
             {"status": "error", "message": "No chunks extracted from file"},
             path="empty.txt",
         )
 
     assert exc.value.status_code == 422
-    assert exc.value.detail == "Failed to append 'empty.txt': No chunks extracted from file"
+    assert exc.value.body.message == "Failed to append 'empty.txt': No chunks extracted from file"
 
 
 class _FailingAppendKB:
@@ -157,7 +158,7 @@ async def test_multipart_append_endpoint_rejects_failed_content_update(
     kb = _FailingAppendKB()
     monkeypatch.setattr(update_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         await update_module.update_kb_files(
             request=object(),
             knowledge_base_id="kb-a",
@@ -171,7 +172,7 @@ async def test_multipart_append_endpoint_rejects_failed_content_update(
         )
 
     assert exc.value.status_code == 422
-    assert exc.value.detail == "Failed to append 'empty.txt': No chunks extracted from file"
+    assert exc.value.body.message == "Failed to append 'empty.txt': No chunks extracted from file"
     saved_path = kb.add_content.await_args.kwargs["path"]
     kb_dir = resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID)
     assert Path(saved_path).is_relative_to(kb_dir)
@@ -281,7 +282,7 @@ async def test_json_append_endpoint_rejects_failed_content_update(
     expected_path = str(expected_path_obj)
     monkeypatch.setattr(update_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         await update_module.update_kb_files_json(
             http_request=object(),
             request=UpdateKnowledgeBaseFilesJsonRequest(action="append", file_paths=[expected_path]),
@@ -290,7 +291,7 @@ async def test_json_append_endpoint_rejects_failed_content_update(
         )
 
     assert exc.value.status_code == 422
-    assert exc.value.detail == "Failed to append 'empty.txt': No chunks extracted from file"
+    assert exc.value.body.message == "Failed to append 'empty.txt': No chunks extracted from file"
     kb.add_content.assert_awaited_once_with(path=expected_path, skip_if_exists=True)
     kb.get_stats.assert_not_awaited()
 
@@ -304,11 +305,11 @@ async def test_resolve_remove_targets_rejects_ambiguous_basename():
         ]
     )
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         await _resolve_remove_targets(kb, ["guide.pdf"])
 
     assert exc.value.status_code == 400
-    assert "Ambiguous file name" in exc.value.detail
+    assert "Ambiguous file name" in exc.value.body.message
 
 
 @pytest.mark.asyncio
@@ -347,11 +348,11 @@ async def test_resolve_remove_targets_rejects_ambiguous_unindexed_source_path_ba
         ]
     )
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         await _resolve_remove_targets(kb, ["pending.pdf"])
 
     assert exc.value.status_code == 400
-    assert "Ambiguous file name" in exc.value.detail
+    assert "Ambiguous file name" in exc.value.body.message
 
 
 @pytest.mark.asyncio
@@ -363,11 +364,11 @@ async def test_resolve_remove_targets_rejects_mixed_indexed_and_source_path_dupl
         ],
     )
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         await _resolve_remove_targets(kb, ["guide.pdf"])
 
     assert exc.value.status_code == 400
-    assert "Ambiguous file name" in exc.value.detail
+    assert "Ambiguous file name" in exc.value.body.message
 
 
 @pytest.mark.asyncio

@@ -1,17 +1,17 @@
 import asyncio
-from typing import Any
 
-from fastapi import Depends, HTTPException, Request  # type: ignore
+from fastapi import Depends, Request, status  # type: ignore
 import sqlalchemy as sa
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
-from app.endpoints.knowledge_bases.helpers import (
+from app.endpoints.knowledge_bases.authorization import (
     KnowledgeBaseIdPath,
     get_authorized_kb_from_database,
     resolve_history_for_rewrite,
     selected_knowledge_base_operation_scope,
 )
+from app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
 from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -25,6 +25,28 @@ from framework.knowledge.kb_lookup import resolve_knowledge_base_record
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
+
+
+def _search_invalid(exc: TypeError | ValueError) -> ApiError:
+    return ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "knowledge_base_search_invalid", str(exc))
+
+
+def _search_timed_out() -> ApiError:
+    return ApiError(
+        status.HTTP_504_GATEWAY_TIMEOUT, "knowledge_base_search_timeout", "Knowledge base search timed out."
+    )
+
+
+def _search_failed(exc: SearchError) -> ApiError:
+    return ApiError(status.HTTP_500_INTERNAL_SERVER_ERROR, "knowledge_base_search_failed", exc.message)
+
+
+def _knowledge_bases_unavailable() -> ApiError:
+    return ApiError(
+        status.HTTP_404_NOT_FOUND,
+        "knowledge_bases_unavailable",
+        "One or more selected knowledge bases are unavailable.",
+    )
 
 
 @router.post(
@@ -72,10 +94,7 @@ from framework.knowledge.search_contract import build_search_contract_metadata, 
                 }
             },
         },
-        400: {"description": "Invalid search parameters"},
-        404: {"description": "Knowledge base not found"},
-        422: {"description": "Validation error in request data"},
-        500: {"description": "Internal server error during search"},
+        **api_error_responses(403, 404, 422, 500, 504),
     },
 )
 async def search_knowledge_base(
@@ -83,7 +102,7 @@ async def search_knowledge_base(
     search_request: KBSearchRequest,
     knowledge_base_id: KnowledgeBaseIdPath,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> dict[str, Any]:
+) -> KnowledgeBaseSearchResponse:
     """
     Search a knowledge base for relevant documents.
 
@@ -109,11 +128,11 @@ async def search_knowledge_base(
         with budget_context_scope(current_user.runtime_budget_context):
             search_results = await kb.search(query=params.query, params=params)
     except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
+        raise _search_invalid(e) from e
     except SearchTimeoutError as e:
-        raise HTTPException(status_code=504, detail=e.message) from e
+        raise _search_timed_out() from e
     except SearchError as e:
-        raise HTTPException(status_code=500, detail=e.message) from e
+        raise _search_failed(e) from e
 
     score_kind = score_kind_for_search(search_request.search_type)
     documents = search_documents_payload(
@@ -122,18 +141,19 @@ async def search_knowledge_base(
         score_kind=score_kind,
         default_source_type=getattr(kb, "source_type", None),
     )
-    return {
-        # Search results as UI-friendly chunks.
-        "documents": documents,
-        "total_results": len(documents),
-        "search_metadata": build_search_contract_metadata(
-            query=search_request.query,
-            search_type=search_request.search_type,
-            limit=search_request.limit,
-            similarity_threshold=search_request.similarity_threshold,
-            knowledge_bases_searched=[kb.name],
-        ),
-    }
+    return KnowledgeBaseSearchResponse.model_validate(
+        {
+            "documents": documents,
+            "total_results": len(documents),
+            "search_metadata": build_search_contract_metadata(
+                query=search_request.query,
+                search_type=search_request.search_type,
+                limit=search_request.limit,
+                similarity_threshold=search_request.similarity_threshold,
+                knowledge_bases_searched=[kb.name],
+            ),
+        }
+    )
 
 
 @router.post(
@@ -141,12 +161,13 @@ async def search_knowledge_base(
     response_model=KnowledgeBaseSearchResponse,
     summary="Search Multiple Knowledge Bases",
     description="Search across multiple knowledge bases and return a single ranked result set",
+    responses=api_error_responses(403, 404, 422, 500, 504),
 )
 async def search_multiple_knowledge_bases(
     http_request: Request,
     search_request: MultiKBSearchRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> dict[str, Any]:
+) -> KnowledgeBaseSearchResponse:
     """Search the selected knowledge bases and return one fused, ranked result set.
 
     Every selected KB must be readable, active and available (tenant admins may also search unavailable KBs);
@@ -168,7 +189,7 @@ async def search_multiple_knowledge_bases(
         )
         records = list((await session.execute(statement, {**access.params, "kb_ids": kb_ids})).scalars())
     if len(records) != len(kb_ids):
-        raise HTTPException(status_code=404, detail="One or more selected knowledge bases are unavailable.")
+        raise _knowledge_bases_unavailable()
     semaphore = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def load(record: KnowledgeBaseModel) -> KnowledgeBase | None:
@@ -180,7 +201,7 @@ async def search_multiple_knowledge_bases(
     loaded = await asyncio.gather(*(load(record) for record in records))
     knowledge_bases = [kb for kb in loaded if kb is not None]
     if len(knowledge_bases) != len(records):
-        raise HTTPException(status_code=404, detail="One or more selected knowledge bases are unavailable.")
+        raise _knowledge_bases_unavailable()
 
     per_kb_limit = search_request.per_kb_limit if search_request.per_kb_limit is not None else search_request.limit
     history_for_rewrite = await resolve_history_for_rewrite(
@@ -198,11 +219,11 @@ async def search_multiple_knowledge_bases(
                 per_kb_limit=per_kb_limit,
             )
     except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
+        raise _search_invalid(e) from e
     except (SearchTimeoutError, TimeoutError) as e:
-        raise HTTPException(status_code=504, detail="Knowledge base search timed out.") from e
+        raise _search_timed_out() from e
     except SearchError as e:
-        raise HTTPException(status_code=500, detail=e.message) from e
+        raise _search_failed(e) from e
 
     documents = [
         document_to_chunk(
@@ -210,12 +231,14 @@ async def search_multiple_knowledge_bases(
         )
         for item in result["results"]
     ]
-    return {
-        "documents": documents,
-        "total_results": len(documents),
-        "search_metadata": {
-            **result["search_metadata"],
-            "per_kb_limit": per_kb_limit,
-            "fusion_method": "reciprocal_rank_fusion",
-        },
-    }
+    return KnowledgeBaseSearchResponse.model_validate(
+        {
+            "documents": documents,
+            "total_results": len(documents),
+            "search_metadata": {
+                **result["search_metadata"],
+                "per_kb_limit": per_kb_limit,
+                "fusion_method": "reciprocal_rank_fusion",
+            },
+        }
+    )

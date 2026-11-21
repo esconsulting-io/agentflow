@@ -11,6 +11,7 @@ from fastapi import Depends, Header, HTTPException, Path, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.exc import IntegrityError
 
+from app.api_errors import ApiError
 from app.endpoints.chat_preparation import (
     _prepare_agent_chat_run,
     _resolve_automated_turn,
@@ -686,7 +687,7 @@ async def run_tool_directly(
         raise
     except RequestLockUnavailable:
         raise
-    except HTTPException as http_exc:
+    except (HTTPException, ApiError) as http_exc:
         http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
         await lifecycle.fail(status="failed", error_info=http_error_info)
         raise
@@ -1135,7 +1136,7 @@ async def run_sub_agent_directly(
             lifecycle, status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id)
         )
         raise
-    except HTTPException as http_exc:
+    except (HTTPException, ApiError) as http_exc:
         await _fail_unhanded_chat_turn(
             lifecycle,
             status="failed",

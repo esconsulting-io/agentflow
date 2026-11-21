@@ -180,10 +180,7 @@ async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_
         ].items()
         for ids in ([readable, private], [readable, str(uuid.uuid4())]):
             refused = await search(ids)
-            assert (refused.status_code, refused.json()["detail"]) == (
-                404,
-                "One or more selected knowledge bases are unavailable.",
-            )
+            assert (refused.status_code, refused.json()["code"]) == (404, "knowledge_bases_unavailable")
         for ids in ([readable, "seam-readable"], [readable, readable]):
             assert (await search(ids)).status_code == 422
     finally:

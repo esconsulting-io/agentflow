@@ -4,12 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
-from fastapi import HTTPException
 import pytest
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import update
-from app.endpoints.knowledge_bases.api_errors import permission_denied
+from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.services.agent_tool_requirements import RequiredToolError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -143,7 +142,9 @@ async def test_availability_update_returns_conflict_for_quarantined_knowledge_ba
 @pytest.mark.asyncio
 async def test_availability_update_rejects_non_admin_before_loading_the_knowledge_base(monkeypatch, authorize_kb):
     monkeypatch.setattr(
-        update, "require_knowledge_base_admin", AsyncMock(side_effect=permission_denied("Tenant admin required"))
+        update,
+        "require_knowledge_base_admin",
+        AsyncMock(side_effect=KnowledgeBaseAccessDenied("Tenant admin required")),
     )
     get_database = AsyncMock()
     monkeypatch.setattr(update, "get_database", get_database)
@@ -166,7 +167,7 @@ async def test_availability_update_rejects_signed_scope_denial_before_database_w
     monkeypatch.setattr(
         update,
         "get_authorized_kb_from_database",
-        AsyncMock(side_effect=HTTPException(status_code=404, detail="Knowledge base not found")),
+        AsyncMock(side_effect=KnowledgeBaseNotFound("kb-1")),
     )
 
     with pytest.raises(ApiError) as exc_info:

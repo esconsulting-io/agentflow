@@ -4,9 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
 from framework.budget.providers import tenant_budget_context
 from framework.knowledge import refresh
@@ -137,16 +138,14 @@ def test_refresh_response_rejects_uuid_constructor_type_error(monkeypatch: pytes
 
     monkeypatch.setattr(refresh_endpoint, "UUID", _UUIDProxy)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         refresh_endpoint._strict_job_uuid(
             {"id": "00000000-0000-0000-0000-000000000001"}, kind=refresh_endpoint._REFRESH_KIND
         )
 
     assert exc_info.value.status_code == 500
-    assert exc_info.value.detail == {
-        "code": "refresh_invalid_state",
-        "message": "Refresh job has an invalid job ID",
-    }
+    assert exc_info.value.body.code == "refresh_invalid_state"
+    assert exc_info.value.body.message == "Refresh job has an invalid job ID"
 
 
 @pytest.mark.asyncio
@@ -431,37 +430,18 @@ async def test_refresh_submit_route_returns_accepted_durable_job(monkeypatch: py
     assert response.progress.total == 1
 
 
-@pytest.mark.asyncio
-async def test_refresh_status_route_rejects_unauthorized_knowledge_base(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def deny(_kb_id: str, _current_user: object, *, request: Request, write: bool) -> None:
-        assert request.scope["type"] == "http"
-        assert write is False
-        raise HTTPException(status_code=403, detail="forbidden")
-
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", deny)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await refresh_endpoint.get_knowledge_base_refresh_status(
-            knowledge_base_id=uuid4(),
-            job_id=uuid4(),
-            request=Request({"type": "http", "headers": []}),
-            current_user=_auth_user("tenant-a"),
-        )
-
-    assert exc_info.value.status_code == 403
-
-
-def test_status_endpoint_rejects_wrong_tenant_job() -> None:
+def test_submitted_job_readback_rejects_wrong_tenant_job() -> None:
     kb_id = str(uuid4())
     job = _job(str(uuid4()), tenant_id="tenant-b", kb_id=kb_id)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         refresh_endpoint._validated_index_job(
             job, kb_id=kb_id, tenant_id="tenant-a", kind=refresh_endpoint._REFRESH_KIND
         )
 
     assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == {"code": "refresh_not_found", "message": "Refresh job not found"}
+    assert exc_info.value.body.code == "refresh_not_found"
+    assert exc_info.value.body.message == "Refresh job not found"
 
 
 @pytest.mark.asyncio

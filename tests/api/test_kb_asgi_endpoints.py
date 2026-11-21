@@ -23,12 +23,11 @@ from app.endpoints import (
     knowledge_base_scope as knowledge_base_scope_endpoints,
 )
 from app.endpoints.knowledge_bases import (
+    authorization as knowledge_base_authorization,
     create_from_files as create_from_files_endpoints,
     delete as delete_endpoints,
-    helpers as knowledge_base_helpers,
     list_get as list_get_endpoints,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import (
     RUNTIME_SESSION_TOKEN_USE,
@@ -48,6 +47,7 @@ from framework.services.catalog_agent_associations import AgentRef
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
+from tests.fixtures.knowledge_base_detail import knowledge_base_detail_fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock
 from tests.fixtures.settings import user_settings_fixture
@@ -635,6 +635,10 @@ def _assert_error_detail(response, expected_detail: str) -> None:
     assert response.json()["detail"] == expected_detail
 
 
+def _assert_permission_denied(response, expected_message: str) -> None:
+    assert response.json() == {"code": "permission_denied", "message": expected_message, "details": None}
+
+
 def _assert_isolation_status_or_record_known_gap(response, *, operation: str, marker: str) -> None:
     if response.status_code == 200 and os.getenv("AGENTFLOW_KB_ISOLATION_STRICT_TESTS") != "true":
         assert marker in response.text
@@ -1015,37 +1019,6 @@ async def test_list_unavailable_knowledge_bases_requires_tenant_admin(
         app.dependency_overrides.pop(get_current_user, None)
 
 
-def _knowledge_base_detail(knowledge_base_id: str, *, available: bool = True) -> KnowledgeBaseDetail:
-    row = {
-        "id": knowledge_base_id,
-        "name": "PublicKB",
-        "description": None,
-        "config": {},
-        "is_public": True,
-        "created_by_user_id": None,
-        "created_at": None,
-        "updated_at": None,
-        "enrichment_completed_at": None,
-        "chunk_count": 0,
-        "document_count": 0,
-        "file_count": 0,
-        "source_index_empty": False,
-        "available": available,
-        "owner_provider": None,
-        "owner_scope_type": None,
-        "owner_scope_id": None,
-        "managed_by": None,
-        "has_source_inventory": False,
-        "visible_processing_status": None,
-    }
-    return KnowledgeBaseDetail.model_validate(
-        {
-            **list_get_endpoints._catalog_fields(row, scope_authority=None, can_write=True, agents=[]),
-            "processing_stats": {"total_characters": 0, "total_words": 0, "avg_chunk_size": 0.0},
-        }
-    )
-
-
 async def test_patch_availability_enforces_tenant_admin_and_updates_catalog(
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
@@ -1072,7 +1045,7 @@ async def test_patch_availability_enforces_tenant_admin_and_updates_catalog(
     monkeypatch.setattr(update_endpoints.kb_registry, "evict", AsyncMock())
     monkeypatch.setattr(update_endpoints, "invalidate_tenant_prompt_block_cache", lambda _tenant_name: None)
     monkeypatch.setattr(update_endpoints, "invalidate_tenant_runtime_caches", AsyncMock())
-    detail = AsyncMock(return_value=_knowledge_base_detail(knowledge_base_id, available=False))
+    detail = AsyncMock(return_value=knowledge_base_detail_fixture(knowledge_base_id, available=False))
     monkeypatch.setattr(update_endpoints, "knowledge_base_detail", detail)
     admin_user = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|kb-admin"),
@@ -1117,14 +1090,14 @@ async def test_knowledge_base_routes_reject_malformed_kb_id_before_database_acce
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
-    from app.endpoints.knowledge_bases import helpers, update as update_endpoints
+    from app.endpoints.knowledge_bases import authorization, update as update_endpoints
 
     get_database = AsyncMock()
     monkeypatch.setattr(update_endpoints, "get_database", get_database)
     authorize = AsyncMock()
     for module_name in ("browse", "chunk_details", "files", "search", "source_inventory"):
         monkeypatch.setattr(f"app.endpoints.knowledge_bases.{module_name}.get_authorized_kb_from_database", authorize)
-    monkeypatch.setattr(helpers, "get_authorized_kb_from_database", authorize)
+    monkeypatch.setattr(authorization, "get_authorized_kb_from_database", authorize)
 
     try:
         _set_dependency_override(get_current_user, auth_user)
@@ -1205,7 +1178,7 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
             )
 
         assert response.status_code == 403, response.text
-        _assert_error_detail(
+        _assert_permission_denied(
             response,
             "No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: denied-kb",
         )
@@ -1245,7 +1218,7 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
             )
 
         assert response.status_code == 403, response.text
-        _assert_error_detail(
+        _assert_permission_denied(
             response,
             "One or more requested knowledge bases are not assigned to this agent. "
             "Denied knowledge base IDs: denied-kb",
@@ -1289,7 +1262,7 @@ async def test_selected_account_direct_get_hides_sibling_knowledge_base(
     )
     scope_resolver = AsyncMock(return_value=_resolved_downtown_selection())
     monkeypatch.setattr(
-        knowledge_base_helpers,
+        knowledge_base_authorization,
         "resolve_admin_scope_selection",
         scope_resolver,
     )
@@ -1358,7 +1331,7 @@ async def test_selected_account_direct_search_hides_sibling_marker(
     )
     scope_resolver = AsyncMock(return_value=_resolved_downtown_selection())
     monkeypatch.setattr(
-        knowledge_base_helpers,
+        knowledge_base_authorization,
         "resolve_admin_scope_selection",
         scope_resolver,
     )
@@ -1414,7 +1387,7 @@ async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
     monkeypatch.setattr(delete_endpoints, "invalidate_tenant_runtime_caches", invalidate_caches)
     scope_resolver = AsyncMock(return_value=_resolved_downtown_selection())
     monkeypatch.setattr(
-        knowledge_base_helpers,
+        knowledge_base_authorization,
         "resolve_admin_scope_selection",
         scope_resolver,
     )
@@ -1482,8 +1455,8 @@ async def test_selected_scope_catalog_matches_real_product_hq_account_binding_in
         )
         return _scope_selection(path)
 
-    monkeypatch.setattr(knowledge_base_helpers, "resolve_admin_scope_selection", resolve_selected_scope)
-    monkeypatch.setattr(knowledge_base_helpers, "ScopedConfigEffectiveService", lambda: effective_service)
+    monkeypatch.setattr(knowledge_base_authorization, "resolve_admin_scope_selection", resolve_selected_scope)
+    monkeypatch.setattr(knowledge_base_authorization, "ScopedConfigEffectiveService", lambda: effective_service)
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
 
     marker_by_id = {policy["id"]: policy["marker"] for policy in policies}
@@ -1538,10 +1511,10 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
     ]
     fake_db = FakeDatabase(records=records, agent_rows=[], bound_kb_ids={selected_policy["id"]})
     effective_service = _fixture_effective_service({selected_policy["id"]: selected_policy["owner"]})
-    monkeypatch.setattr(knowledge_base_helpers, "ScopedConfigEffectiveService", lambda: effective_service)
+    monkeypatch.setattr(knowledge_base_authorization, "ScopedConfigEffectiveService", lambda: effective_service)
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
-        knowledge_base_helpers,
+        knowledge_base_authorization,
         "resolve_admin_scope_selection",
         AsyncMock(return_value=_resolved_downtown_selection()),
     )
@@ -1754,23 +1727,6 @@ async def test_browse_kb_content_reads_existing_pgvector_table_without_ddl(
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_browse_kb_content_rejects_non_pgvector_kb(kb_catalog, auth_user: AuthenticatedPrincipal):
-    kb = kb_catalog["fallback"]
-
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content")
-
-        assert response.status_code == 500, response.text
-        assert "unsupported vector_db_type 'faiss'" in response.json()["detail"]
-        assert kb.search_calls == 0
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-
-
 async def test_browse_kb_content_surfaces_database_failure_as_500(kb_catalog, auth_user: AuthenticatedPrincipal):
     """A failing chunk query must return 500, not a 200 empty page that hides the outage."""
     kb = kb_catalog["public"]
@@ -1880,7 +1836,7 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
 
     monkeypatch.setattr(update_endpoints, "get_authorized_kb_from_database", fake_get_authorized_kb)
     monkeypatch.setattr(update_endpoints, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
-    detail = AsyncMock(return_value=_knowledge_base_detail(kb.id))
+    detail = AsyncMock(return_value=knowledge_base_detail_fixture(kb.id))
     monkeypatch.setattr(update_endpoints, "knowledge_base_detail", detail)
 
     try:

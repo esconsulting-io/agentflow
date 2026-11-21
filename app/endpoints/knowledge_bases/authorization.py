@@ -1,4 +1,4 @@
-"""Knowledge-base endpoint authorization and request helpers.
+"""Knowledge-base endpoint authorization.
 
 Every KB route resolves the caller's owner scope here once per request:
 
@@ -15,9 +15,10 @@ import asyncio
 from typing import Annotated, Any
 import uuid
 
-from fastapi import HTTPException, Path, Request, status
+from fastapi import Path, Request, status
 import sqlalchemy as sa
 
+from app.api_errors import ApiError
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
@@ -68,9 +69,10 @@ def _require_selected_scope(*, creation: bool) -> None:
     try:
         required = strict_knowledge_base_creation_enabled() if creation else strict_knowledge_base_reads_enabled()
     except KnowledgeBaseScopeEnforcementError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"{KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV} is invalid; knowledge-base access is unavailable.",
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "knowledge_base_scope_unavailable",
+            f"{KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV} is invalid; knowledge-base access is unavailable.",
         ) from exc
     if required:
         raise KnowledgeBaseAccessDenied("Knowledge-base scope selection is required.")
@@ -157,9 +159,10 @@ async def selected_knowledge_base_operation_scope(
             scope_path=scope_path,
         )
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Knowledge-base scope resolution is temporarily unavailable.",
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "knowledge_base_scope_unavailable",
+            "Knowledge-base scope resolution is temporarily unavailable.",
         ) from exc
     except (TypeError, ValueError) as exc:
         raise KnowledgeBaseAccessDenied("Knowledge-base scope is invalid or no longer authorized.") from exc
@@ -320,19 +323,13 @@ async def resolve_history_for_rewrite(
     if not enable_query_rewrite or not conversation_id:
         return None
     if not await verify_conversation_access(conversation_id, user_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Conversation '{conversation_id}' not found")
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            "conversation_not_found",
+            f"Conversation '{conversation_id}' not found.",
+            {"conversation_id": conversation_id},
+        )
     return await ConversationService.recent_history_for_rewrite(conversation_id)
-
-
-async def ensure_kb_connected(kb: KnowledgeBase) -> None:
-    """Open the vector DB connection without re-running source loading.
-
-    Read paths (list / detail) only need metadata + chunk counts, never
-    ``source.load()``. ``initialize(load_source=False)`` skips the work that
-    would re-trigger enrichment for a fully-built KB.
-    """
-    if not kb._initialized:
-        await kb.initialize(load_source=False)
 
 
 async def knowledge_base_name_exists(name: str, *, owner_scope: ScopeRef | None) -> bool:

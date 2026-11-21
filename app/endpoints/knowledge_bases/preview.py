@@ -159,8 +159,6 @@ async def preview_knowledge_base(
     max_chunks_per_file: int = Form(5),
     # Optional streaming support: when true, progressively emit preview via SSE
     stream: bool = Form(False),
-    # Optional: when true, return a flattened, table-friendly set of rows
-    flatten: bool = Form(False),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
@@ -378,66 +376,6 @@ async def preview_knowledge_base(
             field_candidates,
             enable_llm_enrichment=enable_llm_enrichment,
         )
-
-        if flatten:
-            # Build table-friendly rows across all files/chunks
-            rows: list[dict[str, Any]] = []
-            for f in results:
-                fname = f.get("filename")
-                original_name = f.get("original_name")
-                source_type = f.get("source_type")
-                for ch in f.get("chunks", []):
-                    md = ch.get("metadata") or {}
-                    q = ch.get("quality") or {}
-                    # Description priority: llm_summary -> metadata.description -> content_preview
-                    desc = md.get("llm_summary") or md.get("description") or ch.get("content_preview")
-                    row = {
-                        "filename": fname,
-                        "original_name": original_name,
-                        "source_type": source_type,
-                        "source_file": md.get("source_file") or fname,
-                        "chunk_id": ch.get("id"),
-                        "chunk_index": ch.get("chunk_index"),
-                        "description": desc,
-                        "token_count": (q.get("token_count") if isinstance(q, dict) else None),
-                        "language": md.get("language"),
-                        "keywords": md.get("keywords"),
-                        "created_date": md.get("created_date"),
-                        "modified_date": md.get("modified_date"),
-                    }
-                    rows.append(row)
-
-            flat_preview = {
-                "rows": rows,
-                "columns": [
-                    "filename",
-                    "source_file",
-                    "chunk_id",
-                    "chunk_index",
-                    "description",
-                    "token_count",
-                    "language",
-                    "keywords",
-                    "created_date",
-                    "modified_date",
-                ],
-                "chunking": {
-                    "chunk_size": chunk_size,
-                    "chunk_overlap": absolute_overlap,
-                    "chunking_strategy": chunking_strategy,
-                },
-                "metrics": {
-                    "total_files_sampled": len(results),
-                    "total_sampled_chunks": len(rows),
-                },
-                "supported_strategies": supported_strategies,
-                "warnings": warnings,
-            }
-
-            return {
-                "preview": flat_preview,
-                "suggestions": suggestions,
-            }
 
         return {
             "preview": {

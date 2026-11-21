@@ -202,7 +202,7 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
     detail = await attachments.get_attachment_details(id=agent_id, file_id=row.id, current_user=user)
     assert detail["metadata"]["file_id"] == row.id and detail["content"]["text_preview"] == "Fixture text"
     view = await document_viewer.get_attachment_document_view(agent_id=agent_id, file_id=row.id, current_user=user)
-    assert view["content"] == "Fixture text"
+    assert view.content == "Fixture text"
     from framework.services import s3_service
 
     class ContentStore:

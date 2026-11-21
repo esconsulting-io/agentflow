@@ -12,7 +12,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from app.endpoints.knowledge_bases.helpers import knowledge_base_name_exists
+from app.endpoints.knowledge_bases.authorization import knowledge_base_name_exists
 from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS

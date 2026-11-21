@@ -7,8 +7,9 @@ from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
-from app.endpoints.knowledge_bases import helpers as helpers_module
-from app.endpoints.knowledge_bases.helpers import (
+from app.api_errors import ApiError
+from app.endpoints.knowledge_bases import authorization as authorization_module
+from app.endpoints.knowledge_bases.authorization import (
     get_authorized_kb_from_database,
     knowledge_base_assignment_authorizer,
     resolve_knowledge_base_scope,
@@ -64,11 +65,11 @@ def _path() -> tuple[ScopeRef, ...]:
 async def test_strict_mode_rejects_missing_scope_for_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict")
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await resolve_knowledge_base_scope(_request(), _principal())
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Knowledge-base scope selection is required."
+    assert exc_info.value.body.message == "Knowledge-base scope selection is required."
 
 
 async def test_strict_creation_mode_rejects_only_missing_creation_scope(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -77,21 +78,22 @@ async def test_strict_creation_mode_rejects_only_missing_creation_scope(monkeypa
 
     assert await resolve_knowledge_base_scope(_request(), principal) is None
 
-    with pytest.raises(HTTPException) as exc_info:
-        await helpers_module.selected_knowledge_base_operation_scope(_request(), principal)
+    with pytest.raises(ApiError) as exc_info:
+        await authorization_module.selected_knowledge_base_operation_scope(_request(), principal)
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Knowledge-base scope selection is required."
+    assert exc_info.value.body.message == "Knowledge-base scope selection is required."
 
 
 async def test_invalid_scope_enforcement_mode_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strcit")
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await resolve_knowledge_base_scope(_request(), _principal())
 
     assert exc_info.value.status_code == 503
-    assert "is invalid" in exc_info.value.detail
+    assert exc_info.value.body.code == "knowledge_base_scope_unavailable"
+    assert "is invalid" in exc_info.value.body.message
 
 
 def _binding(resource_id: str, scope: ScopeRef | None = None) -> ScopedResourceBinding:
@@ -238,8 +240,8 @@ async def test_selected_scope_single_flights_canonical_binding_resolution(monkey
                 effective_resource_bindings=[SimpleNamespace(resource_id="account-kb", resource_type="knowledge_base")]
             )
 
-    monkeypatch.setattr(helpers_module, "knowledge_base_owner_scope_path", owner_path)
-    monkeypatch.setattr(helpers_module, "ScopedConfigEffectiveService", _EffectiveService)
+    monkeypatch.setattr(authorization_module, "knowledge_base_owner_scope_path", owner_path)
+    monkeypatch.setattr(authorization_module, "ScopedConfigEffectiveService", _EffectiveService)
     request = _request()
     principal = _principal()
     scopes = await asyncio.gather(*(resolve_knowledge_base_scope(request, principal) for _ in range(consumers)))
@@ -280,7 +282,7 @@ async def test_bulk_assignment_authorizer_loads_once_and_returns_only_manageable
         bound_kb_ids=frozenset({local_id, sibling_id, inherited_id}),
     )
     session = _Session([local, sibling, inherited])
-    monkeypatch.setattr(helpers_module, "resolve_knowledge_base_scope", AsyncMock(return_value=context))
+    monkeypatch.setattr(authorization_module, "resolve_knowledge_base_scope", AsyncMock(return_value=context))
     get_database = AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: session))
     monkeypatch.setattr(scope_service_module, "get_database", get_database)
     authorizer = await knowledge_base_assignment_authorizer(_request(), _principal())
@@ -337,7 +339,7 @@ async def test_unscoped_assignment_projection_excludes_classified_owners(
             ),
         ]
     )
-    monkeypatch.setattr(helpers_module, "resolve_knowledge_base_scope", AsyncMock(return_value=None))
+    monkeypatch.setattr(authorization_module, "resolve_knowledge_base_scope", AsyncMock(return_value=None))
     monkeypatch.setattr(
         scope_service_module,
         "get_database",
@@ -355,10 +357,10 @@ async def test_unauthorized_scope_selector_is_rejected_before_kb_lookup(
 ) -> None:
     rejected_scope = AsyncMock(side_effect=HTTPException(status_code=403, detail="scope forbidden"))
     database_lookup = AsyncMock(side_effect=AssertionError("foreign selector must be rejected before KB lookup"))
-    monkeypatch.setattr(helpers_module, "knowledge_base_owner_scope_path", rejected_scope)
-    monkeypatch.setattr(helpers_module, "_is_tenant_admin", AsyncMock(return_value=False))
-    monkeypatch.setattr(helpers_module, "load_knowledge_base_for_runtime", database_lookup)
-    monkeypatch.setattr(helpers_module, "load_knowledge_base_without_initialization", database_lookup)
+    monkeypatch.setattr(authorization_module, "knowledge_base_owner_scope_path", rejected_scope)
+    monkeypatch.setattr(authorization_module, "_is_tenant_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(authorization_module, "load_knowledge_base_for_runtime", database_lookup)
+    monkeypatch.setattr(authorization_module, "load_knowledge_base_without_initialization", database_lookup)
 
     with pytest.raises(HTTPException) as exc_info:
         await get_authorized_kb_from_database(
@@ -375,7 +377,7 @@ async def test_unauthorized_scope_selector_is_rejected_before_kb_lookup(
 
 async def test_tenant_runtime_empty_kb_scope_survives_background_serialization(monkeypatch) -> None:
     monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
-    monkeypatch.setattr(helpers_module, "knowledge_base_owner_scope_path", AsyncMock(return_value=None))
+    monkeypatch.setattr(authorization_module, "knowledge_base_owner_scope_path", AsyncMock(return_value=None))
     principal = _principal(
         token_use=RUNTIME_SESSION_TOKEN_USE,
         runtime_context={
@@ -399,9 +401,12 @@ async def test_tenant_runtime_creation_obeys_owner_rollout_phase(monkeypatch, mo
     monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", mode)
     principal = _principal(token_use=RUNTIME_SESSION_TOKEN_USE, runtime_scope_path=())
     if mode == "compatible":
-        assert await helpers_module.selected_knowledge_base_operation_scope(_request(), principal) == (None, principal)
+        assert await authorization_module.selected_knowledge_base_operation_scope(_request(), principal) == (
+            None,
+            principal,
+        )
     else:
-        with pytest.raises(HTTPException) as error:
-            await helpers_module.selected_knowledge_base_operation_scope(_request(), principal)
+        with pytest.raises(ApiError) as error:
+            await authorization_module.selected_knowledge_base_operation_scope(_request(), principal)
         assert error.value.status_code == 403
-        assert error.value.detail == "Knowledge-base scope selection is required."
+        assert error.value.body.message == "Knowledge-base scope selection is required."

@@ -7,7 +7,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import execution
-from app.endpoints.knowledge_bases import filter as document_filter, search
+from app.endpoints.knowledge_bases import search
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -15,7 +15,7 @@ pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 KB_ID = "013e600a-97c5-423b-9b1f-a39b697170ad"
 
 
-@pytest.mark.parametrize("entry", ["single", "multi", "documents", "documents_extra", "chat"])
+@pytest.mark.parametrize("entry", ["single", "multi", "chat"])
 async def test_malformed_metadata_filter_returns_422_before_resource_work(entry, monkeypatch):
     principal = authenticated_principal_fixture(user_id="auth0|filter-validation", tenant_name="test-tenant")
 
@@ -25,7 +25,6 @@ async def test_malformed_metadata_filter_returns_422_before_resource_work(entry,
     work = AsyncMock(side_effect=AssertionError("Malformed filters reached resource work"))
     monkeypatch.setattr(search, "get_authorized_kb_from_database", work)
     monkeypatch.setattr(search, "knowledge_base_catalog_access", work)
-    monkeypatch.setattr(document_filter, "get_authorized_kb_from_database", work)
     monkeypatch.setattr(execution, "_init_authenticated_request", work)
     filters = {"value": {"$in": "wrong-type"}}
     payload = {"query": "support", "metadata_filters": filters}
@@ -36,15 +35,6 @@ async def test_malformed_metadata_filter_returns_422_before_resource_work(entry,
     if entry == "multi":
         path = "/api/v1/knowledge-bases/search"
         payload["kb_ids"] = [KB_ID, "dd3cd8c1-1406-4dff-bc02-0fa8549bbf8c"]
-    elif entry in ("documents", "documents_extra"):
-        path = f"/api/v1/knowledge-bases/{KB_ID}/documents/filter"
-        payload = {"metadata_filters": filters}
-        location = ["body", "metadata_filters"]
-        if entry == "documents_extra":
-            payload = {"metadata_filter": filters}
-            location = ["body", "metadata_filter"]
-            error_type = "extra_forbidden"
-            message = "Extra inputs are not permitted"
     elif entry == "chat":
         path = "/api/v1/agents/filter-agent/chat"
         payload = {

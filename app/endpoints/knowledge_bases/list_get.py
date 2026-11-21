@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, Query, Request
@@ -6,14 +7,14 @@ from sqlalchemy.engine import RowMapping
 
 from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.api_errors import knowledge_base_api_errors, knowledge_base_not_found
-from app.endpoints.knowledge_bases.catalog_access import denied_managed_file_identifiers, knowledge_base_catalog_access
-from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
-from app.endpoints.knowledge_bases.helpers import (
+from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
+from app.endpoints.knowledge_bases.authorization import (
     KnowledgeBaseIdPath,
     get_authorized_kb_from_database,
     knowledge_base_owner_scope_path,
 )
+from app.endpoints.knowledge_bases.catalog_access import denied_managed_file_identifiers, knowledge_base_catalog_access
+from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, KnowledgeBaseSummary
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.resource_models import ResourceAgentRef
@@ -21,6 +22,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
 from framework.database.connection import get_database
 from framework.knowledge.access_policy import can_write_knowledge_base
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status
 from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeAuthority,
@@ -58,8 +60,7 @@ async def list_knowledge_bases(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[KnowledgeBaseSummary]:
-    with knowledge_base_api_errors():
-        access = await knowledge_base_catalog_access(request, current_user, include_unavailable=include_unavailable)
+    access = await knowledge_base_catalog_access(request, current_user, include_unavailable=include_unavailable)
     db = await get_database()
     async with db.async_session_factory() as session:
         where_clause = (
@@ -151,7 +152,7 @@ def _catalog_fields(
     agents: list[AgentRef],
 ) -> dict[str, Any]:
     """Catalog fields for one row, without constructing a runtime KnowledgeBase."""
-    config = row["config"] if isinstance(row["config"], dict) else {}
+    config = row["config"]
     source_type = config.get("source_type")
     source_config = config.get("source_config") or {}
     website_cfg = source_config.get("website") or {}
@@ -203,50 +204,55 @@ def _catalog_fields(
         "searchable_index_fingerprint": website_cfg.get("searchable_index_fingerprint"),
         "searchable_index_version": website_cfg.get("searchable_index_version"),
         "file_count": int(row["file_count"]),
-        "document_count": int(row["document_count"] or 0),
-        "chunk_count": int(row["chunk_count"] or 0),
+        "document_count": int(row["document_count"]),
+        "chunk_count": int(row["chunk_count"]),
         "index_state": "empty" if row["source_index_empty"] else "ready",
         "enrichment_completed_at": row["enrichment_completed_at"],
         "is_public": row["is_public"],
         "created_by_user_id": row["created_by_user_id"],
         **_owner_fields(owner_scope, scope_authority=scope_authority, can_write=can_write),
-        "capabilities": {
-            "search_types": ["semantic", "keyword", "hybrid"],
-            "features": {
-                "reranking": bool(config.get("reranker_model")),
-                "query_expansion": True,
-                "hyde": True,
-                "surrounding_chunks": True,
-                "llm_metadata_enrichment": bool(config.get("enrichment_schema")),
-                "contextual_retrieval": bool(config.get("contextual_model")),
-                "multi_vector": bool(config.get("multi_vector_fields")),
-            },
-        },
     }
+
+
+def _files_without_readable_content(row: RowMapping) -> list[str]:
+    """Originals that produced no text: retained sources in state ``empty``, else the KB's chunkless paths."""
+    if row["has_source_inventory"]:
+        return list(row["empty_source_names"])
+    return [Path(path).name for path in row["config"].get("chunkless_source_paths", [])]
 
 
 async def knowledge_base_detail(
     knowledge_base_id: str, request: Request, current_user: AuthenticatedPrincipal
 ) -> KnowledgeBaseDetail:
     """One KB's detail model, under the same management read authorization as ``GET``."""
-    with knowledge_base_api_errors(knowledge_base_id):
-        kb = await get_authorized_kb_from_database(knowledge_base_id, current_user, request=request, management=True)
-        owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
+    kb = await get_authorized_kb_from_database(knowledge_base_id, current_user, request=request, management=True)
+    return await authorized_knowledge_base_detail(kb, request, current_user)
+
+
+async def authorized_knowledge_base_detail(
+    kb: KnowledgeBase, request: Request, current_user: AuthenticatedPrincipal
+) -> KnowledgeBaseDetail:
+    """Detail of a KB the caller is already authorized to read, including a provisional (not yet published) KB."""
+    owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
     scope_authority = (
         KnowledgeBaseScopeAuthority(selected_path=owner_scope_path) if owner_scope_path is not None else None
     )
-    denied_files = denied_managed_file_identifiers(current_user)
     is_tenant_admin = await is_tenant_admin_user_principal(current_user, detail=_KB_ADMIN_DETAIL)
     db = await get_database()
     async with db.async_session_factory() as session:
         rows = await read_catalog_rows(
             session,
-            where_clause="WHERE k.id = :kb_id AND (k.is_active = true OR k.source_index_empty = true)",
-            params={"kb_id": kb.id, "limit": 1, "offset": 0, "denied_files": denied_files},
+            where_clause="WHERE k.id = :kb_id",
+            params={
+                "kb_id": kb.id,
+                "limit": 1,
+                "offset": 0,
+                "denied_files": denied_managed_file_identifiers(current_user),
+            },
             include_stats=True,
         )
     if not rows:
-        raise knowledge_base_not_found(knowledge_base_id)
+        raise KnowledgeBaseNotFound(kb.id)
     row = rows[0]
     agents_by_kb = visible_agent_associations(await db.get_agent_refs_by_kb([kb.id]), principal=current_user)
     return KnowledgeBaseDetail.model_validate(
@@ -266,6 +272,7 @@ async def knowledge_base_detail(
                 "total_words": int(row["total_words"]),
                 "avg_chunk_size": float(row["average_chunk_size"]),
             },
+            "files_without_readable_content": _files_without_readable_content(row),
         }
     )
 

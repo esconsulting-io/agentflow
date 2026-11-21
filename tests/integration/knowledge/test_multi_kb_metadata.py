@@ -181,7 +181,7 @@ async def test_bulk_sample_is_one_read_preserves_sources_and_filters_files_befor
         fields["amount"]["max"],
         fields["amount"]["coverage"],
     ) == ("number", 0, 99, 100)
-    assert fields["approved"]["sampleValues"] == [False]
+    assert fields["approved"]["sample_values"] == [False]
     assert fields["region"]["type"] == ("select" if count == 1 else "unsupported")
     assert len(catalog.reads) == 1
     assert catalog.reads[0].lstrip().startswith("WITH readable")
@@ -257,7 +257,11 @@ async def test_metadata_and_list_have_same_scope_and_read_boundary(catalog, case
     if visible:
         assert response.json()["samples"] == [{"kb_id": kb_id, "sample_count": 100}]
     else:
-        assert response.json() == {"detail": "One or more selected knowledge bases are unavailable."}
+        assert response.json() == {
+            "code": "knowledge_bases_unavailable",
+            "message": "One or more selected knowledge bases are unavailable.",
+            "details": None,
+        }
     assert len(catalog.reads) == 1
 
 
@@ -305,7 +309,11 @@ async def test_admin_catalog_mode_preserves_machine_authority_without_widening_m
     assert kb_id in [row["id"] for row in response.json()]
     response = await request(principal, "POST", json={"kb_ids": [kb_id]})
     assert response.status_code == 404
-    assert response.json() == {"detail": "One or more selected knowledge bases are unavailable."}
+    assert response.json() == {
+        "code": "knowledge_bases_unavailable",
+        "message": "One or more selected knowledge bases are unavailable.",
+        "details": None,
+    }
 
 
 @pytest.mark.parametrize(

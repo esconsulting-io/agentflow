@@ -47,6 +47,7 @@ async def read_catalog_rows(
                 indexed.total_characters, indexed.total_words, indexed.average_chunk_size,
                 originals.inventory_managed AS has_source_inventory,
                 originals.visible_processing_status,
+                originals.empty_source_names,
                 CASE WHEN originals.inventory_managed THEN originals.source_count
                      ELSE indexed.document_count END AS file_count
             FROM catalog k
@@ -57,9 +58,16 @@ async def read_catalog_rows(
                             WHEN BOOL_OR(s.state = 'processing') THEN 'processing'
                             WHEN BOOL_OR(s.state IN ('uploaded', 'queued')) THEN 'queued'
                             WHEN BOOL_OR(s.state = 'failed') THEN 'failed'
-                            ELSE 'ready' END AS visible_processing_status
+                            ELSE 'ready' END AS visible_processing_status,
+                       COALESCE(
+                           array_agg(s.display_name ORDER BY s.display_name)
+                               FILTER (WHERE :include_stats AND s.state = 'empty'),
+                           ARRAY[]::text[]
+                       ) AS empty_source_names
                 FROM (
-                    SELECT s.state FROM kb_source_files s
+                    SELECT s.state,
+                           COALESCE(s.original_filename, regexp_replace(s.source_file, '^.*/', '')) AS display_name
+                    FROM kb_source_files s
                     WHERE s.kb_id = k.id AND s.state <> 'removed'
                       AND NOT (s.document_id = ANY(CAST(:denied_files AS text[])))
                       AND NOT (k.id::text || '/' || s.document_id = ANY(CAST(:denied_files AS text[])))

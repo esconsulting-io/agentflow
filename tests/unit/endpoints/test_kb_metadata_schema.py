@@ -41,9 +41,9 @@ async def test_scalar_values_are_typed_and_false_zero_remain_observed(monkeypatc
     result = await schema(monkeypatch, [{"approved": False, "amount": 0}, {"approved": True, "amount": 3}])
     fields = {f["value"]: f for f in result["fields"]}
     assert fields["approved"]["type"] == "boolean"
-    assert fields["approved"]["sampleValues"] == [False, True]
-    assert fields["amount"]["sampleValues"] == [0, 3]
-    assert all(type(value) is int for value in fields["amount"]["sampleValues"])
+    assert fields["approved"]["sample_values"] == [False, True]
+    assert fields["amount"]["sample_values"] == [0, 3]
+    assert all(type(value) is int for value in fields["amount"]["sample_values"])
 
 
 @pytest.mark.asyncio
@@ -72,7 +72,7 @@ async def test_inference_is_order_independent_and_does_not_guess_dates_from_name
     assert fields["update_method"]["type"] == "select"
     assert fields["created_date"]["type"] == "date"
     assert fields["date"]["type"] == "date"
-    assert fields["date"]["sampleValues"] == ["2024-01-01", "2024-02-01"]
+    assert fields["date"]["sample_values"] == ["2024-01-01", "2024-02-01"]
     assert fields["mixed"]["type"] == "unsupported"
 
 
@@ -109,7 +109,7 @@ async def test_date_controls_require_canonical_calendar_dates_without_truncation
         assert fields[key]["type"] == "unsupported"
         assert fields[key]["unsupported_reason"] == "Date values are not consistently ISO calendar dates."
     assert fields["invoice_date"]["type"] == "date"
-    assert fields["invoice_date"]["sampleValues"] == ["2024-02-29", "2024-03-01"]
+    assert fields["invoice_date"]["sample_values"] == ["2024-02-29", "2024-03-01"]
 
 
 @pytest.mark.asyncio
@@ -117,7 +117,7 @@ async def test_high_cardinality_text_never_becomes_a_truncated_select(monkeypatc
     values = [f"customer-{i:02d}" for i in range(25)]
     first = await schema(monkeypatch, [{"customer": v} for v in values])
     assert first["fields"][0]["type"] == "text"
-    assert not first["fields"][0].get("possibleValues")
+    assert not first["fields"][0].get("possible_values")
     assert first["fields"] == (await schema(monkeypatch, [{"customer": v} for v in reversed(values)]))["fields"]
 
 
@@ -138,7 +138,7 @@ async def test_complex_and_array_values_are_not_silently_converted_to_strings(mo
     fields = {f["value"]: f for f in result["fields"]}
     assert fields["flags"]["type"] == "unsupported"
     assert fields["object"]["type"] == "unsupported"
-    assert fields["constant"]["possibleValues"] == ["pdf"]
+    assert fields["constant"]["possible_values"] == ["pdf"]
     assert "unsupported_reason" in fields["flags"]
 
 

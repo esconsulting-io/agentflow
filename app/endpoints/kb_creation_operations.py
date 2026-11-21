@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 
 from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_errors
-from app.endpoints.knowledge_bases.helpers import knowledge_base_owner_scope_path
+from app.endpoints.knowledge_bases.authorization import knowledge_base_owner_scope_path
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseCreationActionRequest,

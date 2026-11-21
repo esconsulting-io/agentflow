@@ -58,8 +58,8 @@ async def test_website_search_uses_last_published_index_when_refresh_is_needed(m
         current_user=_auth_user("contoso"),
     )
 
-    assert result["total_results"] == 0
-    assert result["search_metadata"]["knowledge_bases_searched"] == ["Website KB"]
+    assert result.total_results == 0
+    assert result.search_metadata.knowledge_bases_searched == ["Website KB"]
 
 
 @pytest.mark.asyncio
@@ -76,5 +76,5 @@ async def test_search_endpoint_does_not_reinterpret_source_processing_state(monk
         current_user=_auth_user("contoso"),
     )
 
-    assert result["total_results"] == 0
-    assert result["search_metadata"]["knowledge_bases_searched"] == ["Website KB"]
+    assert result.total_results == 0
+    assert result.search_metadata.knowledge_bases_searched == ["Website KB"]

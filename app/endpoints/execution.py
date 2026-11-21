@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
+from app.api_errors import ApiError
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_configuration_events import (
     persist_applied_chat_configuration_changes_best_effort,
@@ -1233,7 +1234,9 @@ async def _existing_chat_turn_lifecycle_response(
     )
 
 
-def _http_exception_message(http_exc: HTTPException) -> str:
+def _http_exception_message(http_exc: HTTPException | ApiError) -> str:
+    if isinstance(http_exc, ApiError):
+        return http_exc.body.message
     if http_exc.detail is None:
         return str(http_exc)
     return str(http_exc.detail)
@@ -1251,13 +1254,13 @@ def _error_info(exc: Exception, request_id: str | None) -> dict[str, Any]:
     """Build an enriched error-info payload for any handled exception type.
 
     Dispatch on the exception class so the status-code and message
-    derivation that each variant needs lives in one place: ``HTTPException``
-    pins its own status code, ``HistoryBudgetExceeded`` surfaces as a 413
+    derivation that each variant needs lives in one place: ``HTTPException`` and ``ApiError``
+    pin their own status code, ``HistoryBudgetExceeded`` surfaces as a 413
     with a recoverable-context message, ``FrameworkError`` carries its own
     redacted error info, and any other exception reports its redacted
     type/message.
     """
-    if isinstance(exc, HTTPException):
+    if isinstance(exc, HTTPException | ApiError):
         return enrich_error_info(
             {
                 "error_type": redact_text(type(exc).__name__, max_chars=256),
@@ -4159,7 +4162,7 @@ async def _chat_with_agent_impl(
             lifecycle, status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id)
         )
         raise
-    except HTTPException as http_exc:
+    except (HTTPException, ApiError) as http_exc:
         await _cancel_and_drain_tasks(chat_setup_tasks)
         await _fail_unhanded_chat_turn(
             lifecycle,

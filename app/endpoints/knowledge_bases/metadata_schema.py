@@ -5,8 +5,9 @@ import math
 from typing import Literal, cast
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
+from app.schemas.knowledge_bases import SelectedKnowledgeBaseIds
 from framework.knowledge.metadata_filters import is_metadata_filter_field
 
 MetadataScalar = str | StrictBool | StrictInt | StrictFloat
@@ -20,8 +21,8 @@ class MetadataSchemaField(BaseModel):
     type: Literal["text", "number", "date", "boolean", "select", "unsupported"]
     description: str
     coverage: float
-    possibleValues: list[str] | None = None
-    sampleValues: list[MetadataScalar] = Field(default_factory=list)
+    possible_values: list[str] | None = None
+    sample_values: list[MetadataScalar] = Field(default_factory=list)
     min: StrictInt | StrictFloat | None = None
     max: StrictInt | StrictFloat | None = None
     unsupported_reason: str | None = None
@@ -48,15 +49,8 @@ class MetadataSchemaResponse(BaseModel):
 class MultiKnowledgeBaseMetadataRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kb_ids: list[UUID] = Field(min_length=1, max_length=25)
+    kb_ids: SelectedKnowledgeBaseIds
     sample_size: int = Field(100, strict=True, ge=10, le=100, description="Maximum sampled chunks per knowledge base")
-
-    @field_validator("kb_ids")
-    @classmethod
-    def unique_ids(cls, value: list[UUID]) -> list[UUID]:
-        if len(set(value)) != len(value):
-            raise ValueError("Knowledge base IDs must be unique")
-        return value
 
 
 class KnowledgeBaseMetadataSample(BaseModel):
@@ -140,23 +134,23 @@ def describe_metadata(metadata_rows: list[dict[str, object]]) -> list[MetadataSc
             field.unsupported_reason = "Array or object values require structured metadata filtering."
         elif kinds == {"boolean"}:
             field.type = "boolean"
-            field.sampleValues = sorted(set(cast(list[bool], present)))
+            field.sample_values = sorted(set(cast(list[bool], present)))
         elif kinds == {"number"}:
             field.type = "number"
             numbers = cast(list[int | float], present)
             field.min, field.max = min(numbers), max(numbers)
-            field.sampleValues = [field.min, field.max] if field.min != field.max else [field.min]
+            field.sample_values = [field.min, field.max] if field.min != field.max else [field.min]
         else:
             strings = sorted(set(cast(list[str], present)))
             if all(_calendar_date(value) for value in strings):
                 field.type = "date"
-                field.sampleValues = [strings[0], strings[-1]] if len(strings) > 1 else [strings[0]]
+                field.sample_values = [strings[0], strings[-1]] if len(strings) > 1 else [strings[0]]
             elif key in {"created_date", "modified_date", "date"}:
                 field.unsupported_reason = "Date values are not consistently ISO calendar dates."
             elif len(strings) <= 20 and all(len(value) <= 200 for value in strings):
                 field.type = "select"
-                field.possibleValues = strings
-                field.sampleValues = list(strings[:5])
+                field.possible_values = strings
+                field.sample_values = list(strings[:5])
             else:
                 field.type = "text"
         fields.append(field)

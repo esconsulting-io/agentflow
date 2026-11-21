@@ -202,7 +202,7 @@ async def test_rejected_replace_or_remove_keeps_original_and_compensates_only_ne
     )
     assert response.status_code == (404 if denial == "private" else 409), response.text
     if denial != "private":
-        assert response.json()["detail"]["code"] == "source_upload_conflict"
+        assert response.json()["code"] == "source_upload_conflict"
     assert store.objects == {}
     assert [(row.document_id, row.state) for row in await list_source_files(kb_id=UUID(kb.id))] == [
         (original.document_id, "indexed"),
@@ -215,7 +215,7 @@ async def test_rejected_replace_or_remove_keeps_original_and_compensates_only_ne
     )
     assert removed.status_code == (404 if denial == "private" else 409), removed.text
     if denial != "private":
-        assert removed.json()["detail"]["code"] == "source_removal_conflict"
+        assert removed.json()["code"] == "source_removal_conflict"
     assert await _chunks(kb) == [(original.document_id, "Original searchable evidence")]
 
 
@@ -265,7 +265,7 @@ async def test_legacy_mutation_routes_reject_managed_custody_before_storage_or_p
         kwargs = {"json": {"action": "remove", "remove_filenames": [original.original_filename]}}
     response = await _request(owner, "POST", f"/knowledge-bases/{kb.id}/{route}", **kwargs)
     assert response.status_code == 409, response.text
-    assert response.json()["detail"]["code"] == "retained_source_action_required"
+    assert response.json()["code"] == "retained_source_action_required"
     assert store.objects == {} and store.downloads == [] and store.deletions == []
     assert await _chunks(kb) == [(original.document_id, "Original searchable evidence")]
 
@@ -311,7 +311,7 @@ async def test_lost_admission_acknowledgement_never_deletes_accepted_originals(
         files=[("files", ("Duplicate.txt", b"Duplicate original", "text/plain"))],
     )
     assert duplicate.status_code == 409, duplicate.text
-    assert duplicate.json()["detail"]["code"] == "source_upload_conflict"
+    assert duplicate.json()["code"] == "source_upload_conflict"
     assert store.objects == {accepted.object_key: b"Accepted original"}
     assert len(store.deletions) == 1 and store.deletions[0] != accepted.object_key
     assert [(row.document_id, row.state) for row in await list_source_files(kb_id=UUID(kb.id))] == [

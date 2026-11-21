@@ -25,7 +25,6 @@ async def test_preview_surfaces_extraction_failure_instead_of_silent_empty_chunk
         max_files=3,
         max_chunks_per_file=5,
         stream=False,
-        flatten=False,
         current_user=SimpleNamespace(tenant_name="tenant-a"),
     )
 

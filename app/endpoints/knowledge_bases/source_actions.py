@@ -3,12 +3,13 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Path, Query, Request, status
+from fastapi import Depends, Path, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
@@ -23,7 +24,7 @@ class SourceRetryTarget(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     document_id: StrictStr = Field(min_length=1, max_length=255)
-    generation: StrictStr = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    generation: UUID = Field(strict=False)
 
     @field_validator("document_id")
     @classmethod
@@ -57,7 +58,10 @@ class SourceRetryResponse(BaseModel):
 
 
 @router.post(
-    "/{knowledge_base_id}/sources/retry", status_code=status.HTTP_202_ACCEPTED, response_model=SourceRetryResponse
+    "/{knowledge_base_id}/sources/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=SourceRetryResponse,
+    responses=api_error_responses(403, 404, 409, 503),
 )
 async def retry_failed_sources(
     request: Request,
@@ -71,15 +75,16 @@ async def retry_failed_sources(
     )
     current_user = await get_execution_principal(request, current_user)
     if current_user.runtime_budget_context is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": "source_retry_budget_unavailable", "message": "Budget context is unavailable for retry."},
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "source_retry_budget_unavailable",
+            "Budget context is unavailable for retry.",
         )
     try:
         submission = await submit_failed_source_retry_job(
             kb_id=UUID(kb.id),
             versions=[
-                SourceVersion(document_id=source.document_id, generation=UUID(source.generation))
+                SourceVersion(document_id=source.document_id, generation=source.generation)
                 for source in payload.sources
             ],
             user_id=current_user.user_id,
@@ -89,10 +94,7 @@ async def retry_failed_sources(
             denied_file_names=tuple(runtime_denied_managed_file_names(current_user)),
         )
     except SourceGenerationConflict as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "source_retry_conflict", "message": str(exc)},
-        ) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, "source_retry_conflict", str(exc)) from exc
     return SourceRetryResponse(
         kb_id=UUID(kb.id),
         job_id=UUID(submission.job_id),
@@ -102,30 +104,36 @@ async def retry_failed_sources(
     )
 
 
-@router.delete("/{knowledge_base_id}/sources/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{knowledge_base_id}/sources/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    responses=api_error_responses(403, 404, 409, 422),
+)
 async def remove_retained_source(
     request: Request,
     knowledge_base_id: KnowledgeBaseIdPath,
     document_id: Annotated[str, Path(min_length=1, max_length=255)],
-    generation: Annotated[str, Query(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")],
+    generation: Annotated[UUID, Query()],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
-) -> None:
+) -> Response:
     kb = await get_authorized_kb_from_database(
         str(knowledge_base_id), current_user, request=request, write=True, management=True
     )
     if document_id != document_id.strip():
-        raise HTTPException(status_code=422, detail="Use the exact source identifier.")
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_source_id", "Use the exact source identifier.")
     try:
         removal = await kb.vector_db.retire_source(
-            version=SourceVersion(document_id=document_id, generation=UUID(generation)),
+            version=SourceVersion(document_id=document_id, generation=generation),
             denied_document_ids=tuple(runtime_denied_managed_file_document_ids(current_user, kb_id=kb.id)),
             denied_file_names=tuple(runtime_denied_managed_file_names(current_user)),
         )
     except SourceGenerationConflict as exc:
-        raise HTTPException(status_code=409, detail={"code": "source_removal_conflict", "message": str(exc)}) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, "source_removal_conflict", str(exc)) from exc
     # Logical retirement is authoritative even when object-store cleanup fails.
     # The tombstone prevents any delayed worker from resurrecting its chunks.
     try:
         await get_s3_service(current_user.tenant_name).delete_kb_files(kb_id=kb.id, s3_keys=[removal.object_key])
     except Exception as exc:  # noqa: BLE001 - retirement has already committed
         logger.warning(f"Retired source cleanup failed for KB {kb.id}: {type(exc).__name__}")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

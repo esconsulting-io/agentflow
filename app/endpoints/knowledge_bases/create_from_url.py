@@ -14,8 +14,12 @@ from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Reque
 from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error, knowledge_base_scope_write_errors
-from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_operation_scope
+from app.endpoints.knowledge_bases.authorization import (
+    knowledge_base_binding_target,
+    selected_knowledge_base_operation_scope,
+)
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
+from app.endpoints.knowledge_bases.list_get import authorized_knowledge_base_detail
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
     parse_json_field,
@@ -31,7 +35,7 @@ from app.endpoints.knowledge_bases.processors import (
 )
 from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseCreationOperationResponse,
-    KnowledgeBaseUrlCreateResponse,
+    KnowledgeBaseDetail,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
@@ -204,8 +208,7 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
 @router.post(
     "/from-url",
     status_code=202,
-    response_model=KnowledgeBaseUrlCreateResponse | KnowledgeBaseCreationOperationResponse,
-    response_model_exclude_none=True,
+    response_model=KnowledgeBaseDetail | KnowledgeBaseCreationOperationResponse,
     responses=api_error_responses(400, 503),
 )
 async def create_kb_from_url(
@@ -456,13 +459,4 @@ async def create_kb_from_url(
         await kb.save_to_database(is_active=False)
     background_tasks.add_task(_process_url_kb_in_background, kb, current_user.tenant_name)
     logger.info(f"Queued KB '{name}' website crawl in background: {website_url}")
-    return {
-        "message": f"Knowledge base '{name}' queued for website crawling",
-        "id": kb.id,
-        "name": name,
-        "website_url": website_url,
-        "pages_crawled": 0,
-        "status": "processing",
-        "configuration": kb.to_dict(),
-        "source_type": "website",
-    }
+    return await authorized_knowledge_base_detail(kb, request, current_user)

@@ -5,18 +5,17 @@ from typing import Annotated, Literal, Self, cast
 from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import Body, Depends, File, Form, HTTPException, Request, UploadFile, status  # type: ignore
+from fastapi import Body, Depends, File, Form, Request, UploadFile, status  # type: ignore
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import (
-    knowledge_base_api_errors,
-    knowledge_base_not_found,
+    KnowledgeBaseNotFound,
     knowledge_base_scope_write_errors,
     require_knowledge_base_admin,
 )
-from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.list_get import knowledge_base_detail
 from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
@@ -31,6 +30,7 @@ from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.knowledge import kb_registry
+from framework.knowledge.document_source import FILE_SOURCE_TYPES
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.source_files import source_custody_exists
@@ -124,12 +124,11 @@ async def _resolve_remove_targets(kb, names: list[str]) -> list[str]:
         if not matches:
             continue
         if len(matches) > 1:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Ambiguous file name '{name}'. Use an exact document_id, source_file, s3_key, "
-                    "or persisted source path."
-                ),
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "knowledge_base_file_ambiguous",
+                f"Ambiguous file name '{name}'. Use an exact document_id, source_file, s3_key, "
+                "or persisted source path.",
             )
         target = next(iter(matches))
         if target not in targets:
@@ -137,23 +136,24 @@ async def _resolve_remove_targets(kb, names: list[str]) -> list[str]:
     return targets
 
 
+def _invalid_file_update(message: str) -> ApiError:
+    return ApiError(status.HTTP_400_BAD_REQUEST, "knowledge_base_file_update_invalid", message)
+
+
 def _parse_remove_filenames_form(value: str | None) -> list[str]:
     if value is None:
-        raise HTTPException(status_code=400, detail="remove_filenames must be a non-empty JSON array.")
+        raise _invalid_file_update("remove_filenames must be a non-empty JSON array.")
     try:
         decoded = json.loads(value)
     except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=400, detail="remove_filenames must be a non-empty JSON array.") from exc
+        raise _invalid_file_update("remove_filenames must be a non-empty JSON array.") from exc
     if not isinstance(decoded, list) or not decoded:
-        raise HTTPException(status_code=400, detail="remove_filenames must be a non-empty JSON array.")
+        raise _invalid_file_update("remove_filenames must be a non-empty JSON array.")
 
     names: list[str] = []
     for item in decoded:
         if not isinstance(item, str) or not item or item != item.strip():
-            raise HTTPException(
-                status_code=400,
-                detail="remove_filenames entries must be non-empty canonical strings.",
-            )
+            raise _invalid_file_update("remove_filenames entries must be non-empty canonical strings.")
         names.append(item)
     return names
 
@@ -178,7 +178,11 @@ def _validate_kb_update_file_paths(paths_raw: list[str], *, tenant: str, kb_id: 
 def _require_successful_content_update(result: dict, *, path: str) -> None:
     if result.get("status") not in {"added", "skipped"}:
         detail = result.get("message") or "Content update did not complete"
-        raise HTTPException(status_code=422, detail=f"Failed to append '{PathLib(path).name}': {detail}")
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "knowledge_base_file_append_failed",
+            f"Failed to append '{PathLib(path).name}': {detail}",
+        )
 
 
 def _cleanup_failed_uploads(paths: list[str]) -> None:
@@ -194,19 +198,10 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     """Body for ``PATCH /knowledge-bases/{knowledge_base_id}``.
 
     Every field is optional. ``available`` pauses or resumes the KB in the catalog and requires a tenant admin; it
-    may not be null. For the other scalar fields, a non-None value means
-    "update this field" and ``null`` / omission both mean "leave
-    unchanged" — same as the old ``request.get(...) is not None``
-    pattern. Exceptions distinguish "field was sent" (via
-    ``model_fields_set``) from "field omitted": ``chunk_size``, where
-    ``null`` sets auto sizing and omission leaves the value unchanged,
-    and ``include_patterns`` / ``exclude_patterns``, where ``null`` and
-    ``[]`` both clear the patterns, matching the old
-    ``_coerce_pattern_list(None) -> []`` semantic. ``image_text`` uses
-    null to disable image extraction and omission to preserve it.
-    ``reranker_model`` likewise distinguishes disable from omission.
-    Bounds match the previous coerce helpers (``_coerce_int_at_least`` /
-    ``_coerce_float_at_least``).
+    may not be null. For the other scalar fields, a value updates the field and ``null`` or omission leaves it
+    unchanged. These fields tell "sent" (``model_fields_set``) from "omitted": ``chunk_size`` (``null`` selects auto
+    sizing), ``include_patterns`` / ``exclude_patterns`` (``null`` and ``[]`` both clear the patterns),
+    ``image_text`` (``null`` disables image extraction) and ``reranker_model`` (``null`` disables reranking).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -255,13 +250,10 @@ class UpdateKnowledgeBaseRequest(BaseModel):
 
     @field_validator("website_url", mode="after")
     @classmethod
-    def _website_url_not_blank(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("website_url cannot be empty")
-        return stripped
+    def _website_url_is_exact(cls, value: str | None) -> str | None:
+        if value is not None and (not value or value != value.strip()):
+            raise ValueError("website_url must be a non-empty URL without surrounding whitespace")
+        return value
 
     @field_validator("icon", mode="after")
     @classmethod
@@ -275,10 +267,10 @@ class UpdateKnowledgeBaseRequest(BaseModel):
 
     @field_validator("include_patterns", "exclude_patterns", mode="after")
     @classmethod
-    def _strip_pattern_list(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+    def _patterns_are_exact(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and any(not item or item != item.strip() for item in value):
+            raise ValueError("patterns must be non-empty strings without surrounding whitespace")
+        return value
 
     @model_validator(mode="after")
     def _available_is_not_null(self) -> Self:
@@ -336,16 +328,12 @@ async def update_knowledge_base(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> KnowledgeBaseDetail:
     kb_id = str(knowledge_base_id)
-    # ``model_fields_set`` lets us distinguish "field was sent" from
-    # "field defaulted to None", so callers can intentionally clear a
-    # list-typed field by sending [].
     sent = body.model_fields_set
     if "available" in sent:
         await require_knowledge_base_admin(
             current_user, "Tenant admin permission required to change knowledge base availability."
         )
-    with knowledge_base_api_errors(kb_id):
-        kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, management=True)
+    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, management=True)
 
     updated_fields: list[str] = []
     if "reranker_model" in sent and body.reranker_model is not None:
@@ -355,9 +343,7 @@ async def update_knowledge_base(
             )
         except TenantModelPolicyError as exc:
             raise _model_not_allowed(exc) from exc
-    if "image_text" in sent and (
-        kb.source_type not in {"file", "pdf", "docx", "powerpoint", "excel"} or body.website_url is not None
-    ):
+    if "image_text" in sent and (kb.source_type not in FILE_SOURCE_TYPES or body.website_url is not None):
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "knowledge_base_image_text_unsupported",
@@ -381,8 +367,6 @@ async def update_knowledge_base(
         if value is not None:
             setattr(kb, field, value)
             updated_fields.append(field)
-    # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
-    # They are passed to kb.search() method, not stored on the KB instance
     changed_indexing_settings: set[str] = set()
     if "image_text" in sent:
         source_config = dict(kb.source_config)
@@ -445,10 +429,7 @@ async def update_knowledge_base(
                     changed_refresh_settings.add(field)
                 website_config[field] = value
                 updated_fields.append(field)
-        # Pattern lists clear when sent as ``null`` or ``[]`` — match the
-        # old ``_coerce_pattern_list(None) -> []`` semantic. Use
-        # ``model_fields_set`` so ``null`` is "send empty" and an
-        # entirely missing key is "leave unchanged".
+        # A pattern list sent as ``null`` or ``[]`` clears it; an omitted list is unchanged.
         for field in ("include_patterns", "exclude_patterns"):
             if field in sent:
                 value = getattr(body, field) or []
@@ -482,7 +463,6 @@ async def update_knowledge_base(
 
     if "reranker_model" in sent:
         kb.reranker_model = body.reranker_model
-        kb._reranker = None
         updated_fields.append("reranker_model")
     kb.updated_at = utc_now_naive()
     # System-KB rows are seeded without a tenant in their config (see
@@ -520,7 +500,7 @@ async def _set_knowledge_base_available(kb, available: bool, current_user: Authe
     except RequiredToolError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, "knowledge_base_required_tool_conflict", str(exc)) from exc
     if row is None:
-        raise knowledge_base_not_found(kb.id)
+        raise KnowledgeBaseNotFound(kb.id)
     # Always repair caches on a successful retry. A prior request may have
     # committed the value and lost its response before invalidation completed.
     await kb_registry.evict(str(row["id"]), str(row["name"]))
@@ -530,19 +510,17 @@ async def _set_knowledge_base_available(kb, available: bool, current_user: Authe
 
 async def _reject_retained_source_update(kb_id: str) -> None:
     if await source_custody_exists(kb_id=UUID(kb_id)):
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "retained_source_action_required",
-                "message": "Use retained source identities and generations to update these files.",
-            },
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "retained_source_action_required",
+            "Use retained source identities and generations to update these files.",
         )
 
 
 @router.post(
     "/{knowledge_base_id}/update-files",
     response_model=KnowledgeBaseFilesUpdateResponse,
-    responses=api_error_responses(400, 503),
+    responses=api_error_responses(400, 403, 404, 409, 422, 503),
 )
 async def update_kb_files(
     request: Request,
@@ -558,7 +536,7 @@ async def update_kb_files(
     new_paths: list[str] = []
     if action in ("append", "replace"):
         if not files:
-            raise HTTPException(status_code=400, detail="files must contain at least one upload for append/replace.")
+            raise _invalid_file_update("files must contain at least one upload for append/replace.")
         from framework.knowledge.upload_staging import save_uploaded_files, validate_uploaded_files
 
         await validate_uploaded_files(files)
@@ -566,12 +544,9 @@ async def update_kb_files(
         new_paths.extend(saved)
     elif action == "remove":
         if files:
-            raise HTTPException(status_code=400, detail="files is only valid for append/replace.")
+            raise _invalid_file_update("files is only valid for append/replace.")
     else:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid action. Use append, replace, or remove.",
-        )
+        raise _invalid_file_update("Invalid action. Use append, replace, or remove.")
 
     # Set updated_at BEFORE the lifecycle call so the internal
     # ``save_to_database`` inside add_content / replace_files /
@@ -600,10 +575,7 @@ async def update_kb_files(
         names = _parse_remove_filenames_form(remove_filenames)
         targets = await _resolve_remove_targets(kb, names)
         if not targets:
-            raise HTTPException(
-                status_code=400,
-                detail="No matching files to remove for provided basenames.",
-            )
+            raise _invalid_file_update("No matching files to remove for provided basenames.")
         with knowledge_base_scope_write_errors():
             await kb.remove_files(targets)
 
@@ -620,7 +592,7 @@ async def update_kb_files(
 @router.post(
     "/{knowledge_base_id}/update-files-json",
     response_model=KnowledgeBaseFilesUpdateResponse,
-    responses=api_error_responses(400, 503),
+    responses=api_error_responses(400, 403, 404, 409, 422, 503),
 )
 async def update_kb_files_json(
     http_request: Request,
@@ -652,10 +624,7 @@ async def update_kb_files_json(
         remove_filenames = cast(list[str], request.remove_filenames)
         targets = await _resolve_remove_targets(kb, remove_filenames)
         if not targets:
-            raise HTTPException(
-                status_code=400,
-                detail="No matching files to remove for provided basenames.",
-            )
+            raise _invalid_file_update("No matching files to remove for provided basenames.")
         with knowledge_base_scope_write_errors():
             await kb.remove_files(targets)
 

@@ -1,9 +1,10 @@
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Query, Request  # type: ignore
+from fastapi import Depends, Query, Request  # type: ignore
 
+from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseContentPage
 from app.endpoints.knowledge_bases.serialization import document_to_chunk
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -13,7 +14,9 @@ from framework.execution.scoped_runtime import (
 )
 
 
-@router.get("/{knowledge_base_id}/content", response_model=KnowledgeBaseContentPage)
+@router.get(
+    "/{knowledge_base_id}/content", response_model=KnowledgeBaseContentPage, responses=api_error_responses(403, 404)
+)
 async def browse_kb_content(
     request: Request,
     knowledge_base_id: KnowledgeBaseIdPath,
@@ -23,14 +26,6 @@ async def browse_kb_content(
     source_file: Annotated[str | None, Query()] = None,
 ) -> KnowledgeBaseContentPage:
     kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=request)
-
-    # Only pgvector KBs are creatable or loadable; a different persisted type
-    # is a corrupt row and must fail loudly instead of returning an empty page.
-    if kb.vector_db_type != "pgvector":
-        raise HTTPException(
-            status_code=500,
-            detail=f"Knowledge base '{knowledge_base_id}' has unsupported vector_db_type '{kb.vector_db_type}'.",
-        )
 
     denied_resource_ids = list(
         dict.fromkeys(
@@ -47,8 +42,6 @@ async def browse_kb_content(
     total_pages = (total_count + page_size - 1) // page_size
     logger.info(f"Returning page {page} of content for knowledge base '{knowledge_base_id}'")
 
-    # Build chunks with all required frontend fields; pagination is flattened
-    # to the root level to match the frontend ContentBrowseResponse shape.
     chunks_list = [
         document_to_chunk(
             chunk,

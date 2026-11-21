@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from framework.knowledge.metadata_filters import validate_metadata_filters
 from framework.knowledge.search_config import MAX_NEIGHBORING_CHUNKS, get_global_default, get_global_mmr_lambda
 from framework.knowledge.search_models import SearchParams
 from framework.models.kb_retrieval_options import search_tuning_values
+
+
+def _unique_knowledge_base_ids(kb_ids: list[UUID]) -> list[UUID]:
+    if len(set(kb_ids)) != len(kb_ids):
+        raise ValueError("kb_ids must be unique")
+    return kb_ids
+
+
+SelectedKnowledgeBaseIds = Annotated[
+    list[UUID], Field(min_length=1, max_length=25), AfterValidator(_unique_knowledge_base_ids)
+]
+"""Between 1 and 25 distinct knowledge-base IDs selected for one request."""
 
 
 class KBSearchRequest(BaseModel):
@@ -127,17 +139,10 @@ class KBSearchRequest(BaseModel):
 class MultiKBSearchRequest(KBSearchRequest):
     """Search across one or more KBs and return a single fused list of results."""
 
-    kb_ids: list[UUID] = Field(..., min_length=1, max_length=25)
+    kb_ids: SelectedKnowledgeBaseIds
     per_kb_limit: int | None = Field(
         default=None,
         ge=1,
         le=100,
         description="Optional per-KB limit (defaults to limit)",
     )
-
-    @field_validator("kb_ids")
-    @classmethod
-    def _unique_kb_ids(cls, kb_ids: list[UUID]) -> list[UUID]:
-        if len(set(kb_ids)) != len(kb_ids):
-            raise ValueError("kb_ids must be unique")
-        return kb_ids

@@ -290,7 +290,7 @@ async def test_empty_source_api_keeps_owner_public_admin_and_runtime_boundaries(
         assert body["total_count"] == 1 and body["sources"][0]["state"] == "empty"
         assert body["sources"][0]["generation"] == str(version.generation)
     else:
-        assert response.json()["detail"] == f"Knowledge base '{kb.id}' not found"
+        assert response.json()["code"] == "knowledge_base_not_found"
 
 
 @pytest.mark.parametrize("inventory", ["legacy", "removed"])
@@ -309,7 +309,7 @@ async def test_source_api_distinguishes_legacy_and_removed_inventory_without_rep
     response = await _get(kb.id, source_owner)
     if inventory == "legacy":
         assert response.status_code == 409, response.text
-        assert response.json()["detail"]["code"] == "source_inventory_untracked"
+        assert response.json()["code"] == "source_inventory_untracked"
         assert (await database.fetch_document_chunks(source.document_id))[0].content == "Original searchable evidence"
         assert await list_source_files(kb_id=UUID(kb.id)) == []
     else:
@@ -359,8 +359,8 @@ async def test_source_api_rejects_invalid_page_requests(source_kb, source_owner,
     await _set_access(kb, source_owner)
     response = await _get(kb.id, source_owner, **params)
     assert response.status_code == 422, response.text
-    detail = response.json()["detail"]
     if error == "invalid_source_cursor":
-        assert detail == {"code": error, "message": "Use an exact cursor."}
+        assert response.json() == {"code": error, "message": "Use an exact cursor.", "details": None}
     else:
+        detail = response.json()["detail"]
         assert [(item["type"], item["loc"]) for item in detail] == [(error, ["query", next(iter(params))])]

@@ -7,7 +7,7 @@ from fastapi import HTTPException, Request
 import sqlalchemy as sa
 
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
-from app.endpoints.knowledge_bases.helpers import resolve_knowledge_base_scope, visible_knowledge_base_ids
+from app.endpoints.knowledge_bases.authorization import resolve_knowledge_base_scope, visible_knowledge_base_ids
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.shared import logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal

@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app.api_errors import ApiError, api_error_handler
 import app.endpoints.document_viewer as document_viewer
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.sources import slide_deck
@@ -20,8 +21,7 @@ pytestmark = pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["attachment", "knowledge_base"])
 async def test_slide_preview_serves_authorized_cached_pdf(monkeypatch, source):
     """Both viewers read the original-bound PDF, without conversion on GET."""
-    app = FastAPI()
-    app.include_router(document_viewer.router)
+    app = _viewer_app()
     app.dependency_overrides[get_current_user] = _auth_user
     metadata = {"original_name": "Banking.pptx", "s3_key": "original", "content_hash": "a" * 64}
     authorization = AsyncMock(return_value=metadata)
@@ -46,7 +46,7 @@ async def test_slide_preview_serves_authorized_cached_pdf(monkeypatch, source):
             params={
                 "source": source,
                 "file_id": "899fc198-e411-428f-bac2-a3a21470e851",
-                "kb_id": "kb",
+                "kb_id": "7f1d2a4c-0b8e-4f53-9a61-2d5c8e3b9f10",
                 "document_id": "doc",
             },
         )
@@ -69,8 +69,7 @@ async def test_slide_preview_serves_authorized_cached_pdf(monkeypatch, source):
     ],
 )
 async def test_slide_preview_reports_safe_errors_and_never_reads_denied_files(monkeypatch, failure, status, code):
-    app = FastAPI()
-    app.include_router(document_viewer.router)
+    app = _viewer_app()
     app.dependency_overrides[get_current_user] = _auth_user
     authorization = AsyncMock(
         return_value={"original_name": "Banking.pptx", "s3_key": "original", "content_hash": "a" * 64}
@@ -92,13 +91,12 @@ async def test_slide_preview_reports_safe_errors_and_never_reads_denied_files(mo
         assert response.json() == {"detail": "Forbidden"}
         load.assert_not_awaited()
     else:
-        assert response.json()["detail"]["code"] == code
+        assert response.json()["code"] == code
         assert "private storage credentials" not in response.text
 
 
 async def test_corrupt_cached_slide_preview_returns_rebuild_guidance(monkeypatch):
-    app = FastAPI()
-    app.include_router(document_viewer.router)
+    app = _viewer_app()
     app.dependency_overrides[get_current_user] = _auth_user
     monkeypatch.setattr(
         document_viewer,
@@ -115,11 +113,19 @@ async def test_corrupt_cached_slide_preview_returns_rebuild_guidance(monkeypatch
         )
 
     assert response.status_code == 409
-    assert response.json()["detail"] == {
+    assert response.json() == {
         "code": "slide_preview_unavailable",
         "message": "The slide preview is invalid. Re-upload or rebuild this deck.",
+        "details": None,
     }
     download.assert_awaited_once_with(slide_deck.asset_key("original", "a" * 64), max_bytes=slide_deck.MAX_DECK_BYTES)
+
+
+def _viewer_app() -> FastAPI:
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(document_viewer.router)
+    return app
 
 
 def _auth_user() -> AuthenticatedPrincipal:
@@ -179,7 +185,7 @@ async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: 
 
     assert state["metadata_calls"] == [("file-1", canonical_test_user_id("auth0|viewer-user"), reference_message_id)]
     assert state["content_calls"] == [{"file_id": "file-1", "tenant": "test-tenant"}]
-    assert payload == {
+    assert payload.model_dump(exclude_none=True) == {
         "filename": "brief.pdf",
         "file_path": "attachment/file-1",
         "content": "attachment text",
@@ -201,11 +207,12 @@ async def test_attachment_document_viewer_rejects_padded_file_id_before_metadata
 
     monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", _authorized_metadata)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id=" file-1 ")
 
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "file_id cannot include leading or trailing whitespace"
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.body.code == "document_query_invalid"
+    assert exc_info.value.body.message == "file_id cannot include leading or trailing whitespace"
 
 
 async def test_attachment_document_viewer_exposes_unavailable_processing_state(
@@ -233,10 +240,10 @@ async def test_attachment_document_viewer_exposes_unavailable_processing_state(
 
     payload = await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id="file-1")
 
-    assert payload["content"] == ""
-    assert payload["processing_status"] == "unavailable"
-    assert payload["processing_error_code"] == "parse_failed"
-    assert payload["processing_error"] == "Text extraction failed"
+    assert payload.content == ""
+    assert payload.processing_status == "unavailable"
+    assert payload.processing_error_code == "parse_failed"
+    assert payload.processing_error == "Text extraction failed"
 
 
 async def test_attachment_document_viewer_rejects_padded_agent_id_before_lookup(monkeypatch: pytest.MonkeyPatch):
@@ -254,15 +261,16 @@ async def test_attachment_document_viewer_rejects_padded_agent_id_before_lookup(
     _patch_attachment_metadata(monkeypatch, metadata)
     monkeypatch.setattr(document_viewer, "get_active_agent_catalog_entry", _get_agent_by_id)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await document_viewer.get_attachment_document_view(
             current_user=_auth_user(),
             file_id="file-1",
             agent_id=" agent-1 ",
         )
 
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "agent_id cannot include leading or trailing whitespace"
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.body.code == "document_query_invalid"
+    assert exc_info.value.body.message == "agent_id cannot include leading or trailing whitespace"
 
 
 async def test_attachment_document_viewer_preserves_null_summary(monkeypatch: pytest.MonkeyPatch):
@@ -285,8 +293,8 @@ async def test_attachment_document_viewer_preserves_null_summary(monkeypatch: py
 
     payload = await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id="file-1")
 
-    assert "summary" in payload
-    assert payload["summary"] is None
+    assert "summary" in payload.model_fields_set
+    assert payload.summary is None
 
 
 async def test_agent_scoped_attachment_document_viewer_rejects_mismatched_agent(monkeypatch: pytest.MonkeyPatch):
@@ -311,7 +319,7 @@ async def test_agent_scoped_attachment_document_viewer_rejects_mismatched_agent(
     monkeypatch.setattr(document_viewer, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await document_viewer.get_attachment_document_view(
             current_user=_auth_user(),
             file_id="file-1",
@@ -319,7 +327,8 @@ async def test_agent_scoped_attachment_document_viewer_rejects_mismatched_agent(
         )
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Attachment belongs to different agent"
+    assert exc_info.value.body.code == "permission_denied"
+    assert exc_info.value.body.message == "Attachment belongs to different agent"
 
 
 async def test_agent_scoped_attachment_document_viewer_uses_resolved_agent_id(monkeypatch: pytest.MonkeyPatch):
@@ -350,8 +359,8 @@ async def test_agent_scoped_attachment_document_viewer_uses_resolved_agent_id(mo
         agent_id="MainAgent",
     )
 
-    assert payload["filename"] == "brief.pdf"
-    assert payload["content"] == "attachment text"
+    assert payload.filename == "brief.pdf"
+    assert payload.content == "attachment text"
 
 
 async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(monkeypatch: pytest.MonkeyPatch):
@@ -444,9 +453,9 @@ async def test_attachment_code_preview_preserves_bounded_original_source(monkeyp
     monkeypatch.setattr(ingestion, "get_s3_service", lambda _tenant: Store())
     payload = await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id=file_id)
 
-    assert payload["content"] == (
+    assert payload.content == (
         source if len(source) <= MAX_TEXT_LENGTH else source[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
     )
-    assert payload.get("content_preview_truncated", False) is (len(source) > MAX_TEXT_LENGTH)
-    assert payload["filename"] == f"Evidence.{extension}"
+    assert payload.content_preview_truncated is (len(source) > MAX_TEXT_LENGTH)
+    assert payload.filename == f"Evidence.{extension}"
     assert reads == [metadata["s3_key"]]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 import pytest
@@ -13,6 +14,7 @@ from framework.knowledge import kb_persistence as kb_persistence_module
 from framework.knowledge.base import Document
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.knowledge.sources.website import WebsiteIngestionError
+from tests.fixtures.knowledge_base_detail import knowledge_base_detail_fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -582,6 +584,11 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     monkeypatch.setattr(create_from_url_module, "validate_kb_embedding_model", _validate_embedding_model)
     monkeypatch.setattr(create_from_url_module, "create_kb_instance", _create_kb_instance)
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _noop_async)
+    monkeypatch.setattr(
+        create_from_url_module,
+        "authorized_knowledge_base_detail",
+        AsyncMock(side_effect=lambda kb, _request, _user: knowledge_base_detail_fixture(kb.id)),
+    )
 
     response = client.post(
         "/api/v1/knowledge-bases/from-url",
@@ -604,15 +611,12 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     assert response.status_code == 202, response.text
     payload = response.json()
     assert payload["id"] == "11111111-1111-1111-1111-111111111111"
-    assert payload["website_url"] == "https://docs.example.test"
-    assert payload["status"] == "processing"
     assert captured["embedding_validation"] == (
         "openai/text-embedding-3-large",
         "test",
     )
     assert validation_order == ["config", "embedding"]
     assert captured["created"]["embedding_model"] == "openai/text-embedding-3-large"
-    assert payload["pages_crawled"] == 0
 
     validated = captured["validated"]
     assert isinstance(validated, dict)
@@ -715,6 +719,11 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
     monkeypatch.setattr(create_from_url_module, "validate_kb_config", _validate_config)
     monkeypatch.setattr(create_from_url_module, "create_kb_instance", _create_kb_instance)
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _noop_async)
+    monkeypatch.setattr(
+        create_from_url_module,
+        "authorized_knowledge_base_detail",
+        AsyncMock(side_effect=lambda kb, _request, _user: knowledge_base_detail_fixture(kb.id)),
+    )
 
     response = client.post(
         "/api/v1/knowledge-bases/from-url",

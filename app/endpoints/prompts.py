@@ -31,7 +31,7 @@ from app.endpoints.knowledge_base_scope import (
     bind_knowledge_base_scope_authority,
     resolve_requested_agent_knowledge_base_scope,
 )
-from app.endpoints.knowledge_bases.helpers import visible_knowledge_base_ids
+from app.endpoints.knowledge_bases.authorization import visible_knowledge_base_ids
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.prompt_block_scope import (
     bind_prompt_block_scope,

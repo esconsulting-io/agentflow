@@ -275,28 +275,6 @@ async def test_is_cache_valid_returns_false_without_document_count_attr() -> Non
 
 
 @pytest.mark.asyncio
-async def test_ensure_kb_connected_skips_source_load(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The list/detail helper must NOT trigger source loading."""
-    from app.endpoints.knowledge_bases.helpers import ensure_kb_connected
-
-    kb = _kb()
-    kb._initialized = False
-
-    captured: dict[str, bool] = {}
-
-    async def fake_initialize(*, load_source: bool = True) -> None:
-        captured["load_source"] = load_source
-        kb._initialized = True
-
-    monkeypatch.setattr(kb, "initialize", fake_initialize)
-
-    await ensure_kb_connected(kb)
-
-    assert captured == {"load_source": False}
-    assert kb._initialized is True
-
-
-@pytest.mark.asyncio
 async def test_initialize_promotes_connection_only_to_full_load(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pinning the race fix: ``initialize(load_source=False)`` first then
     ``initialize(load_source=True)`` must still run ``build_or_load``.

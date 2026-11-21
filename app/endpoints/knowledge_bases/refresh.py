@@ -1,22 +1,21 @@
-"""Knowledge-base refresh and reindex submission plus durable status endpoints."""
+"""Knowledge-base refresh and reindex submission; poll ``/batches/{job_id}`` for progress."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Path, Request, status  # type: ignore
+from fastapi import Depends, Request, status  # type: ignore
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.helpers import (
+from app.endpoints.knowledge_bases.authorization import (
     KnowledgeBaseIdPath,
     get_authorized_kb_from_database,
     selected_knowledge_base_operation_scope,
 )
 from app.endpoints.knowledge_bases.response_models import (
-    KnowledgeBaseDocumentRefreshResponse,
-    KnowledgeBaseRefreshApiError,
     KnowledgeBaseRefreshCompletedResponse,
     KnowledgeBaseRefreshError,
     KnowledgeBaseRefreshFailedResponse,
@@ -37,7 +36,6 @@ from framework.knowledge.refresh import (
     KB_REINDEX_OPERATION,
     IndexJobConflictError,
     RefreshJobSubmission,
-    reconcile_refresh_finalization,
     submit_refresh_job,
     submit_reindex_job,
 )
@@ -74,10 +72,6 @@ _REINDEX_KIND = _IndexJobKind(
 )
 
 
-def _job_error(code: str, message: str) -> dict[str, str]:
-    return {"code": code, "message": message}
-
-
 def _redacted_job_error(value: Any) -> str:
     message = " ".join(redact_text(str(value)).split())
     if len(message) > MAX_REFRESH_ERROR_LENGTH:
@@ -88,9 +82,10 @@ def _redacted_job_error(value: Any) -> str:
 def _strict_job_counter(job: dict[str, Any], field_name: str, *, kind: _IndexJobKind) -> int:
     value = job.get(field_name)
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_job_error(f"{kind.prefix}_invalid_state", f"{kind.label} job has an invalid {field_name}"),
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"{kind.prefix}_invalid_state",
+            f"{kind.label} job has an invalid {field_name}",
         )
     return value
 
@@ -100,16 +95,18 @@ def _strict_job_uuid(job: dict[str, Any], *, kind: _IndexJobKind) -> UUID:
     if isinstance(value, UUID):
         return value
     if not isinstance(value, str):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_job_error(f"{kind.prefix}_invalid_state", f"{kind.label} job has an invalid job ID"),
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"{kind.prefix}_invalid_state",
+            f"{kind.label} job has an invalid job ID",
         )
     try:
         return UUID(value)
     except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_job_error(f"{kind.prefix}_invalid_state", f"{kind.label} job has an invalid job ID"),
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"{kind.prefix}_invalid_state",
+            f"{kind.label} job has an invalid job ID",
         ) from exc
 
 
@@ -117,10 +114,7 @@ def _validated_index_job(job: dict[str, Any], *, kb_id: str, tenant_id: str, kin
     try:
         metadata = parse_job_metadata(job)
     except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=_job_error(f"{kind.prefix}_not_found", f"{kind.label} job not found"),
-        ) from exc
+        raise ApiError(status.HTTP_404_NOT_FOUND, f"{kind.prefix}_not_found", f"{kind.label} job not found") from exc
     config = metadata.get("config")
     if (
         metadata.get("operation") != kind.operation
@@ -128,10 +122,7 @@ def _validated_index_job(job: dict[str, Any], *, kb_id: str, tenant_id: str, kin
         or not isinstance(config, dict)
         or config.get("kb_id") != kb_id
     ):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=_job_error(f"{kind.prefix}_not_found", f"{kind.label} job not found"),
-        )
+        raise ApiError(status.HTTP_404_NOT_FOUND, f"{kind.prefix}_not_found", f"{kind.label} job not found")
     return job
 
 
@@ -140,24 +131,27 @@ async def _index_job_response(
 ) -> KnowledgeBaseRefreshJobResponse:
     raw_status = job.get("status")
     if not isinstance(raw_status, str):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_job_error(f"{kind.prefix}_invalid_state", f"{kind.label} job has an invalid persisted status"),
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"{kind.prefix}_invalid_state",
+            f"{kind.label} job has an invalid persisted status",
         )
     try:
         job_status = KnowledgeBaseRefreshStatus(raw_status)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_job_error(f"{kind.prefix}_invalid_state", f"{kind.label} job has an unsupported persisted status"),
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"{kind.prefix}_invalid_state",
+            f"{kind.label} job has an unsupported persisted status",
         ) from exc
 
     processed = _strict_job_counter(job, "processed_items", kind=kind)
     total = _strict_job_counter(job, "total_items", kind=kind)
     if processed > total:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_job_error(f"{kind.prefix}_invalid_state", f"{kind.label} job has invalid progress counters"),
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"{kind.prefix}_invalid_state",
+            f"{kind.label} job has invalid progress counters",
         )
     percent = 0.0 if total == 0 else min(100.0, max(0.0, processed / total * 100))
     result: KnowledgeBaseRefreshResult | None = None
@@ -166,28 +160,25 @@ async def _index_job_response(
         try:
             records = await get_results(str(job_uuid), offset=0, limit=1)
         except Exception as exc:  # noqa: BLE001 - status must expose a structured failure.
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=_job_error(
-                    f"{kind.prefix}_result_unavailable", f"Completed {kind.prefix} result is unavailable"
-                ),
+            raise ApiError(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                f"{kind.prefix}_result_unavailable",
+                f"Completed {kind.prefix} result is unavailable",
             ) from exc
         raw_result = records[0].get("result") if records else None
         if not isinstance(raw_result, dict):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=_job_error(
-                    f"{kind.prefix}_result_missing", f"Completed {kind.prefix} job has no durable result"
-                ),
+            raise ApiError(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                f"{kind.prefix}_result_missing",
+                f"Completed {kind.prefix} job has no durable result",
             )
         try:
             result = KnowledgeBaseRefreshResult.model_validate(raw_result)
         except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=_job_error(
-                    f"{kind.prefix}_result_invalid", f"Completed {kind.prefix} job has an invalid result"
-                ),
+            raise ApiError(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                f"{kind.prefix}_result_invalid",
+                f"Completed {kind.prefix} job has an invalid result",
             ) from exc
 
     common = {
@@ -235,11 +226,10 @@ async def _submitted_job_response(
 ) -> KnowledgeBaseRefreshJobResponse:
     job = await get_status(submission.job_id)
     if job is None:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_job_error(
-                f"{kind.prefix}_job_missing", f"{kind.label} job was submitted but could not be read back"
-            ),
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"{kind.prefix}_job_missing",
+            f"{kind.label} job was submitted but could not be read back",
         )
     _validated_index_job(job, kb_id=kb_id, tenant_id=tenant_id, kind=kind)
     return await _index_job_response(job, kb_id=kb_id, kind=kind)
@@ -250,32 +240,22 @@ async def _submitted_job_response(
     status_code=status.HTTP_202_ACCEPTED,
     response_model=KnowledgeBaseRefreshJobResponse,
     summary="Queue a durable knowledge-base refresh",
-    responses={
-        status.HTTP_400_BAD_REQUEST: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_409_CONFLICT: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": KnowledgeBaseRefreshApiError},
-    },
+    responses=api_error_responses(400, 403, 404, 409, 500, 503),
 )
 async def refresh_knowledge_base(
     request: Request,
     knowledge_base_id: KnowledgeBaseIdPath,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
-    """Return a queued job; poll the sibling status route until terminal."""
+    """Return a queued job; poll ``/batches/{job_id}`` until terminal."""
     kb_id = str(knowledge_base_id)
-    # Preserve the KB authorization error verbatim. A missing or inaccessible
-    # KB is distinct from a missing refresh job and must not be reported as
-    # the latter to clients.
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
     _, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     if current_user.runtime_budget_context is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=_job_error(
-                "refresh_budget_unavailable", "Budget context is unavailable for knowledge-base refresh."
-            ),
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "refresh_budget_unavailable",
+            "Budget context is unavailable for knowledge-base refresh.",
         )
     try:
         submission = await submit_refresh_job(
@@ -285,15 +265,9 @@ async def refresh_knowledge_base(
             budget_context=current_user.runtime_budget_context,
         )
     except IndexJobConflictError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_job_error("refresh_conflict", redact_text(str(exc))),
-        ) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, "refresh_conflict", redact_text(str(exc))) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_job_error("refresh_not_supported", redact_text(str(exc))),
-        ) from exc
+        raise ApiError(status.HTTP_400_BAD_REQUEST, "refresh_not_supported", redact_text(str(exc))) from exc
 
     return await _submitted_job_response(
         submission, kb_id=kb_id, tenant_id=current_user.tenant_name, kind=_REFRESH_KIND
@@ -305,13 +279,7 @@ async def refresh_knowledge_base(
     status_code=status.HTTP_202_ACCEPTED,
     response_model=KnowledgeBaseRefreshJobResponse,
     summary="Queue a durable knowledge-base reindex from stored source files",
-    responses={
-        status.HTTP_400_BAD_REQUEST: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_409_CONFLICT: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": KnowledgeBaseRefreshApiError},
-    },
+    responses=api_error_responses(400, 403, 404, 409, 500, 503),
 )
 async def reindex_knowledge_base(
     request: Request,
@@ -323,11 +291,10 @@ async def reindex_knowledge_base(
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, management=True)
     _, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     if current_user.runtime_budget_context is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=_job_error(
-                "reindex_budget_unavailable", "Budget context is unavailable for knowledge-base reindex."
-            ),
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "reindex_budget_unavailable",
+            "Budget context is unavailable for knowledge-base reindex.",
         )
     try:
         submission = await submit_reindex_job(
@@ -339,128 +306,10 @@ async def reindex_knowledge_base(
             denied_file_names=tuple(runtime_denied_managed_file_names(current_user)),
         )
     except (IndexJobConflictError, SourceGenerationConflict) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_job_error("reindex_conflict", redact_text(str(exc))),
-        ) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, "reindex_conflict", redact_text(str(exc))) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_job_error("reindex_not_supported", redact_text(str(exc))),
-        ) from exc
+        raise ApiError(status.HTTP_400_BAD_REQUEST, "reindex_not_supported", redact_text(str(exc))) from exc
 
     return await _submitted_job_response(
         submission, kb_id=kb_id, tenant_id=current_user.tenant_name, kind=_REINDEX_KIND
-    )
-
-
-@router.get(
-    "/{knowledge_base_id}/refresh/{job_id}",
-    response_model=KnowledgeBaseRefreshJobResponse,
-    summary="Read durable knowledge-base refresh status",
-    responses={
-        status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
-    },
-)
-async def get_knowledge_base_refresh_status(
-    request: Request,
-    knowledge_base_id: KnowledgeBaseIdPath,
-    job_id: Annotated[UUID, Path(description="Durable refresh job ID")],
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> KnowledgeBaseRefreshJobResponse:
-    """Return queued, processing, completed, failed, or cancelled job state."""
-    kb_id = str(knowledge_base_id)
-    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=False)
-    job = await get_status(str(job_id))
-    if job is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=_job_error("refresh_not_found", "Refresh job not found"),
-        )
-    _validated_index_job(job, kb_id=kb_id, tenant_id=current_user.tenant_name, kind=_REFRESH_KIND)
-    reconciled = await reconcile_refresh_finalization(kb, job_id=str(job_id), job_status=str(job.get("status") or ""))
-    if reconciled:
-        job = await get_status(str(job_id))
-        if job is None:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=_job_error("refresh_job_missing", "Refresh job disappeared during finalization"),
-            )
-    return await _index_job_response(job, kb_id=kb_id, kind=_REFRESH_KIND)
-
-
-@router.get(
-    "/{knowledge_base_id}/reindex/{job_id}",
-    response_model=KnowledgeBaseRefreshJobResponse,
-    summary="Read durable knowledge-base reindex status",
-    responses={
-        status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
-        status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
-    },
-)
-async def get_knowledge_base_reindex_status(
-    request: Request,
-    knowledge_base_id: KnowledgeBaseIdPath,
-    job_id: Annotated[UUID, Path(description="Durable reindex job ID")],
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> KnowledgeBaseRefreshJobResponse:
-    """Return queued, processing, completed, failed, or cancelled job state."""
-    kb_id = str(knowledge_base_id)
-    await get_authorized_kb_from_database(kb_id, current_user, request=request, write=False)
-    job = await get_status(str(job_id))
-    if job is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=_job_error("reindex_not_found", "Reindex job not found"),
-        )
-    _validated_index_job(job, kb_id=kb_id, tenant_id=current_user.tenant_name, kind=_REINDEX_KIND)
-    # Per-document replacement has no finalization marker, so there is nothing
-    # to reconcile here: a worker crash simply leaves the job retryable.
-    return await _index_job_response(job, kb_id=kb_id, kind=_REINDEX_KIND)
-
-
-@router.post(
-    "/{knowledge_base_id}/documents/{document_id}/refresh", response_model=KnowledgeBaseDocumentRefreshResponse
-)
-async def refresh_single_document(
-    request: Request,
-    knowledge_base_id: KnowledgeBaseIdPath,
-    document_id: Annotated[str, Path(description="Document ID to refresh")],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
-) -> KnowledgeBaseDocumentRefreshResponse:
-    """Refresh a single document in a database-backed knowledge base."""
-    kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=request, write=True)
-
-    if kb.vector_db_type != "pgvector":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Single document refresh only supported for PGVector knowledge bases",
-        )
-
-    if not kb._db_backed:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Knowledge base is not database-backed")
-
-    doc_info = await kb.vector_db.get_document_info(document_id)
-    if not doc_info:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Document '{document_id}' not found in knowledge base",
-        )
-
-    s3_key = doc_info.get("s3_key")
-    if not s3_key:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Document '{document_id}' has no S3 key",
-        )
-
-    result = await kb.process_file_incrementally(s3_key, force_reprocess=False)
-    return KnowledgeBaseDocumentRefreshResponse(
-        message=f"Document '{document_id}' refresh completed",
-        kb_name=kb.name,
-        document_id=document_id,
-        status=result["status"],
-        chunk_count=result.get("chunk_count", 0),
-        file_hash=result.get("file_hash"),
     )

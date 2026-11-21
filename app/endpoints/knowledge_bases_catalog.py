@@ -14,15 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router
-from app.endpoints.knowledge_bases.api_errors import knowledge_base_api_errors, require_knowledge_base_admin
-from app.endpoints.knowledge_bases.catalog_access import denied_managed_file_identifiers
-from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
-from app.endpoints.knowledge_bases.helpers import (
+from app.endpoints.knowledge_bases.api_errors import require_knowledge_base_admin
+from app.endpoints.knowledge_bases.authorization import (
     get_authorized_kb_from_database,
     knowledge_base_assignment_authorizer,
     knowledge_base_owner_scope_path,
     resolve_knowledge_base_scope,
 )
+from app.endpoints.knowledge_bases.catalog_access import denied_managed_file_identifiers
+from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.list_get import knowledge_base_summaries
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
@@ -58,8 +58,7 @@ async def _summaries(
     session: AsyncSession | None = None,
 ) -> list[KnowledgeBaseSummary]:
     """Summaries of already-authorized KBs, in ``kb_ids`` order."""
-    with knowledge_base_api_errors():
-        owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
+    owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
     denied_files = denied_managed_file_identifiers(current_user)
     params: dict[str, object] = {"kb_ids": kb_ids, "limit": len(kb_ids), "offset": 0, "denied_files": denied_files}
     where_clause = "WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))"
@@ -95,8 +94,7 @@ async def _list_agent_knowledge_bases(
         include_unavailable=include_unavailable,
         session=session,
     )
-    with knowledge_base_api_errors():
-        scope = await resolve_knowledge_base_scope(request, current_user)
+    scope = await resolve_knowledge_base_scope(request, current_user)
     visible_ids = [
         kb.id
         for kb in kbs
@@ -116,9 +114,8 @@ async def _assign_knowledge_base(
     agent: AgentRef, knowledge_base_id: UUID, current_user: AuthenticatedPrincipal, *, request: Request
 ) -> KnowledgeBaseSummary:
     kb_id = str(knowledge_base_id)
-    with knowledge_base_api_errors(kb_id):
-        kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
-        authorize_kb_assignment = await knowledge_base_assignment_authorizer(request, current_user)
+    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    authorize_kb_assignment = await knowledge_base_assignment_authorizer(request, current_user)
     if not kb.available:
         raise ApiError(
             status.HTTP_409_CONFLICT,
@@ -146,8 +143,7 @@ async def _unassign_knowledge_base(
     agent: AgentRef, knowledge_base_id: UUID, current_user: AuthenticatedPrincipal, *, request: Request
 ) -> None:
     kb_id = str(knowledge_base_id)
-    with knowledge_base_api_errors(kb_id):
-        await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
     try:
         removed = await (await get_database()).unassign_knowledge_base(agent.id, kb_id)
     except RequiredResourceError as exc:

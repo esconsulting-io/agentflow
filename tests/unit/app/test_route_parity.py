@@ -140,18 +140,6 @@ def test_wiki_atomic_move_route_contract(route_tuples: set[tuple[str, str, str, 
     ) in route_tuples
 
 
-def test_knowledge_base_refresh_status_route_contract(
-    route_tuples: set[tuple[str, str, str, str | None]],
-) -> None:
-    """Durable refresh status remains a distinct GET route under the KB."""
-    assert (
-        "GET",
-        "/api/v1/knowledge-bases/{knowledge_base_id}/refresh/{job_id}",
-        "get_knowledge_base_refresh_status",
-        None,
-    ) in route_tuples
-
-
 def test_llm_helper_assignment_route_contract(
     route_tuples: set[tuple[str, str, str, str | None]],
 ) -> None:

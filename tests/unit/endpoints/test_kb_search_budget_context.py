@@ -9,7 +9,8 @@ from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
-from app.endpoints.knowledge_bases import helpers, search
+from app.api_errors import ApiError
+from app.endpoints.knowledge_bases import authorization, search
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope, get_current_budget_context
@@ -17,6 +18,7 @@ from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
 from framework.extensions import budget_context as extensions
 from framework.knowledge.exceptions import SearchError
+from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -32,7 +34,7 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
     product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-a")
     path = ScopePath(segments=(ScopeOption(ref=product, display_name="Product A"),))
     selected = AsyncMock(return_value=("fabrikam", path))
-    monkeypatch.setattr(helpers, "_verified_header_scope", selected)
+    monkeypatch.setattr(authorization, "_verified_header_scope", selected)
     context = BudgetContext(
         provider="fabrikam",
         funderSubject=BudgetSubject(
@@ -75,7 +77,13 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
 
     async def fused_search(*, knowledge_bases, **_kwargs):
         await asyncio.gather(*(kb.search() for kb in knowledge_bases))
-        return {"results": [], "total_results": 0, "search_metadata": {}}
+        return {
+            "results": [],
+            "total_results": 0,
+            "search_metadata": build_search_contract_metadata(
+                query="welcome", search_type="hybrid", limit=10, similarity_threshold=None, knowledge_bases_searched=[]
+            ),
+        }
 
     monkeypatch.setattr(
         search,
@@ -93,7 +101,7 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
             request, MultiKBSearchRequest(query="welcome", kb_ids=kb_ids), current_user=principal
         )
         assert get_current_budget_context() is original
-    assert result["total_results"] == 0
+    assert result.total_results == 0
     assert observed == [canonical_budget_subject_key(context)] * kb_count
     if funding == "sealed":
         selected.assert_not_awaited()
@@ -105,7 +113,9 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
 
 @pytest.mark.asyncio
 async def test_search_scope_rejection_prevents_provider_work(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(helpers, "_verified_header_scope", AsyncMock(side_effect=HTTPException(403, "Scope denied")))
+    monkeypatch.setattr(
+        authorization, "_verified_header_scope", AsyncMock(side_effect=HTTPException(403, "Scope denied"))
+    )
     load = AsyncMock()
     monkeypatch.setattr(search, "get_authorized_kb_from_database", load)
     with pytest.raises(HTTPException) as error:
@@ -141,7 +151,7 @@ async def test_failed_search_restores_callers_budget_context(monkeypatch: pytest
     )
     original = tenant_budget_context("tenant-a")
     with budget_context_scope(original):
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(ApiError) as error:
             await search.search_knowledge_base(
                 Request({"type": "http", "headers": []}),
                 KBSearchRequest(query="welcome"),
@@ -150,4 +160,5 @@ async def test_failed_search_restores_callers_budget_context(monkeypatch: pytest
             )
         assert get_current_budget_context() is original
     assert error.value.status_code == 500
-    assert error.value.detail == "Provider unavailable"
+    assert error.value.body.code == "knowledge_base_search_failed"
+    assert error.value.body.message == "Provider unavailable"

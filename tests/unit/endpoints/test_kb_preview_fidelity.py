@@ -32,7 +32,6 @@ async def _preview_response(files: list[UploadFile], **overrides):
         "max_files": 3,
         "max_chunks_per_file": 5,
         "stream": False,
-        "flatten": False,
         "current_user": _auth_user(),
     }
     params.update(overrides)

@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.requests import Request
 
-from app.endpoints.knowledge_bases import helpers as kb_helpers, list_get as kb_catalog
+from app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.connection import parse_database_url
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -189,7 +189,7 @@ async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_p
                 get_agent_refs_by_kb=agents_by_kb,
             )
             monkeypatch.setattr(kb_catalog, "get_database", AsyncMock(return_value=database))
-            monkeypatch.setattr(kb_helpers, "get_database", AsyncMock(return_value=database))
+            monkeypatch.setattr(kb_authorization, "get_database", AsyncMock(return_value=database))
             monkeypatch.setattr(knowledge_base_scope_service, "get_database", AsyncMock(return_value=database))
             principal = authenticated_principal_fixture(
                 user_id="reviewer", email="review@example.com", tenant_name="review"
@@ -204,10 +204,12 @@ async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_p
                 search=None,
             )
             assert [item.id for item in catalog] == [legacy_id]
-            assert await kb_helpers.visible_knowledge_base_ids(request, principal, [scoped_id, legacy_id]) == [
+            assert await kb_authorization.visible_knowledge_base_ids(request, principal, [scoped_id, legacy_id]) == [
                 legacy_id
             ]
-            assert await kb_helpers.visible_knowledge_base_ids(None, principal, [scoped_id, legacy_id]) == [legacy_id]
+            assert await kb_authorization.visible_knowledge_base_ids(None, principal, [scoped_id, legacy_id]) == [
+                legacy_id
+            ]
             assert await knowledge_base_scope_service.runtime_visible_knowledge_base_scope([scoped_id, legacy_id]) == [
                 legacy_id
             ]

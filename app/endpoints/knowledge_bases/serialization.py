@@ -62,17 +62,8 @@ def document_to_chunk(
     for key in tuple(metadata):
         if key.startswith("ownership_"):
             metadata.pop(key, None)
-    adapter_fts_rank = metadata.get("fts_rank")
-    if adapter_fts_rank is None:
-        adapter_fts_rank = chunk_data.get("fts_rank")
-    legacy_lexical_rank = metadata.get("lexical_rank")
-    if legacy_lexical_rank is None:
-        legacy_lexical_rank = chunk_data.get("lexical_rank")
-    # PostgreSQL's adapter may use fts_rank internally, but it is not part of
-    # the public retrieval contract.  Expose the stable bm25_score field
-    # instead (below) and keep adapter naming out of API/tool payloads.
-    metadata.pop("fts_rank", None)
-    metadata.pop("lexical_rank", None)
+    # The PostgreSQL adapter names its lexical rank ``fts_rank``; the public contract exposes it as ``bm25_score``.
+    adapter_fts_rank = metadata.pop("fts_rank", None)
 
     stored_chunk_index = metadata.get("chunk_index")
     if stored_chunk_index is None:
@@ -81,8 +72,8 @@ def document_to_chunk(
         stored_chunk_index = chunk_data.get("chunk_index")
     if stored_chunk_index is None:
         stored_chunk_index = metadata.get("chunk_number")
-    # Legacy rows store the persisted index as chunk_number; keep that value
-    # usable for the public chunk and citation contracts.
+    # ``kb_chunk_index`` is the KB-wide position and ``chunk_number`` the per-document position; the first present
+    # key is the chunk's public index.
     canonical_chunk_index = explicit_chunk_index(stored_chunk_index)
     chunk_index = canonical_chunk_index if canonical_chunk_index is not None else 0
 
@@ -97,8 +88,6 @@ def document_to_chunk(
         metadata["semantic_score"] = chunk_data["semantic_score"]
     if "bm25_score" not in metadata:
         bm25_score = chunk_data.get("bm25_score")
-        if bm25_score is None:
-            bm25_score = legacy_lexical_rank
         if bm25_score is None:
             bm25_score = adapter_fts_rank
         if bm25_score is not None:

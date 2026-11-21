@@ -248,7 +248,11 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
             )
             assert response.status_code == 201, response.text
             payload = response.json()
-            assert payload["status"] == "completed"
+            assert (payload["name"], payload["file_count"], payload["files_without_readable_content"]) == (
+                "Managed standard upload",
+                len(inputs),
+                ["Empty notes.txt"],
+            )
             kb_id = payload["id"]
             sources = await client.get(f"/api/v1/knowledge-bases/{kb_id}/sources")
             assert sources.status_code == 200, sources.text

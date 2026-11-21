@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, Request
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
 from framework.knowledge import refresh
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -33,12 +34,12 @@ async def test_index_submission_without_funding_does_not_queue(monkeypatch, oper
     monkeypatch.setattr(refresh_endpoint, f"submit_{operation}_job", submit)
     principal = _auth_user("tenant-a").model_copy(update={"runtime_budget_context": None})
     endpoint = getattr(refresh_endpoint, f"{operation}_knowledge_base")
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         await endpoint(
             knowledge_base_id=UUID(kb.id), request=Request({"type": "http", "headers": []}), current_user=principal
         )
     assert exc.value.status_code == 503
-    assert exc.value.detail["code"] == f"{operation}_budget_unavailable"
+    assert exc.value.body.code == f"{operation}_budget_unavailable"
     submit.assert_not_awaited()
 
 
@@ -143,7 +144,7 @@ async def test_reindex_submit_route_rejects_website_kb_pointing_at_refresh(
     kb.source_type = "website"
     monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await refresh_endpoint.reindex_knowledge_base(
             knowledge_base_id=UUID(kb.id),
             request=Request({"type": "http", "headers": []}),
@@ -151,8 +152,8 @@ async def test_reindex_submit_route_rejects_website_kb_pointing_at_refresh(
         )
 
     assert exc_info.value.status_code == 400
-    assert exc_info.value.detail["code"] == "reindex_not_supported"
-    assert "refresh" in exc_info.value.detail["message"]
+    assert exc_info.value.body.code == "reindex_not_supported"
+    assert "refresh" in exc_info.value.body.message
 
 
 @pytest.mark.asyncio
@@ -166,7 +167,7 @@ async def test_reindex_submit_route_maps_conflict_to_409(monkeypatch: pytest.Mon
         AsyncMock(side_effect=conflict("An active 'kb_refresh' job already owns this index")),
     )
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await refresh_endpoint.reindex_knowledge_base(
             knowledge_base_id=UUID(kb.id),
             request=Request({"type": "http", "headers": []}),
@@ -174,7 +175,7 @@ async def test_reindex_submit_route_maps_conflict_to_409(monkeypatch: pytest.Mon
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail["code"] == "reindex_conflict"
+    assert exc_info.value.body.code == "reindex_conflict"
 
 
 @pytest.mark.asyncio
@@ -195,26 +196,6 @@ async def test_reindex_submit_route_preserves_authorization_error(monkeypatch: p
         )
 
     assert exc_info.value.status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_reindex_status_route_rejects_refresh_job_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    kb_id = str(uuid4())
-    job = _job(str(uuid4()), kb_id=kb_id)
-    job["metadata"]["operation"] = refresh.KB_REFRESH_OPERATION
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(refresh_endpoint, "get_status", AsyncMock(return_value=job))
-
-    with pytest.raises(HTTPException) as exc_info:
-        await refresh_endpoint.get_knowledge_base_reindex_status(
-            knowledge_base_id=UUID(kb_id),
-            job_id=uuid4(),
-            request=Request({"type": "http", "headers": []}),
-            current_user=_auth_user("tenant-a"),
-        )
-
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == {"code": "reindex_not_found", "message": "Reindex job not found"}
 
 
 @pytest.mark.asyncio

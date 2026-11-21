@@ -22,8 +22,12 @@ from starlette.datastructures import Headers
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error
-from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_operation_scope
+from app.endpoints.knowledge_bases.authorization import (
+    knowledge_base_binding_target,
+    selected_knowledge_base_operation_scope,
+)
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
+from app.endpoints.knowledge_bases.list_get import authorized_knowledge_base_detail
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
     parse_json_field,
@@ -36,8 +40,8 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_icon_request,
 )
 from app.endpoints.knowledge_bases.response_models import (
-    KnowledgeBaseCreateResponse,
     KnowledgeBaseCreationOperationResponse,
+    KnowledgeBaseDetail,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
@@ -466,8 +470,7 @@ async def _transition_failed_staging_operation(
 @router.post(
     "",
     status_code=201,
-    response_model=KnowledgeBaseCreateResponse,
-    response_model_exclude_none=True,
+    response_model=KnowledgeBaseDetail,
     responses={
         202: {"model": KnowledgeBaseCreationOperationResponse, "description": "Creation operation accepted"},
         **api_error_responses(400, 503),
@@ -837,14 +840,7 @@ async def create_kb_from_files(
 
         logger.info(f"Created KB '{name}' from {len(saved_files)} files")
 
-        return {
-            "message": f"Knowledge base '{name}' created successfully",
-            "id": kb.id,
-            "name": name,
-            "status": "completed",
-            "configuration": kb.to_dict(),
-            "source_type": source_type,
-        }
+        return await authorized_knowledge_base_detail(kb, request, current_user)
 
     except (HTTPException, UploadValidationError):
         raise

@@ -64,13 +64,11 @@ async def test_reranker_enable_omission_disable_persist_without_rebuilding(monke
         monkeypatch, kb, UpdateKnowledgeBaseRequest(description="New description"), current_user=principal
     )
     assert omitted["reranker_model"] == "cohere/rerank-v4.0-fast"
-    kb._reranker = object()
     disabled = await _run_update(
         monkeypatch, kb, UpdateKnowledgeBaseRequest(reranker_model=None), current_user=principal
     )
     assert disabled["reranker_model"] is None
     assert disabled["requires_reindex"] is False
-    assert kb._reranker is None
 
 
 @pytest.mark.asyncio
@@ -138,6 +136,9 @@ async def _run_update(
         ({"crawl_delay": -0.1}, "crawl_delay"),
         ({"max_crawl_pages": 1.5}, "max_crawl_pages"),
         ({"website_url": "   "}, "website_url"),
+        ({"website_url": " https://example.com/docs"}, "website_url"),
+        ({"include_patterns": ["/docs", "  "]}, "include_patterns"),
+        ({"exclude_patterns": [" /admin "]}, "exclude_patterns"),
         ({"chunk_size": 10001}, "chunk_size"),
         ({"overlap_percentage": 1.0}, "overlap_percentage"),
         ({"image_text": {"version": "unknown"}}, "image_text"),
@@ -157,19 +158,17 @@ def test_update_request_rejects_unknown_fields() -> None:
         UpdateKnowledgeBaseRequest.model_validate({"name": "Renamed"})
 
 
-def test_update_request_coerces_loose_inputs() -> None:
+def test_update_request_accepts_numeric_strings_and_exact_patterns() -> None:
     body = UpdateKnowledgeBaseRequest(
         max_crawl_depth="2",
         max_crawl_pages=12.0,
         crawl_delay=0,
-        include_patterns=["/docs", "  "],
-        exclude_patterns=[" /admin "],
+        include_patterns=["/docs"],
+        exclude_patterns=["/admin"],
     )
-    # Pydantic coerces the same loose shapes the old _coerce_int_at_least did.
     assert body.max_crawl_depth == 2
     assert body.max_crawl_pages == 12
     assert body.crawl_delay == 0.0
-    # Pattern validators trim and drop empties, matching the old _coerce_pattern_list.
     assert body.include_patterns == ["/docs"]
     assert body.exclude_patterns == ["/admin"]
 

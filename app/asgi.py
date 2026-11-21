@@ -282,8 +282,8 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 
 @app.exception_handler(UploadValidationError)
 async def upload_validation_error_handler(request: Request, exc: UploadValidationError):
-    """Respond to a rejected knowledge-base upload exactly as the equivalent HTTPException."""
-    return await http_exception_handler(request, HTTPException(status_code=exc.status_code, detail=exc.detail))
+    """Render a rejected knowledge-base upload as the standard ``ApiError`` body."""
+    return await api_error_handler(request, ApiError(exc.status_code, "knowledge_base_upload_invalid", exc.detail))
 
 
 @app.exception_handler(RequestValidationError)

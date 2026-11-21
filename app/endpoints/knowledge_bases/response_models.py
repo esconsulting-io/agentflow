@@ -101,31 +101,12 @@ class KnowledgeBaseSearchResponse(BaseModel):
     search_metadata: KnowledgeBaseSearchMetadataResponse
 
 
-class KnowledgeBaseChunkFoundResponse(KnowledgeBaseChunkFields):
+class KnowledgeBaseChunkResponse(KnowledgeBaseChunkFields):
     """One stored chunk, in the search-result chunk shape."""
 
-    status: Literal["found"]
     chunk_id: str
     kb_id: str
     kb_name: str
-
-
-class KnowledgeBaseChunkMissingResponse(BaseModel):
-    """A chunk lookup that found no chunk (``not_found``) or could not read the index (``error``)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["not_found", "error"]
-    chunk_id: str
-    kb_id: str
-    kb_name: str
-    message: str
-
-
-KnowledgeBaseChunkResponse = Annotated[
-    KnowledgeBaseChunkFoundResponse | KnowledgeBaseChunkMissingResponse,
-    Field(discriminator="status"),
-]
 
 
 class KnowledgeBaseContentFilter(BaseModel):
@@ -159,19 +140,6 @@ class KnowledgeBaseFilesUpdateResponse(BaseModel):
     files: int = Field(..., description="Source files in the knowledge base after the update")
     chunks: int = Field(..., description="Indexed chunks in the knowledge base after the update")
     status: Literal["completed"]
-
-
-class KnowledgeBaseDocumentRefreshResponse(BaseModel):
-    """Result of reprocessing one stored document."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    message: str
-    kb_name: str
-    document_id: str
-    status: Literal["added", "updated", "skipped", "skipped_empty"]
-    chunk_count: int
-    file_hash: str | None
 
 
 class KnowledgeBaseTemplateSource(BaseModel):
@@ -250,15 +218,6 @@ class KnowledgeBaseRefreshError(BaseModel):
     message: StrictStr = Field(..., max_length=1000)
 
 
-class KnowledgeBaseRefreshApiError(BaseModel):
-    """Structured HTTP error returned by refresh submission/status routes."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    code: StrictStr = Field(..., max_length=100)
-    message: StrictStr = Field(..., max_length=1000)
-
-
 class _KnowledgeBaseRefreshResponseBase(BaseModel):
     """Fields shared by every durable refresh response branch."""
 
@@ -302,17 +261,6 @@ KnowledgeBaseRefreshJobResponse = Annotated[
 ]
 
 
-class KnowledgeBaseCreateResponse(BaseModel):
-    """Response returned after creating a file-backed knowledge base."""
-
-    message: str = Field(..., description="Human-readable creation result")
-    id: str = Field(..., description="Knowledge base ID")
-    name: str = Field(..., description="Knowledge base name")
-    status: str = Field(..., description="Creation status")
-    configuration: dict[str, Any] = Field(..., description="Persisted knowledge-base configuration")
-    source_type: str = Field(..., description="Detected source type")
-
-
 class KnowledgeBaseCreationAttemptResponse(BaseModel):
     id: str
     number: int
@@ -354,19 +302,6 @@ class KnowledgeBaseCreationActionRequest(BaseModel):
     expected_version: int = Field(ge=1)
 
 
-class KnowledgeBaseUrlCreateResponse(BaseModel):
-    """Response returned after creating a knowledge base from a website source."""
-
-    message: str = Field(..., description="Human-readable creation result")
-    id: str = Field(..., description="Knowledge base ID")
-    name: str = Field(..., description="Knowledge base name")
-    website_url: str = Field(..., description="Validated root URL that was crawled")
-    pages_crawled: int = Field(..., description="Number of pages indexed during creation")
-    status: str = Field(..., description="Creation status")
-    configuration: dict[str, Any] = Field(..., description="Persisted knowledge-base configuration")
-    source_type: str = Field(..., description="Source type")
-
-
 class KnowledgeBaseDocumentUploadResponse(BaseModel):
     """Response returned after queueing document ingestion."""
 
@@ -403,22 +338,6 @@ class KnowledgeBaseDocumentResponse(BaseModel):
     created_at: str | None = None
     last_modified: str | None = None
     processing_status: str = "processed"
-    s3_status: str | None = None
-
-
-class KnowledgeBaseSearchFeatures(BaseModel):
-    reranking: bool
-    query_expansion: bool
-    hyde: bool
-    surrounding_chunks: bool
-    llm_metadata_enrichment: bool
-    contextual_retrieval: bool
-    multi_vector: bool
-
-
-class KnowledgeBaseSearchCapabilities(BaseModel):
-    search_types: list[Literal["semantic", "keyword", "hybrid"]]
-    features: KnowledgeBaseSearchFeatures
 
 
 class KnowledgeBaseSummary(CatalogResourceBase):
@@ -470,7 +389,6 @@ class KnowledgeBaseSummary(CatalogResourceBase):
     created_by_user_id: str | None
     owner_scope: ScopeRef | None
     scope_relation: KnowledgeBaseScopeRelation
-    capabilities: KnowledgeBaseSearchCapabilities
 
 
 class KnowledgeBaseProcessingStats(BaseModel):
@@ -480,9 +398,12 @@ class KnowledgeBaseProcessingStats(BaseModel):
 
 
 class KnowledgeBaseDetail(KnowledgeBaseSummary):
-    """One knowledge base (``GET`` / ``PATCH /knowledge-bases/{knowledge_base_id}``)."""
+    """One knowledge base: ``GET`` / ``PATCH /knowledge-bases/{knowledge_base_id}`` and both create routes."""
 
     processing_stats: KnowledgeBaseProcessingStats
+    files_without_readable_content: list[str] = Field(
+        description="Original file names whose extraction produced no readable text and so have no chunks"
+    )
 
 
 class KnowledgeBasePreviewChunkQuality(BaseModel):
@@ -545,21 +466,10 @@ class KnowledgeBaseFilePreview(BaseModel):
     warnings: list[str]
 
 
-class KnowledgeBaseFlatPreview(BaseModel):
-    """``flatten=true``: one table row per sampled chunk."""
-
-    rows: list[dict[str, Any]]
-    columns: list[str]
-    chunking: KnowledgeBasePreviewChunking
-    metrics: KnowledgeBasePreviewMetrics
-    supported_strategies: list[dict[str, Any]]
-    warnings: list[str]
-
-
 class KnowledgeBasePreviewResponse(BaseModel):
     """``POST /knowledge-bases/preview`` without ``stream`` (streaming responses are SSE)."""
 
-    preview: KnowledgeBaseFilePreview | KnowledgeBaseFlatPreview
+    preview: KnowledgeBaseFilePreview
     suggestions: KnowledgeBasePreviewSuggestions
 
 

@@ -16,6 +16,7 @@ import pytest
 from app.endpoints.knowledge_bases import create_from_files
 from framework.knowledge.sources.image_text import PdfRegionImageTextConfig
 from framework.knowledge.upload_staging import ZipExtractionError, safe_extract_zip
+from tests.fixtures.knowledge_base_detail import knowledge_base_detail_fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit]
@@ -588,6 +589,11 @@ def _patch_inline_creation_success(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setattr(create_from_files, "process_and_index_kb", _process_and_index_kb)
     monkeypatch.setattr(create_from_files, "register_kb_in_registry", _noop_async)
     monkeypatch.setattr(create_from_files, "assign_kb_to_main_agent", _noop_async)
+    monkeypatch.setattr(
+        create_from_files,
+        "authorized_knowledge_base_detail",
+        AsyncMock(side_effect=lambda kb, _request, _user: knowledge_base_detail_fixture(kb.id)),
+    )
     return created
 
 
@@ -638,7 +644,7 @@ async def test_create_from_files_forwards_explicit_embedding_model(
         embedding_model="openai/text-embedding-3-large",
     )
 
-    assert response["status"] == "completed"
+    assert str(response.id) == "00000000-0000-0000-0000-000000000042"
     assert validation_order == ["config", "embedding"]
     assert validated == [("openai/text-embedding-3-large", "test")]
     assert created[0]["embedding_model"] == "openai/text-embedding-3-large"
@@ -1037,6 +1043,11 @@ async def test_create_from_files_releases_archive_resources_after_save(
     monkeypatch.setattr(create_from_files, "process_and_index_kb", _process_and_index_kb)
     monkeypatch.setattr(create_from_files, "register_kb_in_registry", _noop_async)
     monkeypatch.setattr(create_from_files, "assign_kb_to_main_agent", _noop_async)
+    monkeypatch.setattr(
+        create_from_files,
+        "authorized_knowledge_base_detail",
+        AsyncMock(side_effect=lambda kb, _request, _user: knowledge_base_detail_fixture(kb.id)),
+    )
 
     response = await create_from_files.create_kb_from_files(
         request=_empty_request(),
@@ -1073,7 +1084,7 @@ async def test_create_from_files_releases_archive_resources_after_save(
         ),
     )
 
-    assert response["status"] == "completed"
+    assert str(response.id) == "00000000-0000-0000-0000-000000000010"
 
 
 @pytest.mark.asyncio

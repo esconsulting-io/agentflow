@@ -25,7 +25,7 @@ from app.endpoints.agent_assignment_routes import (
     agent_assignment_router,
     load_assignment_agent,
 )
-from app.endpoints.knowledge_bases.helpers import knowledge_base_assignment_authorizer
+from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, is_tenant_admin_principal, principal_has_scope
 from app.endpoints.prompt_block_scope import prompt_block_scope_invalid, prompt_block_scope_unavailable
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
