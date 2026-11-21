@@ -87,3 +87,20 @@ async def require_conversation_access(
     )
     if not has_access:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
+
+async def require_attachment_upload_access(conversation_id: str, user_id: str) -> None:
+    """Require the access that adds a file to a conversation or raise 404.
+
+    Editors may add files; so may a viewer of a workflow conversation with an active review marker, the same rule
+    that authorizes artifact edits.
+    """
+    validated_conversation_id = _validate_conversation_id(conversation_id)
+    _, validated_user_id, _ = validate_conversation_grant_values("user", user_id, "viewer")
+    db = await get_database()
+    if not await db.verify_attachment_upload_access(
+        validated_conversation_id,
+        validated_user_id,
+        scope_partition_key=current_runtime_scope_partition(),
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")

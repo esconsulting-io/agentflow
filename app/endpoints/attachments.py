@@ -18,7 +18,9 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.endpoints.attachment_access import (
+    attachment_deletable_by,
     get_authorized_attachment_metadata,
+    get_deletable_attachment_metadata,
     require_attachment_access_via_artifact,
 )
 from app.endpoints.document_viewer import get_attachment_document_view
@@ -42,7 +44,7 @@ from framework.attachments import (
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
-from framework.services.access_control_service import require_conversation_access
+from framework.services.access_control_service import require_attachment_upload_access, require_conversation_access
 from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.services.conversation_service import ConversationService
 
@@ -75,6 +77,7 @@ class AttachmentResponse(BaseModel):
     processing_error_code: str | None = None
     processing_error: str | None = None
     content_preview_truncated: bool = False
+    can_delete: bool
 
 
 class AttachmentFileMetadataResponse(BaseModel):
@@ -97,7 +100,7 @@ def _attachment_file_metadata_response(metadata: dict[str, Any]) -> AttachmentFi
     )
 
 
-def _attachment_response(metadata: dict[str, Any]) -> AttachmentResponse:
+def _attachment_response(metadata: dict[str, Any], *, can_delete: bool) -> AttachmentResponse:
     return AttachmentResponse(
         file_id=metadata["file_id"],
         original_name=metadata["original_name"],
@@ -110,7 +113,19 @@ def _attachment_response(metadata: dict[str, Any]) -> AttachmentResponse:
         processing_error_code=metadata.get("processing_error_code"),
         processing_error=metadata.get("processing_error"),
         content_preview_truncated=metadata.get("content_preview_truncated", False),
+        can_delete=can_delete,
     )
+
+
+def _attachment_list_items(
+    results: list[dict[str, Any]], current_user: AuthenticatedPrincipal, *, is_admin: bool
+) -> list[AttachmentResponse]:
+    return [
+        AttachmentResponse.model_validate(
+            {**att, "can_delete": attachment_deletable_by(att, current_user, is_admin=is_admin)}
+        )
+        for att in results
+    ]
 
 
 class AttachmentPolicyResponse(BaseModel):
@@ -259,7 +274,7 @@ async def upload_attachment(
     """
 
     conversation_id = _validate_conversation_id(conversation_id, required=True)
-    await require_conversation_access(conversation_id, current_user.user_id)
+    await require_attachment_upload_access(conversation_id, current_user.user_id)
 
     agent = await get_agent_by_id(id)
     agent_metadata_id = _agent_metadata_id(agent, id)
@@ -299,7 +314,14 @@ async def upload_attachment(
         metadata = result["metadata"]
 
         # Return response
-        return _attachment_response(metadata)
+        return _attachment_response(
+            metadata,
+            can_delete=attachment_deletable_by(
+                metadata,
+                current_user,
+                is_admin=await is_tenant_admin_principal(current_user, detail="Tenant admin required."),
+            ),
+        )
 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -367,7 +389,7 @@ async def list_attachments(
             )
 
         # Convert to response format
-        attachments = [AttachmentResponse.model_validate(att) for att in results]
+        attachments = _attachment_list_items(results, current_user, is_admin=viewer_user_id is None)
     except ValueError:
         logger.error("Attachment metadata contract violation in list_attachments", exc_info=True)
         raise HTTPException(status_code=500, detail="Invalid attachment metadata in storage") from None
@@ -443,11 +465,11 @@ async def delete_attachment_endpoint(
     id: str = Path(..., alias="agent_id", description="The agent id"),
     file_id: str = Path(..., description="The file ID"),
 ):
-    """Delete an attachment."""
+    """Delete an attachment. Only its uploader or a tenant admin may delete it."""
 
     agent_metadata_id = await _get_agent_metadata_id(id)
 
-    metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    metadata = await get_deletable_attachment_metadata(file_id, current_user)
 
     # Verify attachment belongs to this agent
     if metadata.get("agent_id") != agent_metadata_id:
@@ -573,7 +595,7 @@ async def upload_universal_attachment(
 
     if conversation_id:
         try:
-            await require_conversation_access(conversation_id, current_user.user_id)
+            await require_attachment_upload_access(conversation_id, current_user.user_id)
         except HTTPException as exc:
             if exc.status_code == 404:
                 raise HTTPException(status_code=400, detail=f"conversation_id not found: {conversation_id}") from exc
@@ -621,7 +643,14 @@ async def upload_universal_attachment(
         metadata = result["metadata"]
 
         # Return response
-        return _attachment_response(metadata)
+        return _attachment_response(
+            metadata,
+            can_delete=attachment_deletable_by(
+                metadata,
+                current_user,
+                is_admin=await is_tenant_admin_principal(current_user, detail="Tenant admin required."),
+            ),
+        )
 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -691,7 +720,7 @@ async def list_universal_attachments(
         )
 
     # Convert to response format
-    attachments = [AttachmentResponse.model_validate(att) for att in results]
+    attachments = _attachment_list_items(results, current_user, is_admin=viewer_user_id is None)
 
     return AttachmentListResponse(
         attachments=attachments,
@@ -805,9 +834,9 @@ async def delete_universal_attachment(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
-    """Delete an attachment."""
+    """Delete an attachment. Only its uploader or a tenant admin may delete it."""
 
-    await get_authorized_attachment_metadata(file_id, current_user)
+    await get_deletable_attachment_metadata(file_id, current_user)
 
     # Delete the attachment (universal - no agent validation)
     success = await delete_attachment(file_id, tenant=current_user.tenant_name)

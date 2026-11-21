@@ -199,6 +199,9 @@ def attachments_harness(monkeypatch):
     async def _allow_conversation_access(_conversation_id: str, _user_id: str, *, session=None) -> None:
         return None
 
+    async def _allow_upload_access(_conversation_id: str, _user_id: str) -> None:
+        return None
+
     async def _is_tenant_admin_principal(*_args, **_kwargs) -> bool:
         return False
 
@@ -224,6 +227,8 @@ def attachments_harness(monkeypatch):
     )
     monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
     monkeypatch.setattr(attachments_endpoints, "require_conversation_access", _allow_conversation_access)
+    monkeypatch.setattr(attachments_endpoints, "require_attachment_upload_access", _allow_upload_access)
+    monkeypatch.setattr(attachments_endpoints, "get_deletable_attachment_metadata", _get_authorized_attachment_metadata)
     monkeypatch.setattr(attachments_endpoints, "is_tenant_admin_principal", _is_tenant_admin_principal)
     monkeypatch.setattr(document_viewer_endpoints, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(document_viewer_endpoints, "get_attachment_content", _get_attachment_content)

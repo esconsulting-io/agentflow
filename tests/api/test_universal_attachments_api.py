@@ -58,6 +58,7 @@ def universal_attachments_harness(monkeypatch):
         "attachment_metadata": {},
         "authorized_metadata_calls": [],
         "content_calls": [],
+        "upload_access_calls": [],
         "delete_success_default": True,
         "delete_success_map": {},
         "delete_calls": [],
@@ -88,6 +89,11 @@ def universal_attachments_harness(monkeypatch):
 
     async def _require_conversation_access(conversation_id: str, user_id: str, *, session=None) -> None:
         state["verify_calls"].append(conversation_id)
+        if conversation_id not in state["valid_conversations"]:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+
+    async def _require_attachment_upload_access(conversation_id: str, user_id: str) -> None:
+        state["upload_access_calls"].append(conversation_id)
         if conversation_id not in state["valid_conversations"]:
             raise HTTPException(status_code=404, detail="Conversation not found")
 
@@ -210,6 +216,7 @@ def universal_attachments_harness(monkeypatch):
 
     app.dependency_overrides[get_current_user] = _current_user
     monkeypatch.setattr(attachments_endpoints, "require_conversation_access", _require_conversation_access)
+    monkeypatch.setattr(attachments_endpoints, "require_attachment_upload_access", _require_attachment_upload_access)
     monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
     monkeypatch.setattr(attachments_endpoints, "search_attachment_files", _search_attachment_files)
     monkeypatch.setattr(attachments_endpoints, "count_attachment_files", _count_attachment_files)
@@ -217,6 +224,7 @@ def universal_attachments_harness(monkeypatch):
     monkeypatch.setattr(
         attachments_endpoints, "get_authorized_attachment_metadata", _get_authorized_attachment_metadata
     )
+    monkeypatch.setattr(attachments_endpoints, "get_deletable_attachment_metadata", _get_authorized_attachment_metadata)
     monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
     monkeypatch.setattr(attachments_endpoints, "is_tenant_admin_principal", _is_tenant_admin_principal)
     monkeypatch.setattr(document_viewer_endpoints, "get_attachment_content", _get_attachment_content)
@@ -258,7 +266,7 @@ async def test_upload_universal_attachment_without_conversation_id(
     assert call["conversation_id"] is None
     assert call["tenant"] == "test-tenant"
     assert call["uploaded_by_user_id"] == canonical_test_user_id("auth0|universal-attachments-test-user")
-    assert universal_attachments_harness["verify_calls"] == []
+    assert universal_attachments_harness["upload_access_calls"] == []
 
 
 async def test_attachment_policy_publishes_the_shared_limits(api_client: AsyncClient, universal_attachments_harness):
@@ -374,7 +382,7 @@ async def test_upload_universal_attachment_validates_known_conversation(
     )
 
     assert response.status_code == 200
-    assert universal_attachments_harness["verify_calls"] == ["conv-1"]
+    assert universal_attachments_harness["upload_access_calls"] == ["conv-1"]
 
 
 async def test_upload_universal_attachment_rejects_unknown_conversation(

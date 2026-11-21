@@ -54,6 +54,11 @@ def attachment_uploader_id(metadata: dict[str, Any]) -> str | None:
     return str(value) if value else None
 
 
+def attachment_deletable_by(metadata: dict[str, Any], current_user: AuthenticatedPrincipal, *, is_admin: bool) -> bool:
+    """Whether a caller who can read this attachment may delete it: its uploader or a tenant admin."""
+    return is_admin or attachment_uploader_id(metadata) == current_user.user_id
+
+
 def _require_unpadded_id(value: str, *, field_name: str) -> str:
     if not isinstance(value, str) or not value:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{field_name} is required")
@@ -153,6 +158,19 @@ async def get_authorized_attachment_metadata(
             current_user=current_user,
         )
     return metadata
+
+
+async def get_deletable_attachment_metadata(file_id: str, current_user: AuthenticatedPrincipal) -> dict[str, Any]:
+    """Fetch attachment metadata when the caller may delete the file: its uploader or a tenant admin.
+
+    The caller must first be able to read the attachment. Every other reader, including conversation editors,
+    gets the same 404 as a caller who cannot see the file.
+    """
+    metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    is_admin = await is_tenant_admin_principal(current_user, detail="Tenant admin required.")
+    if attachment_deletable_by(metadata, current_user, is_admin=is_admin):
+        return metadata
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
 
 async def gather_authorized_attachment_metadata_by_file_id(

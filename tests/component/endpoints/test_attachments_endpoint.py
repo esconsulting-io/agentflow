@@ -44,12 +44,12 @@ def _ingest_result() -> dict:
 
 
 @pytest.mark.asyncio
-async def test_universal_upload_requires_conversation_access_with_current_user_id():
+async def test_universal_upload_requires_upload_access_with_current_user_id():
     require_access = AsyncMock(return_value=None)
     ingest_file = AsyncMock(return_value=_ingest_result())
 
     with (
-        patch.object(attachments, "require_conversation_access", new=require_access),
+        patch.object(attachments, "require_attachment_upload_access", new=require_access),
         patch.object(attachments, "ingest_file", new=ingest_file),
     ):
         response = await attachments.upload_universal_attachment(
@@ -160,7 +160,7 @@ async def test_universal_upload_hides_inaccessible_conversation_as_bad_request()
     ingest_file = AsyncMock(return_value=_ingest_result())
 
     with (
-        patch.object(attachments, "require_conversation_access", new=require_access),
+        patch.object(attachments, "require_attachment_upload_access", new=require_access),
         patch.object(attachments, "ingest_file", new=ingest_file),
         pytest.raises(HTTPException) as exc_info,
     ):

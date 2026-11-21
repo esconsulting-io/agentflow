@@ -393,44 +393,44 @@ class _GrantsMixin:
         result = await session.execute(stmt)
         return set(result.scalars().all())
 
+    @staticmethod
+    def _conversation_mutation_grant(*, user_id: str, artifact_id: str | None) -> Any:
+        """Editor access, or viewer access to a workflow conversation with an active review marker for the user.
+
+        Workflow conversations remain viewer-only for tenant members, but an active global or user-targeted review
+        marker delegates mutation so a tenant reviewer can complete the requested action. With ``artifact_id`` the
+        marker must target that artifact; without it, any active artifact review marker in the conversation counts.
+        """
+        marker_filters = [
+            ConversationMarker.conversation_id == Conversation.id,
+            ConversationMarker.kind == "needs_review",
+            ConversationMarker.state == "active",
+            ConversationMarker.source_type == "artifact",
+            or_(ConversationMarker.user_id.is_(None), ConversationMarker.user_id == user_id),
+        ]
+        if artifact_id is not None:
+            marker_filters.append(ConversationMarker.source_id == artifact_id)
+        return or_(
+            _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+            and_(
+                Conversation.origin_type == "workflow_chat",
+                _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
+                exists().where(*marker_filters),
+            ),
+        )
+
     async def verify_artifact_mutation_access(
         self,
         conversation_id: str,
         artifact_id: str,
         user_id: str,
     ) -> bool:
-        """Authorize artifact writes for editors or active workflow reviewers.
-
-        Workflow conversations remain viewer-only for tenant members, but an
-        active global or user-targeted review marker delegates mutation of that
-        artifact so a tenant reviewer can complete the requested action.
-        """
-        review_marker_exists = exists().where(
-            ConversationMarker.conversation_id == Conversation.id,
-            ConversationMarker.kind == "needs_review",
-            ConversationMarker.state == "active",
-            ConversationMarker.source_type == "artifact",
-            ConversationMarker.source_id == artifact_id,
-            or_(ConversationMarker.user_id.is_(None), ConversationMarker.user_id == user_id),
-        )
+        """Authorize artifact writes for editors or workflow reviewers with an active marker on that artifact."""
         try:
             async with self.async_session_factory() as session:
                 stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
-                    or_(
-                        self._conversation_grant_exists(
-                            user_id=user_id,
-                            required_access_level="editor",
-                        ),
-                        and_(
-                            Conversation.origin_type == "workflow_chat",
-                            self._conversation_grant_exists(
-                                user_id=user_id,
-                                required_access_level="viewer",
-                            ),
-                            review_marker_exists,
-                        ),
-                    ),
+                    self._conversation_mutation_grant(user_id=user_id, artifact_id=artifact_id),
                 )
                 result = await session.execute(stmt)
                 return result.scalar_one_or_none() is not None
@@ -438,6 +438,31 @@ class _GrantsMixin:
             logger.error(
                 "Failed to verify artifact mutation access "
                 f"conversation_id={conversation_id} artifact_id={artifact_id} user_id={user_id} error={e}"
+            )
+            raise
+
+    async def verify_attachment_upload_access(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        scope_partition_key: str | None = None,
+    ) -> bool:
+        """Authorize adding a file to a conversation for editors or workflow reviewers with an active marker."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Conversation.id).where(
+                    Conversation.id == conversation_id,
+                    self._conversation_mutation_grant(user_id=user_id, artifact_id=None),
+                )
+                if scope_partition_key is not None:
+                    stmt = stmt.where(Conversation.scope_partition_key == scope_partition_key)
+                result = await session.execute(stmt)
+                return result.scalar_one_or_none() is not None
+        except SQLAlchemyError as e:
+            logger.error(
+                "Failed to verify attachment upload access "
+                f"conversation_id={conversation_id} user_id={user_id} error={e}"
             )
             raise
 
