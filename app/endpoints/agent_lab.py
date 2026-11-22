@@ -1836,6 +1836,15 @@ async def get_agent_lab_seed(
     )
 
 
+def _recommendation_in_progress_error(attempt_id: str) -> ApiError:
+    return ApiError(
+        status.HTTP_409_CONFLICT,
+        "agent_lab_recommendation_in_progress",
+        "Recommendations are already being generated",
+        {"attempt_id": attempt_id},
+    )
+
+
 @router.post(
     "/sessions/{session_id}/recommendations",
     response_model=AgentLabSession,
@@ -1856,12 +1865,7 @@ async def generate_agent_lab_recommendations(
     auto = agent_lab_auto_state(conversation)
     if auto.attempt is not None and auto.attempt.status in {"queued", "processing"}:
         if not auto.attempt.job_id or not await expire_agent_lab_recommendation_if_stale(auto.attempt.job_id):
-            raise ApiError(
-                status.HTTP_409_CONFLICT,
-                "agent_lab_recommendation_in_progress",
-                "Recommendations are already being generated",
-                {"attempt_id": auto.attempt.id},
-            )
+            raise _recommendation_in_progress_error(auto.attempt.id)
         previous_auto = auto
         auto = auto.model_copy(
             update={
@@ -1914,7 +1918,15 @@ async def generate_agent_lab_recommendations(
                 "source_conversation_id": snapshot.source_conversation_id,
             },
         )
-        updated = await _update_agent_lab_auto(conversation, queued_auto, expected_auto=auto)
+        try:
+            updated = await _update_agent_lab_auto(conversation, queued_auto, expected_auto=auto)
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_409_CONFLICT:
+                latest = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+                latest_attempt = agent_lab_auto_state(latest).attempt
+                if latest_attempt is not None and latest_attempt.status in {"queued", "processing"}:
+                    raise _recommendation_in_progress_error(latest_attempt.id) from exc
+            raise
         await enqueue_agent_lab_recommendation(
             session_id=session_id,
             attempt_id=attempt_id,

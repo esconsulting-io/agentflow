@@ -400,6 +400,66 @@ def _assert_truncated_prefix_of(original: str, bounded: str) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("winning_status", ["queued", "processing", "completed"])
+async def test_generation_losing_the_start_race_identifies_only_an_active_winner(monkeypatch, winning_status):
+    """A stale start must resume the winning job without replacing its feedback or enqueueing twice."""
+    from fastapi import Request
+
+    from app.api_errors import ApiError
+
+    conversation = _session_with_seed()
+    conversation.metadata["agent_lab"]["auto"] = {"mode": "auto", "proposals": []}
+    winner = copy.deepcopy(conversation)
+    winner.metadata["agent_lab"]["auto"] = {
+        "mode": "auto",
+        "feedback": {"text": "Winning feedback"},
+        "attempt": {"id": "winning-attempt", "job_id": "winning-job", "status": winning_status},
+        "proposals": [],
+    }
+    load_session = AsyncMock(side_effect=[conversation, winner])
+    monkeypatch.setattr(agent_lab, "_require_agent_lab_session", load_session)
+    monkeypatch.setattr(agent_lab, "_require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr(agent_lab, "get_execution_principal", AsyncMock(return_value=_test_principal()))
+    evidence = SimpleNamespace(source_conversation_id="source-conversation", model_dump_json=lambda: "{}")
+    monkeypatch.setattr(agent_lab, "_build_agent_lab_recommendation_evidence", AsyncMock(return_value=evidence))
+    monkeypatch.setattr(agent_lab.ConversationService, "add_system_event_part", AsyncMock())
+    persist = AsyncMock(side_effect=ValueError("Concurrent state change"))
+    monkeypatch.setattr(agent_lab, "update_agent_lab_auto_state", persist)
+    cleanup, enqueue = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(agent_lab, "remove_agent_lab_recommendation_evidence", cleanup)
+    monkeypatch.setattr(agent_lab, "enqueue_agent_lab_recommendation", enqueue)
+
+    error_type = HTTPException if winning_status == "completed" else ApiError
+    with pytest.raises(error_type) as failure:
+        await agent_lab.generate_agent_lab_recommendations(
+            agent_lab.AgentLabRecommendationRequest(feedback=AgentLabFeedback(text="Unsubmitted feedback")),
+            Request({"type": "http", "headers": []}),
+            conversation.id,
+            _test_principal(),
+        )
+
+    assert failure.value.status_code == 409
+    if winning_status == "completed":
+        assert not isinstance(failure.value, ApiError)
+        assert failure.value.detail == "This recommendation changed; reload and try again"
+    else:
+        assert isinstance(failure.value, ApiError)
+        assert failure.value.body.model_dump() == {
+            "code": "agent_lab_recommendation_in_progress",
+            "message": "Recommendations are already being generated",
+            "details": {"attempt_id": "winning-attempt"},
+        }
+    assert load_session.await_count == 2
+    assert persist.await_count == 1
+    enqueue.assert_not_awaited()
+    cleanup.assert_awaited_once()
+    assert cleanup.await_args.args[2] != "winning-job"
+    current = agent_lab.agent_lab_auto_state(winner)
+    assert current.attempt.id == "winning-attempt"
+    assert current.feedback.text == "Winning feedback"
+
+
+@pytest.mark.asyncio
 async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_repeats_across_the_trace(
     monkeypatch,
 ):
