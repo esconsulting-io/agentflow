@@ -182,7 +182,6 @@ def _catalog_fields(
         "embedding_model": config.get("embedding_model"),
         "enrichment_schema": config.get("enrichment_schema"),
         "contextual_model": config.get("contextual_model"),
-        "contextual_mode": config.get("contextual_mode"),
         "contextual_batch_size": config.get("contextual_batch_size"),
         "context_max_chars": config.get("context_max_chars"),
         "multi_vector_fields": config.get("multi_vector_fields"),

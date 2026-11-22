@@ -49,22 +49,22 @@ def _response_text(response: Any, label: str) -> str:
 
 class ContextualChunkProcessor:
     """
-    Processor that adds contextual information to document chunks using LLM.
+    Generates situating context for document chunks using an LLM.
 
-    This implements Anthropic's contextual retrieval approach:
-    1. For each chunk, generate explanatory context using the full document
-    2. Prepend this context to the chunk before embedding
+    This implements Anthropic's contextual retrieval approach: for each chunk,
+    the model sees the full extracted document and writes a short context that
+    situates the chunk within it. The knowledge base stores that text in the
+    chunk's ``context`` field, which is embedded as its own vector.
 
     For very long documents, the processor summarizes the whole document once
     and reuses that summary for all chunks (not per-chunk). Any failed call
     fails the document; no chunk is indexed without its context.
 
     Example:
-        Original chunk: "The company's revenue grew by 3% over the previous quarter."
+        Chunk: "The company's revenue grew by 3% over the previous quarter."
 
-        Contextualized chunk: "This chunk is from an SEC filing on ACME corp's
-        performance in Q2 2023; the previous quarter's revenue was $314 million.
-        The company's revenue grew by 3% over the previous quarter."
+        Context: "This chunk is from an SEC filing on ACME corp's performance
+        in Q2 2023; the previous quarter's revenue was $314 million."
     """
 
     def __init__(self, config: ContextualConfig):
@@ -84,22 +84,22 @@ class ContextualChunkProcessor:
         document_content: str,
         chunks: list[Document],
         document_id: str | None = None,
-    ) -> list[Document]:
+    ) -> list[str]:
         """
-        Process a document and its chunks to add contextual information.
+        Generate one context per chunk of a document.
 
         For long documents, summarizes once and reuses for all chunks.
 
         Args:
-            document_content: Full content of the original document
-            chunks: List of document chunks to contextualize
+            document_content: Full extracted text of the document the chunks were cut from
+            chunks: The document's chunks
             document_id: Optional document ID for logging
 
         Returns:
-            List of documents with contextual information added
+            The context for each chunk, in ``chunks`` order
         """
         if not chunks:
-            return chunks
+            return []
 
         # The CM (not an inline LLMUsageContext) is required here: the inner
         # per-chunk LLM calls fan out concurrently and pass no ``context=``, so
@@ -146,8 +146,8 @@ class ContextualChunkProcessor:
         document_text: str,
         chunks: list[Document],
         document_id: str | None = None,
-    ) -> list[Document]:
-        """Contextualize every chunk, ``config.batch_size`` calls at a time.
+    ) -> list[str]:
+        """Generate every chunk's context, ``config.batch_size`` calls at a time.
 
         Contextual retrieval was configured, so a document is indexed only when
         every chunk got its context: the first failure cancels the remaining
@@ -155,7 +155,7 @@ class ContextualChunkProcessor:
         """
         semaphore = asyncio.Semaphore(self.config.batch_size)
 
-        async def process_with_semaphore(chunk: Document) -> Document:
+        async def process_with_semaphore(chunk: Document) -> str:
             async with semaphore:
                 return await self._generate_context_for_chunk(document_text, chunk)
 
@@ -185,8 +185,8 @@ class ContextualChunkProcessor:
 Provide a brief context (1-2 sentences) that situates this chunk within the \
 document for search retrieval. Be specific and concise."""
 
-    async def _generate_context_for_chunk(self, document_text: str, chunk: Document) -> Document:
-        """Generate contextual information for a single chunk.
+    async def _generate_context_for_chunk(self, document_text: str, chunk: Document) -> str:
+        """Generate the context for a single chunk.
 
         Args:
             document_text: Pre-prepared document text (already summarized if needed)
@@ -205,46 +205,4 @@ document for search retrieval. Be specific and concise."""
             tenant_id=get_tenant_id(),
         )
 
-        context = _response_text(response, "Context LLM response")
-
-        return chunk.model_copy(
-            update={
-                "content": f"{context}\n\n{chunk.content}",
-                "metadata": {
-                    **chunk.metadata,
-                    "original_content": chunk.content,
-                    "context": context,
-                    "is_contextualized": True,
-                    "processing_model": self.config.model,
-                },
-            }
-        )
-
-    async def process_single_chunk(
-        self,
-        document_content: str,
-        chunk_content: str,
-        chunk_metadata: dict[str, Any] | None = None,
-    ) -> tuple[str, str]:
-        """
-        Process a single chunk and return the contextualized content and context.
-
-        Args:
-            document_content: Full document content
-            chunk_content: Content of the chunk to contextualize
-            chunk_metadata: Optional metadata for the chunk
-
-        Returns:
-            Tuple of (contextualized_content, context)
-        """
-        # The CM (not an inline LLMUsageContext) is required here: the inner
-        # prepare/context-generation LLM calls pass no ``context=``, so the
-        # contextvar binding is the only way to attribute them to System.
-        with system_usage_attribution():
-            prepared_text = await self._prepare_document_text(document_content)
-            chunk = Document(id="temp_chunk", content=chunk_content, metadata=chunk_metadata or {})
-
-            processed_chunk = await self._generate_context_for_chunk(prepared_text, chunk)
-
-        context = processed_chunk.metadata.get("context", "")
-        return processed_chunk.content, context
+        return _response_text(response, "Context LLM response")

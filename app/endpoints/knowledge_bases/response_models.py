@@ -303,7 +303,6 @@ class KnowledgeBaseSummary(CatalogResourceBase):
     embedding_model: str | None
     enrichment_schema: JsonValue
     contextual_model: str | None
-    contextual_mode: str | None
     contextual_batch_size: int | None
     context_max_chars: int | None
     multi_vector_fields: JsonValue

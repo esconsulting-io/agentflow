@@ -360,7 +360,7 @@ async def seeded(
                 await session.execute(
                     sa.update(KnowledgeBaseModel)
                     .where(KnowledgeBaseModel.id == uuid.UUID(kb_d.id))
-                    .values(config=KnowledgeBaseModel.config.op("-")("contextual_mode"))
+                    .values(config=KnowledgeBaseModel.config.op("-")("context_max_chars"))
                 )
                 # The web KB becomes a website-sourced KB whose chunks predate cache fingerprints; loading it
                 # stamps the fingerprint of its website config, as for every such legacy index.

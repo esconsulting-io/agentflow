@@ -757,7 +757,7 @@ async def test_build_or_load_uploads_loader_owned_archive_member(
     class ArchiveSource:
         def get_source_document(self, requested_source_file: str):
             assert requested_source_file == source_file
-            return SimpleNamespace(content=None, local_path=extracted_path)
+            return SimpleNamespace(content="Exact archive member bytes", local_path=extracted_path)
 
         async def load(self):
             yield Document(

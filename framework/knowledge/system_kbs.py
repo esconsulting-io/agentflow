@@ -57,7 +57,6 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "icon_variant": "outline",
     "animation_type": "none",
     "contextual_model": None,
-    "contextual_mode": "field",
     "contextual_batch_size": 10,
     "context_max_chars": 320,
     "enrichment_schema": None,

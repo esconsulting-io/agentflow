@@ -196,7 +196,6 @@ class KnowledgeBase:
         reranker_model: str | None = None,
         multi_vector_fields: list[str] | None = None,
         # Contextual retrieval config
-        contextual_mode: str = "field",
         contextual_batch_size: int = 10,
         context_max_chars: int = DEFAULT_CONTEXT_MAX_CHARS,
         # Multi-vector config
@@ -253,7 +252,6 @@ class KnowledgeBase:
             chunk_context_model=chunk_context_model,
             enrichment_schema=enrichment_schema,
             reranker_model=reranker_model,
-            contextual_mode=contextual_mode,
             contextual_batch_size=contextual_batch_size,
             context_max_chars=context_max_chars,
             default_title_alpha=default_title_alpha,
@@ -308,7 +306,6 @@ class KnowledgeBase:
 
         # Contextual retrieval configuration
         self.contextual_model = cfg.chunk_context_model
-        self.contextual_mode = cfg.contextual_mode
         self.contextual_batch_size = cfg.contextual_batch_size
         self.context_max_chars = cfg.context_max_chars
 
@@ -317,9 +314,9 @@ class KnowledgeBase:
         self.default_title_alpha: float = cfg.default_title_alpha if cfg.default_title_alpha is not None else 0.1
         self.default_field_alphas: dict[str, float] = dict(cfg.default_field_alphas) if cfg.default_field_alphas else {}
 
-        # If contextual mode is "field", ensure context is in multi-vector fields.
+        # Contextual retrieval stores its text in the ``context`` field, so that field gets a vector.
         # Do this BEFORE filtering alphas so a user-supplied `context` alpha survives.
-        if self.contextual_model and self.contextual_mode == "field" and "context" not in self.multi_vector_fields:
+        if self.contextual_model and "context" not in self.multi_vector_fields:
             self.multi_vector_fields.append("context")
 
         if self.default_field_alphas:
@@ -610,7 +607,7 @@ class KnowledgeBase:
         if not self._db_backed or not isinstance(source, FileKnowledgeSource):
             return
         document = source.get_source_document(source_file)
-        if document.content is None:
+        if document.local_path is not None:
             return
         reference = await persist_source_text(
             tenant_id=self._storage_tenant(),
@@ -950,7 +947,10 @@ class KnowledgeBase:
                         f"KnowledgeBase '{self.id}' must be persisted before source documents can be indexed"
                     )
                 self._apply_global_chunk_numbering(docs_to_embed)
-                vectors = await self._embed_chunks(docs_to_embed)
+                source = self.source
+                vectors = await self._embed_chunks(
+                    docs_to_embed, lambda source_file: source.get_source_document(source_file).content
+                )
                 final_docs = vectors.chunks
 
                 doc_groups = defaultdict(list)
@@ -982,12 +982,7 @@ class KnowledgeBase:
                     file_hash = None
                     extracted_source_content: str | None = None
                     if self.source_type in {"url", "website"}:
-                        source_document = self.source.get_source_document(effective_source_file)
-                        if source_document.content is None:
-                            raise SourceDocumentUnavailableError(
-                                f"knowledge source did not publish extracted content for '{effective_source_file}'"
-                            )
-                        extracted_source_content = source_document.content
+                        extracted_source_content = self.source.get_source_document(effective_source_file).content
                         file_hash = hashlib.sha256(extracted_source_content.encode()).hexdigest()
                     elif source_path is None:
                         try:
@@ -1403,7 +1398,12 @@ class KnowledgeBase:
                     if source_record.media_type is not None:
                         chunk.metadata["media_type"] = source_record.media_type
 
-            vectors = await self._embed_chunks(chunks)
+            # Every chunk here carries ``indexed_source_file``. The loader keyed its document by the admitted source
+            # identity, or by the downloaded path for files processed without an admitted source record.
+            loader_source_file = indexed_source_file if source_record is not None else str(local_path)
+            vectors = await self._embed_chunks(
+                chunks, lambda _source_file: source.get_source_document(loader_source_file).content
+            )
             chunks = vectors.chunks
 
             existing = (
@@ -1418,7 +1418,7 @@ class KnowledgeBase:
             await self._persist_extracted_source_text(
                 source,
                 chunks,
-                source_file=indexed_source_file if source_record is not None else str(local_path),
+                source_file=loader_source_file,
                 document_id=document_id,
                 original_key=s3_key,
                 file_hash=file_hash,
@@ -1471,8 +1471,10 @@ class KnowledgeBase:
         if self._db_backed:
             await self.save_to_database(processing_status="ready")
 
-    async def _embed_chunks(self, documents: list[BaseDocument]) -> _ChunkVectors:
+    async def _embed_chunks(self, documents: list[BaseDocument], source_text: Callable[[str], str]) -> _ChunkVectors:
         """Contextualize chunks, then embed their content and every configured field vector.
+
+        ``source_text`` returns the extracted document text for a chunk's ``source_file``.
 
         Every indexing path uses this, so a chunk gets the same vectors however
         its file arrived. Chunk contents plus every non-empty optional field
@@ -1480,8 +1482,8 @@ class KnowledgeBase:
         reserved once per logical request (mirroring the chat path); the
         embedder batches internally.
         """
-        final_docs = await self._apply_contextual_retrieval(documents)
-        contents = [doc.content.replace("\x00", "\ufffd") for doc in final_docs]
+        await self._apply_contextual_retrieval(documents, source_text)
+        contents = [doc.content.replace("\x00", "\ufffd") for doc in documents]
 
         await self.embedder.initialize()  # type: ignore[attr-defined]
 
@@ -1505,13 +1507,13 @@ class KnowledgeBase:
         if self.multi_vector_fields:
             requested_fields = set(self.multi_vector_fields)
             if requested_fields & {"title", "section_title"}:
-                titles = [d.metadata.get("document_title") or d.metadata.get("section_title") or "" for d in final_docs]
+                titles = [d.metadata.get("document_title") or d.metadata.get("section_title") or "" for d in documents]
                 _queue_optional_values("title", titles)
 
             for field in self.multi_vector_fields:
                 if field in ("title", "section_title"):
                     continue
-                _queue_optional_values(field, [d.metadata.get(field, "") for d in final_docs])
+                _queue_optional_values(field, [d.metadata.get(field, "") for d in documents])
 
         # Retry transient errors with backoff so a single blip doesn't
         # terminalize the whole build (same shape as the enrichment
@@ -1535,7 +1537,7 @@ class KnowledgeBase:
         title_embeddings: list[list[float] | None] | None = None
         field_embeddings: dict[str, list[list[float] | None]] = {}
         for field_key, positions in optional_field_positions.items():
-            values: list[list[float] | None] = [None] * len(final_docs)
+            values: list[list[float] | None] = [None] * len(documents)
             for value_index, text_index in positions:
                 values[value_index] = all_embeddings[text_index]
             if field_key == "title":
@@ -1543,89 +1545,38 @@ class KnowledgeBase:
             else:
                 field_embeddings[field_key] = values
         return _ChunkVectors(
-            chunks=final_docs,
+            chunks=documents,
             embeddings=all_embeddings[: len(contents)],
             title_embeddings=title_embeddings,
             field_embeddings=field_embeddings,
         )
 
-    async def _apply_contextual_retrieval(self, documents: list[BaseDocument]) -> list[BaseDocument]:
-        """Apply contextual retrieval if enabled (Anthropic technique)."""
-        if not self.contextual_processor:
-            return documents
+    async def _apply_contextual_retrieval(
+        self, documents: list[BaseDocument], source_text: Callable[[str], str]
+    ) -> None:
+        """Write each chunk's ``context`` field, generated from the extracted document the chunk was cut from.
 
-        doc_groups = {}
+        ``source_text`` returns the extracted document text the source loader published for a ``source_file``.
+        """
+        processor = self.contextual_processor
+        if processor is None:
+            return
+
+        chunks_by_source: dict[str, list[BaseDocument]] = defaultdict(list)
         for doc in documents:
-            source_file = doc.metadata.get("source_file", "unknown")
-            if source_file not in doc_groups:
-                doc_groups[source_file] = {"chunks": [], "content": ""}
-            doc_groups[source_file]["chunks"].append(doc)
+            source_file = doc.metadata.get("source_file")
+            if not isinstance(source_file, str) or not source_file:
+                raise ValueError(f"Chunk '{doc.id}' has no source_file to contextualize against")
+            chunks_by_source[source_file].append(doc)
 
-            original_content = doc.metadata.get("original_document_content")
-            if original_content and not doc_groups[source_file]["content"]:
-                doc_groups[source_file]["content"] = original_content
-
-        processed_docs: list[BaseDocument] = []
-
-        for source_file, group_data in doc_groups.items():
-            chunks = group_data["chunks"]
-            document_content = group_data["content"]
-
-            if not document_content:
-                sorted_chunks = sorted(chunks, key=lambda x: x.metadata.get("chunk_number", 0))
-                document_content = "\n\n".join([chunk.content for chunk in sorted_chunks])
-
-            if not document_content:
-                processed_docs.extend(chunks)
-                continue
-
-            mode = self.contextual_mode.lower()
-            if mode in ("prepend", "field"):
-                processed_chunks = await self.contextual_processor.process_document(
-                    document_content=document_content,
-                    chunks=chunks,
-                    document_id=source_file,
-                )
-                if mode == "prepend":
-                    processed_docs.extend(processed_chunks)
-                else:  # field
-                    ctx_by_id: dict[str, str] = {}
-                    for pc in processed_chunks:
-                        ctx = (pc.metadata or {}).get("context", "")  # type: ignore[union-attr]
-                        if ctx and isinstance(ctx, str):
-                            ctx = ctx.strip()
-                            if len(ctx) > self.context_max_chars:
-                                ctx = ctx[: self.context_max_chars].rstrip()
-                        ctx_by_id[pc.id] = ctx
-
-                    for c in chunks:
-                        c.metadata["context"] = ctx_by_id.get(c.id, "")
-
-                    processed_docs.extend(chunks)
-            elif mode == "overview":
-                processed_docs.extend(chunks)
-                overview_content, overview_ctx = await self.contextual_processor.process_single_chunk(
-                    document_content=document_content,
-                    chunk_content="",
-                    chunk_metadata={"source_file": source_file},
-                )
-                overview_text = (overview_ctx or overview_content or "").strip()
-                if len(overview_text) > self.context_max_chars:
-                    overview_text = overview_text[: self.context_max_chars].rstrip()
-                overview_doc = BaseDocument(
-                    id=f"{source_file}__overview",
-                    content=overview_text,
-                    metadata={
-                        "is_overview": True,
-                        "source_file": source_file,
-                        "section_title": "Overview",
-                    },
-                )
-                processed_docs.append(overview_doc)
-            else:
-                processed_docs.extend(chunks)
-
-        return processed_docs
+        for source_file, chunks in chunks_by_source.items():
+            contexts = await processor.process_document(
+                document_content=source_text(source_file),
+                chunks=chunks,
+                document_id=source_file,
+            )
+            for chunk, context in zip(chunks, contexts, strict=True):
+                chunk.metadata["context"] = context[: self.context_max_chars].rstrip()
 
     def _apply_global_chunk_numbering(self, documents: list[BaseDocument]) -> None:
         """Apply global chunk numbering across all documents."""
@@ -1710,20 +1661,19 @@ class KnowledgeBase:
     ) -> list[Document]:
         _kb_search_start = time.perf_counter()
 
-        # Use default params if none provided
-        if params is None:
-            params = SearchParams()
-
-        # Set the query on params (SearchParams now includes query field)
-        params.query = query
-        requested_top_k = params.top_k
+        # The effective params are a copy for this KB; the caller's params are shared across KBs and never written.
         principal = get_auth_principal()
-        denied_document_ids = (
-            runtime_denied_managed_file_document_ids(principal, kb_id=str(self.id)) if principal is not None else []
-        )
-        denied_file_names = runtime_denied_managed_file_names(principal) if principal is not None else []
-        if principal is not None:
-            params = replace(params, denied_resource_ids=denied_document_ids + denied_file_names)
+        requested = params if params is not None else SearchParams()
+        if principal is None:
+            params = replace(requested, query=query)
+        else:
+            params = replace(
+                requested,
+                query=query,
+                denied_resource_ids=runtime_denied_managed_file_document_ids(principal, kb_id=str(self.id))
+                + runtime_denied_managed_file_names(principal),
+            )
+        requested_top_k = params.top_k
         _kb_search_type = params.search_type or "default"
 
         _kb_llmobs_handle = start_llmobs_span(
@@ -1743,12 +1693,6 @@ class KnowledgeBase:
                 resource=self.name or "unknown",
                 tags={"search_type": _kb_search_type, "kb.name": self.name or "unknown"},
             ) as _kb_span:
-                # Apply KB-level defaults for title_alpha and field_alphas if not set
-                if params.title_alpha is None and self.default_title_alpha is not None:
-                    params.title_alpha = self.default_title_alpha
-                if params.field_alphas is None and self.default_field_alphas:
-                    params.field_alphas = self.default_field_alphas
-
                 orchestrator = SearchOrchestrator(self)
                 response = await orchestrator.search(params)
                 final_documents = response.results
@@ -2058,7 +2002,6 @@ class KnowledgeBase:
                 enrichment_schema=config.get("enrichment_schema"),
                 reranker_model=config.get("reranker_model"),
                 multi_vector_fields=config.get("multi_vector_fields"),
-                contextual_mode=config["contextual_mode"],
                 contextual_batch_size=config["contextual_batch_size"],
                 context_max_chars=config["context_max_chars"],
                 default_title_alpha=config.get("default_title_alpha"),

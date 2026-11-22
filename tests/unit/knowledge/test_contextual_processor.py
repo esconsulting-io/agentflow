@@ -40,7 +40,7 @@ async def test_empty_context_response_fails_with_contract_error(response: object
     processor._llm_service = MalformedLLM()  # type: ignore[assignment]
 
     with pytest.raises(RuntimeError, match=message):
-        await processor.process_single_chunk("full document", "chunk 0")
+        await processor.process_document("full document", _chunks(1))
 
 
 @pytest.mark.parametrize(

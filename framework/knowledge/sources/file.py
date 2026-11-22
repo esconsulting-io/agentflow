@@ -408,5 +408,5 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         if file_data["page_spans"] is not None or Path(local_path).suffix.lower() in HTML_FILE_SUFFIXES:
             self._record_source_document(source_file, content)
         else:
-            self._record_local_source_document(source_file, local_path)
+            self._record_local_source_document(source_file, local_path, content)
         return documents

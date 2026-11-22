@@ -73,7 +73,8 @@ def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
         "embedder_dimensions": getattr(embedder, "dimensions", None),
         "enrichment_schema": kb.enrichment_schema.model_dump() if kb.enrichment_schema else None,
         "contextual_model": kb.contextual_model,
-        "contextual_mode": kb.contextual_mode,
+        # Contextual retrieval always writes the chunk's ``context`` field; the fingerprint names that output.
+        "contextual_mode": "field",
         "contextual_batch_size": kb.contextual_batch_size,
         "context_max_chars": kb.context_max_chars,
         "multi_vector_fields": kb.multi_vector_fields,
@@ -128,7 +129,6 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
         "animation_type": kb.animation_type,
         "enrichment_schema": kb.enrichment_schema.model_dump() if kb.enrichment_schema else None,
         "contextual_model": kb.contextual_model,
-        "contextual_mode": kb.contextual_mode,
         "contextual_batch_size": kb.contextual_batch_size,
         "context_max_chars": kb.context_max_chars,
         "multi_vector_fields": kb.multi_vector_fields,

@@ -37,7 +37,7 @@ class ResultSource(Enum):
     UNKNOWN = "unknown"  # Fallback when source cannot be determined
 
 
-@dataclass
+@dataclass(frozen=True)
 class SearchParams:
     """
     Encapsulates all search parameters for KnowledgeBase.search().
@@ -116,21 +116,21 @@ class SearchParams:
         # Normalize search_type to SearchType enum
         if isinstance(self.search_type, str):
             try:
-                self.search_type = SearchType(self.search_type.lower())
+                object.__setattr__(self, "search_type", SearchType(self.search_type.lower()))
             except ValueError:
                 valid_types = [t.value for t in SearchType]
                 raise ValueError(f"Invalid search_type '{self.search_type}'. Valid types: {valid_types}") from None
 
         # Auto-enable surrounding chunks if count specified
         if self.neighboring_chunks_count > 0:
-            self.enable_surrounding_chunks = True
+            object.__setattr__(self, "enable_surrounding_chunks", True)
 
         # Validate alpha range
         if not (0.0 <= self.alpha <= 1.0):
             raise ValueError("alpha must be between 0.0 and 1.0")
 
         if self.rrf_k is None:
-            self.rrf_k = get_fusion_config("reciprocal_rank_fusion").k_parameter
+            object.__setattr__(self, "rrf_k", get_fusion_config("reciprocal_rank_fusion").k_parameter)
         if isinstance(self.rrf_k, bool) or not isinstance(self.rrf_k, int) or self.rrf_k <= 0:
             raise ValueError(f"rrf_k must be a positive integer, got {self.rrf_k!r}")
 
@@ -138,7 +138,7 @@ class SearchParams:
             configured_half_life = get_global_default("freshness_half_life_days")
             if configured_half_life is None:
                 raise ValueError("global_search_defaults.freshness_half_life_days is not configured")
-            self.freshness_half_life_days = float(configured_half_life)
+            object.__setattr__(self, "freshness_half_life_days", float(configured_half_life))
         if self.freshness_half_life_days is not None and self.freshness_half_life_days <= 0:
             raise ValueError(f"freshness_half_life_days must be positive, got {self.freshness_half_life_days!r}")
 
@@ -176,9 +176,9 @@ class SearchParams:
         validated = validate_search_config(config)
 
         if self.similarity_threshold is None:
-            self.similarity_threshold = validated["similarity_threshold"]
-        self.top_k = validated["top_k"]
-        self.neighboring_chunks_count = validated["context_window"]
+            object.__setattr__(self, "similarity_threshold", validated["similarity_threshold"])
+        object.__setattr__(self, "top_k", validated["top_k"])
+        object.__setattr__(self, "neighboring_chunks_count", validated["context_window"])
 
     def get_enhanced_filters(self) -> dict[str, Any] | None:
         """Get metadata filters for the search."""
@@ -210,14 +210,6 @@ class SearchParams:
             "enable_mmr": self.enable_mmr,
             "has_metadata_filters": bool(self.get_enhanced_filters()),
         }
-
-    def with_query(self, query: str) -> "SearchParams":
-        """Return a copy with the query set (for fluent API)."""
-        import copy
-
-        params = copy.copy(self)
-        params.query = query
-        return params
 
 
 # Backwards compatibility alias

@@ -137,7 +137,6 @@ def create_kb_instance(
         kb_metadata=kb_meta,
         chunk_context_model=chunk_context_model,
         enrichment_schema=enrichment_schema,
-        contextual_mode="field",
         multi_vector_fields=multi_vector_fields,
         default_title_alpha=default_title_alpha,
         default_field_alphas=default_field_alphas_map,

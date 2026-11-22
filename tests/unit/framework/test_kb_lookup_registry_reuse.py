@@ -123,7 +123,6 @@ def _db_config() -> dict:
         "enrichment_schema": None,
         "reranker_model": None,
         "multi_vector_fields": None,
-        "contextual_mode": "field",
         "contextual_batch_size": 10,
         "context_max_chars": 2500,
         "default_title_alpha": None,

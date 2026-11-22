@@ -19,15 +19,15 @@ logger = get_logger()
 
 @dataclass(frozen=True)
 class SourceDocument:
-    """Canonical extracted document owned by a knowledge-source loader."""
+    """Canonical extracted document owned by a knowledge-source loader.
+
+    ``content`` is the extracted text the loader chunked. ``local_path`` is set when the original file itself is the
+    readable stored document; otherwise the extracted text is what the KB stores for reading.
+    """
 
     source_file: str
-    content: str | None = None
+    content: str
     local_path: Path | None = None
-
-    def __post_init__(self) -> None:
-        if (self.content is None) == (self.local_path is None):
-            raise ValueError("source document must have exactly one of content or local_path")
 
 
 class SourceDocumentUnavailableError(RuntimeError):
@@ -73,13 +73,15 @@ class BaseKnowledgeSource(ABC):
 
         self._publish_source_document(SourceDocument(source_file=source_file, content=content))
 
-    def _record_local_source_document(self, source_file: str, local_path: str | Path) -> None:
+    def _record_local_source_document(self, source_file: str, local_path: str | Path, content: str) -> None:
         if not isinstance(source_file, str) or not source_file or source_file != source_file.strip():
             raise ValueError("source_file must be a non-empty trimmed string")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("source document content must be a non-empty string")
         path = Path(local_path)
         if not path.is_file():
             raise ValueError(f"source document path is not a file: {path}")
-        self._publish_source_document(SourceDocument(source_file=source_file, local_path=path))
+        self._publish_source_document(SourceDocument(source_file=source_file, content=content, local_path=path))
 
     def _publish_source_document(self, document: SourceDocument) -> None:
         source_documents = getattr(self, "_source_documents", None)

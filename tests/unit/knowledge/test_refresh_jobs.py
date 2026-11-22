@@ -52,7 +52,6 @@ class _FakeWebsiteKB:
         self.embedder = None
         self.enrichment_schema = None
         self.contextual_model = None
-        self.contextual_mode = None
         self.contextual_batch_size = None
         self.context_max_chars = None
         self.multi_vector_fields = None

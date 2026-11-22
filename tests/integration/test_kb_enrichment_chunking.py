@@ -23,6 +23,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session
 from framework.knowledge import kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor
 from framework.knowledge.source_files import (
@@ -191,7 +192,7 @@ async def test_invalid_json_fails_only_that_file_with_a_retryable_error(
 
 async def test_one_failed_chunk_context_fails_the_whole_file(make_kb, processing_tenant, monkeypatch, tmp_path):
     """Contextual retrieval is configured, so a file is indexed only with context on every chunk."""
-    kb = await make_kb(chunk_context_model="openai/gpt-4o-mini", contextual_mode="prepend", chunk_size=100)
+    kb = await make_kb(chunk_context_model="openai/gpt-4o-mini", chunk_size=100)
     content = " ".join(f"Supplier incident evidence item {index} covers recovery." for index in range(120)).encode()
     source = _source(kb.id, "contextual", content, ".txt", "text/plain")
     calls = 0
@@ -218,6 +219,57 @@ async def test_one_failed_chunk_context_fails_the_whole_file(make_kb, processing
         assert await _chunks(kb.id, source.document_id) == []
     finally:
         await _delete_jobs([job_id])
+
+
+async def test_chunk_context_is_generated_from_the_extracted_document(
+    make_kb, processing_tenant, monkeypatch, tmp_path
+):
+    """Fails when the context model sees anything but the file's extracted text (for example the chunks joined back
+    together, which repeats every overlap region), or when the context is written into the chunk text instead of the
+    chunk's ``context`` field."""
+    kb = await make_kb(chunk_context_model="openai/gpt-4o-mini", chunk_size=100)
+    text = " ".join(f"Clause {index} assigns supplier recovery duty {index}." for index in range(60))
+    content = text.encode()
+    source = _source(kb.id, "contextual-source", content, ".txt", "text/plain")
+    documents_seen: list[str] = []
+
+    async def create_chat_completion(messages, **_kwargs):
+        prompt = messages[0]["content"]
+        documents_seen.append(prompt.split("<document>\n", 1)[1].split("\n</document>", 1)[0])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Supplier duty clause."))])
+
+    monkeypatch.setattr(
+        ContextualChunkProcessor,
+        "llm_service",
+        property(lambda _self: SimpleNamespace(create_chat_completion=create_chat_completion)),
+    )
+    job_id, _ = await _ingest(kb, processing_tenant, monkeypatch, tmp_path, {source: content})
+    try:
+        chunks = await _chunks(kb.id, source.document_id)
+        assert len(chunks) > 1
+        assert documents_seen == [text] * len(chunks)
+        assert {chunk["chunk_metadata"]["context"] for chunk in chunks} == {"Supplier duty clause."}
+        assert all(chunk["content"] in text for chunk in chunks)
+    finally:
+        await _delete_jobs([job_id])
+
+
+async def test_stored_config_with_retired_contextual_mode_still_loads(make_kb):
+    """Fails when a KB row saved with the retired ``contextual_mode`` key no longer loads, loads without the
+    ``context`` field vector, or gets a different indexing fingerprint (which would mark its index stale)."""
+    kb = await make_kb(chunk_context_model="openai/gpt-4o-mini")
+    async with get_async_session() as session:
+        await session.execute(
+            sa.text("UPDATE knowledge_bases SET config = config || CAST(:retired AS jsonb) WHERE id = :id"),
+            {"retired": '{"contextual_mode": "field"}', "id": UUID(kb.id)},
+        )
+        await session.commit()
+
+    loaded = await KnowledgeBase.load_from_database(kb.id, include_empty=True)
+
+    assert loaded is not None
+    assert loaded.multi_vector_fields == ["context"]
+    assert build_kb_cache_fingerprint(loaded) == build_kb_cache_fingerprint(kb)
 
 
 async def test_failed_metadata_enrichment_fails_that_file_and_indexes_the_rest(

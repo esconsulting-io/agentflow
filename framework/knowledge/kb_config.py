@@ -85,7 +85,6 @@ class KBConfig:
     multi_vector_fields: list[str] = field(default_factory=list)
 
     # Contextual retrieval config
-    contextual_mode: str = "field"
     contextual_batch_size: int = 10
     context_max_chars: int = 320
 
