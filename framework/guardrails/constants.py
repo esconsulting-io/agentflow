@@ -29,7 +29,10 @@ class GuardrailEvaluationStatus(StrEnum):
     ``allowed`` / ``caution`` / ``flagged`` / ``blocked`` are verdict outcomes; ``failed_open`` and ``failed_closed``
     mean the evaluation could not complete (background runs continue, blocking runs refuse). A positive background
     prompt verdict moves through ``block_pending`` → ``block_applying`` and ends ``blocked``, ``superseded`` (a newer
-    turn made it moot) or ``blocked_not_applied`` (the replacement could not be applied).
+    turn made it moot) or ``blocked_not_applied`` (the replacement could not be applied). A background response
+    verdict is ``flagged``, then ``remediated`` (a corrected answer replaced the published one) or ``replaced`` (the
+    configured message replaced it); a flagged response that was left as published carries a
+    ``remediation_skip_reason``.
     """
 
     ALLOWED = "allowed"
@@ -42,3 +45,5 @@ class GuardrailEvaluationStatus(StrEnum):
     BLOCK_APPLYING = "block_applying"
     SUPERSEDED = "superseded"
     BLOCKED_NOT_APPLIED = "blocked_not_applied"
+    REMEDIATED = "remediated"
+    REPLACED = "replaced"

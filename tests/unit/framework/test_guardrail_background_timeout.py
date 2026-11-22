@@ -70,6 +70,7 @@ async def test_runtime_mode_selects_provider_timeout_without_changing_verdict(pr
         conversation_id="conv_guardrail_timeout",
         root_call_id="call_guardrail_timeout",
         model_policy=None,
+        conversation_context=(),
     )
     assert evaluation.passed is True
     assert evaluation.state == 0
@@ -92,6 +93,7 @@ async def test_background_deadline_does_not_retry_or_swallow_provider_failure(pr
             conversation_id="conv_guardrail_timeout",
             root_call_id="call_guardrail_timeout",
             model_policy=None,
+            conversation_context=(),
         )
     assert provider.await_count == 1
 
@@ -109,6 +111,7 @@ async def test_background_deadline_override_is_independent_of_blocking_budget(pr
             conversation_id="conv_guardrail_timeout",
             root_call_id="call_guardrail_timeout",
             model_policy=None,
+            conversation_context=(),
         )
     assert [invocation.kwargs["request_timeout"] for invocation in provider.await_args_list] == [135, 7]
 
@@ -127,6 +130,7 @@ async def test_mixed_modes_never_extend_a_blocking_guardrail_budget(provider):
         conversation_id="conv_guardrail_timeout",
         root_call_id="call_guardrail_timeout",
         model_policy=None,
+        conversation_context=(),
     )
     assert provider.await_count == 1
     assert provider.await_args.kwargs["request_timeout"] == 15
@@ -155,6 +159,7 @@ async def test_deterministic_blocking_policy_also_keeps_mixed_evaluation_short(p
         conversation_id="conv_guardrail_timeout",
         root_call_id="call_guardrail_timeout",
         model_policy=None,
+        conversation_context=(),
     )
     assert provider.await_args.kwargs["request_timeout"] == 15
 
@@ -176,6 +181,7 @@ async def test_policy_native_primary_uses_the_plan_deadline(provider, mode, expe
             conversation_id="conv_guardrail_timeout",
             root_call_id="call_guardrail_timeout",
             model_policy=None,
+            conversation_context=(),
         )
     ).passed is True
     assert provider.await_count == 1

@@ -97,6 +97,10 @@ class GuardrailExecutionPlan:
             for item in group
         )
 
+    def response_steering(self) -> tuple[str, ...]:
+        """The system-prompt instructions the blocking response guardrails derive from their config."""
+        return tuple(item.steering(item.config) for item in self.response_blocking if item.steering is not None)
+
     def for_turn(self, *, user_message_number: int) -> GuardrailExecutionPlan:
         """Narrow the agent's plan to the guardrails this turn should run.
 
@@ -132,6 +136,32 @@ class GuardrailEvaluation:
     feedback: tuple[str, ...] = ()
     replacement_message: str | None = None
     end_turn: bool = False
+
+
+def prompt_guardrail_groups(
+    guardrails: tuple[GuardrailRuntime, ...],
+    *,
+    agent_input: str,
+    user_prompt: str | None,
+) -> tuple[tuple[str, tuple[GuardrailRuntime, ...]], ...]:
+    """Pair each prompt guardrail with the text it judges.
+
+    ``user_prompt`` is the text the user typed, or ``None`` when no user typed this input (a delegation or a
+    follow-up); ``user_prompt_only`` guardrails judge only that text and do not run without it. Every other
+    guardrail judges the agent input.
+    """
+    if user_prompt == agent_input:
+        groups = ((agent_input, guardrails),)
+    else:
+        groups = (
+            (agent_input, tuple(item for item in guardrails if not item.user_prompt_only)),
+            *(
+                ((user_prompt, tuple(item for item in guardrails if item.user_prompt_only)),)
+                if user_prompt is not None
+                else ()
+            ),
+        )
+    return tuple(group for group in groups if group[1])
 
 
 def _runtime_from_row(row: dict[str, object]) -> GuardrailRuntime:
@@ -258,7 +288,7 @@ async def evaluate_guardrails(
     conversation_id: str | None,
     root_call_id: str | None,
     model_policy: TenantModelPolicy | None,
-    conversation_context: tuple[dict[str, str], ...] = (),
+    conversation_context: tuple[dict[str, str], ...],
 ) -> GuardrailEvaluation:
     """Evaluate ``content`` against guardrails already resolved for this caller by the execution plan.
 
@@ -357,8 +387,14 @@ async def record_guardrail_run_evaluation(
     attempt: int | None = None,
     error_type: str | None = None,
     error_message: str | None = None,
+    remediation_skip_reason: str | None = None,
 ) -> None:
-    """Persist the latest outcome and its stage/mode on a conversation run."""
+    """Persist the latest outcome and its stage/mode on a conversation run.
+
+    Without an explicit ``status``, a positive blocking verdict is ``blocked`` and a positive background verdict is
+    ``flagged``: a background check replaces nothing by itself, so only the step that replaces an answer records
+    that it did.
+    """
     if run_id is None:
         return
     if status is None:
@@ -367,7 +403,7 @@ async def record_guardrail_run_evaluation(
         if evaluation.state == GUARDRAIL_BLOCK_STATE:
             status = (
                 GuardrailEvaluationStatus.FLAGGED
-                if stage == "response" and execution_mode == "background"
+                if execution_mode == "background"
                 else GuardrailEvaluationStatus.BLOCKED
             )
         elif evaluation.state == GUARDRAIL_CAUTION_STATE:
@@ -385,6 +421,7 @@ async def record_guardrail_run_evaluation(
         attempt=attempt,
         error_type=error_type,
         error_message=error_message,
+        remediation_skip_reason=remediation_skip_reason,
     )
     await ConversationService.record_run_guardrail_evaluation(
         run_id,

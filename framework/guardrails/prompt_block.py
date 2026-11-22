@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import time
 from typing import Any, cast
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.cancellation import cancel_call, wait_for_call_inactive
@@ -37,6 +38,7 @@ from framework.guardrails.parsing import (
     GUARDRAIL_DIALOGUE_MESSAGE_MAX_CHARS,
     guardrail_conversation_context,
 )
+from framework.guardrails.review import guardrail_replacement_metadata
 from framework.guardrails.settlement import (
     STALE_SETTLEMENT_AFTER,
     PromptGuardrailBlockOutcome,
@@ -45,6 +47,7 @@ from framework.guardrails.settlement import (
     renew_block_application,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.services.conversation_root_turn_service import detached_root_turn
@@ -74,6 +77,7 @@ class PromptGuardrailJob:
     user_text: str
     target_user_seq: int
     target_assistant_seq: int
+    dialogue: tuple[dict[str, str], ...]
     model_policy_overlay: RuntimeModelPolicyOverlay | None = None
     # Compare variants beyond the first, as (root_call_id, target_assistant_seq).
     # Every variant answers the same user prompt, so one verdict governs all of
@@ -127,6 +131,12 @@ async def prepare_prompt_guardrails(
     if enabled is False:
         return GuardrailExecutionPlan()
 
+    turn = await resolve_prompt_guardrail_turn(
+        await resolve_guardrail_execution_plan(agent_id),
+        conversation_id=conversation_id,
+        message_id=message_id,
+        prior_history=(),
+    )
     job = PromptGuardrailJob(
         tenant=tenant,
         user_id=user_id,
@@ -138,22 +148,109 @@ async def prepare_prompt_guardrails(
         user_text=user_text,
         target_user_seq=target_user_seq,
         target_assistant_seq=target_assistant_seq,
+        dialogue=turn.dialogue,
         model_policy_overlay=model_policy_overlay,
         variant_targets=variant_targets,
     )
-    plan = await resolve_guardrail_execution_plan(agent_id)
-    if plan.needs_user_message_number():
-        message_number = await _target_user_message_number(job)
-        if message_number is None:
-            raise RuntimeError(
-                f"Prompt guardrail target {message_id!r} is not the persisted user message at seq {target_user_seq}"
-            )
-        plan = plan.for_turn(user_message_number=message_number)
     _schedule_prompt_guardrails(
         job,
-        execution_plan=plan,
+        execution_plan=turn.plan,
     )
-    return plan
+    return turn.plan
+
+
+@dataclass(frozen=True, slots=True)
+class PromptGuardrailTurn:
+    """An agent's guardrail plan narrowed to one input, and the prior dialogue its prompt guardrails see."""
+
+    plan: GuardrailExecutionPlan
+    dialogue: tuple[dict[str, str], ...]
+
+
+async def resolve_prompt_guardrail_turn(
+    plan: GuardrailExecutionPlan,
+    *,
+    conversation_id: str | None,
+    message_id: str | None,
+    prior_history: Sequence[Mapping[str, Any]],
+) -> PromptGuardrailTurn:
+    """Narrow ``plan`` to one input by cadence and collect the dialogue its prompt guardrails see.
+
+    The cadence ordinal counts the user's messages. An input with a persisted message (a chat message, a follow-up
+    seed, or a delegation inside either) is counted in its conversation: the number of user-visible root user
+    messages up to and including it, and at least 1. A follow-up seed and a delegated query are not user messages,
+    so they share the number of the user message they continue. The dialogue is the user-visible root dialogue
+    before that message. An input without a persisted message counts the user messages of ``prior_history``, its
+    own history, plus one, and reads its dialogue there.
+    """
+    if conversation_id is None or message_id is None:
+        user_message_number = 1 + sum(
+            1
+            for message in prior_history
+            if message.get("role") in (MessageRole.USER, MessageRole.USER.value)
+            and not message.get(INJECTED_CONTINUATION_KEY)
+        )
+        turn_plan = plan.for_turn(user_message_number=user_message_number)
+        return PromptGuardrailTurn(
+            plan=turn_plan,
+            dialogue=guardrail_conversation_context(prior_history) if _reads_dialogue(turn_plan) else (),
+        )
+    if not plan.needs_user_message_number() and not _reads_dialogue(plan):
+        return PromptGuardrailTurn(plan=plan, dialogue=())
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        message_seq = await session.scalar(
+            select(ConversationPart.seq).where(
+                ConversationPart.id == message_id,
+                ConversationPart.conversation_id == conversation_id,
+                active_parts_filter(),
+            )
+        )
+        if message_seq is None:
+            raise RuntimeError(f"Prompt guardrail input {message_id!r} is not a message of {conversation_id!r}")
+        turn_plan = plan
+        if plan.needs_user_message_number():
+            user_messages = (
+                await session.execute(
+                    select(func.count()).where(
+                        ConversationPart.conversation_id == conversation_id,
+                        ConversationPart.part_type == "user",
+                        ConversationPart.seq <= message_seq,
+                        *visible_root_message_part_filter(),
+                    )
+                )
+            ).scalar_one()
+            turn_plan = plan.for_turn(user_message_number=max(user_messages, 1))
+        if not _reads_dialogue(turn_plan):
+            return PromptGuardrailTurn(plan=turn_plan, dialogue=())
+        rows = (
+            await session.execute(
+                select(
+                    ConversationPart.part_type,
+                    func.left(ConversationPart.content, GUARDRAIL_DIALOGUE_MESSAGE_MAX_CHARS),
+                )
+                .where(
+                    ConversationPart.conversation_id == conversation_id,
+                    ConversationPart.seq < message_seq,
+                    *visible_root_message_part_filter(),
+                )
+                .order_by(ConversationPart.seq.desc())
+                .limit(GUARDRAIL_DIALOGUE_MAX_MESSAGES)
+            )
+        ).all()
+    return PromptGuardrailTurn(
+        plan=turn_plan,
+        dialogue=guardrail_conversation_context(
+            [
+                {"role": "user" if part_type == "user" else "assistant", "content": content}
+                for part_type, content in reversed(rows)
+            ]
+        ),
+    )
+
+
+def _reads_dialogue(plan: GuardrailExecutionPlan) -> bool:
+    return any(guardrail.uses_conversation_context for guardrail in (*plan.prompt_blocking, *plan.prompt_background))
 
 
 async def _effective_guardrail_model_policy(job: PromptGuardrailJob) -> TenantModelPolicy | None:
@@ -162,32 +259,6 @@ async def _effective_guardrail_model_policy(job: PromptGuardrailJob) -> TenantMo
         return None
     tenant_policy = await get_tenant_llm_service().get_model_policy(job.tenant)
     return apply_runtime_model_policy_overlay(tenant_policy, job.model_policy_overlay)
-
-
-async def _load_guardrail_dialogue(job: PromptGuardrailJob) -> tuple[dict[str, str], ...]:
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        rows = (
-            await session.execute(
-                select(
-                    ConversationPart.part_type,
-                    func.left(ConversationPart.content, GUARDRAIL_DIALOGUE_MESSAGE_MAX_CHARS),
-                )
-                .where(
-                    ConversationPart.conversation_id == job.conversation_id,
-                    ConversationPart.seq < job.target_user_seq,
-                    *visible_root_message_part_filter(),
-                )
-                .order_by(ConversationPart.seq.desc())
-                .limit(GUARDRAIL_DIALOGUE_MAX_MESSAGES)
-            )
-        ).all()
-    return guardrail_conversation_context(
-        [
-            {"role": "user" if part_type == "user" else "assistant", "content": content}
-            for part_type, content in reversed(rows)
-        ]
-    )
 
 
 async def _run_prompt_guardrails(
@@ -204,11 +275,6 @@ async def _run_prompt_guardrails(
         started = time.perf_counter()
         try:
             effective_policy = await _effective_guardrail_model_policy(job)
-            dialogue = (
-                await _load_guardrail_dialogue(job)
-                if any(guardrail.uses_conversation_context for guardrail in guardrails)
-                else ()
-            )
             evaluation = await evaluate_guardrails(
                 job.user_text,
                 guardrails,
@@ -217,7 +283,7 @@ async def _run_prompt_guardrails(
                 conversation_id=job.conversation_id,
                 root_call_id=job.root_call_id,
                 model_policy=effective_policy,
-                conversation_context=dialogue,
+                conversation_context=job.dialogue,
             )
         except Exception as exc:  # noqa: BLE001 - background guardrail failure must fail open
             safe_error_message = redact_text(str(exc), max_chars=512)
@@ -363,32 +429,6 @@ async def apply_prompt_guardrail_block(
     if not await _target_is_latest_visible_user(job):
         return GuardrailEvaluationStatus.SUPERSEDED
     return GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED
-
-
-async def _target_user_message_number(job: PromptGuardrailJob) -> int | None:
-    """Return the persisted target user message ordinal."""
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            select(
-                func.count().filter(
-                    and_(
-                        ConversationPart.id == job.message_id,
-                        ConversationPart.seq == job.target_user_seq,
-                    )
-                ),
-                func.count().filter(ConversationPart.seq < job.target_user_seq),
-            ).where(
-                ConversationPart.conversation_id == job.conversation_id,
-                ConversationPart.part_type == "user",
-                ConversationPart.seq <= job.target_user_seq,
-                *visible_root_message_part_filter(),
-            )
-        )
-        target_count, earlier_count = result.one()
-    if target_count != 1:
-        return None
-    return earlier_count + 1
 
 
 async def _target_is_latest_visible_user(job: PromptGuardrailJob) -> bool:
@@ -587,10 +627,9 @@ def _hide_assistant_row(
         metadata = dict(current_metadata)
     metadata.update(
         {
+            **guardrail_replacement_metadata(verdict, blocked=True),
             "ui_hidden": True,
-            "guardrail_block": True,
             "guardrail_replaced_by": block_part_id,
-            "guardrail_triggered_ids": list(verdict.triggered_guardrail_ids),
             "stream_state": "completed",
             "partial": False,
         }
@@ -620,19 +659,14 @@ async def _bump_conversation_for_visible_guardrail_block(
 
 
 def _blocked_assistant_metadata(verdict: GuardrailEvaluation) -> dict[str, Any]:
-    metadata: dict[str, Any] = {
+    return {
+        **guardrail_replacement_metadata(verdict, blocked=True),
         "content_type": "text",
         "stream_state": "completed",
         "partial": False,
-        "guardrail_block": True,
-        "guardrail_triggered_ids": list(verdict.triggered_guardrail_ids),
-        "guardrail_label": verdict.label,
         "trace_transcript": True,
         "trace_phase_name": "text_output",
     }
-    if verdict.evidence:
-        metadata["guardrail_evidence"] = verdict.evidence
-    return metadata
 
 
 def _blocked_part_id(root_call_id: str) -> str:

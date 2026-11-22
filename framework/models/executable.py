@@ -246,7 +246,6 @@ class ExecutionContext:
     message_id: str | None = None
     conversation_history: list[dict[str, Any]] = field(default_factory=list)
     guardrail_dialogue: tuple[dict[str, str], ...] = field(default=(), repr=False)
-    response_guardrail_max_characters: int | None = None
     final_result_override: str | None = None
     citation_invocation: "CitationInvocation | None" = field(default=None, repr=False)
     cancellation_token: asyncio.Event | None = None

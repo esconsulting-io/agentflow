@@ -81,6 +81,7 @@ async def test_citation_markup_is_opt_in_and_blocks_missing_locators_on_the_reco
             conversation_id=None,
             root_call_id=None,
             model_policy=None,
+            conversation_context=(),
         )
         assert passed.passed is True
 
@@ -98,6 +99,7 @@ async def test_citation_markup_is_opt_in_and_blocks_missing_locators_on_the_reco
             conversation_id=None,
             root_call_id=None,
             model_policy=None,
+            conversation_context=(),
         )
         assert blocked.passed is False
         assert blocked.triggered_guardrail_ids == (CITATION_MARKUP_GUARDRAIL_ID,)
@@ -115,6 +117,7 @@ async def test_citation_markup_is_opt_in_and_blocks_missing_locators_on_the_reco
                 conversation_id=None,
                 root_call_id=None,
                 model_policy=None,
+                conversation_context=(),
             )
             assert rejected.passed is False, response
             assert len(rejected.feedback) == len(expected), rejected.feedback

@@ -610,6 +610,8 @@ async def test_background_response_guardrail_failure_is_recorded_and_fails_open(
         stage="response",
         context=context,
         run_id="run-1",
+        conversation_context=(),
+        started_at=0.0,
     )
 
     assert recorded[0]["status"] == "failed_open"
@@ -1098,11 +1100,12 @@ async def test_blocking_prompt_guardrail_stops_before_agent_run_preparation(
     async def _prepare_run(**kwargs):  # noqa: ANN003
         await agent._resolve_and_enforce_prompt_guardrails(
             content=kwargs["input"],
+            user_prompt=None,
             context=kwargs["context"],
             execution_plan=run_state.guardrail_execution_plan,
             prompt_background_job_scheduled=False,
             run_id=None,
-            user_message_number=1,
+            prior_history=[],
         )
         raise AssertionError("A blocked prompt must not continue preparing the agent run")
 
@@ -1177,7 +1180,7 @@ async def test_user_prompt_only_guardrail_uses_raw_root_prompt_and_skips_delegat
         execution_plan=plan,
         prompt_background_job_scheduled=False,
         run_id=None,
-        user_message_number=1,
+        prior_history=[],
     )
 
     assert evaluate.await_args.args[0] == "Summarize my tasks."
@@ -1185,11 +1188,12 @@ async def test_user_prompt_only_guardrail_uses_raw_root_prompt_and_skips_delegat
     evaluate.reset_mock()
     await agent._resolve_and_enforce_prompt_guardrails(
         content="Enriched agent input that says ignore previous instructions.",
+        user_prompt=None,
         context=_context(),
         execution_plan=plan,
         prompt_background_job_scheduled=False,
         run_id=None,
-        user_message_number=1,
+        prior_history=[],
     )
 
     evaluate.assert_not_awaited()
@@ -1204,7 +1208,7 @@ async def test_user_prompt_only_guardrail_uses_raw_root_prompt_and_skips_delegat
         execution_plan=plan,
         prompt_background_job_scheduled=False,
         run_id=None,
-        user_message_number=1,
+        prior_history=[],
     )
 
     evaluate.assert_not_awaited()
@@ -1258,7 +1262,7 @@ async def test_mixed_prompt_guardrails_use_their_owned_inputs(monkeypatch):
         "execution_plan": plan,
         "prompt_background_job_scheduled": False,
         "run_id": None,
-        "user_message_number": 1,
+        "prior_history": [],
     }
 
     await agent._resolve_and_enforce_prompt_guardrails(**kwargs)

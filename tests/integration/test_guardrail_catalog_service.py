@@ -305,6 +305,7 @@ async def test_a_failed_policy_native_evaluation_is_not_rerun_on_another_model(
                 conversation_id=f"conv-{uuid.uuid4().hex}",
                 root_call_id=f"call-{uuid.uuid4().hex}",
                 model_policy=policy,
+                conversation_context=(),
             )
         # Each assigned model ran once; the failed PII check was never sent to the other guardrail's model.
         assert sorted(calls) == sorted([GPT_OSS_SAFEGUARD_MODEL, other_model])

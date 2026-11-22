@@ -242,10 +242,18 @@ async def test_maximum_response_length_counts_unicode_code_points() -> None:
             conversation_id=None,
             root_call_id=None,
             model_policy=None,
+            conversation_context=(),
         )
     ).passed is True
     result = await execution.evaluate_guardrails(
-        "a😀bc", (guardrail,), stage="response", tenant=None, conversation_id=None, root_call_id=None, model_policy=None
+        "a😀bc",
+        (guardrail,),
+        stage="response",
+        tenant=None,
+        conversation_id=None,
+        root_call_id=None,
+        model_policy=None,
+        conversation_context=(),
     )
 
     assert result.passed is False
@@ -322,6 +330,7 @@ async def test_llm_response_guardrail_uses_response_stage_and_returns_feedback(m
         conversation_id="conversation-1",
         root_call_id="call-1",
         model_policy=None,
+        conversation_context=(),
     )
 
     assert result.passed is False

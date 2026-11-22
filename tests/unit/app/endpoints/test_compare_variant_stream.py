@@ -401,6 +401,7 @@ def test_guardrail_job_applies_one_verdict_to_every_variant():
         user_text="hi",
         target_user_seq=0,
         target_assistant_seq=52,
+        dialogue=(),
         variant_targets=(("call_root__v1", 65587),),
     )
 
@@ -419,6 +420,7 @@ def test_single_completion_guardrail_job_targets_only_itself():
         user_text="hi",
         target_user_seq=0,
         target_assistant_seq=52,
+        dialogue=(),
     )
 
     assert job.all_targets == (("call_root", 52),)

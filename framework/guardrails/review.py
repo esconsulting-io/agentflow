@@ -12,13 +12,15 @@ from framework.utils.datetime_utils import utc_now_naive
 _STATUS_PRIORITY: dict[str, int] = {
     GuardrailEvaluationStatus.CAUTION: 1,
     GuardrailEvaluationStatus.FLAGGED: 2,
-    GuardrailEvaluationStatus.FAILED_OPEN: 3,
-    GuardrailEvaluationStatus.FAILED_CLOSED: 4,
-    GuardrailEvaluationStatus.SUPERSEDED: 5,
-    GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED: 6,
-    GuardrailEvaluationStatus.BLOCK_PENDING: 7,
-    GuardrailEvaluationStatus.BLOCK_APPLYING: 8,
-    GuardrailEvaluationStatus.BLOCKED: 9,
+    GuardrailEvaluationStatus.REMEDIATED: 3,
+    GuardrailEvaluationStatus.FAILED_OPEN: 4,
+    GuardrailEvaluationStatus.FAILED_CLOSED: 5,
+    GuardrailEvaluationStatus.SUPERSEDED: 6,
+    GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED: 7,
+    GuardrailEvaluationStatus.REPLACED: 8,
+    GuardrailEvaluationStatus.BLOCK_PENDING: 9,
+    GuardrailEvaluationStatus.BLOCK_APPLYING: 10,
+    GuardrailEvaluationStatus.BLOCKED: 11,
 }
 _REVIEWABLE_STATUSES = frozenset(_STATUS_PRIORITY)
 
@@ -37,6 +39,7 @@ _REVIEW_KEYS = (
     "apply_heartbeat_at",
     "error_type",
     "error_message",
+    "remediation_skip_reason",
 )
 
 
@@ -67,6 +70,7 @@ def build_guardrail_evaluation_record(
     attempt: int | None = None,
     error_type: str | None = None,
     error_message: str | None = None,
+    remediation_skip_reason: str | None = None,
 ) -> dict[str, Any]:
     """Build one evaluation record for ``conversation_runs.metadata.guardrails``; ``None`` fields are omitted."""
     record: dict[str, Any] = {
@@ -91,7 +95,25 @@ def build_guardrail_evaluation_record(
         record["error_type"] = error_type
     if error_message is not None:
         record["error_message"] = error_message
+    if remediation_skip_reason is not None:
+        record["remediation_skip_reason"] = remediation_skip_reason
     return record
+
+
+def guardrail_replacement_metadata(verdict: GuardrailVerdictFields, *, blocked: bool) -> dict[str, Any]:
+    """The guardrail fields a replaced assistant answer carries in ``conversation_parts.extra_metadata``.
+
+    ``blocked`` marks an answer replaced by the guardrail's configured message; a corrected answer is not blocked.
+    ``guardrail_review_from_assistant_extra`` reads these fields back.
+    """
+    metadata: dict[str, Any] = {
+        "guardrail_block": blocked,
+        "guardrail_triggered_ids": list(verdict.triggered_guardrail_ids),
+        "guardrail_label": verdict.label,
+    }
+    if verdict.evidence is not None:
+        metadata["guardrail_evidence"] = verdict.evidence
+    return metadata
 
 
 def is_reviewable_guardrail_evaluation(evaluation: dict[str, Any]) -> bool:

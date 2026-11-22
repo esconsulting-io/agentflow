@@ -99,6 +99,7 @@ def _job(
         user_text="hello",
         target_user_seq=target_user_seq,
         target_assistant_seq=target_assistant_seq,
+        dialogue=(),
         model_policy_overlay=model_policy_overlay,
     )
 
@@ -477,19 +478,6 @@ def _background_prompt_plan(slug: str, *, model: str = "openai/gpt-5.4-mini") ->
             ),
         )
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("counts", "expected"),
-    [((1, 0), 1), ((1, 2), 3), ((0, 0), None)],
-)
-async def test_first_target_message_uses_one_bounded_aggregate_query(monkeypatch, counts, expected) -> None:
-    session = _FakeSession(latest_user=counts, assistant_rows=[])
-    monkeypatch.setattr(prompt_block, "get_database", AsyncMock(return_value=_FakeDb(session)))
-
-    assert await prompt_block._target_user_message_number(_job()) == expected
-    assert len(session.execute_calls) == 1
 
 
 @pytest.mark.asyncio
@@ -1150,33 +1138,6 @@ def test_hide_assistant_row_handles_null_metadata() -> None:
     assert row.extra_metadata["guardrail_replaced_by"] == "guardrail_block_1"
 
 
-def _cadence_runtime(slug: str, cadence: str) -> GuardrailRuntime:
-    return GuardrailRuntime(
-        slug=slug,
-        stage="prompt",
-        execution_mode="background",
-        evaluator_type="llm",
-        cadence=cadence,
-        policy="policy",
-        model="openai/gpt-5.4-mini",
-        config={},
-        replacement_message="blocked",
-    )
-
-
-def _mixed_cadence_plan() -> GuardrailExecutionPlan:
-    """What the first-message superset looks like: both cadences resolved."""
-    return GuardrailExecutionPlan(
-        prompt_blocking=(_cadence_runtime("blocking_first", "first_message"),),
-        prompt_background=(
-            _cadence_runtime("background_every", "every_turn"),
-            _cadence_runtime("background_first", "first_message"),
-        ),
-        response_blocking=(_cadence_runtime("response_every", "every_turn"),),
-        response_background=(_cadence_runtime("response_first", "first_message"),),
-    )
-
-
 def _patch_plan_resolution(monkeypatch, resolver) -> None:
     monkeypatch.setattr(prompt_block, "resolve_guardrail_execution_plan", resolver)
     monkeypatch.setattr(prompt_block, "_schedule_prompt_guardrails", Mock())
@@ -1201,70 +1162,6 @@ async def _prepare(**overrides):
 
 
 @pytest.mark.asyncio
-async def test_every_message_plan_does_not_count_prior_messages(monkeypatch) -> None:
-    from framework.guardrails.execution import GuardrailExecutionPlan
-
-    expected = GuardrailExecutionPlan(prompt_background=(_cadence_runtime("every_message", "every_turn"),))
-    target_number = AsyncMock()
-    _patch_plan_resolution(monkeypatch, AsyncMock(return_value=expected))
-    monkeypatch.setattr(prompt_block, "_target_user_message_number", target_number)
-
-    assert await _prepare() == expected
-    target_number.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("ordinal", "expected"), [(1, {"first_two"}), (2, {"first_two", "every_second"}), (3, set()), (4, {"every_second"})]
-)
-async def test_cadence_uses_the_persisted_user_message_ordinal(monkeypatch, ordinal, expected) -> None:
-    from dataclasses import replace
-
-    plan = GuardrailExecutionPlan(
-        prompt_background=(
-            replace(_cadence_runtime("first_two", "first_message"), check_every_n_messages=2),
-            replace(_cadence_runtime("every_second", "every_turn"), check_every_n_messages=2),
-        )
-    )
-    _patch_plan_resolution(monkeypatch, AsyncMock(return_value=plan))
-    monkeypatch.setattr(prompt_block, "_target_user_message_number", AsyncMock(return_value=ordinal))
-
-    assert {item.slug for item in (await _prepare()).prompt_background} == expected
-
-
-@pytest.mark.asyncio
-async def test_later_turns_filter_the_first_message_guardrails_back_out(monkeypatch) -> None:
-    """The agent-wide plan is only safe if the non-first-message turn narrows it."""
-
-    async def _resolve(_agent_id):
-        return _mixed_cadence_plan()
-
-    _patch_plan_resolution(monkeypatch, _resolve)
-    monkeypatch.setattr(prompt_block, "_target_user_message_number", AsyncMock(return_value=2))
-
-    plan = await _prepare()
-
-    assert plan.prompt_blocking == ()
-    assert {item.slug for item in plan.prompt_background} == {"background_every"}
-    assert {item.slug for item in plan.response_blocking} == {"response_every"}
-    assert plan.response_background == ()
-
-
-@pytest.mark.asyncio
-async def test_unpersisted_guardrail_target_still_raises(monkeypatch) -> None:
-    """A ``None`` first-message answer stays fatal even though the plan resolved."""
-
-    async def _resolve(_agent_id):
-        return _mixed_cadence_plan()
-
-    _patch_plan_resolution(monkeypatch, _resolve)
-    monkeypatch.setattr(prompt_block, "_target_user_message_number", AsyncMock(return_value=None))
-
-    with pytest.raises(RuntimeError, match="is not the persisted user message"):
-        await _prepare()
-
-
-@pytest.mark.asyncio
 async def test_guardrail_list_failure_propagates(monkeypatch) -> None:
     """The gather must not swallow either side's failure."""
 
@@ -1272,7 +1169,6 @@ async def test_guardrail_list_failure_propagates(monkeypatch) -> None:
         raise ValueError("assignment read failed")
 
     _patch_plan_resolution(monkeypatch, _resolve)
-    monkeypatch.setattr(prompt_block, "_target_user_message_number", AsyncMock(return_value=1))
 
     with pytest.raises(ValueError, match="assignment read failed"):
         await _prepare()

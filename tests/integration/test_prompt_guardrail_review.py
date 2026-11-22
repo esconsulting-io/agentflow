@@ -135,6 +135,7 @@ async def test_review_reports_how_a_background_prompt_block_settled(
                 user_text="Call me on 555-0100.",
                 target_user_seq=seq,
                 target_assistant_seq=seq + 1,
+                dialogue=(),
             ),
             execution_plan=plan,
         )

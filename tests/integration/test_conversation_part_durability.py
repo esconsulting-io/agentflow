@@ -26,7 +26,7 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.guardrails.response_remediation import replace_published_answer
+from framework.guardrails.response_remediation import PublishedAnswer, replace_published_answer
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
@@ -518,13 +518,12 @@ async def test_background_guardrail_updates_only_the_active_answer(owned_agent_r
                 extra_metadata={"final_response": True},
             )
         )
+    tenant = owned_agent_runtime.identity.tenant_id
+    assert tenant is not None
     assert await replace_published_answer(
-        conversation_id=conversation_id,
-        root_call_id=root,
-        seq=1,
-        original="original",
+        PublishedAnswer(tenant=tenant, conversation_id=conversation_id, root_call_id=root, seq=1, content="original"),
         replacement="corrected",
-        blocked=False,
+        metadata={"guardrail_block": False},
     )
     # Regenerate a different, still-unreviewed answer while its verdict is pending.
     pending_root = f"{root}_pending"
@@ -583,12 +582,11 @@ async def test_background_guardrail_updates_only_the_active_answer(owned_agent_r
             part_id=new_answer_id, content="regenerated", stream_state="completed"
         )
     assert not await replace_published_answer(
-        conversation_id=conversation_id,
-        root_call_id=pending_root,
-        seq=2,
-        original="pending",
+        PublishedAnswer(
+            tenant=tenant, conversation_id=conversation_id, root_call_id=pending_root, seq=2, content="pending"
+        ),
         replacement="late failure",
-        blocked=True,
+        metadata={"guardrail_block": True},
     )
     async with database.async_session_factory() as session:
         rows = (
