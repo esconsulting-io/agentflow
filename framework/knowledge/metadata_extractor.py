@@ -9,7 +9,7 @@ text, once per document.
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 import re
@@ -18,6 +18,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from framework.knowledge.exceptions import ChunkingError
+from framework.knowledge.mixins.scoring import parse_chunk_timestamp
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.logging.enhanced_logger import get_logger
 
@@ -82,6 +83,27 @@ class DocumentMetadata:
             self.extraction_timestamp = datetime.now()
         if self.chunk_metadata is None:
             self.chunk_metadata = {}
+
+
+_DOCUMENT_DATE_FIELDS = frozenset({"created_date", "modified_date"})
+
+
+def _utc_document_date(field: str, value: Any) -> datetime:
+    """Return a document date as an aware UTC datetime.
+
+    A datetime without an offset is UTC: OOXML core properties are UTC by
+    specification, and a PDF date without an offset records no zone. A bare
+    date (YAML front matter) is midnight UTC; a string is read as ISO 8601.
+    """
+    if isinstance(value, str):
+        return parse_chunk_timestamp(value).astimezone(timezone.utc)
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    raise ValueError(f"Document {field} must be a date, datetime or ISO 8601 string, got {type(value).__name__}")
 
 
 _PDF_DATE_RE = re.compile(
@@ -454,9 +476,11 @@ class MetadataExtractor:
         }
 
     def _merge_metadata(self, base: DocumentMetadata, additional: dict[str, Any]) -> DocumentMetadata:
-        """Merge additional metadata into base metadata."""
+        """Merge additional metadata into base metadata; document dates become UTC-aware datetimes."""
         for key, value in additional.items():
             if hasattr(base, key) and value is not None:
+                if key in _DOCUMENT_DATE_FIELDS:
+                    value = _utc_document_date(key, value)
                 setattr(base, key, value)
         return base
 

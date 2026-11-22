@@ -349,16 +349,14 @@ class TestMetadataFilterOperators:
     """
 
     def test_in_operator(self):
-        from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+        from framework.knowledge import metadata_filters as m
 
-        m = MetadataFilterMixin()
         assert m.matches_metadata_filters({"tag": "beta"}, {"tag": {"$in": ["alpha", "beta"]}}) is True
         assert m.matches_metadata_filters({"tag": "gamma"}, {"tag": {"$in": ["alpha", "beta"]}}) is False
 
     def test_nin_eq_ne_exists(self):
-        from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+        from framework.knowledge import metadata_filters as m
 
-        m = MetadataFilterMixin()
         assert m.matches_metadata_filters({"tag": "gamma"}, {"tag": {"$nin": ["alpha", "beta"]}}) is True
         assert m.matches_metadata_filters({"status": "ok"}, {"status": {"$eq": "ok"}}) is True
         assert m.matches_metadata_filters({"status": "ok"}, {"status": {"$ne": "bad"}}) is True
@@ -366,9 +364,8 @@ class TestMetadataFilterOperators:
 
     def test_compound_membership_conditions(self):
         """Multi-key membership conditions AND-join like range conditions do."""
-        from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+        from framework.knowledge import metadata_filters as m
 
-        m = MetadataFilterMixin()
         # $in AND $ne: value must be in the set AND not equal to 3
         assert m.matches_metadata_filters({"priority": 2}, {"priority": {"$in": [1, 2, 3], "$ne": 3}}) is True
         assert m.matches_metadata_filters({"priority": 3}, {"priority": {"$in": [1, 2, 3], "$ne": 3}}) is False
@@ -381,9 +378,8 @@ class TestMetadataFilterOperators:
         all when the field was missing, so $exists:false silently returned
         False for every doc.
         """
-        from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+        from framework.knowledge import metadata_filters as m
 
-        m = MetadataFilterMixin()
         # Field absent → $exists:false matches
         assert m.matches_metadata_filters({"author": "alice"}, {"deleted_at": {"$exists": False}}) is True
         # Field present → $exists:false does NOT match
@@ -392,16 +388,14 @@ class TestMetadataFilterOperators:
         assert m.matches_metadata_filters({"author": "alice"}, {"deleted_at": {"$exists": True}}) is False
 
     def test_range_still_works(self):
-        from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+        from framework.knowledge import metadata_filters as m
 
-        m = MetadataFilterMixin()
         assert m.matches_metadata_filters({"score": 0.9}, {"score": {"$gte": 0.5}}) is True
 
     def test_mixed_range_and_membership_ops_ANDed(self):
         """$gte + $ne in the same condition: MongoDB semantics = both must match."""
-        from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+        from framework.knowledge import metadata_filters as m
 
-        m = MetadataFilterMixin()
         # score >= 5 AND score != 3
         assert m.matches_metadata_filters({"score": 7}, {"score": {"$gte": 5, "$ne": 3}}) is True
         # fails range constraint
@@ -410,8 +404,7 @@ class TestMetadataFilterOperators:
         assert m.matches_metadata_filters({"score": 3}, {"score": {"$gte": 5, "$ne": 3}}) is False
 
     def test_unknown_operator_raises(self):
-        from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+        from framework.knowledge import metadata_filters as m
 
-        m = MetadataFilterMixin()
         with pytest.raises(ValueError, match=r"^Unsupported metadata filter operator '\$foo'$"):
-            m.matches_metadata_filters({"x": 1}, {"x": {"$foo": 1}})
+            m.validate_metadata_filters({"x": {"$foo": 1}})

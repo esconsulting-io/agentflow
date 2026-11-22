@@ -90,3 +90,4 @@ global_search_defaults:
   # New global retrieval settings
   dynamic_threshold_percentile: null   # e.g., 90 for P90; null disables dynamic thresholding
   mmr_lambda: 0.5                      # 0..1, higher favors relevance over diversity
+  freshness_half_life_days: 30.0       # Age at which freshness_boost halves a score

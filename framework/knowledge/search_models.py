@@ -11,7 +11,7 @@ from typing import Any
 
 from framework.knowledge.base import Document
 from framework.knowledge.metadata_filters import validate_metadata_filters
-from framework.knowledge.search_config import validate_search_config
+from framework.knowledge.search_config import get_fusion_config, get_global_default, validate_search_config
 
 
 class SearchType(Enum):
@@ -92,7 +92,7 @@ class SearchParams:
 
     # Fusion tuning
     alpha: float = 0.5  # semantic/keyword balance (0=keyword, 1=semantic)
-    rrf_k: int = 60
+    rrf_k: int | None = None  # None → the configured reciprocal_rank_fusion k_parameter
 
     # Reranking (the model itself is pinned in KB config, not per-request)
     rerank: bool | None = None
@@ -103,6 +103,7 @@ class SearchParams:
 
     # Freshness
     freshness_boost: bool | None = None
+    # None with freshness_boost → global_search_defaults.freshness_half_life_days
     freshness_half_life_days: float | None = None
 
     # Explicitly supplied by multi-KB search after shared query processing.
@@ -128,9 +129,18 @@ class SearchParams:
         if not (0.0 <= self.alpha <= 1.0):
             raise ValueError("alpha must be between 0.0 and 1.0")
 
-        # Validate rrf_k
-        if self.rrf_k <= 0:
-            raise ValueError("rrf_k must be positive")
+        if self.rrf_k is None:
+            self.rrf_k = get_fusion_config("reciprocal_rank_fusion").k_parameter
+        if isinstance(self.rrf_k, bool) or not isinstance(self.rrf_k, int) or self.rrf_k <= 0:
+            raise ValueError(f"rrf_k must be a positive integer, got {self.rrf_k!r}")
+
+        if self.freshness_boost and self.freshness_half_life_days is None:
+            configured_half_life = get_global_default("freshness_half_life_days")
+            if configured_half_life is None:
+                raise ValueError("global_search_defaults.freshness_half_life_days is not configured")
+            self.freshness_half_life_days = float(configured_half_life)
+        if self.freshness_half_life_days is not None and self.freshness_half_life_days <= 0:
+            raise ValueError(f"freshness_half_life_days must be positive, got {self.freshness_half_life_days!r}")
 
         if self.metadata_filters is not None:
             validate_metadata_filters(self.metadata_filters)

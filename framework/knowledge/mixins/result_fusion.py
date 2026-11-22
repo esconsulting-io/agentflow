@@ -17,7 +17,6 @@ async def apply_maximal_marginal_relevance(
     query_embedding: list[float],
     lambda_param: float = 0.5,
     top_k: int | None = None,
-    embedder=None,
 ) -> list[tuple[Document, float]]:
     """
     Apply MMR to balance relevance and diversity.
@@ -30,9 +29,6 @@ async def apply_maximal_marginal_relevance(
         return items
 
     if not results or len(results) <= 1:
-        return _strip_embeddings(results[:top_k] if top_k else results)
-
-    if not embedder:
         return _strip_embeddings(results[:top_k] if top_k else results)
 
     docs = [doc for doc, _ in results]
@@ -133,27 +129,26 @@ class ReciprocalRankFusion:
         self.k = k if k is not None else fusion_config.k_parameter
 
     def fuse(
-        self, semantic_results: list[tuple[Document, float]], keyword_results: list[tuple[Document, float]], **kwargs
+        self,
+        semantic_results: list[tuple[Document, float]],
+        keyword_results: list[tuple[Document, float]],
+        *,
+        alpha: float | None = None,
+        rrf_k: int | None = None,
     ) -> list[tuple[Document, float]]:
+        """Fuse two ranked lists; each document's ``source`` names the lists that contributed to its score.
+
+        ``rrf_k`` overrides the configured k for this call (``SearchParams``
+        validates request values). ``alpha`` is the semantic/keyword balance
+        (0=keyword, 1=semantic); ``None`` means unweighted RRF, and a list
+        whose weight is zero contributes nothing.
+        """
         doc_map: dict[str, Document] = {}
         rrf_scores: dict[str, float] = defaultdict(float)
         source_info: dict[str, list[str]] = defaultdict(list)
 
-        # RRF k should be a fixed constant — not dynamically adjusted based on
-        # result count, which destabilizes scores across queries. k=60 is the
-        # standard value (Cormack et al. 2009).
-        explicit_k = kwargs.get("rrf_k")
-        if explicit_k is not None:
-            try:
-                local_k = max(int(explicit_k), 1)
-            except (ValueError, TypeError):
-                local_k = self.k or 60
-        else:
-            local_k = self.k or 60
+        local_k = self.k if rrf_k is None else rrf_k
 
-        # ``alpha`` is the single semantic/keyword balance control
-        # (0=keyword, 1=semantic). ``None`` means unweighted RRF.
-        alpha = kwargs.get("alpha")
         if alpha is None:
             semantic_w = keyword_w = 1.0
         else:
@@ -304,14 +299,14 @@ def fuse_cross_kb_results(
 
 def fuse_multi_query_results(
     query_groups: dict[str, list[tuple[Document, float]]],
-    k: int = 60,
+    k: int,
 ) -> list[tuple[Document, float]]:
     """
     Apply RRF fusion across results from multiple query variants.
 
     Args:
         query_groups: Dict mapping query strings to their (doc, score) results
-        k: RRF k parameter (default: 60)
+        k: RRF k parameter
 
     Returns:
         Fused list of (document, rrf_score) tuples

@@ -1,94 +1,49 @@
-"""
-Scoring utilities for search result boosting and blending.
-
-Functions for freshness/time-decay boosting and source metadata enrichment.
-"""
+"""Freshness (time-decay) scoring for search results."""
 
 from datetime import datetime, timezone
 import math
 
 from framework.knowledge.base import Document
-from framework.logging.enhanced_logger import get_logger
 
-logger = get_logger()
+
+def parse_chunk_timestamp(value: str) -> datetime:
+    """Parse a stored chunk date (``modified_date`` / ``created_date``) as an aware datetime.
+
+    Chunks store ISO 8601 strings. A value without a UTC offset, including a
+    date-only value, is read as UTC. Anything else raises ``ValueError``.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"Chunk timestamp must be an ISO 8601 string, got {type(value).__name__}: {value!r}")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def apply_freshness_boost(
     results: list[tuple[Document, float]],
-    half_life_days: float = 30.0,
+    half_life_days: float,
 ) -> list[tuple[Document, float]]:
-    """
-    Apply freshness/time-decay boosting to search results.
+    """Multiply each score by ``exp(-ln 2 * age_days / half_life_days)``.
 
-    More recent documents receive higher scores using exponential decay.
+    The age comes from the chunk's ``modified_date``, else its
+    ``created_date``. A chunk with neither keeps its score. A malformed date
+    raises ``ValueError`` naming the chunk.
     """
     now = datetime.now(timezone.utc)
-    decay_lambda = math.log(2) / max(half_life_days, 1e-6)
+    decay_lambda = math.log(2) / half_life_days
 
     boosted = []
     for doc, score in results:
-        date_str = doc.metadata.get("modified_date") or doc.metadata.get("created_date")
-        if date_str:
-            try:
-                dt = datetime.fromisoformat(date_str)
-                age_days = max((now - dt).total_seconds() / 86400.0, 0.0)
-                score *= math.exp(-decay_lambda * age_days)
-            except (ValueError, TypeError):
-                pass
-        boosted.append((doc, score))
+        date_value = doc.metadata.get("modified_date") or doc.metadata.get("created_date")
+        if date_value is None:
+            boosted.append((doc, score))
+            continue
+        try:
+            stamped = parse_chunk_timestamp(date_value)
+        except ValueError as e:
+            raise ValueError(f"Chunk {doc.id!r} has a malformed date for freshness scoring: {e}") from e
+        age_days = max((now - stamped).total_seconds() / 86400.0, 0.0)
+        boosted.append((doc, score * math.exp(-decay_lambda * age_days)))
 
     return boosted
-
-
-def enrich_with_source_metadata(
-    results: list[tuple[Document, float]],
-    semantic_results: list[tuple[Document, float]],
-    keyword_results: list[tuple[Document, float]],
-) -> list[tuple[Document, float]]:
-    """
-    Enrich fused search results with source metadata (semantic/keyword/both).
-
-    Metadata is always a dict — no Pydantic model branching needed.
-    """
-    sem_ids = {d.id for d, _ in semantic_results}
-    kw_ids = {d.id for d, _ in keyword_results}
-
-    # Build per-source score lookups
-    sem_scores: dict[str, dict] = {}
-    kw_scores: dict[str, dict] = {}
-    for d, _ in semantic_results:
-        sem_scores[d.id] = {k: v for k, v in d.metadata.items() if "semantic" in k.lower()}
-    for d, _ in keyword_results:
-        kw_scores[d.id] = {
-            k: v
-            for k, v in d.metadata.items()
-            if "fts_rank" in k.lower() or "lexical_rank" in k.lower() or "keyword" in k.lower()
-        }
-
-    enriched = []
-    for doc, score in results:
-        did = doc.id
-        in_sem = did in sem_ids
-        in_kw = did in kw_ids
-
-        if in_sem and in_kw:
-            source = "both"
-        elif in_sem:
-            source = "semantic"
-        elif in_kw:
-            source = "keyword"
-        else:
-            raise ValueError(
-                f"Document {did} not found in semantic or keyword results. "
-                f"This indicates a fusion bug. sem_ids={len(sem_ids)}, kw_ids={len(kw_ids)}"
-            )
-
-        doc.metadata = {
-            **doc.metadata,
-            **sem_scores.get(did, {}),
-            **kw_scores.get(did, {}),
-            "source": source,
-        }
-        enriched.append((doc, score))
-
-    return enriched

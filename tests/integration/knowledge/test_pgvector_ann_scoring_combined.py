@@ -54,6 +54,7 @@ def test_additional_vector_fields_reject_non_sql_identifiers():
         PGVectorDB(
             dsn="postgresql://example.invalid/db",
             table_name="kb_documents",
+            kb_id="identifier-check",
             additional_vector_fields=["summary;DROP TABLE kb_documents"],
         )
 
@@ -140,7 +141,7 @@ async def test_high_title_low_body_chunk_is_recalled():
         chunks = [Document(id="target", content="target chunk", metadata={"document_uuid": "ut", "chunk_index": 0})]
         body_embs = [list(neg_query)]
         title_embs = [list(query)]
-        # >> max(top_k*_SEMANTIC_OVERFETCH, _SEMANTIC_CANDIDATE_FLOOR)
+        # >> max(top_k*PGVECTOR_SEMANTIC_OVERFETCH, PGVECTOR_SEMANTIC_CANDIDATE_FLOOR)
         # (max(5*4, 64)=64) distractors, all with a strictly better body than
         # target, so the body-only prefilter drops target.
         n_distractors = 70
@@ -171,7 +172,6 @@ async def test_high_title_low_body_chunk_is_recalled():
             query,
             top_k=5,
             title_alpha=0.9,
-            query_title_embedding=query,
         )
         ranked_results = [(d.id, d.metadata.get("document_uuid"), score) for d, score in results]
         uuids = [uuid for _, uuid, _ in ranked_results]
@@ -301,7 +301,6 @@ async def test_null_body_embedding_chunk_recalled_and_scored_via_title():
             query,
             top_k=5,
             title_alpha=0.9,
-            query_title_embedding=query,
         )
         ranked = [(d.metadata.get("document_uuid"), float(score)) for d, score in results]
         uuids = [u for u, _ in ranked]
@@ -347,7 +346,6 @@ async def test_title_only_alpha_null_body_rows_not_all_zero():
             query,
             top_k=5,
             title_alpha=1.0,
-            query_title_embedding=query,
         )
         by_uuid = {d.metadata.get("document_uuid"): float(score) for d, score in results}
 

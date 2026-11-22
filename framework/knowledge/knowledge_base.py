@@ -2092,7 +2092,6 @@ class KnowledgeBase:
                             query_embedding,
                             top_k=params.top_k,
                             lambda_param=params.mmr_lambda,
-                            embedder=self.embedder,
                         )
                         final_documents = [doc for doc, _ in mmr_results]
                     except Exception as e:  # noqa: BLE001

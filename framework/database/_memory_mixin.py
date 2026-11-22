@@ -23,10 +23,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
+from config.settings import settings
 from framework.database._postgresql_helpers import FTS_QUERY_TSQUERY_SQL
 from framework.database.base import (
-    HNSW_EF_SEARCH,
-    HNSW_EF_SEARCH_MAX,
     SHORTHAND_MEMORY_PREFIX,
     MemoryBatchResult,
     MemoryBudgetExceeded,
@@ -1278,7 +1277,9 @@ class _MemoryMixin:
                 # transaction (opened by the keyword read above and never
                 # committed in this read path) carries it to the vector
                 # SELECT below.
-                effective_ef = min(max(HNSW_EF_SEARCH, candidate_limit), HNSW_EF_SEARCH_MAX)
+                effective_ef = min(
+                    max(settings.PGVECTOR_HNSW_EF_SEARCH, candidate_limit), settings.PGVECTOR_HNSW_EF_SEARCH_MAX
+                )
                 await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
                 vector_result = await session.execute(
                     text(ARCHIVAL_VECTOR_SQL),
@@ -1353,7 +1354,7 @@ class _MemoryMixin:
                 # transaction; the session's autobegin transaction (opened by this
                 # SET LOCAL and never committed on this read path) carries it to
                 # the SELECT below.
-                effective_ef = min(max(HNSW_EF_SEARCH, limit), HNSW_EF_SEARCH_MAX)
+                effective_ef = min(max(settings.PGVECTOR_HNSW_EF_SEARCH, limit), settings.PGVECTOR_HNSW_EF_SEARCH_MAX)
                 await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
                 result = await session.execute(
                     text(ARCHIVAL_SCOPE_CANDIDATES_SQL),

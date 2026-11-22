@@ -16,9 +16,7 @@ __all__ = [
     "ContxtProcessor",
     "ContextualConfig",
     "LiteLLMEmbedder",
-    "MetadataFilterMixin",
     "ReciprocalRankFusion",
-    "HybridSearchMixin",
 ]
 
 
@@ -42,10 +40,10 @@ def __getattr__(name: str):
 
         return KnowledgeBase
 
-    if name in {"HybridSearchMixin", "MetadataFilterMixin", "ReciprocalRankFusion"}:
-        from framework.knowledge import mixins
+    if name == "ReciprocalRankFusion":
+        from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
 
-        return getattr(mixins, name)
+        return ReciprocalRankFusion
 
     if name in {"ContextualConfig", "ContxtProcessor"}:
         from framework.knowledge import processors

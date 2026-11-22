@@ -1,11 +1,10 @@
 # pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
 """
-PGVector vector database implementation using shared hybrid search components.
+PostgreSQL + pgvector chunk store for one knowledge base.
 
-This implementation integrates PostgreSQL with the pgvector extension as a
-vector database backend, while reusing the HybridSearchMixin to provide
-keyword search via PostgreSQL full-text search (FTS), result fusion, and
-context-window features consistent with other backends.
+Semantic search runs filtered HNSW probes on the tenant's shared ``kb_documents``
+table, keyword search runs PostgreSQL full-text search, and hybrid search fuses
+both with Reciprocal Rank Fusion.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ import uuid
 
 import asyncpg
 
+from config.settings import settings
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import _build_tenant_database_url, get_current_tenant
 from framework.knowledge.base import Document
@@ -30,7 +30,8 @@ from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.file_access import managed_file_read_predicate
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.metadata_filters import compile_metadata_filters
-from framework.knowledge.mixins import HybridSearchMixin
+from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
+from framework.knowledge.mixins.scoring import apply_freshness_boost
 from framework.knowledge.source_files import SourceGenerationConflict, SourceRemoval, SourceVersion
 from framework.logging.enhanced_logger import get_logger
 
@@ -91,30 +92,10 @@ async def close_shared_pools(*, timeout_seconds: float = 10.0) -> None:
             _shared_pool_loops.clear()
 
 
-# HNSW query-time candidate-list size. Higher = better recall, slower scan.
-# Applied via ``SET LOCAL hnsw.ef_search``; the effective value is raised to at
-# least the per-probe candidate count so the graph traversal never silently
-# caps the inner LIMIT below the number of candidates the re-rank needs.
-_HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
-# The ONE semantic candidate-amplification factor in the search stack.
-# The full arithmetic for the retrieval tool's default ``limit=5``:
-#   limit 5 -> per-KB top_k 10 (x2 multi-KB fusion headroom)
-#            -> expanded_top_k 20 (x2 balanced-preset expansion)
-#            -> per-probe LIMIT / returned pool 80 (x4 here, floor 64).
-# ``_semantic_search`` both fetches and RETURNS this pool (not just top_k):
-# the threshold gate runs upstream in ``hybrid_search`` on the returned rows,
-# so the over-fetch is what lets post-threshold survivors still fill top_k.
-_SEMANTIC_OVERFETCH = int(os.getenv("PGVECTOR_SEMANTIC_OVERFETCH", "4"))
-# Floor for the candidate pool so tiny top_k values keep threshold headroom.
-_SEMANTIC_CANDIDATE_FLOOR = int(os.getenv("PGVECTOR_SEMANTIC_CANDIDATE_FLOOR", "64"))
-_HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
-# A title/field term gets its OWN index-eligible ANN probe (merged into the
-# candidate set before the blended re-rank) once its renormalized blend weight
-# reaches this fraction. Below it, the body probe alone supplies candidates —
-# the term still contributes to the blended score, it just doesn't widen
-# recall. This protects high-title/low-body chunks that the body-only prefilter
-# would otherwise drop before the blended score could rank them top-k.
-_FIELD_PROBE_MIN_WEIGHT = float(os.getenv("PGVECTOR_FIELD_PROBE_MIN_WEIGHT", "0.15"))
+# Oldest pgvector release with ``hnsw.iterative_scan``. Without it a filtered
+# HNSW probe stops after ``ef_search`` neighbours from every KB in the shared
+# table, so a small KB gets only the few of them that are its own rows.
+_MIN_PGVECTOR_VERSION = (0, 8, 0)
 _VALID_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -132,6 +113,30 @@ def _parse_command_tag_count(result: str | None, command: str) -> int:
 def _vec_to_literal(vec: list[float] | Any) -> str:
     """Convert an embedding vector to a pgvector-compatible string literal."""
     return "[" + ", ".join(str(float(x)) for x in vec) + "]"
+
+
+async def _require_iterative_index_scan(conn: Any) -> None:
+    """Raise unless this database's pgvector extension supports iterative HNSW scans (0.8.0+)."""
+    installed = await conn.fetchval("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+    if installed is None:
+        raise VectorDBError(
+            message="The pgvector extension is not installed in this database",
+            db_type="pgvector",
+            operation="connect",
+            retryable=False,
+        )
+    if tuple(int(part) for part in installed.split(".")) < _MIN_PGVECTOR_VERSION:
+        required = ".".join(str(part) for part in _MIN_PGVECTOR_VERSION)
+        raise VectorDBError(
+            message=(
+                f"pgvector {installed} is installed; knowledge-base search needs {required} or newer for "
+                "hnsw.iterative_scan. Run the database migrations, which update the extension."
+            ),
+            db_type="pgvector",
+            operation="connect",
+            details={"installed_version": installed, "required_version": required},
+            retryable=False,
+        )
 
 
 def _canonical_document_uuid_source(source_file: str | None, document_id: str) -> str:
@@ -161,20 +166,20 @@ def _document_uuid_for_source(
     return uuid.uuid5(uuid.NAMESPACE_URL, f"{kb_id}/{canonical_source}").hex
 
 
-class PGVectorDB(HybridSearchMixin):
-    """
-    PostgreSQL + pgvector implementation with shared hybrid search behavior.
-    """
+class PGVectorDB:
+    """Chunk store and search for one knowledge base on PostgreSQL + pgvector."""
 
     def __init__(
         self,
+        *,
+        kb_id: str,
         dsn: str | None = None,
         table_name: str = "kb_documents",
-        kb_id: str | None = None,
         embedding_dim: int | None = None,
         additional_vector_fields: list[str] | None = None,
     ):
-        super().__init__()
+        if not isinstance(kb_id, str) or not kb_id:
+            raise ValueError(f"PGVectorDB requires a non-empty kb_id, got {kb_id!r}")
         # No DATABASE_URL fallback — that would silently downgrade tenant
         # isolation. Caller passes an explicit dsn (tests/admin) or we
         # build one from the current tenant context.
@@ -212,6 +217,7 @@ class PGVectorDB(HybridSearchMixin):
         self.kb_id = kb_id
         self.embedding_dim = embedding_dim  # optional hint to create vector column
         self.additional_vector_fields = resolved_fields
+        self._fusion = ReciprocalRankFusion()
         # Cached on first search so query dim mismatches surface as
         # actionable errors rather than pgvector's cryptic "expected N
         # dimensions, not M".
@@ -258,6 +264,12 @@ class PGVectorDB(HybridSearchMixin):
                 max_size=_SHARED_POOL_MAX_SIZE,
                 **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
             )
+            try:
+                async with pool.acquire() as conn:
+                    await _require_iterative_index_scan(conn)
+            except BaseException:
+                pool.terminate()
+                raise
             _shared_pools[dsn] = pool
             _shared_pool_loops[dsn] = current_loop
             self._pool = pool
@@ -658,8 +670,6 @@ class PGVectorDB(HybridSearchMixin):
             raise ValueError("source_file is required")
         if not isinstance(batch.s3_key, str) or not batch.s3_key or batch.s3_key != batch.s3_key.strip():
             raise ValueError("s3_key must be a non-empty, trimmed string")
-        if not self.kb_id:
-            raise ValueError("kb_id is required for document ingestion (got None)")
         # Refuse fabricated or cross-KB keys at the write boundary so a caller
         # cannot persist a source object outside this database's KB prefix.
         validate_kb_source_object_key(batch.s3_key, kb_id=self.kb_id)
@@ -881,8 +891,6 @@ class PGVectorDB(HybridSearchMixin):
         replace_all: bool,
         job_ownership: BatchJobOwnership | None = None,
     ) -> int:
-        if not self.kb_id:
-            raise ValueError("kb_id is required for document ingestion (got None)")
         await self._bootstrap()
 
         async with self._pool.acquire() as conn, conn.transaction():
@@ -1075,7 +1083,7 @@ class PGVectorDB(HybridSearchMixin):
         denied_file_names: tuple[str, ...] = (),
     ) -> SourceRemoval:
         """Retire exact custody and chunks together; original-object cleanup belongs to the caller."""
-        if not self.kb_id or self.table_name != "kb_documents":
+        if self.table_name != "kb_documents":
             raise ValueError("Source custody requires the canonical knowledge-base index")
         await self._ensure_pool()
         async with self._pool.acquire() as conn, conn.transaction():
@@ -1405,16 +1413,13 @@ class PGVectorDB(HybridSearchMixin):
         metadata_filters: dict | None = None,
         title_alpha: float | None = None,
         field_alphas: dict[str, float] | None = None,
-        query_title_embedding: list[float] | None = None,
-        query_field_embeddings: dict[str, list[float]] | None = None,
-        ef_search: int = _HNSW_EF_SEARCH,
         denied_resource_ids: list[str] | None = None,
     ) -> list[tuple[Document, float]]:
         """
         Return the blended-cosine candidate pool for ``top_k`` requested results.
 
-        The returned list holds up to ``max(top_k * _SEMANTIC_OVERFETCH,
-        _SEMANTIC_CANDIDATE_FLOOR)`` rows — the caller (``hybrid_search``)
+        The returned list holds up to ``max(top_k * PGVECTOR_SEMANTIC_OVERFETCH,
+        PGVECTOR_SEMANTIC_CANDIDATE_FLOOR)`` rows — the caller (``search``)
         applies the threshold gate to this pool and cuts to ``top_k``
         afterwards, so post-threshold survivors can still fill ``top_k``.
 
@@ -1433,7 +1438,7 @@ class PGVectorDB(HybridSearchMixin):
           and absorbs any title/field budget without a backing column; a fully
           degenerate config falls back to a pure body cosine score.
         * No threshold is applied here. The single threshold cut lives in
-          ``hybrid_search`` and runs on this score after optional freshness
+          ``search`` and runs on this score after optional freshness
           decay and before RRF fusion.
 
         Candidates come from index-eligible ANN probes (bare
@@ -1444,6 +1449,15 @@ class PGVectorDB(HybridSearchMixin):
         so the planner never degrades to a full scan + in-memory sort and a
         high-title / low-body chunk the body probe alone would miss is still
         recalled (the field probe surfaces it before the blended re-rank).
+
+        Every KB of a tenant shares one table and one HNSW index per vector
+        column, so each probe is a filtered ANN scan. The probes run with
+        ``hnsw.iterative_scan = relaxed_order``: when the first ``ef_search``
+        neighbours hold too few rows of this KB (or too few that pass the
+        metadata filters), the scan keeps walking the graph until each probe
+        has its full candidate count or ``hnsw.max_scan_tuples`` tuples were
+        visited. Relaxed order is safe because the outer query re-ranks the
+        candidates by blended similarity.
         """
         await self._ensure_pool()
 
@@ -1451,11 +1465,8 @@ class PGVectorDB(HybridSearchMixin):
         # probe's ``LIMIT`` cut — otherwise a selective metadata filter against
         # the top vector matches can silently return zero rows even when
         # matching documents exist further down the ranking.
-        params: list[Any] = []
-        where_parts: list[str] = []
-        if self.kb_id:
-            params.append(self.kb_id)
-            where_parts.append(f"kb_id = ${len(params)}")
+        params: list[Any] = [self.kb_id]
+        where_parts: list[str] = ["kb_id = $1"]
         if denied_resource_ids:
             params.append(sorted(set(denied_resource_ids)))
             where_parts.append(self.managed_file_read_predicate(f"${len(params)}::text[]"))
@@ -1525,29 +1536,28 @@ class PGVectorDB(HybridSearchMixin):
 
         if has_title:
             title_col = "title_embedding" if "title" in self.additional_vector_fields else "section_title_embedding"
-            title_ph = _bind_vec(query_title_embedding or query_embedding)
+            title_ph = _bind_vec(query_embedding)
             blend_terms.append(
                 f"COALESCE((1 - (t.{title_col} <=> {title_ph})), 0) * {_bind_weight(norm_weights['title'])}"
             )
-            if norm_weights["title"] >= _FIELD_PROBE_MIN_WEIGHT:
+            if norm_weights["title"] >= settings.PGVECTOR_FIELD_PROBE_MIN_WEIGHT:
                 probes.append((title_col, title_ph))
 
         for field in local_field_alphas:
             col = _field_col(field)
-            field_ph = _bind_vec((query_field_embeddings or {}).get(field) or query_embedding)
+            field_ph = _bind_vec(query_embedding)
             w_name = f"field:{field}"
             blend_terms.append(f"COALESCE((1 - (t.{col} <=> {field_ph})), 0) * {_bind_weight(norm_weights[w_name])}")
-            if norm_weights[w_name] >= _FIELD_PROBE_MIN_WEIGHT and col not in {c for c, _ in probes}:
+            if norm_weights[w_name] >= settings.PGVECTOR_FIELD_PROBE_MIN_WEIGHT and col not in {c for c, _ in probes}:
                 probes.append((col, field_ph))
 
         # The blended re-rank runs over the union of PK candidate sets, so the
         # effective ef_search must be at least the per-probe candidate count or
-        # the HNSW graph traversal silently caps each probe below ``cand``.
-        # ef_search is itself bounded by _HNSW_EF_SEARCH_MAX, so the per-probe
-        # ``LIMIT`` is clamped to that same ceiling — asking for more candidates
-        # than the graph traversal can surface would silently truncate.
-        cand = max(top_k * _SEMANTIC_OVERFETCH, _SEMANTIC_CANDIDATE_FLOOR)
-        effective_ef = min(max(int(ef_search), cand), _HNSW_EF_SEARCH_MAX)
+        # the HNSW graph traversal caps each probe below ``cand``.
+        # ef_search is itself bounded by PGVECTOR_HNSW_EF_SEARCH_MAX, so the
+        # per-probe ``LIMIT`` is clamped to that same ceiling.
+        cand = max(top_k * settings.PGVECTOR_SEMANTIC_OVERFETCH, settings.PGVECTOR_SEMANTIC_CANDIDATE_FLOOR)
+        effective_ef = min(max(settings.PGVECTOR_HNSW_EF_SEARCH, cand), settings.PGVECTOR_HNSW_EF_SEARCH_MAX)
         cand = min(cand, effective_ef)
         bind_params.append(cand)
         cand_ph = f"${len(bind_params)}"
@@ -1556,15 +1566,14 @@ class PGVectorDB(HybridSearchMixin):
         # is independently HNSW-eligible (bare ``col <=> $vec`` ORDER BY) and
         # restricted to the same filters; ``id`` is the PK so the union of PK
         # sets is the exact candidate superset for the blended re-rank.
-        body_where_parts = [where_clause, "embedding IS NOT NULL"] if where_clause else ["embedding IS NOT NULL"]
-        body_probe_where = f"WHERE {' AND '.join(body_where_parts)} "
         union_branches = [
-            f"(SELECT id FROM {self.table_name} {body_probe_where}ORDER BY embedding <=> {body_vec_ph} LIMIT {cand_ph})"
+            f"(SELECT id FROM {self.table_name} WHERE {where_clause} AND embedding IS NOT NULL "
+            f"ORDER BY embedding <=> {body_vec_ph} LIMIT {cand_ph})"
         ]
         for col, vec_ph in probes:
-            col_filter = f"WHERE {where_clause} AND {col} IS NOT NULL " if where_clause else f"WHERE {col} IS NOT NULL "
             union_branches.append(
-                f"(SELECT id FROM {self.table_name} {col_filter}ORDER BY {col} <=> {vec_ph} LIMIT {cand_ph})"
+                f"(SELECT id FROM {self.table_name} WHERE {where_clause} AND {col} IS NOT NULL "
+                f"ORDER BY {col} <=> {vec_ph} LIMIT {cand_ph})"
             )
         cand_union = " UNION ".join(union_branches)
 
@@ -1580,35 +1589,32 @@ class PGVectorDB(HybridSearchMixin):
             f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {cand_ph}"
         )
 
-        results: list[tuple[Document, float]] = []
-        async with self._pool.acquire() as conn:
-            try:
-                # SET LOCAL only survives inside an explicit transaction;
-                # asyncpg autocommit would discard it before the fetch. With the
-                # index-eligible probes above, hnsw.ef_search now actually
-                # governs the ANN candidate-list size.
-                async with conn.transaction():
-                    await conn.execute(f"SET LOCAL hnsw.ef_search = {effective_ef}")
-                    rows = await conn.fetch(sql_final, *bind_params)
-                for row in rows:
-                    similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
-                    md = self._parse_row_metadata(row, extra={"source": "semantic", "semantic_score": similarity})
-                    doc = Document(id=row["id"], content=row["content"], metadata=md)
-                    results.append((doc, similarity))
-            except Exception as e:
-                logger.error(f"PGVector semantic search failed: {e}", exc_info=True)
-                raise
+        # SET LOCAL lasts only for the explicit transaction, so the HNSW scan
+        # settings apply to this query alone and never to the pooled session.
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                f"SET LOCAL hnsw.ef_search = {effective_ef}; "
+                "SET LOCAL hnsw.iterative_scan = relaxed_order; "
+                f"SET LOCAL hnsw.max_scan_tuples = {settings.PGVECTOR_HNSW_MAX_SCAN_TUPLES}"
+            )
+            rows = await conn.fetch(sql_final, *bind_params)
 
+        results: list[tuple[Document, float]] = []
+        for row in rows:
+            similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
+            md = self._parse_row_metadata(row, extra={"source": "semantic", "semantic_score": similarity})
+            results.append((Document(id=row["id"], content=row["content"], metadata=md), similarity))
         return results
 
     async def fetch_embeddings_by_ids(self, ids: list[str]) -> dict[str, list[float]]:
-        """Fetch stored vector embeddings for final result ids."""
+        """Fetch stored vector embeddings for final result ids of this KB."""
         if not ids:
             return {}
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                f"SELECT id, embedding FROM {self.table_name} WHERE id = ANY($1::text[])",
+                f"SELECT id, embedding FROM {self.table_name} WHERE kb_id = $1 AND id = ANY($2::text[])",
+                self.kb_id,
                 ids,
             )
 
@@ -1650,12 +1656,8 @@ class PGVectorDB(HybridSearchMixin):
         if not query or not query.strip():
             return []
 
-        params: list[Any] = [query.strip()]
-        where_parts: list[str] = ["content_tsvector @@ websearch_to_tsquery('english', $1)"]
-
-        if self.kb_id:
-            params.append(self.kb_id)
-            where_parts.append(f"kb_id = ${len(params)}")
+        params: list[Any] = [query.strip(), self.kb_id]
+        where_parts: list[str] = ["content_tsvector @@ websearch_to_tsquery('english', $1)", "kb_id = $2"]
 
         if denied_resource_ids:
             params.append(sorted(set(denied_resource_ids)))
@@ -1688,54 +1690,28 @@ class PGVectorDB(HybridSearchMixin):
         """
         params.append(top_k)
 
-        results: list[tuple[Document, float]] = []
-
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
-            try:
-                rows = await conn.fetch(sql, *params)
+            rows = await conn.fetch(sql, *params)
 
-                for row in rows:
-                    rank = float(row["rank"]) if row["rank"] is not None else 0.0
-                    md = self._parse_row_metadata(
-                        row,
-                        extra={
-                            "source": "keyword",
-                            "search_source": "keyword",
-                            "ts_rank_score": rank,
-                            "fts_rank": rank,
-                        },
-                    )
-                    doc = Document(id=row["id"], content=row["content"], metadata=md)
-                    results.append((doc, rank))
-
-            except Exception as e:
-                logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)
-                raise
-
+        results: list[tuple[Document, float]] = []
+        for row in rows:
+            rank = float(row["rank"]) if row["rank"] is not None else 0.0
+            md = self._parse_row_metadata(
+                row,
+                extra={"source": "keyword", "search_source": "keyword", "ts_rank_score": rank, "fts_rank": rank},
+            )
+            results.append((Document(id=row["id"], content=row["content"], metadata=md), rank))
         return results
 
     async def document_count(self) -> int:
-        """Return number of documents for current kb_id."""
+        """Return the number of chunks stored for this KB; query errors propagate."""
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
-            try:
-                if self.kb_id:
-                    row = await conn.fetchrow(
-                        f"SELECT COUNT(*) AS c FROM {self.table_name} WHERE kb_id = $1",
-                        self.kb_id,
-                    )
-                else:
-                    row = await conn.fetchrow(f"SELECT COUNT(*) AS c FROM {self.table_name}")
-                return int(row["c"]) if row and row["c"] is not None else 0
-            except Exception as e:  # noqa: BLE001 — diagnostic; return 0 on DB failure
-                logger.warning(f"PG document_count failed: {e}")
-                return 0
+            return await conn.fetchval(f"SELECT COUNT(*) FROM {self.table_name} WHERE kb_id = $1", self.kb_id)
 
     async def distinct_source_files(self) -> set[str]:
         """Return distinct ``source_file`` identities indexed for this KB."""
-        if not self.kb_id:
-            return set()
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
@@ -1746,8 +1722,6 @@ class PGVectorDB(HybridSearchMixin):
 
     async def cache_fingerprints(self) -> set[str]:
         """Return distinct KB cache fingerprints stored on indexed chunks."""
-        if not self.kb_id:
-            return set()
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
@@ -1768,8 +1742,6 @@ class PGVectorDB(HybridSearchMixin):
         chunks bearing a different (stale-config) fingerprint still trigger
         a real rebuild.
         """
-        if not self.kb_id:
-            return 0
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             result = await conn.execute(
@@ -1800,12 +1772,6 @@ class PGVectorDB(HybridSearchMixin):
         this function to silent-return-None semantics, which would hide
         connectivity issues from the existing 500 path.
         """
-        # An unscoped ``WHERE id = $1`` would let a same-tenant caller read
-        # chunks from any KB sharing the table. KB-backed instances always
-        # carry a kb_id (``KnowledgeBase._create_vector_db``); an unscoped
-        # instance calling this is a caller bug, not a lookup miss.
-        if not self.kb_id:
-            raise RuntimeError("fetch_document_by_id requires a KB-scoped PGVectorDB; kb_id is not set")
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:
@@ -1838,14 +1804,6 @@ class PGVectorDB(HybridSearchMixin):
         freshly-created-KB path.
         """
         if not query_embedding:
-            return
-        # Admin-scoped PGVectorDB instances (e.g. diagnostics scripts) are
-        # constructed without a ``kb_id``. The validation SELECT would silently
-        # match every row in every KB if we let ``WHERE kb_id = NULL``
-        # evaluate, and NULL = NULL is false in SQL anyway — result: no rows,
-        # no cache populated, validation silently skipped on every call. Bail
-        # early and skip the check explicitly instead.
-        if not self.kb_id:
             return
         query_dim = len(query_embedding)
 
@@ -1918,24 +1876,70 @@ class PGVectorDB(HybridSearchMixin):
         field_alphas: dict[str, float] | None = None,
         denied_resource_ids: list[str] | None = None,
     ) -> list[tuple[Document, float]]:
-        logger.debug(f"PGVector.search called with search_type='{search_type}', top_k={top_k}")
-        if search_type != "keyword":
+        """Return up to ``top_k`` (document, score) results for one query.
+
+        Score contract: relevance and freshness are separate axes.
+        ``threshold`` gates the undecayed blended cosine of the semantic
+        branch. It runs before freshness decay and before RRF fusion, so decay
+        (always <= 1) never pulls an aged-but-relevant chunk under the gate and
+        a strong keyword-only hit is never dropped by a semantic threshold.
+
+        The returned score depends on ``search_type``:
+
+        - ``semantic`` / ``keyword``: the relevance score, multiplied by the
+          freshness decay when ``freshness_boost`` is set.
+        - ``hybrid``: the RRF-fused score (sum of ``alpha``-weighted
+          ``1 / (rrf_k + rank)``). Freshness decay shapes only each branch's
+          ranking before fusion. A branch whose ``alpha`` weight is zero is not
+          run. Scores are not comparable across ``search_type`` values.
+
+        Surrounding-chunk context expansion happens at the KB's final result
+        stage, never here.
+        """
+        if search_type not in ("semantic", "keyword", "hybrid"):
+            raise ValueError(f"Unsupported search_type {search_type!r}")
+        if freshness_boost and freshness_half_life_days is None:
+            raise ValueError("freshness_boost requires freshness_half_life_days")
+
+        run_semantic = search_type == "semantic" or (search_type == "hybrid" and alpha != 0.0)
+        run_keyword = search_type == "keyword" or (search_type == "hybrid" and alpha != 1.0)
+        if run_semantic:
             await self._check_query_dim(query_embedding)
-        return await self.hybrid_search(
-            query_embedding=query_embedding,
-            query=query,
-            top_k=top_k,
-            threshold=threshold,
-            search_type=search_type,
-            metadata_filters=metadata_filters,
-            alpha=alpha,
-            rrf_k=rrf_k,
-            freshness_boost=freshness_boost,
-            freshness_half_life_days=freshness_half_life_days,
-            title_alpha=title_alpha,
-            field_alphas=field_alphas,
-            denied_resource_ids=denied_resource_ids,
-        )
+
+        async def semantic_branch() -> list[tuple[Document, float]]:
+            if not run_semantic:
+                return []
+            candidates = await self._semantic_search(
+                query_embedding,
+                top_k,
+                metadata_filters,
+                title_alpha=title_alpha,
+                field_alphas=field_alphas,
+                denied_resource_ids=denied_resource_ids,
+            )
+            if threshold <= 0.0:
+                return candidates
+            return [(doc, score) for doc, score in candidates if score >= threshold]
+
+        async def keyword_branch() -> list[tuple[Document, float]]:
+            if not run_keyword:
+                return []
+            return await self._keyword_search(query, top_k, metadata_filters, denied_resource_ids=denied_resource_ids)
+
+        semantic_results, keyword_results = await asyncio.gather(semantic_branch(), keyword_branch())
+        if freshness_boost:
+            semantic_results = apply_freshness_boost(semantic_results, freshness_half_life_days)
+            keyword_results = apply_freshness_boost(keyword_results, freshness_half_life_days)
+
+        if search_type == "semantic":
+            results = semantic_results
+        elif search_type == "keyword":
+            results = keyword_results
+        else:
+            results = self._fusion.fuse(semantic_results, keyword_results, alpha=alpha, rrf_k=rrf_k)
+
+        results.sort(key=lambda item: (-item[1], item[0].id))
+        return results[:top_k]
 
     async def load(self, _path: str):
         """Initialize connection pool."""

@@ -27,17 +27,6 @@ from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TY
 ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
 _DB_PGBOUNCER_MODE: bool | None = None
 
-# pgvector HNSW query-time candidate-list size (ef_search) for the memory
-# recall and consolidation candidate probes. Higher = better recall, slower scan. Applied via
-# ``SET LOCAL hnsw.ef_search`` inside an explicit transaction (it does not
-# survive autocommit). The effective value is floored to at least the query's
-# candidate count so the graph traversal never silently caps results below what
-# the selective owner/scope/agent post-filter needs, and capped at
-# ``HNSW_EF_SEARCH_MAX``. Reads the same ``PGVECTOR_HNSW_EF_SEARCH*`` env vars as
-# the KB vector path so an operator tunes both index depths in one place.
-HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
-HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
-
 
 # Per-tenant SQLAlchemy pool defaults, shared by the engine builder
 # (framework/database/connection.py), the ``DatabaseConfig`` field defaults

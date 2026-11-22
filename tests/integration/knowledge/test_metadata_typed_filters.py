@@ -7,7 +7,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+from framework.knowledge.metadata_filters import matches_metadata_filters, validate_metadata_filters
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
 pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
@@ -108,8 +108,8 @@ async def test_exact_chunk_ids_for_typed_filters(connection, filters, expected):
         "SELECT id FROM typed_filter_chunks WHERE $1::boolean AND " + (where or "TRUE"), True, *params
     )
     assert {row["id"] for row in selected} == expected
-    evaluator = MetadataFilterMixin()
-    assert {key for key, metadata in ROWS.items() if evaluator.matches_metadata_filters(metadata, filters)} == expected
+    validate_metadata_filters(filters)
+    assert {key for key, metadata in ROWS.items() if matches_metadata_filters(metadata, filters)} == expected
 
 
 @pytest.mark.asyncio
@@ -139,10 +139,8 @@ async def test_literal_date_field_does_not_search_creation_or_modification_dates
     where, params = db._compile_filters(filters)
     selected = await connection.fetch("SELECT id FROM typed_filter_chunks WHERE " + where, *params)
     assert {row["id"] for row in selected} == expected
-    evaluator = MetadataFilterMixin()
-    assert {
-        key for key, metadata in (ROWS | rows).items() if evaluator.matches_metadata_filters(metadata, filters)
-    } == expected
+    validate_metadata_filters(filters)
+    assert {key for key, metadata in (ROWS | rows).items() if matches_metadata_filters(metadata, filters)} == expected
 
 
 @pytest.mark.asyncio
@@ -159,7 +157,6 @@ async def test_timestamp_strings_retain_offsets_and_do_not_assume_a_timezone(con
     )
     await connection.execute("SELECT set_config('TimeZone', $1, false)", session_timezone)
     db = PGVectorDB(dsn="postgresql://fixture", kb_id="fixture")
-    evaluator = MetadataFilterMixin()
     for filters, expected in [
         ({"event_time": rows["utc"]["event_time"]}, {"utc"}),
         ({"event_time": {"$gte": rows["utc"]["event_time"]}}, {"utc"}),
@@ -168,6 +165,5 @@ async def test_timestamp_strings_retain_offsets_and_do_not_assume_a_timezone(con
         where, params = db._compile_filters(filters)
         selected = await connection.fetch("SELECT id FROM typed_filter_chunks WHERE " + where, *params)
         assert {row["id"] for row in selected} == expected
-        assert {
-            key for key, metadata in rows.items() if evaluator.matches_metadata_filters(metadata, filters)
-        } == expected
+        validate_metadata_filters(filters)
+        assert {key for key, metadata in rows.items() if matches_metadata_filters(metadata, filters)} == expected

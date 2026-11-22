@@ -13,7 +13,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 @pytest.mark.parametrize("stuck", [False, True])
 async def test_shared_vector_pool_is_reused_then_drained_or_terminated(stuck):
     dsn = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://")
-    first, second = PGVectorDB(dsn=dsn), PGVectorDB(dsn=dsn)
+    first, second = PGVectorDB(dsn=dsn, kb_id="pool-lifecycle"), PGVectorDB(dsn=dsn, kb_id="pool-lifecycle")
     try:
         await first._ensure_pool()
         await second._ensure_pool()
@@ -50,7 +50,7 @@ def test_pool_left_by_a_closed_event_loop_is_replaced(close_own_pool):
     pools = []
 
     async def use_pool(*, last: bool) -> int:
-        db = PGVectorDB(dsn=dsn)
+        db = PGVectorDB(dsn=dsn, kb_id="pool-lifecycle")
         await db._ensure_pool()
         pools.append(db._pool)
         try:
@@ -71,10 +71,10 @@ def test_pool_left_by_a_closed_event_loop_is_replaced(close_own_pool):
 
 async def test_pool_owned_by_a_live_foreign_loop_is_not_replaced():
     dsn = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://")
-    db = PGVectorDB(dsn=dsn)
+    db = PGVectorDB(dsn=dsn, kb_id="pool-lifecycle")
     try:
         await db._ensure_pool()
         with pytest.raises(RuntimeError, match="another event loop"):
-            await asyncio.to_thread(asyncio.run, PGVectorDB(dsn=dsn)._ensure_pool())
+            await asyncio.to_thread(asyncio.run, PGVectorDB(dsn=dsn, kb_id="pool-lifecycle")._ensure_pool())
     finally:
         await close_shared_pools()

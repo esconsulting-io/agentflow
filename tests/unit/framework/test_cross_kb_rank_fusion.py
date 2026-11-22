@@ -90,7 +90,9 @@ def test_distinct_stored_chunks_preserve_matching_source_evidence(
         results = ReciprocalRankFusion().fuse([(first, 0.9), (second, 0.8)], [(repeated, 0.7)])
         documents = [document for document, _score in results]
     elif fusion == "multi_query":
-        results = fuse_multi_query_results({"first": [(first, 0.9), (second, 0.8)], "second": [(repeated, 0.7)]})
+        results = fuse_multi_query_results(
+            {"first": [(first, 0.9), (second, 0.8)], "second": [(repeated, 0.7)]}, k=RRF_K
+        )
         documents = [document for document, _score in results]
     else:
         documents = fuse_cross_kb_results([("kb_a", [first, second]), ("kb_b", [repeated])])

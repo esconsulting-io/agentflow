@@ -700,6 +700,21 @@ class Settings(BaseSettings):
     HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS: int = 3
     AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES: Annotated[int, Field(gt=0, le=256 * 1024 * 1024)] = 64 * 1024 * 1024
 
+    # KB semantic search over the shared pgvector HNSW indexes
+    # (framework/knowledge/vectordb/pgvector_db.py). ``hnsw.ef_search`` is the
+    # query-time candidate list; each search raises it to at least the per-probe
+    # candidate count and caps it at the MAX (pgvector accepts 1..1000).
+    PGVECTOR_HNSW_EF_SEARCH: Annotated[int, Field(ge=1, le=1000)] = 200
+    PGVECTOR_HNSW_EF_SEARCH_MAX: Annotated[int, Field(ge=1, le=1000)] = 1000
+    # Upper bound on index tuples one iterative HNSW scan visits while it looks
+    # for rows that pass the KB and metadata filters (``hnsw.max_scan_tuples``).
+    PGVECTOR_HNSW_MAX_SCAN_TUPLES: Annotated[int, Field(ge=1)] = 20000
+    # Semantic candidate pool per probe: max(top_k * OVERFETCH, CANDIDATE_FLOOR).
+    PGVECTOR_SEMANTIC_OVERFETCH: Annotated[int, Field(ge=1)] = 4
+    PGVECTOR_SEMANTIC_CANDIDATE_FLOOR: Annotated[int, Field(ge=1)] = 64
+    # Renormalized title/field blend weight at which that term gets its own ANN probe.
+    PGVECTOR_FIELD_PROBE_MIN_WEIGHT: Annotated[float, Field(gt=0.0, le=1.0)] = 0.15
+
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used
     DEV_AUTH_BYPASS: bool = False
