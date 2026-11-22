@@ -18,6 +18,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
 from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
 from app.endpoints.conversation_title_generation import (
@@ -53,6 +54,7 @@ from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
     LLMGenerationConfig,
     build_llm_config,
+    merge_inherited_llm_config,
 )
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import (
@@ -1746,15 +1748,17 @@ async def _resolve_agent_lab_effective_config(
     if runtime_overrides.model is not None:
         runtime_overrides = runtime_overrides.model_copy(update={"model": resolved_model.model})
 
-    merged_llm_config = {
-        **source_llm_config,
-        **{
-            key: value
-            for key, value in runtime_overrides.model_dump(exclude_none=True).items()
-            if key in LLM_CONFIG_KEYS
+    merged_llm_config = merge_inherited_llm_config(
+        source_llm_config,
+        {
+            "model": resolved_model.model,
+            **{
+                key: value
+                for key, value in runtime_overrides.model_dump(exclude_none=True).items()
+                if key in LLM_CONFIG_KEYS
+            },
         },
-    }
-    merged_llm_config["model"] = resolved_model.model
+    )
     try:
         build_llm_config(merged_llm_config, field_name="Agent Lab runtime settings")
         LLMGenerationConfig.model_validate(
@@ -1836,6 +1840,7 @@ async def get_agent_lab_seed(
     "/sessions/{session_id}/recommendations",
     response_model=AgentLabSession,
     status_code=status.HTTP_202_ACCEPTED,
+    responses=api_error_responses(409),
 )
 async def generate_agent_lab_recommendations(
     request: AgentLabRecommendationRequest,
@@ -1851,9 +1856,11 @@ async def generate_agent_lab_recommendations(
     auto = agent_lab_auto_state(conversation)
     if auto.attempt is not None and auto.attempt.status in {"queued", "processing"}:
         if not auto.attempt.job_id or not await expire_agent_lab_recommendation_if_stale(auto.attempt.job_id):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Recommendations are already being generated",
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "agent_lab_recommendation_in_progress",
+                "Recommendations are already being generated",
+                {"attempt_id": auto.attempt.id},
             )
         previous_auto = auto
         auto = auto.model_copy(
@@ -2391,21 +2398,25 @@ async def _create_improved_agent(
         catalog_order = {item.id: index for index, item in enumerate(catalog)}
         block_ids = sorted(block_ids, key=lambda block_id: catalog_order.get(block_id, len(catalog_order)))
     skill_ids = (
-        list(effective_config.skills)
-        if effective_config is not None and effective_config.skills is not None
-        else await db.get_skills(source_agent_id)
+        list(effective_config.skills) if effective_config is not None and effective_config.skills is not None else None
     )
     artifact_ids = (
         list(effective_config.artifacts)
         if effective_config is not None and effective_config.artifacts is not None
-        else await db.get_artifacts(source_agent_id)
+        else None
     )
-    llm_config = {
-        **(source_agent.llm_config or {}),
-        **reasoning_effort_as_reasoning(
+    if skill_ids is None or artifact_ids is None:
+        inherited = await get_agent_lab_resource_options(db, source_agent_id, include_body=False)
+        if skill_ids is None:
+            skill_ids = [resource["id"] for resource in inherited.skills]
+        if artifact_ids is None:
+            artifact_ids = [resource["id"] for resource in inherited.artifacts]
+    llm_config = merge_inherited_llm_config(
+        source_agent.llm_config or {},
+        reasoning_effort_as_reasoning(
             {key: value for key, value in effective_runtime.items() if key in LLM_CONFIG_KEYS}
         ),
-    }
+    )
     enable_reflection = effective_runtime.get("enable_reflection", source_agent.enable_reflection)
     memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)
     kb_ids = list(source_agent.knowledge_bases or await db.get_knowledge_bases(source_agent_id))

@@ -6,6 +6,7 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from framework.llm.model_registry import (
+    SAMPLING_PARAMETER_NAMES,
     SupportedModelId,
     get_model_category,
     get_model_spec,
@@ -36,6 +37,18 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
 # The ``llm_config`` keys a tenant owns on a system agent. Bootstrap converges
 # every other key from code on each start, so only these are editable there.
 TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS: frozenset[str] = frozenset({"reasoning", "include_reasoning"})
+
+
+def merge_inherited_llm_config(inherited: Mapping[str, Any], overrides: Mapping[str, Any]) -> dict[str, Any]:
+    """Inherit only sampling controls the selected model uses; explicit overrides remain strict."""
+    model = overrides.get("model", inherited.get("model"))
+    spec = get_model_spec(model) if isinstance(model, str) else None
+    baseline = dict(inherited)
+    if spec is not None:
+        for parameter in SAMPLING_PARAMETER_NAMES:
+            if parameter not in spec.supported_sampling_params:
+                baseline.pop(parameter, None)
+    return {**baseline, **overrides}
 
 
 def _validate_llm_config_values(

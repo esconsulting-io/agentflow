@@ -215,14 +215,18 @@ async def validate_artifact_ids(
     artifact_ids: list[str] | None,
     *,
     agent_id: str | None = None,
+    clone_source_agent_id: str | None = None,
 ) -> list[str]:
-    """Validate available artifacts, retaining assigned unavailable artifacts on edits."""
+    """Retain assigned unavailable artifacts on edits; clones inherit only selected active resources."""
+    if agent_id is not None and clone_source_agent_id is not None:
+        raise ValueError("Artifact validation requires either an edit target or a clone source")
     validated_ids, uuid_ids = _parse_catalog_resource_ids(artifact_ids, "artifact")
+    assignment_owner_id = agent_id if clone_source_agent_id is None else clone_source_agent_id
     if not validated_ids and agent_id is None:
         return []
 
     async with db.async_session_factory() as session:
-        if agent_id is None:
+        if assignment_owner_id is None:
             rows = await session.execute(
                 select(ArtifactModel.id, ArtifactModel.name, ArtifactModel.available).where(
                     ArtifactModel.id.in_(uuid_ids),
@@ -255,7 +259,7 @@ async def validate_artifact_ids(
                           )
                       )
                 """),
-                {"artifact_ids": validated_ids, "agent_id": agent_id},
+                {"artifact_ids": validated_ids, "agent_id": assignment_owner_id},
             )
         artifact_rows = rows.fetchall()
 
@@ -266,7 +270,8 @@ async def validate_artifact_ids(
         resource_id = str(row.id)
         exposed = is_artifact_exposed_in_catalog(str(row.name))
         actively_assigned = bool(getattr(row, "actively_assigned", False))
-        if resource_id in requested and (bool(row.available) or actively_assigned) and (exposed or actively_assigned):
+        retained_on_edit = agent_id is not None and actively_assigned
+        if resource_id in requested and (bool(row.available) or retained_on_edit) and (exposed or actively_assigned):
             existing.add(resource_id)
         if agent_id is not None and actively_assigned and not exposed:
             preserved_hidden_ids.append(resource_id)
@@ -280,16 +285,28 @@ async def validate_artifact_ids(
     ]
 
 
-async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: str | None = None) -> list[str]:
+async def validate_tool_ids(
+    db: Any,
+    tool_ids: list[str] | None,
+    *,
+    agent_id: str | None = None,
+    clone_source_agent_id: str | None = None,
+) -> list[str]:
     """Validate exact, unique tool catalog IDs.
 
     A tool id is accepted when it is an available, unarchived catalog tool, or — when ``agent_id``
     is given — when that agent already carries an assignment row for it. The latter
     lets an assigned-but-catalog-disabled tool survive a hydrate -> save round-trip;
     genuinely unknown or never-assigned inactive ids still fail loudly.
+
+    Clones may select active catalog-hidden tools assigned to their source,
+    but never inherit unavailable tools or re-add unselected hidden tools.
     """
+    if agent_id is not None and clone_source_agent_id is not None:
+        raise ValueError("Tool validation requires either an edit target or a clone source")
     if tool_ids is None:
         tool_ids = []
+    assignment_owner_id = agent_id if clone_source_agent_id is None else clone_source_agent_id
     if not tool_ids and agent_id is None:
         return []
 
@@ -297,7 +314,7 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
     parsed_ids = [uuid.UUID(tool_id) for tool_id in canonical_ids]
 
     async with db.async_session_factory() as session:
-        if agent_id is None:
+        if assignment_owner_id is None:
             rows = await session.execute(
                 select(ToolModel.id, ToolModel.name).where(
                     ToolModel.id.in_(parsed_ids), ToolModel.available.is_(True), ToolModel.archived_at.is_(None)
@@ -329,7 +346,7 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
                               AND hidden_existing.is_active = true
                       )
                 """),
-                {"tool_ids": canonical_ids, "agent_id": agent_id},
+                {"tool_ids": canonical_ids, "agent_id": assignment_owner_id},
             )
         tool_rows = rows.fetchall()
 
@@ -342,7 +359,8 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
         already_assigned = bool(getattr(row, "already_assigned", False))
         actively_assigned = bool(getattr(row, "actively_assigned", False))
         in_use = bool(getattr(row, "in_use", True))
-        if tool_id in requested and (in_use or already_assigned) and (exposed or actively_assigned):
+        retained_on_edit = agent_id is not None and already_assigned
+        if tool_id in requested and (in_use or retained_on_edit) and (exposed or actively_assigned):
             existing_ids.add(tool_id)
         if agent_id is not None and actively_assigned and not exposed:
             preserved_hidden_ids.append(tool_id)
@@ -546,7 +564,7 @@ class SubAgentService:
         agent_id = str(uuid.uuid4())
         _created_at = utc_now_naive()
         agent_label = label if label else None
-        selected_tool_ids = await validate_tool_ids(db, tool_ids)
+        selected_tool_ids = await validate_tool_ids(db, tool_ids, clone_source_agent_id=clone_source_agent_id)
         validated_kb_ids = await validate_knowledge_base_ids(
             db,
             kb_ids,
@@ -556,6 +574,7 @@ class SubAgentService:
         validated_artifact_ids = await validate_artifact_ids(
             db,
             artifact_ids,
+            clone_source_agent_id=clone_source_agent_id,
         )
         validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids)
         validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides)

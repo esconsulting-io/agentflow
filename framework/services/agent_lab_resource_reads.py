@@ -28,14 +28,19 @@ class AgentLabResourceCatalog:
 async def get_agent_lab_resource_options(
     db: Any,
     agent_id: str,
+    *,
+    include_body: bool = True,
 ) -> AgentLabResourceCatalog:
+    """Keep raw assignment IDs for evidence; return only active, available direct rows for use."""
+    skill_body = "s.body" if include_body else "'' AS body"
+    artifact_body = "r.body" if include_body else "'' AS body"
     async with db.async_session_factory() as session:
         skills = (
             (
                 await session.execute(
                     text(
                         "SELECT a.skill_id::text AS assigned_id, s.id::text, s.name, "
-                        "s.description, s.body, s.tags, s.required_tools " + _SKILL_SCOPE + " ORDER BY s.name"
+                        f"s.description, {skill_body}, s.tags, s.required_tools " + _SKILL_SCOPE + " ORDER BY s.name"
                     ),
                     {"agent_id": agent_id},
                 )
@@ -47,9 +52,8 @@ async def get_agent_lab_resource_options(
             (
                 await session.execute(
                     text(
-                        "SELECT a.artifact_id::text AS assigned_id, r.id::text, r.name, r.description, r.body, r.label "
-                        + _ARTIFACT_SCOPE
-                        + " ORDER BY r.name"
+                        "SELECT a.artifact_id::text AS assigned_id, r.id::text, r.name, r.description, "
+                        f"{artifact_body}, r.label " + _ARTIFACT_SCOPE + " ORDER BY r.name"
                     ),
                     {"agent_id": agent_id},
                 )

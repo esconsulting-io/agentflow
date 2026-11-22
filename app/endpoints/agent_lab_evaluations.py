@@ -16,6 +16,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database
 from framework.evals.datasets import EvaluationQuestionInput
+from framework.llm.llm_config import merge_inherited_llm_config
 from framework.llm.reasoning import (
     ReasoningConfig,
     configured_llm_reasoning,
@@ -94,20 +95,21 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
         **(response.runtime_overrides.model_dump(exclude_none=True) if response.runtime_overrides is not None else {}),
         **reasoning_effort_as_reasoning(effective.runtime_overrides),
     }
-    baseline = dict(source.runtime_overrides)
-    model = {**baseline, **changes}.get("model")
+    merged = merge_inherited_llm_config(source.runtime_overrides, changes)
+    model = merged.get("model")
     if isinstance(model, str):
         evals.require_recorded_model_in_catalog(model)
-    runtime = AgentRuntimeOverrides.model_validate({**baseline, **changes})
+    runtime = AgentRuntimeOverrides.model_validate(merged)
     values = runtime.model_dump(mode="json", exclude_none=True)
     reasoning = configured_llm_reasoning(values)
     if runtime.model is None or reasoning is None:
         raise HTTPException(409, "The proposed model and reasoning settings must be explicit")
     evals.EvaluationCandidateCreateRequest(model_id=runtime.model, reasoning=reasoning)
-    overrides = {
-        **source.request_overrides,
-        **runtime.model_dump(mode="json", exclude_none=True, exclude={"model", "reasoning"}),
-    }
+    overrides = merge_inherited_llm_config(
+        source.request_overrides,
+        runtime.model_dump(mode="json", exclude_none=True, exclude={"reasoning"}),
+    )
+    overrides.pop("model")
     for field in ("selected_tools", "skills", "artifacts", "prompt_blocks", "prompt_block_removals"):
         value = getattr(effective, field)
         if value is not None:

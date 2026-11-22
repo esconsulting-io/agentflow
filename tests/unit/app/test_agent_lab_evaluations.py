@@ -168,6 +168,27 @@ def test_proposed_execution_preserves_original_limits_and_explicit_empty_selecti
     assert overrides == {"max_tokens": 4096, "temperature": 1.0, "selected_tools": [], "skills": [], "artifacts": []}
 
 
+@pytest.mark.parametrize("origin", ["runtime", "request"])
+def test_comparison_model_switch_omits_inherited_sampling_from_both_sources(origin):
+    snapshot = source()
+    sampling = {"temperature": 0.6, "top_p": 0.8, "frequency_penalty": 0.2, "presence_penalty": 0.3}
+    snapshot.runtime_overrides["model"] = "xai/grok-4.7"
+    if origin == "runtime":
+        snapshot.runtime_overrides.update(sampling)
+    else:
+        snapshot.request_overrides.update(sampling)
+    proposed = response()
+    proposed.runtime_overrides = AgentRuntimeOverrides(
+        model="openai/gpt-6.1-sol", reasoning=ReasoningConfig(mode="effort", effort="medium")
+    )
+    model, reasoning, overrides = improvements._execution_config(snapshot, proposed)
+    assert model == "openai/gpt-6.1-sol"
+    assert reasoning == ReasoningConfig(mode="effort", effort="medium")
+    assert overrides == {"max_tokens": 4096, "selected_tools": [], "skills": [], "artifacts": []}
+    inherited = snapshot.runtime_overrides if origin == "runtime" else snapshot.request_overrides
+    assert {key: inherited[key] for key in sampling} == sampling
+
+
 def test_improving_a_tested_draft_preserves_its_original_resource_and_prompt_overrides():
     snapshot = source().model_copy(
         update={

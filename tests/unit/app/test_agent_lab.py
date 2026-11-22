@@ -3025,6 +3025,9 @@ async def test_promoting_response_preserves_its_retrieval_policy(monkeypatch, ov
         ),
     )
     monkeypatch.setattr(agent_lab.SubAgentService, "create_agent", create)
+    monkeypatch.setattr(
+        agent_lab, "get_agent_lab_resource_options", AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[]))
+    )
     monkeypatch.setattr(agent_lab, "bind_knowledge_base_scope_authority", AsyncMock())
 
     result = await agent_lab.promote_agent_lab_response(

@@ -16,6 +16,7 @@ from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
     LLMGenerationConfig,
     build_llm_config,
+    merge_inherited_llm_config,
 )
 from framework.llm.model_registry import (
     SAMPLING_PARAMETER_NAMES,
@@ -668,15 +669,9 @@ def validate_recommendation_configuration(config: AgentLabEffectiveConfig, snaps
     changes = reasoning_effort_as_reasoning(
         {key: value for key, value in config.runtime_overrides.items() if value is not None}
     )
-    model = changes.get("model", baseline.get("model"))
-    spec = get_model_spec(model) if isinstance(model, str) else None
-    if spec is not None:
-        # Dispatch already omits inherited settings that this model cannot use.
-        # Explicit proposals still go through strict execution validation.
-        for parameter in SAMPLING_PARAMETER_NAMES:
-            if parameter not in spec.supported_sampling_params:
-                baseline.pop(parameter, None)
-    merged = {key: value for key, value in {**baseline, **changes}.items() if key in LLM_CONFIG_KEYS}
+    merged = {
+        key: value for key, value in merge_inherited_llm_config(baseline, changes).items() if key in LLM_CONFIG_KEYS
+    }
     build_llm_config(merged)
     LLMGenerationConfig.model_validate({key: value for key, value in merged.items() if key != "response_format"})
     if merged.get("model") not in snapshot.available_options["models"]:

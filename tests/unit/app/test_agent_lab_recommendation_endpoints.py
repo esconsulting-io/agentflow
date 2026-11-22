@@ -357,6 +357,40 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     ]
 
 
+@pytest.mark.asyncio
+async def test_generation_conflict_identifies_the_active_job_without_starting_another(monkeypatch):
+    from fastapi import Request
+
+    from app.api_errors import ApiError
+
+    conversation = _session_with_seed()
+    conversation.metadata["agent_lab"]["auto"] = {
+        "mode": "auto",
+        "attempt": {"id": "active-attempt", "job_id": "active-job", "status": "processing"},
+        "proposals": [],
+    }
+    monkeypatch.setattr(agent_lab, "_require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr(agent_lab, "_require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr(agent_lab, "expire_agent_lab_recommendation_if_stale", AsyncMock(return_value=False))
+    enqueue = AsyncMock()
+    monkeypatch.setattr(agent_lab, "enqueue_agent_lab_recommendation", enqueue)
+    with pytest.raises(ApiError) as failure:
+        await agent_lab.generate_agent_lab_recommendations(
+            agent_lab.AgentLabRecommendationRequest(feedback=AgentLabFeedback(text="New feedback")),
+            Request({"type": "http", "headers": []}),
+            conversation.id,
+            _test_principal(),
+        )
+    assert failure.value.status_code == 409
+    assert failure.value.body.model_dump() == {
+        "code": "agent_lab_recommendation_in_progress",
+        "message": "Recommendations are already being generated",
+        "details": {"attempt_id": "active-attempt"},
+    }
+    enqueue.assert_not_awaited()
+    assert agent_lab.agent_lab_auto_state(conversation).attempt.id == "active-attempt"
+
+
 def _assert_truncated_prefix_of(original: str, bounded: str) -> None:
     marker = _TRUNCATION_MARKER.search(bounded)
     assert marker is not None
@@ -618,57 +652,11 @@ async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(m
 
 
 @pytest.mark.asyncio
-async def test_top_p_recommendation_override_rejects_models_without_support(monkeypatch):
-    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
-
-    monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
-        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
-    )
-
-    class FakeDb:
-        async def get_agent(self, _agent_id):
-            return SimpleNamespace(llm_config={"model": "openai/gpt-5.4", "temperature": 0.2})
-
-        async def list_db_skills(self):
-            return []
-
-        async def list_db_artifacts(self):
-            return []
-
-        async def get_skills(self, _agent_id):
-            return []
-
-        async def get_artifacts(self, _agent_id):
-            return []
-
-    principal = _test_principal()
-
-    async def resolve_model(*args, **kwargs):
-        assert kwargs["principal"] is principal
-        return SimpleNamespace(model="openai/gpt-5.4")
-
-    def reject_runtime_config(*_args, **_kwargs):
-        raise ValueError("Agent Lab runtime settings does not support Top P for this model")
-
-    monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
-    monkeypatch.setattr(agent_lab, "build_llm_config", reject_runtime_config)
-    monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))
-    monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
-
-    with pytest.raises(HTTPException, match="does not support Top P"):
-        await agent_lab._resolve_agent_lab_effective_config(
-            AgentLabEffectiveConfig(runtime_overrides={"top_p": 0.5}),
-            db=FakeDb(),
-            agent_id="agent-1",
-            tenant_id="tenant-1",
-            principal=principal,
-        )
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("format_type", ["json_object", "json_schema"])
-async def test_model_recommendation_override_preserves_inherited_format_when_tenant_validated(monkeypatch, format_type):
+@pytest.mark.parametrize("target_model", ["openai/gpt-5.4-mini", "openai/gpt-6.1-sol"])
+async def test_model_recommendation_override_preserves_inherited_format_when_tenant_validated(
+    monkeypatch, format_type, target_model
+):
     from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
@@ -713,7 +701,7 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         assert kwargs["allow_fallback"] is False
         assert kwargs["require_json_object"] is (format_type == "json_object")
         assert kwargs["require_json_schema"] is (format_type == "json_schema")
-        return SimpleNamespace(model="openai/gpt-5.4-mini")
+        return SimpleNamespace(model=target_model)
 
     monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))
@@ -735,7 +723,7 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         },
     )
 
-    assert resolved.runtime_overrides["model"] == "openai/gpt-5.4-mini"
+    assert resolved.runtime_overrides["model"] == target_model
     assert resolved.runtime_overrides["reasoning"] == {"mode": "effort", "effort": "high"}
     assert "reasoning_effort" not in resolved.runtime_overrides
 

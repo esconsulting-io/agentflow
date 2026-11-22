@@ -6,6 +6,8 @@ management config route:
 * Unavailable-but-assigned artifacts and disabled-but-assigned skills must survive a hydrate -> save round
   trip (catalog availability is runtime visibility, not referential
   integrity), while genuinely missing/inactive ids still fail loudly.
+* Evaluated clones retain exactly the selected active hidden tools/artifacts from their source,
+  reject hidden resources without an active available assignment, and leave the source unchanged.
 * MainAgent cannot be reparented through the ``parent_ids``-only path, but a
   non-MainAgent system sub-agent still can.
 * System sub-agents can persist memory preferences across catalog convergence
@@ -20,6 +22,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import text
 
 from framework.agents import identity as agent_identity
@@ -358,13 +361,21 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
     processing_tool_catalog,
 ) -> None:
     """Adoption keeps tested private prompt/policy/delegation settings and explicit selection."""
-    from framework.database.migration_models import AgentSubagents, AgentTools, PromptBlock, PromptConfig
+    from framework.database.migration_models import (
+        AgentArtifacts,
+        AgentSubagents,
+        AgentTools,
+        PromptBlock,
+        PromptConfig,
+    )
     from framework.guardrails.constants import PII_GUARDRAIL_ID
 
     db = await get_database()
     suffix = uuid4().hex
     parent_id, child_id = f"clone-source-{suffix}", f"clone-child-{suffix}"
     tool_id, excluded_tool_id = uuid4(), uuid4()
+    artifact_id, excluded_artifact_id = uuid4(), uuid4()
+    policy_snapshot = extension_contribution_registry.snapshot()
     created_id = None
     block_name = f"private_clone_{suffix}"
     body = "Keep the complete source evidence and confirm task scope."
@@ -387,6 +398,20 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                     Agent(id=child_id, name=f"CloneChild{suffix}", is_system_agent=False),
                     ToolModel(id=tool_id, name=f"clone_tool_{suffix}", source="custom"),
                     ToolModel(id=excluded_tool_id, name=f"excluded_clone_tool_{suffix}", source="custom"),
+                    ArtifactModel(
+                        id=artifact_id,
+                        name=f"clone_artifact_{suffix}",
+                        label="Selected",
+                        description="Selected clone artifact",
+                        available=True,
+                    ),
+                    ArtifactModel(
+                        id=excluded_artifact_id,
+                        name=f"excluded_clone_artifact_{suffix}",
+                        label="Excluded",
+                        description="Excluded clone artifact",
+                        available=True,
+                    ),
                 ]
             )
             await session.flush()
@@ -397,6 +422,8 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                     ),
                     AgentTools(agent_id=parent_id, tool_id=excluded_tool_id, config={"scope": "must-not-copy"}),
                     AgentSubagents(parent_id=parent_id, child_id=child_id),
+                    AgentArtifacts(agent_id=parent_id, artifact_id=artifact_id),
+                    AgentArtifacts(agent_id=parent_id, artifact_id=excluded_artifact_id),
                 ]
             )
             await session.commit()
@@ -408,6 +435,15 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 ]
             )
             await session.commit()
+        register_catalog_exposure_policy(
+            "test.clone",
+            hidden_tools={f"clone_tool_{suffix}", f"excluded_clone_tool_{suffix}"},
+            hidden_artifacts={f"clone_artifact_{suffix}", f"excluded_clone_artifact_{suffix}"},
+        )
+        with pytest.raises(InvalidToolAssignmentsError, match="not found or inactive"):
+            await validate_tool_ids(db, [str(tool_id)])
+        with pytest.raises(ValueError, match="not found, inactive, or unavailable"):
+            await validate_artifact_ids(db, [str(artifact_id)])
         pii = await db.get_db_guardrail(PII_GUARDRAIL_ID)
         async with db.async_session_factory() as session:
             await db.assign_guardrails_in_session(session, parent_id, [pii["id"]], assigned_by="clone-test")
@@ -442,7 +478,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 tool_ids=[str(tool_id)],
                 kb_ids=[],
                 skill_ids=[],
-                artifact_ids=[],
+                artifact_ids=[str(artifact_id)],
                 guardrail_ids=[PII_GUARDRAIL_ID],
                 block_ids=[block_name],
                 clone_source_agent_id=parent_id,
@@ -472,7 +508,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             tool_approval_overrides={str(tool_id): True},
             kb_ids=[],
             skill_ids=[],
-            artifact_ids=[],
+            artifact_ids=[str(artifact_id)],
             guardrail_ids=[PII_GUARDRAIL_ID],
             block_ids=[block_name],
             clone_source_agent_id=parent_id,
@@ -501,8 +537,14 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 str(tool_id): {"require_approval": True, "scope": "read-only"}
             }
             assert str(excluded_tool_id) not in {row[0] for row in tools}
+            artifacts = await session.execute(
+                text("SELECT artifact_id::text FROM agent_artifacts WHERE agent_id=:id AND is_active=true"),
+                {"id": created_id},
+            )
+            assert set(artifacts.scalars()) == {str(artifact_id)}
             assert {row[2] for row in tools if row[1].get("_managed_by_tool_requirement")} == {
                 "get_cached_result",
+                "load_artifact_spec",
                 "search_current_conversation",
                 "search_past_conversations",
                 "read_conversation",
@@ -542,10 +584,70 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             assert all(row.config == {"clone-policy": True} for row in policies)
         assert await db.get_agent(parent_id) == source
     finally:
+        extension_contribution_registry.restore(policy_snapshot)
         await _delete_agents(db, [parent_id, child_id, *([created_id] if created_id else [])])
         async with db.async_session_factory() as session:
             await session.execute(
                 text("DELETE FROM tools WHERE id=ANY(CAST(:ids AS uuid[]))"),
                 {"ids": [str(tool_id), str(excluded_tool_id)]},
             )
+            await session.execute(
+                text("DELETE FROM artifacts WHERE id=ANY(CAST(:ids AS uuid[]))"),
+                {"ids": [str(artifact_id), str(excluded_artifact_id)]},
+            )
+            await session.commit()
+
+
+@pytest.mark.parametrize("resource_kind", ["tool", "artifact"])
+@pytest.mark.parametrize("invalid_state", ["unassigned", "inactive_assignment", "unavailable"])
+async def test_clone_rejects_hidden_resources_without_an_active_available_source_assignment(
+    resource_kind: str, invalid_state: str
+) -> None:
+    """Cloning cannot grant hidden resources absent from its source's active runtime selection."""
+    from framework.database.migration_models import AgentArtifacts, AgentTools
+
+    db = await get_database()
+    suffix = uuid4().hex
+    agent_id, resource_id = f"clone-guard-{suffix}", uuid4()
+    name = f"hidden_clone_{suffix}"
+    policy_snapshot = extension_contribution_registry.snapshot()
+    try:
+        async with db.async_session_factory() as session:
+            resource = (
+                ToolModel(id=resource_id, name=name, source="custom", available=invalid_state != "unavailable")
+                if resource_kind == "tool"
+                else ArtifactModel(
+                    id=resource_id,
+                    name=name,
+                    label="Hidden",
+                    description="Hidden clone artifact",
+                    available=invalid_state != "unavailable",
+                )
+            )
+            session.add_all([Agent(id=agent_id, name=agent_id, is_system_agent=False), resource])
+            await session.flush()
+            if invalid_state != "unassigned":
+                assignment = (
+                    AgentTools(agent_id=agent_id, tool_id=resource_id, is_active=invalid_state != "inactive_assignment")
+                    if resource_kind == "tool"
+                    else AgentArtifacts(
+                        agent_id=agent_id, artifact_id=resource_id, is_active=invalid_state != "inactive_assignment"
+                    )
+                )
+                session.add(assignment)
+            await session.commit()
+        register_catalog_exposure_policy(
+            "test.clone-guard",
+            hidden_tools={name} if resource_kind == "tool" else set(),
+            hidden_artifacts={name} if resource_kind == "artifact" else set(),
+        )
+        validator = validate_tool_ids if resource_kind == "tool" else validate_artifact_ids
+        with pytest.raises(ValueError, match="not found.*inactive"):
+            await validator(db, [str(resource_id)], clone_source_agent_id=agent_id)
+    finally:
+        extension_contribution_registry.restore(policy_snapshot)
+        await _delete_agents(db, [agent_id])
+        async with db.async_session_factory() as session:
+            model = ToolModel if resource_kind == "tool" else ArtifactModel
+            await session.execute(sa.delete(model).where(model.id == resource_id))
             await session.commit()

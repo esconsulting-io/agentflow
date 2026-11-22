@@ -31,11 +31,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.mark.parametrize("catalog_size", [1, 1201])
+@pytest.mark.parametrize("include_body", [True, False])
 async def test_lab_resources_preserve_hidden_assignments_and_only_offer_available_assigned_rows(
     processing_tenant,
     processing_tool_catalog,
     monkeypatch,
     catalog_size,
+    include_body,
 ):
     db = await get_database()
     agent_id, other_agent = uuid4().hex, uuid4().hex
@@ -132,7 +134,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         event.listen(engine, "after_cursor_execute", query)
         event.listen(engine, "checkout", checkout)
         try:
-            catalog = await get_agent_lab_resource_options(db, agent_id)
+            catalog = await get_agent_lab_resource_options(db, agent_id, include_body=include_body)
         finally:
             event.remove(engine, "after_cursor_execute", query)
             event.remove(engine, "checkout", checkout)
@@ -140,10 +142,11 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         assert catalog.skill_ids == set(map(str, skills[:3]))
         assert catalog.artifact_ids == set(map(str, artifacts[:3]))
         assert [row["id"] for row in catalog.skills] == [str(skills[0])]
-        assert catalog.skills[0]["body"] == "body" * 2000
+        assert catalog.skills[0]["body"] == ("body" * 2000 if include_body else "")
         assert catalog.skills[0]["required_tools"] == [str(tools[0])]
         assert [row["id"] for row in catalog.artifacts] == [str(artifacts[0])]
         assert set(catalog.artifacts[0]) == {"id", "name", "description", "body", "label"}
+        assert catalog.artifacts[0]["body"] == ("body" * 2000 if include_body else "")
         assert await get_agent_lab_available_resource_ids(
             db, agent_id, include_skills=True, include_artifacts=True
         ) == ({str(skills[0])}, {str(artifacts[0])})
@@ -237,3 +240,119 @@ async def test_no_resource_change_does_not_acquire_a_catalog_connection(processi
         ) == (set(), set())
     finally:
         event.remove(db.engine.sync_engine, "checkout", unexpected)
+
+
+async def test_lab_promotion_inherits_runtime_resources_without_reviving_disabled_assignments(
+    processing_tool_catalog,
+    processing_tenant,
+    monkeypatch,
+):
+    """A successful eval remains promotable when its source retains unavailable or archived assignments."""
+    from sqlalchemy import select, update
+
+    from framework.database.migration_models import PromptConfig, TenantConfigModel
+    from framework.extensions import register_catalog_exposure_policy
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.services.evaluation_config_integrity import configuration_fingerprint
+    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "XAI_API_KEY")
+    db = await get_database()
+    source_id = str(uuid4())
+    suffix = uuid4().hex
+    skill_ids, artifact_ids = [uuid4() for _ in range(3)], [uuid4() for _ in range(3)]
+    hidden_tool = uuid4()
+    policy_snapshot = extension_contribution_registry.snapshot()
+    created_id = None
+    principal = authenticated_principal_fixture(user_id=f"lab-clone-{suffix}", tenant_name=processing_tenant)
+    source_llm_config = {
+        "model": "xai/grok-4.7",
+        "temperature": 0.6,
+        "top_p": 0.8,
+        "frequency_penalty": 0.2,
+        "presence_penalty": 0.3,
+    }
+    tested_runtime = {"model": "openai/gpt-6.1-sol", "reasoning": {"mode": "effort", "effort": "medium"}}
+    try:
+        async with db.async_session_factory() as session:
+            await get_tenant_llm_service()._lock_model_policy_state_in_session(session)
+            await session.execute(
+                update(TenantConfigModel).values(
+                    llm_enabled_models=[source_llm_config["model"], tested_runtime["model"]]
+                )
+            )
+            session.add(
+                Agent(id=source_id, name=f"LabCloneSource{suffix}", is_system_agent=False, llm_config=source_llm_config)
+            )
+            session.add(ToolModel(id=hidden_tool, name=f"hidden_clone_{suffix}", source="custom"))
+            for index, ident in enumerate(skill_ids):
+                session.add(
+                    SkillModel(
+                        id=ident,
+                        name=f"clone_skill_{index}_{suffix}",
+                        description="Clone skill",
+                        available=index != 1,
+                        is_active=index != 2,
+                    )
+                )
+            for index, ident in enumerate(artifact_ids):
+                session.add(
+                    ArtifactModel(
+                        id=ident,
+                        name=f"clone_artifact_{index}_{suffix}",
+                        label="Clone artifact",
+                        description="Clone artifact",
+                        available=index != 1,
+                        is_active=index != 2,
+                    )
+                )
+            await session.flush()
+            session.add_all(
+                [
+                    AgentTools(agent_id=source_id, tool_id=hidden_tool),
+                    PromptConfig(agent_id=source_id, block_ids=[], configuration_source="tenant_custom"),
+                    *[AgentSkills(agent_id=source_id, skill_id=ident) for ident in skill_ids],
+                    *[AgentArtifacts(agent_id=source_id, artifact_id=ident) for ident in artifact_ids],
+                ]
+            )
+            await session.commit()
+        register_catalog_exposure_policy(
+            "test.lab-runtime-clone",
+            hidden_tools={f"hidden_clone_{suffix}"},
+            hidden_artifacts={f"clone_artifact_0_{suffix}"},
+        )
+        fingerprint = await configuration_fingerprint(source_id, principal.user_id)
+        created = await agent_lab._create_improved_agent(
+            source_agent_id=source_id,
+            parent_agent_id=source_id,
+            name=f"LabCloneWinner{suffix}",
+            description="Validated clone",
+            current_user=principal,
+            effective_config=None,
+            runtime_overrides={},
+            tested_runtime=tested_runtime,
+            source_config_fingerprint=fingerprint,
+            runtime_defaults=None,
+            creation_metadata={},
+        )
+        created_id = created.agent_id
+        assert (await db.get_agent(created_id)).llm_config == tested_runtime
+        assert (await db.get_agent(source_id)).llm_config == source_llm_config
+        assert await db.get_skills(created_id) == [str(skill_ids[0])]
+        assert await db.get_artifacts(created_id) == [str(artifact_ids[0])]
+        assert set(await db.get_skills(source_id)) == set(map(str, skill_ids))
+        assert set(await db.get_artifacts(source_id)) == set(map(str, artifact_ids))
+        async with db.async_session_factory() as session:
+            selected_tools = await session.scalars(
+                select(AgentTools.tool_id).where(AgentTools.agent_id == created_id, AgentTools.is_active.is_(True))
+            )
+            assert hidden_tool in set(selected_tools)
+    finally:
+        extension_contribution_registry.restore(policy_snapshot)
+        async with db.async_session_factory() as session:
+            await session.execute(delete(Agent).where(Agent.id.in_([source_id, *([created_id] if created_id else [])])))
+            await session.execute(delete(SkillModel).where(SkillModel.id.in_(skill_ids)))
+            await session.execute(delete(ArtifactModel).where(ArtifactModel.id.in_(artifact_ids)))
+            await session.execute(delete(ToolModel).where(ToolModel.id == hidden_tool))
+            await session.commit()
