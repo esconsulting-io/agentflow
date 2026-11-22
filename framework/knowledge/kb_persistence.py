@@ -5,10 +5,13 @@ This module contains helper functions for KB persistence operations.
 The main save/load methods are on KnowledgeBase class directly.
 """
 
+from collections.abc import Callable, Mapping
 import copy
+from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import sqlalchemy as sa
 
@@ -24,6 +27,147 @@ if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
 
 logger = get_logger()
+
+ConfigPath = tuple[str, ...]
+
+
+class _RemovedConfigKey:
+    def __repr__(self) -> str:
+        return "REMOVED_CONFIG_KEY"
+
+
+REMOVED_CONFIG_KEY: Final = _RemovedConfigKey()
+"""A config change value that deletes the key at its path."""
+
+ConfigChanges = Mapping[ConfigPath, object]
+
+
+class KnowledgeBaseChanged(Exception):
+    """The knowledge-base row was written after its writer read it at ``expected_updated_at``."""
+
+
+@dataclass(frozen=True)
+class KnowledgeBaseRowWrite:
+    """The committed row state after a targeted write."""
+
+    config: dict[str, Any]
+    updated_at: datetime
+
+
+def config_changes(
+    before: Mapping[str, Any], after: Mapping[str, Any], prefix: ConfigPath = ()
+) -> dict[ConfigPath, object]:
+    """Return the leaf paths whose values differ between two configs.
+
+    A key that is a dict on both sides is compared key by key; any other value is one leaf. A key missing from
+    ``after`` maps to ``REMOVED_CONFIG_KEY``.
+    """
+    changes: dict[ConfigPath, object] = {}
+    for key in before.keys() | after.keys():
+        path = (*prefix, key)
+        if key not in after:
+            changes[path] = REMOVED_CONFIG_KEY
+            continue
+        old, new = before.get(key, REMOVED_CONFIG_KEY), after[key]
+        if isinstance(old, dict) and isinstance(new, dict):
+            changes.update(config_changes(old, new, path))
+        elif old != new:
+            changes[path] = copy.deepcopy(new)
+    return changes
+
+
+def apply_config_changes(config: Mapping[str, Any], changes: ConfigChanges) -> dict[str, Any]:
+    """Return a copy of ``config`` with each changed path set, or deleted for ``REMOVED_CONFIG_KEY``.
+
+    Missing parent objects are created; a parent that exists and is not an object is an error.
+    """
+    result = copy.deepcopy(dict(config))
+    for path, value in changes.items():
+        if not path:
+            raise ValueError("A knowledge-base config change needs a non-empty path")
+        parent: dict[str, Any] = result
+        for depth, key in enumerate(path[:-1]):
+            child = parent.get(key)
+            if child is None:
+                if value is REMOVED_CONFIG_KEY:
+                    break
+                child = parent[key] = {}
+            elif not isinstance(child, dict):
+                raise ValueError(f"Knowledge-base config path '{'.'.join(path[: depth + 1])}' is not an object")
+            parent = child
+        else:
+            if value is REMOVED_CONFIG_KEY:
+                parent.pop(path[-1], None)
+            else:
+                parent[path[-1]] = copy.deepcopy(value)
+    return result
+
+
+async def update_knowledge_base_row(
+    kb_id: str,
+    changes: Callable[[Mapping[str, Any]], ConfigChanges],
+    *,
+    expected_updated_at: datetime | None,
+    description: str | None = None,
+) -> KnowledgeBaseRowWrite | None:
+    """Write one writer's config keys onto the current row; ``None`` when the row no longer exists.
+
+    The row is locked, ``changes`` receives its current config and returns the paths this writer owns, and only
+    those paths change. Every other key keeps the value another writer committed. ``expected_updated_at`` is the
+    exact ``updated_at`` the writer read; a row written since raises ``KnowledgeBaseChanged`` and changes nothing.
+    ``description`` replaces the description column when given. A scope-owned row is written only while its owner
+    scope accepts writes (``KnowledgeBaseOwnerError`` otherwise).
+    """
+    from framework.database.connection import get_async_session
+    from framework.database.migration_models import KnowledgeBaseModel
+    from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
+
+    async with get_async_session() as session:
+        row = (
+            await session.execute(
+                sa.select(
+                    KnowledgeBaseModel.config,
+                    KnowledgeBaseModel.updated_at,
+                    KnowledgeBaseModel.owner_provider,
+                    KnowledgeBaseModel.owner_scope_type,
+                    KnowledgeBaseModel.owner_scope_id,
+                )
+                .where(KnowledgeBaseModel.id == kb_id)
+                .with_for_update()
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        current_config = cast(dict[str, Any], row.config)
+        current_updated_at = cast(datetime, row.updated_at)
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            raise KnowledgeBaseChanged(f"Knowledge base '{kb_id}' changed after it was read")
+        await validate_knowledge_base_owner_in_session(
+            session,
+            owner_scope_from_columns(
+                cast(str | None, row.owner_provider),
+                cast(str | None, row.owner_scope_type),
+                cast(str | None, row.owner_scope_id),
+            ),
+        )
+        config_writes = changes(copy.deepcopy(current_config))
+        values: dict[str, Any] = {}
+        if config_writes:
+            values["config"] = apply_config_changes(current_config, config_writes)
+        if description is not None:
+            values["description"] = description
+        if not values:
+            return KnowledgeBaseRowWrite(config=current_config, updated_at=current_updated_at)
+        updated_at = (
+            await session.execute(
+                sa.update(KnowledgeBaseModel)
+                .where(KnowledgeBaseModel.id == kb_id)
+                .values(**values, updated_at=sa.func.now())
+                .returning(KnowledgeBaseModel.updated_at)
+            )
+        ).scalar_one()
+        await session.commit()
+    return KnowledgeBaseRowWrite(config=values.get("config", current_config), updated_at=cast(datetime, updated_at))
 
 
 def source_kb_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -102,8 +246,8 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
     """
     Build the configuration dictionary for database storage.
 
-    This is used by KnowledgeBase.save_to_database() to serialize
-    the KB configuration for PostgreSQL storage.
+    ``KnowledgeBase.save_to_database()`` inserts it as a new row's config;
+    the settings PATCH diffs two of these to find the keys it changed.
 
     Args:
         kb: The KnowledgeBase instance to serialize
@@ -150,9 +294,7 @@ async def update_kb_description(kb_id: str, description: str) -> None:
 
     The create-from-files path moves description generation off the request
     critical path; the detached task uses this to write the result back when
-    the LLM call eventually returns. Targeted UPDATE so a concurrent
-    ``save_to_database`` rebuild can't clobber it with a stale full-row
-    snapshot.
+    the LLM call eventually returns. It updates only the description column.
     """
     from framework.database.connection import get_database
     from framework.database.migration_models import KnowledgeBaseModel
@@ -168,9 +310,8 @@ async def update_kb_description(kb_id: str, description: str) -> None:
 async def mark_enrichment_completed(kb_id: str, completed_at: Any) -> None:
     """Set ``enrichment_completed_at`` on a single KB row without rewriting siblings.
 
-    Used after ``build_or_load`` ran chunk enrichment. A targeted UPDATE
-    avoids the race where a concurrent ``update_kb_description`` write is
-    overwritten by a full-row save that snapshots an older description.
+    Used after ``build_or_load`` ran chunk enrichment. It updates only that
+    column, so concurrent writers of other columns and config keys keep theirs.
     """
     from framework.database.connection import get_database
     from framework.database.migration_models import KnowledgeBaseModel

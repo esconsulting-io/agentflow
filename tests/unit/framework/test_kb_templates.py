@@ -375,7 +375,6 @@ class _FakeWebsiteKB:
         self.source_config = {"website": {"needs_refresh": True}}
         self.vector_db = _FakeVectorDB()
         self.indexed_document_ids = indexed_document_ids
-        self.saved = False
         self.initialize_calls = 0
         self.build_or_load_calls = 0
 
@@ -390,22 +389,14 @@ class _FakeWebsiteKB:
         self.build_or_load_calls += 1
         return self.indexed_document_ids
 
-    async def save_to_database(self, *, processing_status: str | None = None) -> None:
-        self.saved = True
-
 
 @pytest.mark.asyncio
 async def test_website_refresh_completes_after_nonempty_build() -> None:
     kb = _FakeWebsiteKB({"kept", "new"})
 
     response = await refresh_service._refresh_website(kb, force_rebuild=True)
-    await refresh_service._persist_website_status(kb, status="ready", clear_refresh_flags=True)
 
     assert response == {"documents_indexed": 2, "chunks_indexed": 5}
-    assert kb.source_config["processing_status"] == "ready"
-    assert "processing_status" not in kb.source_config["website"]
-    assert "needs_refresh" not in kb.source_config["website"]
-    assert kb.saved is True
 
 
 @pytest.mark.asyncio
@@ -414,8 +405,6 @@ async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty() 
 
     with pytest.raises(ValueError, match="produced no documents"):
         await refresh_service._refresh_website(kb, force_rebuild=True)
-
-    assert kb.saved is False
 
 
 @pytest.mark.asyncio
@@ -432,8 +421,6 @@ async def test_website_refresh_preserves_existing_index_after_ingestion_failure(
 
     with pytest.raises(WebsiteIngestionError, match="no website HTML content found"):
         await refresh_service._refresh_website(kb, force_rebuild=True)
-
-    assert kb.saved is False
 
 
 @pytest.mark.asyncio

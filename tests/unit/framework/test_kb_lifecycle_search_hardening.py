@@ -34,7 +34,7 @@ def _kb_with_fake_vector(documents: list[dict] | None = None) -> KnowledgeBase:
     kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
     kb._vector_db = FakeVectorDB(documents)
     kb._db_backed = True
-    kb.save_to_database = AsyncMock(return_value=kb.id)  # type: ignore[method-assign]
+    kb._write_source_paths = AsyncMock(return_value=kb.id)  # type: ignore[method-assign]
     return kb
 
 
@@ -52,7 +52,7 @@ async def test_add_content_remembers_successful_s3_source_path(monkeypatch):
 
     assert result["status"] == "added"
     assert kb.source_paths == ["knowledge_bases/kb/uploaded.pdf"]
-    kb.save_to_database.assert_awaited()
+    kb._write_source_paths.assert_awaited()
 
 
 @pytest.mark.asyncio
@@ -88,7 +88,7 @@ async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(mo
     assert kb._vector_db.documents == []
     assert kb.source_paths == [s3_key]
     assert kb._chunkless_source_paths == {s3_key}
-    kb.save_to_database.assert_awaited_once()
+    kb._write_source_paths.assert_awaited_once()
 
 
 @pytest.mark.asyncio

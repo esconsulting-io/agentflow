@@ -26,6 +26,7 @@ from framework.knowledge import creation_runtime, refresh
 from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
+from framework.knowledge.sources import website
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_kb_source_creation import pipeline as pipeline, run_creation_job
@@ -611,3 +612,107 @@ async def test_failed_file_creation_is_retried_in_place(cleanup, pipeline, monke
     row = await _kb_row(kb_id)
     assert (row["is_active"], row["source_index_empty"], row["agents"]) == (True, False, 0)
     assert [item.state for item in (await read_source_file_page(kb_id=UUID(kb_id))).sources] == ["indexed"]
+
+
+async def _patch(path: str, **kwargs):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        return await client.patch(path, **kwargs)
+
+
+async def _published_website(api, monkeypatch, name: str) -> str:
+    _serve_website(monkeypatch)
+    payload = await _create_website(api, name)
+    await run_creation_job(payload["job_id"])
+    assert (await get_status(payload["job_id"]))["status"] == "completed"
+    return payload["knowledge_base_id"]
+
+
+async def test_refresh_started_before_an_edit_keeps_the_edit_and_its_refresh_requirement(cleanup, monkeypatch):
+    """A PATCH that lands while the refresh crawls survives the refresh's status writes.
+
+    The crawl ran with the old crawl limit, so the refresh still reports the edited setting as needing a refresh.
+    """
+    kb_id = await _published_website(cleanup, monkeypatch, f"edited-mid-crawl-{uuid4()}")
+    response = await _post(f"/api/v1/knowledge-bases/{kb_id}/refresh")
+    assert response.status_code == 202, response.text
+    refresh_job = response.json()["job_id"]
+
+    edits: list[int] = []
+    crawl = website.fetch_text_with_safe_redirects
+
+    async def fetch_with_edit(session, url, **kwargs):
+        if url == SEED and not edits:
+            edit = await _patch(
+                f"/api/v1/knowledge-bases/{kb_id}",
+                json={"description": "Edited during the crawl", "max_crawl_pages": 7},
+            )
+            edits.append(edit.status_code)
+        return await crawl(session, url, **kwargs)
+
+    monkeypatch.setattr(website, "fetch_text_with_safe_redirects", fetch_with_edit)
+
+    await run_creation_job(refresh_job)
+
+    assert edits == [200]
+    job = await get_status(refresh_job)
+    assert job["status"] == "completed", job["error"]
+    kb = await KnowledgeBase.load_from_database(kb_id, metadata_only=True)
+    assert kb is not None
+    assert kb.description == "Edited during the crawl"
+    website_config = kb.source_config["website"]
+    assert website_config["max_crawl_pages"] == 7
+    assert kb.source_config["processing_status"] == "ready"
+    assert website_config["needs_refresh"] is True
+    assert "max_crawl_pages" in website_config["refresh_required_settings"]
+    assert "refresh_finalization" not in website_config
+
+
+async def test_edit_conflicts_only_with_a_write_committed_between_its_read_and_its_write(cleanup, monkeypatch):
+    """The PATCH that read a row since rewritten is refused whole with 409; the retry applies."""
+    from app.endpoints.knowledge_bases import update
+    from framework.knowledge.processing_status import write_processing_status
+
+    kb_id = await _published_website(cleanup, monkeypatch, f"conflicting-edit-{uuid4()}")
+    authorize = update.get_authorized_kb_from_database
+    interleaved: list[str] = []
+
+    async def read_then_concurrent_write(*args, **kwargs):
+        kb = await authorize(*args, **kwargs)
+        if not interleaved:
+            async with get_async_session() as session:
+                await write_processing_status(session, kb_id, "processing")
+                await session.commit()
+            interleaved.append(kb_id)
+        return kb
+
+    monkeypatch.setattr(update, "get_authorized_kb_from_database", read_then_concurrent_write)
+    edit = {"description": "Conflicting edit", "chunk_size": 900}
+
+    refused = await _patch(f"/api/v1/knowledge-bases/{kb_id}", json=edit)
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json() == {
+        "code": "knowledge_base_changed",
+        "message": "This knowledge base changed while your update was being saved. Reload it and try again.",
+        "details": {"knowledge_base_id": kb_id},
+    }
+    kb = await KnowledgeBase.load_from_database(kb_id, metadata_only=True)
+    assert kb is not None
+    assert (kb.description, kb.chunk_size, kb.source_config["processing_status"]) == (
+        "Course policies",
+        None,
+        "processing",
+    )
+    assert "needs_reindex" not in kb.source_config
+
+    retried = await _patch(f"/api/v1/knowledge-bases/{kb_id}", json=edit)
+
+    assert retried.status_code == 200, retried.text
+    kb = await KnowledgeBase.load_from_database(kb_id, metadata_only=True)
+    assert kb is not None
+    assert (kb.description, kb.chunk_size, kb.source_config["processing_status"]) == (
+        "Conflicting edit",
+        900,
+        "processing",
+    )
+    assert kb.source_config["needs_reindex"] is True

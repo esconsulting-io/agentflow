@@ -36,6 +36,7 @@ from framework.knowledge.source_files import (
     read_source_file_page,
 )
 from framework.services.s3_service import build_s3_key
+from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 
@@ -201,13 +202,11 @@ async def run_creation_job(job_id: str) -> None:
 
 
 async def create_from_staged(kb, sources, storage, tenant: str) -> str:
-    """Store staged originals, queue the creation job and run it; returns the job id."""
+    """Store staged originals, then insert ``kb`` with its creation job and run it; returns the job id."""
     from framework.budget.providers import tenant_budget_context
     from framework.knowledge.creation_runtime import submit_file_creation_job
     from tests.fixtures.principals import canonical_test_user_id
 
-    await kb.save_to_database(is_active=False, processing_status="queued")
-    await kb.initialize()
     for path, source in sources.items():
         assert (
             await storage.upload_kb_file(kb_id=kb.id, local_file_path=path, original_filename=source.original_filename)
@@ -221,6 +220,7 @@ async def create_from_staged(kb, sources, storage, tenant: str) -> str:
         budget_context=tenant_budget_context(tenant),
         creation_scope=None,
     )
+    await kb.initialize()
     await run_creation_job(submission.job_id)
     return submission.job_id
 
@@ -342,13 +342,16 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
 
 
 async def test_mixed_creation_retains_every_original_and_batches_content_and_optional_vectors(
-    source_kb, processing_tenant, tmp_path, pipeline
+    processing_tenant, tmp_path, pipeline
 ):
     """Duplicate display names and malformed/empty files survive a successful mixed creation job."""
-    kb, database = source_kb
-    kb.kb_metadata = {"department": "Procurement"}
-    kb.multi_vector_fields = ["department"]
-    await kb.save_to_database(is_active=False)
+    kb = KnowledgeBase(
+        name=f"mixed-creation-{uuid4()}",
+        description="Mixed creation",
+        tenant=processing_tenant,
+        kb_metadata={"department": "Procurement"},
+        multi_vector_fields=["department"],
+    )
     sources = _stage(
         kb,
         tmp_path,
@@ -385,7 +388,7 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
         await session.commit()
     assert snapshot["config"]["source_paths"] == []
     assert snapshot["config"]["chunkless_source_paths"] == []
-    async with database._pool.acquire() as conn:
+    async with kb.vector_db._pool.acquire() as conn:
         chunks = await conn.fetch(
             "SELECT document_id, source_file, s3_key, file_hash, chunk_metadata, "
             "department_embedding IS NOT NULL AS optional_vector FROM kb_documents WHERE kb_id=$1 "
@@ -406,7 +409,7 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
 @pytest.mark.parametrize("source_count", [1, 128])
 async def test_initial_admission_keeps_round_trips_bounded_and_admits_once(source_kb, tmp_path, source_count):
     kb, _database = source_kb
-    await kb.save_to_database(is_active=False)
+    await write_kb_row(kb, is_active=False)
     sources = _stage(kb, tmp_path, [(f"Source {index}.txt", b"Evidence") for index in range(source_count)])
     fingerprint = build_kb_cache_fingerprint(kb)
     db = await get_database()

@@ -28,6 +28,7 @@ from framework.knowledge.kb_lookup import (
 )
 from framework.knowledge.kb_persistence import (
     build_kb_cache_fingerprint,
+    update_knowledge_base_row,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status, write_processing_status
@@ -53,16 +54,19 @@ async def _source_index_empty(kb_id: str) -> bool:
         )
 
 
-async def test_stale_metadata_save_preserves_current_processing_status(source_kb):
+async def test_metadata_write_preserves_a_processing_status_written_after_its_read(source_kb):
     kb, _database = source_kb
-    await kb.save_to_database(processing_status="ready")
+    async with get_async_session() as session:
+        await write_processing_status(session, kb.id, "ready")
+        await session.commit()
     stale = await KnowledgeBase.load_from_database(kb.id)
     assert get_processing_status(stale.source_config) == "ready"
     async with get_async_session() as session:
         await write_processing_status(session, kb.id, "failed")
         await session.commit()
-    stale.description = "Edited after processing failed"
-    await stale.save_to_database()
+    await update_knowledge_base_row(
+        kb.id, lambda _current: {}, expected_updated_at=None, description="Edited after processing failed"
+    )
     reloaded = await KnowledgeBase.load_from_database(kb.id)
     assert reloaded.description == "Edited after processing failed"
     assert get_processing_status(reloaded.source_config) == "failed"

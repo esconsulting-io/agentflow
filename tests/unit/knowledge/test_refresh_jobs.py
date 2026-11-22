@@ -60,6 +60,7 @@ class _FakeWebsiteKB:
         self.query_processor_config = None
         self.kb_metadata = {}
         self.source_config = {"website": {"needs_refresh": False}}
+        self.persisted_cache_fingerprint: str | None = None
         self._initialized = True
         self._last_build_chunk_count: int | None = document_count
         self._source = SimpleNamespace(crawl_errors=[])
@@ -90,8 +91,19 @@ class _FakeWebsiteKB:
             raise self.build_error
         return {"doc-a", "doc-b"}
 
-    async def save_to_database(self, *, processing_status: str | None = None) -> None:
-        return None
+
+@pytest.fixture(autouse=True)
+def row_writes(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Record the refresh's targeted row writes against a row whose settings did not change."""
+    writes: list[dict] = []
+
+    async def write_row(_kb_id: str, changes, *, expected_updated_at) -> object:  # noqa: ANN001
+        assert expected_updated_at is None
+        writes.append(dict(changes({"cache_fingerprint": None})))
+        return object()
+
+    monkeypatch.setattr(refresh, "update_knowledge_base_row", write_row)
+    return writes
 
 
 def _job(job_id: str, *, tenant_id: str = "tenant-a", kb_id: str | None = None, status: str = "queued") -> dict:

@@ -1,3 +1,4 @@
+import copy
 from typing import Annotated, Self
 from urllib.parse import urlparse
 
@@ -29,13 +30,18 @@ from framework.knowledge import kb_registry
 from framework.knowledge.document_source import FILE_SOURCE_TYPES
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.icon_contract import validate_kb_icon
+from framework.knowledge.kb_persistence import (
+    KnowledgeBaseChanged,
+    build_kb_config_dict,
+    config_changes,
+    update_knowledge_base_row,
+)
 from framework.knowledge.sources.image_text import ImageTextConfig
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
-from framework.utils.datetime_utils import utc_now_naive
 
 
 def _canonical_website_url_for_compare(value: str) -> tuple[str, str, int | None, str, str] | None:
@@ -151,6 +157,11 @@ async def update_knowledge_base(
     body: UpdateKnowledgeBaseRequest,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> KnowledgeBaseDetail:
+    """Change the sent settings; allowed while a refresh or reindex job runs.
+
+    409 ``knowledge_base_changed`` means another write committed between this request's read and its write; nothing
+    was changed, and the client reloads the knowledge base and retries.
+    """
     kb_id = str(knowledge_base_id)
     sent = body.model_fields_set
     if "available" in sent:
@@ -158,6 +169,9 @@ async def update_knowledge_base(
             current_user, "Tenant admin permission required to change knowledge base availability."
         )
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, management=True)
+    read_at = kb.updated_at
+    config_before = copy.deepcopy(build_kb_config_dict(kb))
+    description_before = kb.description
 
     updated_fields: list[str] = []
     if "reranker_model" in sent and body.reranker_model is not None:
@@ -282,26 +296,35 @@ async def update_knowledge_base(
             source_config["website"] = website_config
         kb.source_config = source_config
 
-    if "available" in sent:
-        await _set_knowledge_base_available(kb, bool(body.available), current_user)
-
     if "reranker_model" in sent:
         kb.reranker_model = body.reranker_model
         updated_fields.append("reranker_model")
-    kb.updated_at = utc_now_naive()
-    # System-KB rows are seeded without a tenant in their config (see
-    # framework/knowledge/system_kbs.py), so an admin edit must backfill it
-    # here or save_to_database cannot resolve the tenant S3 bucket.
-    if not kb._tenant:
-        kb._tenant = current_user.tenant_name
 
-    if updated_fields:
-        with knowledge_base_scope_write_errors():
-            await kb.save_to_database()
+    # Write only the keys this request changed, against the row exactly as this request read it. The changes were
+    # derived from that read (refresh flags, recrawl detection, the processing fingerprint), so a row written since
+    # is a conflict. A running refresh writes other keys and conflicts only if it commits inside this request.
+    changes = config_changes(config_before, build_kb_config_dict(kb))
+    description = kb.description if kb.description != description_before else None
+    if changes or description is not None:
+        try:
+            with knowledge_base_scope_write_errors():
+                written = await update_knowledge_base_row(
+                    kb.id, lambda _current: changes, expected_updated_at=read_at, description=description
+                )
+        except KnowledgeBaseChanged as exc:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "knowledge_base_changed",
+                "This knowledge base changed while your update was being saved. Reload it and try again.",
+                {"knowledge_base_id": kb_id},
+            ) from exc
+        if written is None:
+            raise KnowledgeBaseNotFound(kb_id)
         # Catalog-visible fields (description, icon, ...) may have changed,
         # so the rendered `<available_knowledge_bases>` block is stale.
         invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-        logger.info(f"Saved KB '{kb_id}' updates to database: {', '.join(updated_fields)}")
+    if "available" in sent:
+        await _set_knowledge_base_available(kb, bool(body.available), current_user)
 
     logger.info(f"Updated knowledge base '{kb_id}': {', '.join(updated_fields)}")
     return await knowledge_base_detail(kb_id, request, current_user)

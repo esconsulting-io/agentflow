@@ -39,6 +39,7 @@ from framework.knowledge.source_files import (
     register_source_files_in_session,
 )
 from framework.knowledge.source_jobs import SourceJobSubmission, submit_failed_source_retry_job
+from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -649,7 +650,7 @@ async def test_worker_rejects_invalid_attempt_before_embedding_and_preserves_pub
                 await session.commit()
         elif conflict == "changed_settings":
             kb.chunk_size = 1024
-            await kb.save_to_database()
+            await write_kb_row(kb)
         if conflict in {"changed_original", "cancel_during_embedding", "cancel_empty"}:
             await process_kb_ingest_job(job_id, {"kb_id": kb.id}, processing_tenant)
         else:

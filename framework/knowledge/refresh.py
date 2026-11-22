@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 import contextlib
 import copy
 from dataclasses import dataclass, replace
@@ -35,9 +35,15 @@ from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_async_session, get_current_tenant, get_database, set_current_tenant
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.creation_publication import is_creation_job, publish_created_knowledge_base_in_session
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+from framework.knowledge.kb_persistence import (
+    REMOVED_CONFIG_KEY,
+    ConfigPath,
+    apply_config_changes,
+    build_kb_cache_fingerprint,
+    update_knowledge_base_row,
+)
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processing_status import with_processing_status, write_processing_status
+from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
 from framework.knowledge.source_files import (
     SourceFileRecord,
     SourceGenerationConflict,
@@ -78,8 +84,7 @@ def _canonical_uuid(value: str, *, field_name: str) -> str:
         raise ValueError(f"Refresh job has an invalid {field_name}") from exc
 
 
-def _source_config_with_status(
-    kb: KnowledgeBase,
+def _website_status_changes(
     *,
     status: str,
     error: str | None = None,
@@ -87,29 +92,27 @@ def _source_config_with_status(
     require_refresh_on_failure: bool = False,
     finalization: dict[str, Any] | None = None,
     searchable_index: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    source_config = copy.deepcopy(kb.source_config or {})
-    website_config = dict(source_config.get("website") or {})
-    source_config["processing_status"] = status
-    if error:
-        website_config["processing_error"] = redact_text(error)
-    else:
-        website_config.pop("processing_error", None)
+) -> dict[ConfigPath, object]:
+    """Return the ``source_config`` paths a website refresh owns, set for this status."""
+    website = ("website",)
+    changes: dict[ConfigPath, object] = {
+        ("processing_status",): get_processing_status({"processing_status": status}),
+        (*website, "processing_error"): redact_text(error) if error else REMOVED_CONFIG_KEY,
+    }
     if clear_refresh_flags:
-        website_config.pop("needs_refresh", None)
-        website_config.pop("refresh_required_settings", None)
-        source_config.pop("needs_reindex", None)
+        changes[(*website, "needs_refresh")] = REMOVED_CONFIG_KEY
+        changes[(*website, "refresh_required_settings")] = REMOVED_CONFIG_KEY
+        changes[("needs_reindex",)] = REMOVED_CONFIG_KEY
     elif require_refresh_on_failure:
-        website_config["needs_refresh"] = True
+        changes[(*website, "needs_refresh")] = True
     if finalization is not None:
-        website_config[REFRESH_FINALIZATION_KEY] = copy.deepcopy(finalization)
+        changes[(*website, REFRESH_FINALIZATION_KEY)] = copy.deepcopy(finalization)
     elif status == "ready":
-        website_config.pop(REFRESH_FINALIZATION_KEY, None)
+        changes[(*website, REFRESH_FINALIZATION_KEY)] = REMOVED_CONFIG_KEY
     if searchable_index is not None:
-        website_config[SEARCHABLE_FINGERPRINT_KEY] = searchable_index[SEARCHABLE_FINGERPRINT_KEY]
-        website_config[SEARCHABLE_VERSION_KEY] = searchable_index[SEARCHABLE_VERSION_KEY]
-    source_config["website"] = website_config
-    return source_config
+        changes[(*website, SEARCHABLE_FINGERPRINT_KEY)] = searchable_index[SEARCHABLE_FINGERPRINT_KEY]
+        changes[(*website, SEARCHABLE_VERSION_KEY)] = searchable_index[SEARCHABLE_VERSION_KEY]
+    return changes
 
 
 async def _persist_website_status(
@@ -122,21 +125,31 @@ async def _persist_website_status(
     finalization: dict[str, Any] | None = None,
     searchable_index: dict[str, Any] | None = None,
 ) -> None:
-    previous = kb.source_config
-    kb.source_config = _source_config_with_status(
-        kb,
-        status=status,
-        error=error,
-        clear_refresh_flags=clear_refresh_flags,
-        require_refresh_on_failure=require_refresh_on_failure,
-        finalization=finalization,
-        searchable_index=searchable_index,
-    )
-    try:
-        await kb.save_to_database(processing_status=status)
-    except Exception:
-        kb.source_config = previous
-        raise
+    """Write the refresh's own status keys onto the current row.
+
+    A refresh clears the refresh-required flags only while the row still carries the processing fingerprint it was
+    loaded with. An edit to indexing or crawl settings during the crawl changes that fingerprint, so the flags it set
+    stay: the published index was built from the settings the job loaded.
+    """
+    written_changes: dict[ConfigPath, object] = {}
+
+    def changes(current: Mapping[str, Any]) -> dict[ConfigPath, object]:
+        settings_unchanged = current.get("cache_fingerprint") == kb.persisted_cache_fingerprint
+        written_changes.update(
+            _website_status_changes(
+                status=status,
+                error=error,
+                clear_refresh_flags=clear_refresh_flags and settings_unchanged,
+                require_refresh_on_failure=require_refresh_on_failure,
+                finalization=finalization,
+                searchable_index=searchable_index,
+            )
+        )
+        return {("source_config", *path): value for path, value in written_changes.items()}
+
+    if await update_knowledge_base_row(kb.id, changes, expected_updated_at=None) is None:
+        raise ValueError(f"Knowledge base '{kb.id}' was deleted during its refresh")
+    kb.source_config = apply_config_changes(kb.source_config, written_changes)
 
 
 def _refresh_finalization_marker(kb: KnowledgeBase) -> dict[str, Any] | None:
@@ -449,14 +462,16 @@ async def _publish_created_website(
 ) -> None:
     """Record the crawl result, complete the creation job and activate its KB in one transaction."""
     validated = _validated_finalization_marker(marker, job_id=ownership.job_id)
-    source_config = _source_config_with_status(
-        kb,
-        status="ready",
-        clear_refresh_flags=True,
-        searchable_index={
-            SEARCHABLE_FINGERPRINT_KEY: validated[SEARCHABLE_FINGERPRINT_KEY],
-            SEARCHABLE_VERSION_KEY: validated[SEARCHABLE_VERSION_KEY],
-        },
+    source_config = apply_config_changes(
+        kb.source_config,
+        _website_status_changes(
+            status="ready",
+            clear_refresh_flags=True,
+            searchable_index={
+                SEARCHABLE_FINGERPRINT_KEY: validated[SEARCHABLE_FINGERPRINT_KEY],
+                SEARCHABLE_VERSION_KEY: validated[SEARCHABLE_VERSION_KEY],
+            },
+        ),
     )
     result = {"documents_indexed": validated["documents_indexed"], "chunks_indexed": validated["chunks_indexed"]}
     async with get_async_session() as session:

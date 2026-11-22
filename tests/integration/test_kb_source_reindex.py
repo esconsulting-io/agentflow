@@ -30,6 +30,7 @@ from framework.knowledge.base import Document
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion, read_source_file_page
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.test_kb_source_ingestion import _failed_sources, _publish, _register, _source
 
@@ -258,7 +259,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
 
         monkeypatch.setattr(LiteLLMEmbedder, "_resolve_model", resolve_model)
         await kb._prepare_embedding_model()
-        await kb.save_to_database()
+        await write_kb_row(kb)
         monkeypatch.setattr("framework.knowledge.knowledge_base._shared_embedders", {})
     contents = {
         "one": b"Supplier Alpha requires quarterly incident exercises.",
@@ -395,7 +396,7 @@ async def test_cancelled_reindex_cannot_stamp_changed_settings_on_published_chun
     """A cancelled worker cannot repair old chunk fingerprints using settings saved after cancellation."""
     kb, database = source_kb
     kb.embedding_model = "openai/text-embedding-3-small"
-    await kb.save_to_database()
+    await write_kb_row(kb)
     source = _source(kb.id, "original")
     version = (await _register(kb.id, [source]))[0]
     await _publish(database, source, version)
@@ -411,7 +412,7 @@ async def test_cancelled_reindex_cannot_stamp_changed_settings_on_published_chun
         assert await mark_cancelled(submission.job_id)
         kb.chunk_size = 256
         kb.source_config["needs_reindex"] = True
-        await kb.save_to_database()
+        await write_kb_row(kb)
         async with get_async_session() as session:
             await session.execute(
                 sa.text(

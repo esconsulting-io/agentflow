@@ -29,6 +29,7 @@ from framework.knowledge.source_files import (
 )
 from framework.knowledge.source_text import SourceTextReference
 from framework.plugins.contracts import ScopeRef
+from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.test_kb_source_creation import _stage, create_from_staged, pipeline as pipeline
 from tests.unit.knowledge.test_pdf_image_ingestion import IMAGE_TEXT, _model, _pdf
@@ -39,7 +40,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 
 @pytest.fixture
 async def owned_source_kb(requires_database, monkeypatch):
-    """Own only these rows in an already migrated database; no new database or DDL."""
+    """Own only these rows in an already migrated database; no new database or DDL.
+
+    Each test creates the KB through ``_ingest``, which then assigns it to the reader agent.
+    """
     tenant = get_current_tenant()
     kb = KnowledgeBase(
         name=f"extracted-source-test-{uuid4()}",
@@ -49,13 +53,10 @@ async def owned_source_kb(requires_database, monkeypatch):
         owner_scope=ScopeRef(provider="external", scope_type="account", scope_id="account-1"),
     )
     kb.source_config = {"file": {"image_text": {"version": "pdf-page-v1", "model": "openai/gpt-5.4-mini"}}}
-    await kb.save_to_database(is_active=False)
     await kb.vector_db._bootstrap()
     agent_id = f"source-text-reader-{uuid4()}"
     async with get_async_session() as session:
         session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
-        await session.flush()
-        session.add(AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=UUID(kb.id)))
         await session.commit()
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|source-text-reader"),
@@ -103,6 +104,9 @@ async def _ingest(owned, pipeline, tmp_path, monkeypatch):
     model = _model(monkeypatch)
     sources = _stage(owned.kb, tmp_path, [(path.name, path.read_bytes())])
     owned.jobs.append(await create_from_staged(owned.kb, sources, pipeline.storage, owned.tenant))
+    async with get_async_session() as session:
+        session.add(AgentKnowledgeBases(agent_id=owned.agent_id, knowledge_base_id=UUID(owned.kb.id)))
+        await session.commit()
     [row] = (await read_source_file_page(kb_id=UUID(owned.kb.id))).sources
     assert row.state == "indexed"
     return next(iter(sources.values())), model
@@ -284,7 +288,7 @@ async def test_incremental_image_failure_cannot_publish_empty_or_replace_prior_e
     before = await lookup_kb_document_reference(kb_id=kb.id, document_id=original.document_id, file_path=None)
     retained = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
     kb.source_config = {"file": {"image_text": {"version": "pdf-page-v1", "model": "openai/gpt-5.4"}}}
-    await kb.save_to_database()
+    await write_kb_row(kb)
     async with get_async_session() as session:
         versions = await advance_source_generations_in_session(
             session,

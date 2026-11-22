@@ -20,8 +20,11 @@ KB_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 @pytest.fixture(autouse=True)
 def authorize_kb(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    authorization = AsyncMock(return_value=SimpleNamespace(id=str(KB_ID), name="Support", _tenant="test-tenant"))
+    authorization = AsyncMock(
+        return_value=SimpleNamespace(id=str(KB_ID), name="Support", description="", updated_at=None)
+    )
     monkeypatch.setattr(update, "get_authorized_kb_from_database", authorization)
+    monkeypatch.setattr(update, "build_kb_config_dict", lambda _kb: {})
     monkeypatch.setattr(update, "require_knowledge_base_admin", AsyncMock())
     monkeypatch.setattr(update, "knowledge_base_detail", AsyncMock(return_value="detail"))
     return authorization

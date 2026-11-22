@@ -55,9 +55,9 @@ def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB, s3_servi
     kb._vector_db = vector_db
     kb.source_paths = ["/uploads/keep.pdf", "/uploads/drop_one.pdf", "/uploads/drop_two.pdf"]
     kb._source = None
-    # Default tests use non-DB-backed mode so save_to_database is skipped;
+    # Default tests use non-DB-backed mode so source-path persistence is skipped;
     # tests that pin the persist contract flip _db_backed and patch
-    # save_to_database to a recording AsyncMock.
+    # _write_source_paths to a recording AsyncMock.
     kb._db_backed = False
 
     async def _fake_build_or_load(*, force_rebuild: bool = False) -> set[str]:  # noqa: ARG001
@@ -82,7 +82,7 @@ def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB, s3_servi
 
 @pytest.mark.asyncio
 async def test_replace_files_persists_source_paths_for_db_backed_kb(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``replace_files`` must call ``save_to_database`` on a DB-backed KB so
+    """``replace_files`` must persist its source paths on a DB-backed KB so
     the new ``source_paths`` (and ``updated_at``) actually land in
     metadata storage. The JSON KB-update endpoint relies on the lifecycle
     method's internal save — without it, ``replace`` silently drops
@@ -99,7 +99,7 @@ async def test_replace_files_persists_source_paths_for_db_backed_kb(monkeypatch:
     kb = _make_kb(monkeypatch, vector_db, s3)
     kb._db_backed = True
     save_mock = AsyncMock(return_value=kb._id)
-    monkeypatch.setattr(kb, "save_to_database", save_mock)
+    monkeypatch.setattr(kb, "_write_source_paths", save_mock)
 
     await kb.replace_files(["/uploads/keep.pdf", "/uploads/new.pdf"])
 
@@ -118,7 +118,7 @@ async def test_replace_files_skips_save_when_not_db_backed(monkeypatch: pytest.M
     s3 = _FakeS3Service()
     kb = _make_kb(monkeypatch, vector_db, s3)
     save_mock = AsyncMock()
-    monkeypatch.setattr(kb, "save_to_database", save_mock)
+    monkeypatch.setattr(kb, "_write_source_paths", save_mock)
 
     await kb.replace_files(["/uploads/keep.pdf"])
 
@@ -145,7 +145,7 @@ async def test_replace_files_preserves_published_documents_when_rebuild_is_empty
     original_source = kb._source
     kb._db_backed = True
     save_mock = AsyncMock()
-    monkeypatch.setattr(kb, "save_to_database", save_mock)
+    monkeypatch.setattr(kb, "_write_source_paths", save_mock)
     monkeypatch.setattr(kb, "build_or_load", AsyncMock(return_value=set()))
 
     with pytest.raises(ValueError, match="produced no searchable documents"):

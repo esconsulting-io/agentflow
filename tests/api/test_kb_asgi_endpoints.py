@@ -998,9 +998,10 @@ async def test_patch_availability_enforces_tenant_admin_and_updates_catalog(
     get_database = AsyncMock(return_value=database)
     monkeypatch.setattr(update_endpoints, "get_database", get_database)
     authorize_knowledge_base = AsyncMock(
-        return_value=SimpleNamespace(id=knowledge_base_id, name="PublicKB", _tenant="test-tenant")
+        return_value=SimpleNamespace(id=knowledge_base_id, name="PublicKB", description="", updated_at=None)
     )
     monkeypatch.setattr(update_endpoints, "get_authorized_kb_from_database", authorize_knowledge_base)
+    monkeypatch.setattr(update_endpoints, "build_kb_config_dict", lambda _kb: {})
     monkeypatch.setattr(update_endpoints.kb_registry, "evict", AsyncMock())
     monkeypatch.setattr(update_endpoints, "invalidate_tenant_prompt_block_cache", lambda _tenant_name: None)
     monkeypatch.setattr(update_endpoints, "invalidate_tenant_runtime_caches", AsyncMock())
@@ -1785,16 +1786,24 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
         updated_at = None
         _tenant = "test-tenant"
 
-        async def save_to_database(self):
-            pass
-
     kb = _FakeKB()
+    written: list[dict] = []
+
+    async def write_row(_kb_id, changes, *, expected_updated_at, description=None):
+        written.append(dict(changes({})))
+        return object()
 
     async def fake_get_authorized_kb(_id, _user, *, request, write=False, management=False):
         _ = request
         return kb
 
     monkeypatch.setattr(update_endpoints, "get_authorized_kb_from_database", fake_get_authorized_kb)
+    monkeypatch.setattr(
+        update_endpoints,
+        "build_kb_config_dict",
+        lambda fake: {"chunk_size": fake.chunk_size, "source_config": dict(fake.source_config)},
+    )
+    monkeypatch.setattr(update_endpoints, "update_knowledge_base_row", write_row)
     monkeypatch.setattr(update_endpoints, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     detail = AsyncMock(return_value=knowledge_base_detail_fixture(kb.id))
     monkeypatch.setattr(update_endpoints, "knowledge_base_detail", detail)
@@ -1810,4 +1819,5 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
     assert response.status_code == 200, response.text
     assert kb.chunk_size is None
     assert kb.source_config["needs_reindex"] is True
+    assert written == [{("chunk_size",): None, ("source_config", "needs_reindex"): True}]
     detail.assert_awaited_once()

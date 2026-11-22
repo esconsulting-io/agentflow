@@ -56,7 +56,7 @@ async def test_scope_write_errors_have_safe_http_responses(
         source_config={},
         source_paths=[],
         _tenant="scope_guard",
-        save_to_database=failing_write,
+        updated_at=None,
         to_dict=Mock(),
         close=AsyncMock(),
         _prepare_embedding_model=AsyncMock(),
@@ -84,6 +84,8 @@ async def test_scope_write_errors_have_safe_http_responses(
         create_from_files, "save_uploaded_files", AsyncMock(return_value=[str(tmp_path / "source.txt")])
     )
     monkeypatch.setattr(update, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
+    monkeypatch.setattr(update, "build_kb_config_dict", lambda _kb: {})
+    monkeypatch.setattr(update, "update_knowledge_base_row", failing_write)
     monkeypatch.setattr(update, "knowledge_base_detail", followup)
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)

@@ -41,9 +41,15 @@ class _FakeUpdateKB:
         self.reranker_model = None
         self._reranker = None
 
-    async def save_to_database(self) -> None:
-        self.saved = True
-        self.saved_description = self.description
+    def config(self) -> dict:
+        return {
+            "source_type": self.source_type,
+            "source_paths": list(self.source_paths),
+            "chunk_size": self.chunk_size,
+            "overlap_percentage": self.overlap_percentage,
+            "reranker_model": self.reranker_model,
+            "source_config": self.source_config,
+        }
 
 
 @pytest.mark.asyncio
@@ -116,7 +122,15 @@ async def _run_update(
     async def allow_url(url: str) -> str:
         return url
 
+    async def write_row(kb_id: str, changes, *, expected_updated_at, description=None) -> object:  # noqa: ANN001
+        assert (kb_id, expected_updated_at) == (kb.id, kb.updated_at)
+        kb.saved = True
+        kb.saved_description = kb.description
+        return object()
+
     monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(update_endpoint, "build_kb_config_dict", lambda fake: fake.config())
+    monkeypatch.setattr(update_endpoint, "update_knowledge_base_row", write_row)
     monkeypatch.setattr(update_endpoint, "assert_url_fetch_allowed", allow_url)
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     monkeypatch.setattr(update_endpoint, "knowledge_base_detail", detail)
@@ -277,7 +291,7 @@ async def test_chunk_size_null_on_already_auto_kb_is_not_a_reindex(monkeypatch: 
     response = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest.model_validate({"chunk_size": None}))
 
     assert kb.chunk_size is None
-    assert kb.saved is True
+    assert kb.saved is False
     assert response["requires_reindex"] is False
 
 

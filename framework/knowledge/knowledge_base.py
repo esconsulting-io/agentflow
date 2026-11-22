@@ -74,10 +74,11 @@ from framework.knowledge.kb_persistence import (
     build_kb_config_dict,
     mark_enrichment_completed,
     source_kb_metadata,
+    update_knowledge_base_row,
 )
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
-from framework.knowledge.processing_status import get_processing_status, with_processing_status
+from framework.knowledge.processing_status import with_processing_status
 from framework.knowledge.processors import ContextualChunkProcessor, ContextualConfig
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
@@ -360,6 +361,9 @@ class KnowledgeBase:
 
         # Database-backed KB tracking
         self._db_backed = False
+        # The processing fingerprint stored on the row when this instance was loaded or inserted. Long-running jobs
+        # compare it with the row's current value to tell whether indexing settings changed while they ran.
+        self.persisted_cache_fingerprint: str | None = None
 
         self.created_at = datetime.now(timezone.utc)
         self.updated_at = datetime.now(timezone.utc)
@@ -1185,7 +1189,7 @@ class KnowledgeBase:
         """Force-rebuild against ``new_source_paths``, then drop orphans and persist.
 
         A failed rebuild restores the previous in-memory source state and
-        re-raises, so neither the vector DB cleanup nor ``save_to_database``
+        re-raises, so neither the vector DB cleanup nor the source-path write
         can run against a claim the index does not back. A rebuild that
         indexes nothing while source paths remain is treated the same way:
         the local scan found no source bytes (vanished upload staging,
@@ -1207,7 +1211,7 @@ class KnowledgeBase:
             raise
         await self._cleanup_orphans_against_indexed(pre_existing, indexed)
         if self._db_backed:
-            await self.save_to_database(processing_status="ready")
+            await self._write_source_paths()
 
     async def _snapshot_existing_documents(self) -> list[dict[str, Any]]:
         """Capture full doc info (incl. document_id + s3_key) before a rebuild.
@@ -1469,7 +1473,7 @@ class KnowledgeBase:
             self.source_paths.append(source_path)
             self._source = None
         if self._db_backed:
-            await self.save_to_database(processing_status="ready")
+            await self._write_source_paths()
 
     async def _embed_chunks(self, documents: list[BaseDocument], source_text: Callable[[str], str]) -> _ChunkVectors:
         """Contextualize chunks, then embed their content and every configured field vector.
@@ -1847,10 +1851,15 @@ class KnowledgeBase:
         processing_status: str | None = None,
         session: AsyncSession | None = None,
     ) -> str:
-        """Save KB to PostgreSQL, in ``session``'s transaction when given (the caller commits)."""
-        config = build_kb_config_dict(self)
+        """Insert this new KB's row, in ``session``'s transaction when given (the caller commits).
 
-        # Dynamic bucket name using tenant
+        An existing row is never rewritten from this instance: each later writer changes only the keys it owns
+        through ``update_knowledge_base_row``.
+        """
+        config = build_kb_config_dict(self)
+        if processing_status is not None:
+            config["source_config"] = with_processing_status(config["source_config"], processing_status)
+
         if not self._tenant:
             raise ValueError("KnowledgeBase requires tenant for S3 bucket")
         s3_bucket = get_tenant_s3_bucket_name(self._tenant)
@@ -1858,45 +1867,13 @@ class KnowledgeBase:
 
         async def write(session: AsyncSession) -> None:
             await validate_knowledge_base_owner_in_session(session, self.owner_scope)
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == self._id).with_for_update()
+            existing = await session.scalar(
+                sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.id == self._id).with_for_update()
             )
-            existing = result.scalar_one_or_none()
-
-            if existing:
-                persisted_owner_scope = owner_scope_from_columns(
-                    getattr(existing, "owner_provider", None),
-                    getattr(existing, "owner_scope_type", None),
-                    getattr(existing, "owner_scope_id", None),
-                )
-                if persisted_owner_scope != self.owner_scope:
-                    raise ValueError("Knowledge-base owner scope is immutable")
-                existing.name = self.name
-                existing.is_public = self.is_public
-                existing.created_by_user_id = self.created_by_user_id or existing.created_by_user_id
-                existing.description = self.description
-                persisted_status = get_processing_status((existing.config or {}).get("source_config") or {})
-                config["source_config"] = with_processing_status(
-                    config["source_config"],
-                    processing_status if processing_status is not None else persisted_status,
-                )
-                existing.config = config
-                existing.s3_bucket = s3_bucket
-                existing.s3_prefix = s3_prefix
-                existing.extra_metadata = self.kb_metadata
-                if is_active is not None:
-                    existing.is_active = is_active
-                    if is_active:
-                        existing.source_index_empty = False
-                # ``enrichment_completed_at`` is owned by ``mark_enrichment_completed``;
-                # writing it here from ``self`` would clobber a fresh DB value with a
-                # stale in-memory snapshot whenever a concurrent build_or_load races
-                # an unrelated metadata save. The insert branch below still seeds it
-                # because that row is brand new — no concurrent writer.
-            else:
-                if processing_status is not None:
-                    config["source_config"] = with_processing_status(config["source_config"], processing_status)
-                kb_record = KnowledgeBaseModel(
+            if existing is not None:
+                raise ValueError(f"Knowledge base '{self._id}' already exists; update only the keys a writer owns")
+            session.add(
+                KnowledgeBaseModel(
                     id=uuid.UUID(self._id),
                     name=self.name,
                     is_public=self.is_public,
@@ -1912,7 +1889,7 @@ class KnowledgeBase:
                     owner_scope_type=self.owner_scope.scope_type if self.owner_scope is not None else None,
                     owner_scope_id=self.owner_scope.scope_id if self.owner_scope is not None else None,
                 )
-                session.add(kb_record)
+            )
 
         if session is None:
             db = await get_database()
@@ -1924,8 +1901,26 @@ class KnowledgeBase:
 
         self._db_backed = True
         self.source_config = config["source_config"]
+        self.persisted_cache_fingerprint = config["cache_fingerprint"]
 
         return self._id
+
+    async def _write_source_paths(self) -> None:
+        """Persist the source paths this instance just indexed and mark the KB ready."""
+        source_paths = list(self.source_paths)
+        chunkless_source_paths = sorted(self._chunkless_source_paths)
+        written = await update_knowledge_base_row(
+            self._id,
+            lambda _current: {
+                ("source_paths",): source_paths,
+                ("chunkless_source_paths",): chunkless_source_paths,
+                ("source_config", "processing_status"): "ready",
+            },
+            expected_updated_at=None,
+        )
+        if written is None:
+            raise ValueError(f"Knowledge base '{self._id}' was deleted while its sources were indexed")
+        self.source_config = with_processing_status(self.source_config, "ready")
 
     @classmethod
     async def load_from_database(
@@ -2025,6 +2020,7 @@ class KnowledgeBase:
                 kb._eval_namespace = knowledge_cache_namespace()
                 kb.source_paths = list(eval_source.source_paths)
             kb._db_backed = True
+            kb.persisted_cache_fingerprint = config.get("cache_fingerprint")
             kb.available = bool(record.available)
             created_at = cast(datetime | None, record.created_at)
             updated_at = cast(datetime | None, record.updated_at)

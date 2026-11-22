@@ -488,21 +488,14 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
     # This test owns its persistence boundary, including the cleanup tracker.
     monkeypatch.delenv("DATABASE_URL", raising=False)
 
-    class Result:
-        def __init__(self, existing: object | None) -> None:
-            self.existing = existing
-
-        def scalar_one_or_none(self) -> object | None:
-            return self.existing
-
     class Session:
         def __init__(self, *, existing: object | None = None, commit_error: Exception | None = None) -> None:
             self.existing = existing
             self.commit_error = commit_error
             self.added: list[object] = []
 
-        async def execute(self, _statement: object) -> Result:
-            return Result(self.existing)
+        async def scalar(self, _statement: object) -> object | None:
+            return self.existing
 
         def add(self, record: object) -> None:
             self.added.append(record)
@@ -547,16 +540,11 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
         "downtown",
     )
 
-    existing = SimpleNamespace(
-        owner_provider="fabrikam",
-        owner_scope_type="account",
-        owner_scope_id="airport",
-    )
-    mismatch_session = Session(existing=existing)
-    monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(mismatch_session)))
-    with pytest.raises(ValueError, match="owner scope is immutable"):
+    existing_session = Session(existing=kb.id)
+    monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(existing_session)))
+    with pytest.raises(ValueError, match="already exists"):
         await kb.save_to_database()
-    assert mismatch_session.added == []
+    assert existing_session.added == []
 
     failed_session = Session(commit_error=RuntimeError("commit failed"))
     monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(failed_session)))
@@ -1046,7 +1034,7 @@ async def test_fresh_instance_with_chunkless_path_rebuilds_once_then_converges(
 async def test_completed_empty_extraction_survives_persisted_runtime_reload(monkeypatch, tmp_path, source_type) -> None:
     """Adding an empty file must preserve old chunks and fresh search availability."""
     from framework.knowledge import knowledge_base as kb_module
-    from framework.knowledge.kb_persistence import build_kb_config_dict
+    from framework.knowledge.kb_persistence import apply_config_changes, build_kb_config_dict
 
     readable = tmp_path / "readable.txt"
     empty = tmp_path / "empty.txt"
@@ -1073,12 +1061,11 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
         updated_at=None,
     )
 
-    async def save_config(*, processing_status=None):
-        if processing_status is not None:
-            kb.source_config["processing_status"] = processing_status
-        record.config = build_kb_config_dict(kb)
+    async def write_row(_kb_id, changes, *, expected_updated_at, description=None):
+        record.config = apply_config_changes(record.config, changes(record.config))
+        return SimpleNamespace(config=record.config)
 
-    monkeypatch.setattr(kb, "save_to_database", save_config)
+    monkeypatch.setattr(kb_module, "update_knowledge_base_row", write_row)
     await kb.initialize()
     old_chunks = {key: list(chunks) for key, chunks in vector_db.documents.items()}
 

@@ -40,10 +40,7 @@ class _FakeFileKB:
         self.animation_type = "none"
         self.updated_at = None
         self._tenant = "contoso"
-        self.saved = False
-
-    async def save_to_database(self) -> None:
-        self.saved = True
+        self.written: dict[tuple[str, ...], object] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {"animation_type": self.animation_type}
@@ -65,7 +62,13 @@ async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest
         assert write is True
         return kb
 
+    async def write_row(_kb_id: str, changes, *, expected_updated_at, description=None) -> object:  # noqa: ANN001
+        kb.written = dict(changes({}))
+        return object()
+
     monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(update_endpoint, "build_kb_config_dict", lambda fake: {"animation_type": fake.animation_type})
+    monkeypatch.setattr(update_endpoint, "update_knowledge_base_row", write_row)
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     monkeypatch.setattr(update_endpoint, "knowledge_base_detail", AsyncMock(return_value="detail"))
 
@@ -76,8 +79,7 @@ async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest
         current_user=_auth_user(),
     )
 
-    assert kb.animation_type == "pulse_default"
-    assert kb.saved is True
+    assert kb.written == {("animation_type",): "pulse_default"}
     assert response == "detail"
 
 
