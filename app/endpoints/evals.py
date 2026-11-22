@@ -98,6 +98,7 @@ from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
+from framework.execution.request_lock import RequestLockUnavailable
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentError,
@@ -157,6 +158,9 @@ from framework.streaming.conversation_stream_notifications import (
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 logger = get_logger()
+
+_JUDGE_ADMISSION_MAX_ATTEMPTS = 3
+_JUDGE_ADMISSION_MAX_RETRY_DELAY_SECONDS = 5
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
@@ -1628,13 +1632,35 @@ async def _execute_evaluation_run(
                         response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
                     )
                     with observe_provider_dispatch_attempts() as armed:
-                        submitted = await _chat_with_agent_impl(
-                            request=judge_request,
-                            id=judge.judge_agent_id,
-                            current_user=current_user,
-                            credentials=None,
-                            experiment_id=judge.id,
-                        )
+                        for admission in range(_JUDGE_ADMISSION_MAX_ATTEMPTS):
+                            try:
+                                submitted = await _chat_with_agent_impl(
+                                    request=judge_request,
+                                    id=judge.judge_agent_id,
+                                    current_user=current_user,
+                                    credentials=None,
+                                    experiment_id=judge.id,
+                                )
+                                break
+                            except RequestLockUnavailable as exc:
+                                # Retry only short pre-dispatch admission failures. A long delay can
+                                # represent an ambiguous Redis lease; paid/unknown calls must never replay.
+                                if (
+                                    armed
+                                    or admission == _JUDGE_ADMISSION_MAX_ATTEMPTS - 1
+                                    or exc.retry_after_seconds > _JUDGE_ADMISSION_MAX_RETRY_DELAY_SECONDS
+                                ):
+                                    raise
+                                logger.warning(
+                                    "Retrying evaluation judge request coordination",
+                                    event="evaluation_judge_coordination_retry",
+                                    data={
+                                        "judge_attempt_id": judge.id,
+                                        "submission": admission + 1,
+                                        "retry_after_seconds": exc.retry_after_seconds,
+                                    },
+                                )
+                                await asyncio.sleep(exc.retry_after_seconds)
                     chat_running = True
                     submitted_conversation_id = (
                         submitted.get("conversation_id") if isinstance(submitted, dict) else None

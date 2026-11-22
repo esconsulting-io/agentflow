@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
@@ -17,10 +17,12 @@ import pytest
 from app.endpoints import evals
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_store import PendingJobItem
+from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
 from framework.evals.context import active_eval_attempt
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
+from framework.execution.request_lock import RequestLockUnavailable
 from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import PrincipalRef
@@ -1137,9 +1139,20 @@ def test_eval_run_rejects_reasoning_the_model_cannot_support_before_queueing(mon
     create_mock.assert_not_awaited()
 
 
-@pytest.mark.parametrize("required_tool_calls", [[], ["get_account"]])
+@pytest.mark.parametrize(
+    "required_tool_calls, failures, retry_after, dispatched, submissions, status",
+    [
+        ([], 0, 1, False, 1, "completed"),
+        (["get_account"], 0, 1, False, 1, "completed"),
+        ([], 1, 5, False, 2, "completed"),
+        ([], 3, 1, False, 3, "failed"),
+        ([], 1, 6, False, 1, "failed"),
+        ([], 1, 1, True, 1, "unknown"),
+    ],
+    ids=["normal", "tool-contract", "recovers", "exhausted", "ambiguous-lease", "dispatch-observed"],
+)
 async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge(
-    monkeypatch, required_tool_calls: list[str]
+    monkeypatch, required_tool_calls: list[str], failures, retry_after, dispatched, submissions, status
 ) -> None:
     principal = _user_principal()
     attempt = _candidate_attempt(status="completed", conversation_id="candidate-conversation")
@@ -1185,6 +1198,33 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
             "run_status": "completed",
         }
     )
+    observed_dispatches = []
+
+    @contextmanager
+    def observe_dispatches():
+        yield observed_dispatches
+
+    monkeypatch.setattr(evals, "observe_provider_dispatch_attempts", observe_dispatches)
+    monkeypatch.setattr(evals, "provider_charge_outstanding", AsyncMock(return_value=dispatched))
+    sleep = AsyncMock()
+    monkeypatch.setattr(evals.asyncio, "sleep", sleep)
+    remaining_failures = failures
+    response = chat_mock.return_value
+
+    async def submit(**kwargs):
+        nonlocal remaining_failures
+        if remaining_failures:
+            remaining_failures -= 1
+            if dispatched:
+                observed_dispatches.append(
+                    ProviderDispatchAttempt(
+                        attempt_id=str(UUID(int=1)), tenant_id=principal.tenant_name, usage_event_key="judge-charge"
+                    )
+                )
+            raise RequestLockUnavailable(retry_after_seconds=retry_after)
+        return response
+
+    chat_mock.side_effect = submit
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
 
     await evals._execute_evaluation_run(
@@ -1194,10 +1234,20 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
         ownership=make_batch_job_ownership("job-1"),
     )
 
-    assert chat_mock.await_count == 1
+    assert chat_mock.await_count == submissions
+    assert [call.args for call in sleep.await_args_list] == [(retry_after,)] * (submissions - 1)
+    assert {call.kwargs["request"].message_id for call in chat_mock.await_args_list} == {"message_judge-1"}
+    assert {call.kwargs["experiment_id"] for call in chat_mock.await_args_list} == {"judge-1"}
+    evals.EvaluationRunService.start_judge_attempt.assert_awaited_once()
+    evals.EvaluationRunService.record_candidate_attempt.assert_not_awaited()
+    candidate_answer_mock.assert_awaited_once_with("candidate-conversation", "message_attempt-1")
     assert chat_mock.await_args.kwargs["request"].response_format is not None
     assert len(recorded_judges) == 1
-    assert recorded_judges[0].status == "completed"
+    assert recorded_judges[0].status == status
+    if status != "completed":
+        assert recorded_judges[0].verdict is None
+        assert "RequestLockUnavailable" in recorded_judges[0].error
+        return
     expected_verdict = (
         {
             "verdict": "fail",
@@ -1211,8 +1261,6 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
     )
     assert recorded_judges[0].verdict == expected_verdict
     assert recorded_judges[0].turn_verdicts == [{"turn": 1, **expected_verdict}]
-    # The turn's answer is found through the conversation's user message, whatever id it was sent under.
-    candidate_answer_mock.assert_awaited_once_with("candidate-conversation", "message_attempt-1")
 
 
 def _usage_row(call_id: str, *, created_at: str, duration_ms: int, contract: int, cost: str | None) -> dict:
