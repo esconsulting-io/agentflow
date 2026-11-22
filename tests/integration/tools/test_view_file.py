@@ -179,6 +179,7 @@ async def _kb_sources(tenant: str, directory: Path, agent_id: str) -> tuple[str,
     )
     await kb.save_to_database()
     await kb.initialize()
+    await kb.build_or_load()
     db = await get_database()
     async with db.async_session_factory() as session:
         rows = await session.execute(

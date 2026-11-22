@@ -315,58 +315,6 @@ async def test_exists_ignores_non_object_custom_metadata() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kb_id_type", ["text", "uuid"])
-async def test_list_documents_sorts_custom_and_authoritative_metadata(kb_id_type) -> None:
-    database = await _fresh_database()
-    if kb_id_type == "uuid":
-        async with database._pool.acquire() as connection:
-            await connection.execute(
-                f"ALTER TABLE {database.table_name} ALTER COLUMN kb_id TYPE uuid USING kb_id::uuid"
-            )
-    first_document = Document(
-        id=str(uuid.uuid4()),
-        content="Zulu custom metadata handbook",
-        metadata={"custom": {"team-name": "zulu"}},
-    )
-    second_document = Document(
-        id=str(uuid.uuid4()),
-        content="Alpha custom metadata handbook",
-        metadata={"custom": {"team-name": "alpha"}},
-    )
-
-    try:
-        await database.add_document_chunks(
-            document_id=str(uuid.uuid4()),
-            chunks=[first_document],
-            embeddings=[_unit_vector(50)],
-            file_hash=uuid.uuid4().hex,
-            source_file="zulu.txt",
-            s3_key=f"knowledge_bases/{database.kb_id}/zulu.txt",
-        )
-        await database.add_document_chunks(
-            document_id=str(uuid.uuid4()),
-            chunks=[second_document],
-            embeddings=[_unit_vector(51)],
-            file_hash=uuid.uuid4().hex,
-            source_file="alpha.txt",
-            s3_key=f"knowledge_bases/{database.kb_id}/alpha.txt",
-        )
-
-        kb = KnowledgeBase(name="sort metadata", description="test", source_paths=[])
-        kb._id = database.kb_id
-        kb._initialized = True
-        kb._vector_db = database
-
-        by_team = await kb.list_documents(sort_by="team-name", include_content=False)
-        by_source = await kb.list_documents(sort_by="source_file", include_content=False)
-
-        assert [document.metadata["team-name"] for document in by_team] == ["alpha", "zulu"]
-        assert [document.metadata["source_file"] for document in by_source] == ["alpha.txt", "zulu.txt"]
-    finally:
-        await _drop_test_table(database)
-
-
-@pytest.mark.asyncio
 async def test_nested_custom_filters_preserve_scalar_types_and_bind_arbitrary_keys() -> None:
     database = await _fresh_database()
     injected_key = "x') OR TRUE --"

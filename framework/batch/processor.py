@@ -4446,7 +4446,7 @@ async def process_kb_ingest_job(
                 return
 
             if not kb._initialized:
-                await kb.initialize(load_source=False)
+                await kb.initialize()
 
             processed_any = False
             while True:

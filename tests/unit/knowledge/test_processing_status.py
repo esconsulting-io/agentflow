@@ -14,7 +14,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 @pytest.mark.parametrize("source_type", ["file", "website"])
 @pytest.mark.parametrize("status", [None, "ready", "processing", "failed"])
-def test_catalog_and_runtime_report_only_recorded_status(source_type, status):
+def test_catalog_reports_only_recorded_status(source_type, status):
     source_config = {"processing_status": status}
     kb = KnowledgeBase(
         name="Recorded status",
@@ -48,7 +48,6 @@ def test_catalog_and_runtime_report_only_recorded_status(source_type, status):
     }
     fields = _catalog_fields(row, scope_authority=KnowledgeBaseScopeAuthority(), can_write=False, agents=[])
     assert fields["processing_status"] == status
-    assert kb.to_dict()["processing_status"] == status
 
 
 def test_processing_transitions_do_not_invalidate_the_index():

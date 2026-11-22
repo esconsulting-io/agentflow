@@ -1,8 +1,6 @@
 """Lifecycle tests for KB enrichment + cache short-circuits.
 
 Pins behaviors that are easy to break in a refactor:
-- ``KnowledgeBase.enrichment_completed_at`` round-trips through ``to_dict``
-  (and the persistence path doesn't drop it).
 - ``KnowledgeBase._is_cache_valid`` correctly maps document counts (and a
   missing ``document_count`` attribute) to a build/load decision.
 - The preview LLM suggestion call dedupes on identical inputs.
@@ -10,8 +8,8 @@ Pins behaviors that are easy to break in a refactor:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hashlib
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -88,29 +86,6 @@ async def test_cache_completeness_only_treats_zip_paths_as_archive_prefixes(
 
 
 @pytest.mark.asyncio
-async def test_kb_persists_enrichment_completed_at() -> None:
-    """``enrichment_completed_at`` survives ``to_dict`` / load round-tripping."""
-    kb = _kb()
-    assert kb.enrichment_completed_at is None
-    assert kb.to_dict()["enrichment_completed_at"] is None
-
-    timestamp = datetime(2026, 4, 26, 10, 0, 0, tzinfo=timezone.utc)
-    kb.enrichment_completed_at = timestamp
-
-    dumped = kb.to_dict()
-    assert dumped["enrichment_completed_at"] == timestamp.isoformat()
-
-    # ``load_from_database`` reads ``record.enrichment_completed_at``; the
-    # ``getattr`` fallback in that code path means we just need to confirm
-    # the attribute is what gets surfaced on the rebuilt KB.
-    fresh = _kb()
-    record = MagicMock()
-    record.enrichment_completed_at = timestamp
-    fresh.enrichment_completed_at = getattr(record, "enrichment_completed_at", None)
-    assert fresh.enrichment_completed_at == timestamp
-
-
-@pytest.mark.asyncio
 async def test_is_cache_valid_returns_false_with_no_documents() -> None:
     kb = _kb()
     fake_db = MagicMock()
@@ -175,43 +150,6 @@ async def test_is_cache_valid_returns_false_without_document_count_attr() -> Non
     kb._vector_db = VectorDBWithoutCount()
 
     assert await kb._is_cache_valid() is False
-
-
-@pytest.mark.asyncio
-async def test_initialize_promotes_connection_only_to_full_load(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pinning the race fix: ``initialize(load_source=False)`` first then
-    ``initialize(load_source=True)`` must still run ``build_or_load``.
-
-    The old single-flag gate would short-circuit on the second call because
-    ``_initialized`` was set by the first, silently skipping source load.
-    """
-    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
-
-    build_calls = {"n": 0}
-
-    async def fake_build_or_load(**_kwargs):
-        build_calls["n"] += 1
-        return set()
-
-    fake_embedder = MagicMock()
-    fake_embedder.initialize = AsyncMock()
-
-    monkeypatch.setattr(kb, "build_or_load", fake_build_or_load)
-    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
-    monkeypatch.setattr(kb, "save_to_database", AsyncMock())
-
-    await kb.initialize(load_source=False)
-    assert kb._initialized is True
-    assert kb._source_loaded is False
-    assert build_calls["n"] == 0
-
-    await kb.initialize(load_source=True)
-    assert kb._source_loaded is True
-    assert build_calls["n"] == 1
-
-    # Idempotent on a third call once source has loaded.
-    await kb.initialize(load_source=True)
-    assert build_calls["n"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -473,14 +411,12 @@ async def test_enrich_batch_does_not_retry_on_permanent_failure(monkeypatch: pyt
 
 @pytest.mark.asyncio
 async def test_build_or_load_resets_state_on_source_load_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """If ``_create_source`` raises mid-build, ``_vector_db`` and ``_source_loaded``
-    must be reset so the next caller does a clean rebuild instead of querying a
-    half-populated index.
+    """If ``_create_source`` raises mid-build, ``_vector_db`` must be reset so the
+    next caller does a clean rebuild instead of querying a half-populated index.
     """
     kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
     # Pretend a previous successful build happened so we can confirm the failure
     # path actually clears state rather than relying on the constructor's defaults.
-    kb._source_loaded = True
     kb._vector_db = MagicMock()
 
     def boom() -> None:
@@ -497,7 +433,6 @@ async def test_build_or_load_resets_state_on_source_load_failure(monkeypatch: py
         await kb.build_or_load()
 
     assert kb._vector_db is None
-    assert kb._source_loaded is False
     assert kb._force_rebuild_after_failure is True
 
 
@@ -604,8 +539,6 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
     await kb.save_to_database()
 
     assert kb._db_backed is True
-    assert kb._s3_bucket == "bucket-tenant-a"
-    assert kb._s3_prefix == f"knowledge_bases/{kb.id}/"
     assert len(committed_session.added) == 1
     added = committed_session.added[0]
     assert (added.owner_provider, added.owner_scope_type, added.owner_scope_id) == (
@@ -633,8 +566,6 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
         await failed_kb.save_to_database()
 
     assert failed_kb._db_backed is False
-    assert failed_kb._s3_bucket is None
-    assert failed_kb._s3_prefix is None
 
 
 @pytest.mark.asyncio
@@ -1113,7 +1044,7 @@ async def test_fresh_instance_with_chunkless_path_rebuilds_once_then_converges(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_type", ["file", "pdf", "docx", "powerpoint", "excel"])
 async def test_completed_empty_extraction_survives_persisted_runtime_reload(monkeypatch, tmp_path, source_type) -> None:
-    """Adding readable and empty files must preserve old chunks and fresh search availability."""
+    """Adding an empty file must preserve old chunks and fresh search availability."""
     from framework.knowledge import knowledge_base as kb_module
     from framework.knowledge.kb_persistence import build_kb_config_dict
 
@@ -1148,15 +1079,8 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
         record.config = build_kb_config_dict(kb)
 
     monkeypatch.setattr(kb, "save_to_database", save_config)
-    await kb.initialize(load_source=False)
+    await kb.initialize()
     old_chunks = {key: list(chunks) for key, chunks in vector_db.documents.items()}
-    embed_calls = kb.embedder.embed_documents.await_count
-    added = tmp_path / "added.txt"
-    added.write_text("Additional supplier risk monitoring evidence.")
-    assert (await kb.add_content(path=str(added)))["status"] == "added"
-    assert await kb._is_cache_valid() is True
-    assert {key: vector_db.documents[key] for key in old_chunks} == old_chunks
-    assert kb.embedder.embed_documents.await_count == embed_calls + 1
 
     added_empty = tmp_path / "new-empty.txt"
     added_empty.write_text("")
@@ -1169,6 +1093,7 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
     )
     assert (await kb.add_content(s3_key=empty_key, force_reprocess=True))["status"] == "skipped_empty"
     assert await kb._is_cache_valid() is True
+    assert {key: vector_db.documents[key] for key in old_chunks} == old_chunks
     session = MagicMock()
     session.execute = AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: record))
     context = MagicMock()
@@ -1188,18 +1113,18 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
     assert fresh is not None
     monkeypatch.setattr(fresh, "_create_vector_db", lambda: vector_db)
     embed_calls = kb.embedder.embed_documents.await_count
-    await fresh.initialize(load_source=False)
+    await fresh.initialize()
     fresh._search_impl = AsyncMock(return_value=[])
 
     assert await fresh.search("supplier incident recovery") == []
-    assert sorted(fresh.to_dict()["files_without_readable_content"]) == ["empty.txt", "new-empty.txt"]
+    assert sorted(Path(path).name for path in fresh._chunkless_source_paths) == ["empty.txt", "new-empty.txt"]
     assert fresh.embedder.embed_documents.await_count == embed_calls
 
     # File membership is independent of processing, but stale removed sources
     # and changed processing settings must still make the index unavailable.
-    fresh.source_paths.remove(str(added))
+    fresh.source_paths.remove(str(readable))
     assert await fresh._is_cache_valid() is False
-    fresh.source_paths.append(str(added))
+    fresh.source_paths.append(str(readable))
     previous_paths = list(fresh.source_paths)
     fresh.source_paths.clear()
     assert await fresh._is_cache_valid() is False, "Cleared file sources still have stale searchable chunks"
@@ -1211,40 +1136,6 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
     # still invalidates the cache and cannot be concealed by this outcome.
     vector_db.documents.clear()
     assert await fresh._is_cache_valid() is False
-
-
-@pytest.mark.asyncio
-async def test_content_hash_upsert_preserves_source_membership_and_index_validity(monkeypatch) -> None:
-    """A supported programmatic upsert must stay searchable without rebuilding a nonexistent local hash path."""
-    vector_db = _StatefulVectorDB()
-    kb = _completeness_kb(monkeypatch, vector_db, [])
-    kb._vector_db = vector_db
-    kb._initialized = True
-    await kb._prepare_embedding_model()
-    saved_configs = []
-
-    async def save_config(*, processing_status=None):
-        if processing_status is not None:
-            kb.source_config["processing_status"] = processing_status
-        from framework.knowledge.kb_persistence import build_kb_config_dict
-
-        saved_configs.append(build_kb_config_dict(kb))
-
-    monkeypatch.setattr(kb, "save_to_database", save_config)
-    monkeypatch.setattr(kb, "_upload_source_bytes", AsyncMock(return_value=f"knowledge_bases/{kb.id}/supplier.txt"))
-    vector_db.document_exists = AsyncMock(side_effect=lambda document_id: document_id in vector_db.documents)
-    content_hash = hashlib.sha256(b"supplier record").hexdigest()
-    document = Document(id="supplier", content="Supplier recovery obligations are reviewed annually.", metadata={})
-
-    result = await kb.upsert(content_hash, [document])
-
-    assert result["status"] == "added"
-    assert result["document_id"] == content_hash
-    assert saved_configs[-1]["source_paths"] == [content_hash]
-    assert await kb._is_cache_valid() is True
-    assert (await kb.upsert(content_hash, [document]))["status"] == "updated"
-    assert saved_configs[-1]["source_paths"] == [content_hash]
-    assert await kb._is_cache_valid() is True
 
 
 @pytest.mark.asyncio

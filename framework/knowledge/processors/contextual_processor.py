@@ -47,7 +47,7 @@ def _response_text(response: Any, label: str) -> str:
     return content.strip()
 
 
-class ContxtProcessor:
+class ContextualChunkProcessor:
     """
     Processor that adds contextual information to document chunks using LLM.
 

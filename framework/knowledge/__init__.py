@@ -13,7 +13,7 @@ __all__ = [
     "QueryProcessorConfig",
     "MultiQueryProcessor",
     "QueryPipeline",
-    "ContxtProcessor",
+    "ContextualChunkProcessor",
     "ContextualConfig",
     "LiteLLMEmbedder",
     "ReciprocalRankFusion",
@@ -45,7 +45,7 @@ def __getattr__(name: str):
 
         return ReciprocalRankFusion
 
-    if name in {"ContextualConfig", "ContxtProcessor"}:
+    if name in {"ContextualConfig", "ContextualChunkProcessor"}:
         from framework.knowledge import processors
 
         return getattr(processors, name)

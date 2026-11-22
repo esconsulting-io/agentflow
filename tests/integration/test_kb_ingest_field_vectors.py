@@ -21,13 +21,13 @@ from framework.database.connection import get_async_session
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processors import ContxtProcessor
+from framework.knowledge.processors import ContextualChunkProcessor
 from framework.knowledge.source_files import (
     SourceFileInput,
     SourceProcessingFailure,
     begin_source_processing,
     fail_source_processing,
-    list_source_files,
+    read_source_file_page,
     register_source_files_in_session,
 )
 from framework.knowledge.source_jobs import submit_failed_source_retry_job, submit_uploaded_source_job
@@ -87,7 +87,9 @@ async def field_vector_kb(processing_tenant, monkeypatch, tmp_path):
     )
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     monkeypatch.setattr(
-        ContxtProcessor, "llm_service", property(lambda _self: SimpleNamespace(create_chat_completion=complete))
+        ContextualChunkProcessor,
+        "llm_service",
+        property(lambda _self: SimpleNamespace(create_chat_completion=complete)),
     )
     try:
         yield kb, embed_calls, tmp_path
@@ -153,7 +155,7 @@ async def test_added_file_gets_the_same_field_vectors_as_built_files(field_vecto
     await process_kb_ingest_job(job_id, {"kb_id": kb.id}, processing_tenant)
 
     assert (await get_status(job_id))["status"] == "completed"
-    assert {row.document_id: row.state for row in await list_source_files(kb_id=UUID(kb.id))} == {
+    assert {row.document_id: row.state for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources} == {
         "initial": "indexed",
         "added": "indexed",
     }

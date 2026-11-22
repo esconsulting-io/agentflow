@@ -10,7 +10,7 @@ from app.asgi import app
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
 from framework.database.connection import get_async_session, get_database
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import list_source_files, read_source_file_page
+from framework.knowledge.source_files import read_source_file_page
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_source_custody import _register, _source, _write
 
@@ -183,7 +183,7 @@ async def test_source_api_filters_before_pagination_and_counts_in_two_reads(sour
         source_owner,
         [f"{kb.id}/a-hidden-id", "hidden-name.pdf", "hidden-path.pdf", f"{uuid4()}/{sources[0].document_id}"],
     )
-    before = await list_source_files(kb_id=UUID(kb.id), limit=1000)
+    before = (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources
     db = await get_database()
     statements = []
 
@@ -236,7 +236,7 @@ async def test_source_api_filters_before_pagination_and_counts_in_two_reads(sour
         "has_more": False,
         "next_cursor": None,
     }
-    assert await list_source_files(kb_id=UUID(kb.id), limit=1000) == before
+    assert (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources == before
 
 
 @pytest.mark.parametrize(
@@ -311,7 +311,7 @@ async def test_source_api_distinguishes_legacy_and_removed_inventory_without_rep
         assert response.status_code == 409, response.text
         assert response.json()["code"] == "source_inventory_untracked"
         assert (await database.fetch_document_chunks(source.document_id))[0].content == "Original searchable evidence"
-        assert await list_source_files(kb_id=UUID(kb.id)) == []
+        assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
     else:
         assert response.status_code == 200, response.text
         assert response.json() == {

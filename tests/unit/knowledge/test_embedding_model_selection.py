@@ -54,7 +54,6 @@ def test_explicit_embedding_model_is_persisted_and_pinned() -> None:
 
     assert kb.embedding_model == "openai/text-embedding-3-large"
     assert build_kb_config_dict(kb)["embedding_model"] == "openai/text-embedding-3-large"
-    assert kb.to_dict()["embedding_model"] == "openai/text-embedding-3-large"
     assert kb.embedder.model == "openai/text-embedding-3-large"
     assert kb.embedder.dimensions == DEFAULT_EMBEDDING_DIMENSION
     assert kb.embedder.resolve_tenant_model_policy is False
@@ -117,6 +116,6 @@ async def test_runtime_only_search_fails_closed_when_default_model_cache_is_stal
     kb._create_vector_db = lambda: vector_db  # type: ignore[method-assign]
     kb._is_cache_valid = AsyncMock(return_value=False)
 
-    await kb.initialize(load_source=False)
+    await kb.initialize()
 
     assert kb._embedding_model_mismatch == "openai/text-embedding-3-small"

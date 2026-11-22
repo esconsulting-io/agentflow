@@ -13,6 +13,7 @@ Usage:
     kb = KnowledgeBase(name="docs", description="...", source_paths=["file.pdf"])
     await kb.save_to_database()
     await kb.initialize()
+    await kb.build_or_load()
 
     params = SearchParams(top_k=10, search_type="hybrid")
     results = await kb.search("query", params=params)
@@ -55,7 +56,7 @@ from framework.knowledge.base import (
     Document as BaseDocument,
     SourceDocumentUnavailableError,
 )
-from framework.knowledge.chunking import DocumentSplitter, parse_chunking_strategy, resolve_chunking_config
+from framework.knowledge.chunking import parse_chunking_strategy, resolve_chunking_config
 
 # Import constants
 from framework.knowledge.constants import (
@@ -75,10 +76,9 @@ from framework.knowledge.kb_persistence import (
     source_kb_metadata,
 )
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
-from framework.knowledge.metadata_filters import metadata_field_sql
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.processing_status import get_processing_status, with_processing_status
-from framework.knowledge.processors import ContextualConfig, ContxtProcessor
+from framework.knowledge.processors import ContextualChunkProcessor, ContextualConfig
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
 from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
@@ -117,8 +117,6 @@ from framework.services import ServiceRegistry
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
 from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_name
-
-# KBPersistence and KBIngestion removed - all methods are on KnowledgeBase directly
 
 logger = get_logger()
 
@@ -264,7 +262,6 @@ class KnowledgeBase:
             **optional_collections,
         )
 
-        self._config = cfg
         self._init_from_config(cfg)
         self.owner_scope = owner_scope
 
@@ -278,7 +275,6 @@ class KnowledgeBase:
         self.name = cfg.name
         self.description = cfg.description
         self.available = True
-        self.source_index_empty = False
 
         # Ownership / Tenant properties
         self._is_public = cfg.is_public
@@ -354,14 +350,7 @@ class KnowledgeBase:
         self._reranker = None
         self._query_rewriter = None
         self._contextual_processor = None
-        self._search_orchestrator = None
         self._initialized = False
-        # Tracks whether ``build_or_load`` (the source-loading path) has
-        # actually run. The connection-only init (``load_source=False``)
-        # leaves this False so a subsequent ``initialize(load_source=True)``
-        # still runs the loader instead of short-circuiting on
-        # ``_initialized``.
-        self._source_loaded = False
         self._force_rebuild_after_failure = False
         # Configured paths the last completed build produced no chunks for
         # (empty extraction, vanished staging file). Excluded from the cache
@@ -374,8 +363,6 @@ class KnowledgeBase:
 
         # Database-backed KB tracking
         self._db_backed = False
-        self._s3_bucket = None
-        self._s3_prefix = None
 
         self.created_at = datetime.now(timezone.utc)
         self.updated_at = datetime.now(timezone.utc)
@@ -560,7 +547,7 @@ class KnowledgeBase:
     async def _cache_covers_source_paths(self) -> bool:
         """Validate source custody, or configured paths for explicitly untracked file KBs.
 
-        A ``replace_files``/``remove_files`` rebuild that failed mid-write and
+        A ``replace_files`` rebuild that failed mid-write and
         was abandoned commits some documents and drops others while every
         surviving chunk still carries the current config fingerprint — the
         fingerprint check alone cannot see the hole. Website/url crawl sets
@@ -642,7 +629,6 @@ class KnowledgeBase:
         if self.vector_db_type != "pgvector":
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}. Only 'pgvector' is supported.")
 
-        # API verified: pgvector extension via asyncpg
         embedding_dim = None
         if hasattr(self.embedder, "get_embedding_dimension"):
             embedding_dim = self.embedder.get_embedding_dimension()
@@ -774,10 +760,10 @@ class KnowledgeBase:
         return self._query_rewriter
 
     @property
-    def contextual_processor(self) -> ContxtProcessor | None:
+    def contextual_processor(self) -> ContextualChunkProcessor | None:
         """Get the contextual processor, creating if needed."""
         if self._contextual_processor is None and self.contextual_model:
-            self._contextual_processor = ContxtProcessor(
+            self._contextual_processor = ContextualChunkProcessor(
                 ContextualConfig(model=self.contextual_model, batch_size=self.contextual_batch_size)
             )
         return self._contextual_processor
@@ -800,56 +786,28 @@ class KnowledgeBase:
         elif namespace is not None:
             raise EvalEnvironmentError("public knowledge instance cannot serve a bound private eval")
 
-    async def initialize(self, *, load_source: bool = True) -> set[str]:
-        """
-        Initialize the knowledge base (load embeddings, build vector DB).
-        This method builds or loads the vector database from source files.
+    async def initialize(self) -> None:
+        """Open the runtime of a persisted knowledge base.
 
-        Args:
-            load_source: When True (default), source documents are loaded into
-                the vector DB via ``build_or_load()``. Pass False when the
-                caller will immediately invoke ``build_or_load(force_rebuild=True)``
-            itself, to avoid double-crawling website sources.
-
-        Returns:
-            The document IDs indexed by this call. An empty set means the
-            existing index was reused or initialization only opened the
-            database connection.
+        Initializes the embedder, resolves the embedding model, and connects the
+        vector DB so the stored index can be searched. Source documents are
+        indexed only by explicit ``build_or_load`` calls.
         """
         if self.source_type in REMOVED_SOURCE_TYPES:
             raise RemovedKnowledgeSourceTypeError(kb_name=self.name, source_type=self.source_type)
         await self._require_eval_read_scope()
-        if self._eval_source is not None:
-            load_source = False
         async with self._init_lock:
-            # Re-entry: connection already opened, but the new caller wants
-            # source loading too. Promote by running ``build_or_load`` once
-            # without re-running embedder / save / orchestrator setup. A
-            # connection-only ``initialize(load_source=False)`` leaves
-            # ``_initialized=True``, so a follow-up ``load_source=True``
-            # call must still load sources here.
             if self._initialized:
-                if load_source and self.source_paths and not self._source_loaded:
-                    indexed_documents = await self.build_or_load()
-                    self._source_loaded = True
-                    return indexed_documents
-                return set()
+                return
+            if not self._db_backed:
+                raise RuntimeError(f"KnowledgeBase '{self.name}' must be persisted before it is initialized")
 
             await self.embedder.initialize()  # type: ignore[attr-defined]
+            await self._prepare_embedding_model()
 
-            if not self._db_backed:
-                await self.save_to_database()
-
-            if self._db_backed:
-                await self._prepare_embedding_model()
-
-            indexed_documents: set[str] = set()
-            if load_source and self.source_paths:
-                indexed_documents = await self.build_or_load()
-                self._source_loaded = True
-            elif self._db_backed and self.vector_db_type == "pgvector":
-                # Runtime-only loads still need the vector DB connection so the
-                # active embedding model can be compared with stored chunks.
+            if self.vector_db_type == "pgvector":
+                # The vector DB connection lets the active embedding model be
+                # compared with stored chunks.
                 self._vector_db = self._create_vector_db()
                 count = await self.vector_db.document_count()
                 if self._eval_source is not None and (
@@ -857,17 +815,10 @@ class KnowledgeBase:
                 ):
                     raise ValueError("eval knowledge index is missing or has a stale fingerprint")
                 if self._eval_source is None and count > 0 and not await self._is_cache_valid():
-                    effective_model = self._current_embedding_model()
-                    # Runtime-only KBs have no source to rebuild from, so an
-                    # invalid cache has to fail closed.
-                    self._embedding_model_mismatch = effective_model
-                if self._eval_source is not None:
-                    self._source_loaded = True
-
-            self._search_orchestrator = SearchOrchestrator(self)
+                    # A stale index cannot be served; searches fail closed until reindex.
+                    self._embedding_model_mismatch = self._current_embedding_model()
 
             self._initialized = True
-            return indexed_documents
 
     async def close(self) -> None:
         """Release resources created by this KB instance."""
@@ -1229,24 +1180,11 @@ class KnowledgeBase:
             # Re-raise so the failure surfaces to the caller instead of
             # silently leaving a broken KB.
             self._vector_db = None
-            self._source_loaded = False
             self._force_rebuild_after_failure = True
             raise
 
-    async def append_files(self, new_paths: list[str]) -> None:
-        if not new_paths:
-            return
-        for path in new_paths:
-            await self.add_content(path=path, skip_if_exists=True)
-
     async def replace_files(self, replacement_paths: list[str]) -> None:
         await self._rebuild_with_source_paths(list(replacement_paths or []))
-
-    async def remove_files(self, remove_paths: list[str]) -> None:
-        if not remove_paths:
-            return
-        remove_set = set(remove_paths)
-        await self._rebuild_with_source_paths([p for p in self.source_paths if p not in remove_set])
 
     async def _rebuild_with_source_paths(self, new_source_paths: list[str]) -> None:
         """Force-rebuild against ``new_source_paths``, then drop orphans and persist.
@@ -1262,7 +1200,6 @@ class KnowledgeBase:
         pre_existing = await self._snapshot_existing_documents()
         previous_source_paths = list(self.source_paths)
         previous_source = self._source
-        previous_source_loaded = self._source_loaded
         self.source_paths = new_source_paths
         self._source = self._create_source() if self.source_paths else None
         try:
@@ -1272,7 +1209,6 @@ class KnowledgeBase:
         except Exception:
             self.source_paths = previous_source_paths
             self._source = previous_source
-            self._source_loaded = previous_source_loaded
             raise
         await self._cleanup_orphans_against_indexed(pre_existing, indexed)
         if self._db_backed:
@@ -1345,7 +1281,7 @@ class KnowledgeBase:
         try:
             deleted = await get_s3_service(tenant).delete_kb_files(kb_id=self.id, s3_keys=orphan_s3_keys)
             logger.info(f"Deleted {deleted}/{len(orphan_s3_keys)} orphan S3 objects for KB '{self.id}'")
-        except Exception as e:  # noqa: BLE001 — best-effort cleanup; matches chunk-deletion block above. Catches botocore ClientError/BotoCoreError (access denied, invalid bucket) without crashing replace_files/remove_files after a successful vector DB rebuild.
+        except Exception as e:  # noqa: BLE001 — best-effort cleanup; matches chunk-deletion block above. Catches botocore ClientError/BotoCoreError (access denied, invalid bucket) without crashing replace_files after a successful vector DB rebuild.
             logger.warning(f"Failed to delete orphan S3 objects for KB '{self.id}': {e}")
 
     async def process_file_incrementally(
@@ -1358,7 +1294,6 @@ class KnowledgeBase:
         job_ownership: BatchJobOwnership | None = None,
     ) -> dict[str, Any]:
         """Process a single file incrementally with change detection."""
-        # API verified: boto3 S3 client v1.26+
         tenant = get_current_tenant()
         if not tenant:
             raise RuntimeError(f"Tenant context required to process S3 file '{s3_key}' for KB '{self.id}'")
@@ -1515,177 +1450,19 @@ class KnowledgeBase:
             if Path(local_path).exists():
                 os.remove(local_path)
 
-    async def add_content(
-        self,
-        path: str | None = None,
-        url: str | None = None,
-        text: str | None = None,
-        s3_key: str | None = None,
-        metadata: dict[str, Any] | None = None,
-        skip_if_exists: bool = True,
-        force_reprocess: bool = False,
-    ) -> dict[str, Any]:
-        """Add content to knowledge base from various sources."""
-        provided = sum(1 for x in [path, url, text, s3_key] if x is not None)
-        if provided != 1:
-            return {"status": "error", "message": "Provide exactly one of: path, url, text, or s3_key"}
-
+    async def add_content(self, *, s3_key: str, force_reprocess: bool = False) -> dict[str, Any]:
+        """Index one source object already stored in S3 under ``s3_key``."""
         if not self._initialized:
             await self.initialize()
 
-        if s3_key:
-            result = await self.process_file_incrementally(s3_key=s3_key, force_reprocess=force_reprocess)
-            if result.get("status") != "error":
-                if result["status"] == "skipped_empty":
-                    self._chunkless_source_paths.add(s3_key)
-                else:
-                    self._chunkless_source_paths.discard(s3_key)
-                await self._remember_source_path(s3_key)
-            return result
-
-        elif path:
-            file_path = Path(path)
-            if not file_path.exists():
-                return {"status": "error", "message": f"File not found: {path}"}
-
-            with open(file_path, "rb") as f:
-                file_hash = hashlib.sha256(f.read()).hexdigest()
-
-            document_id = _document_id_for_source_identity(str(file_path))
-            existing = await self.vector_db.get_document_info(document_id) if self._db_backed else None
-            if (
-                skip_if_exists
-                and not force_reprocess
-                and existing
-                and existing.get("file_hash") == file_hash
-                and (not self._db_backed or existing.get("s3_key"))
-            ):
-                await self._remember_source_path(str(file_path))
-                return {
-                    "status": "skipped",
-                    "message": "Content already exists (hash match)",
-                    "document_id": document_id,
-                    "file_hash": file_hash,
-                }
-
-            source = FileKnowledgeSource(
-                paths=[str(file_path)],
-                chunking_overrides=self._chunking_overrides(),
-                enrichment_schema=self.enrichment_schema,
-                kb_metadata=metadata or {},
-                **self._file_extraction_kwargs(),
-            )
-
-            chunks = []
-            async for doc in source.load():
-                chunks.append(doc)
-
-            if not chunks:
-                return {"status": "error", "message": "No chunks extracted from file"}
-
-            vectors = await self._embed_chunks(chunks)
-            chunks = vectors.chunks
-            self._stamp_cache_fingerprint(chunks)
-            s3_key = await self._upload_local_source_object(file_path)
-
-            try:
-                await self._persist_extracted_source_text(
-                    source,
-                    chunks,
-                    source_file=str(file_path),
-                    document_id=document_id,
-                    original_key=s3_key,
-                    file_hash=file_hash,
-                )
-                await self.vector_db.add_document_chunks(
-                    document_id=document_id,
-                    chunks=chunks,
-                    embeddings=vectors.embeddings,
-                    file_hash=file_hash,
-                    s3_key=s3_key,
-                    source_file=str(file_path),
-                    title_embeddings=vectors.title_embeddings,
-                    additional_field_embeddings=vectors.field_embeddings,
-                )
-            except Exception:  # noqa: BLE001 - compensate the uploaded object, then preserve the indexing failure
-                if s3_key and existing is None:
-                    try:
-                        await get_s3_service(self._storage_tenant()).delete_file(s3_key)
-                    except Exception as cleanup_error:  # noqa: BLE001 - cleanup must not mask the indexing failure
-                        logger.warning(
-                            f"Failed to delete unindexed source object '{s3_key}' for KB '{self.id}': {cleanup_error}"
-                        )
-                raise
-
-            await self._remember_source_path(str(file_path))
-
-            return {
-                "status": "added",
-                "document_id": document_id,
-                "chunk_count": len(chunks),
-                "file_hash": file_hash,
-                "s3_key": s3_key,
-            }
-
-        elif url:
-            return {"status": "error", "message": "URL support not yet implemented. Use create-from-files endpoint."}
-
-        elif text:
-            text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
-            document_id = f"text_{text_hash}"
-
-            if skip_if_exists and not force_reprocess:
-                existing = await self.vector_db.get_document_info(document_id)
-                if existing and (not self._db_backed or existing.get("s3_key")):
-                    return {
-                        "status": "skipped",
-                        "message": "Text content already exists",
-                        "document_id": document_id,
-                    }
-
-            chunk_cfg = self._create_chunking_config()
-            chunker = DocumentSplitter.create_chunker(chunk_cfg)
-
-            chunk_metadata = metadata or {}
-            chunk_metadata["source_file"] = f"text_{text_hash}.txt"
-            chunk_metadata["document_type"] = "text"
-
-            chunks = await chunker.chunk_text_with_metadata(text=text, metadata=chunk_metadata)
-
-            if not chunks:
-                return {"status": "error", "message": "No chunks extracted from text"}
-
-            await self.embedder.initialize()
-            contents = [chunk.content for chunk in chunks]
-            embeddings = await self.embedder.embed_documents(contents)
-            self._stamp_cache_fingerprint(chunks)
-
-            file_hash = hashlib.sha256(text.encode()).hexdigest()
-            s3_key = await self._upload_source_bytes(
-                text,
-                filename=f"text_{text_hash}.txt",
-                content_type="text/plain",
-            )
-            await self.vector_db.add_document_chunks(
-                document_id=document_id,
-                chunks=chunks,
-                embeddings=embeddings,
-                file_hash=file_hash,
-                s3_key=s3_key,
-                source_file=f"text_{text_hash}.txt",
-            )
-
-            await self._remember_source_path(f"text_{text_hash}.txt")
-
-            return {
-                "status": "added",
-                "document_id": document_id,
-                "chunk_count": len(chunks),
-                "file_hash": file_hash,
-                "s3_key": s3_key,
-            }
-
-        return {"status": "error", "message": "No content source provided"}
+        result = await self.process_file_incrementally(s3_key=s3_key, force_reprocess=force_reprocess)
+        if result.get("status") != "error":
+            if result["status"] == "skipped_empty":
+                self._chunkless_source_paths.add(s3_key)
+            else:
+                self._chunkless_source_paths.discard(s3_key)
+            await self._remember_source_path(s3_key)
+        return result
 
     async def _remember_source_path(self, source_path: str) -> None:
         if source_path not in self.source_paths:
@@ -1693,78 +1470,6 @@ class KnowledgeBase:
             self._source = None
         if self._db_backed:
             await self.save_to_database(processing_status="ready")
-
-    async def upsert(
-        self, content_hash: str, documents: list[Document], metadata: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        """Upsert documents by content hash."""
-        if not documents:
-            return {"status": "error", "message": "No documents provided"}
-
-        if not self._initialized:
-            await self.initialize()
-
-        document_id = content_hash
-
-        if metadata:
-            for doc in documents:
-                if isinstance(doc.metadata, dict):
-                    doc.metadata.update(metadata)
-        self._stamp_cache_fingerprint(documents)
-
-        await self.embedder.initialize()
-        contents = [doc.content for doc in documents]
-        embeddings = await self.embedder.embed_documents(contents)
-
-        content_str = "".join(contents)
-        file_hash = hashlib.sha256(content_str.encode()).hexdigest()
-        s3_key = await self._upload_source_bytes(
-            content_str,
-            filename=f"{content_hash}.txt",
-            content_type="text/plain",
-        )
-
-        existing = await self.vector_db.document_exists(document_id)
-
-        await self.vector_db.add_document_chunks(
-            document_id=document_id,
-            chunks=documents,
-            embeddings=embeddings,
-            file_hash=file_hash,
-            s3_key=s3_key,
-            source_file=content_hash,
-        )
-        await self._remember_source_path(content_hash)
-
-        return {
-            "status": "updated" if existing else "added",
-            "document_id": document_id,
-            "chunk_count": len(documents),
-            "file_hash": file_hash,
-            "s3_key": s3_key,
-        }
-
-    async def exists(self) -> bool:
-        """Check if KB exists and has data."""
-        count = await self.get_count()
-        return count > 0
-
-    async def get_count(self) -> int:
-        """Get number of chunks in KB."""
-        if not self._initialized:
-            await self.initialize()
-
-        if hasattr(self.vector_db, "document_count"):
-            return await self.vector_db.document_count()
-        return 0
-
-    async def delete_by_id(self, document_id: str) -> bool:
-        """Delete document by ID."""
-        count = await self.vector_db.delete_document_chunks(document_id)
-        return count > 0
-
-    async def delete_by_metadata(self, metadata_filter: dict) -> int:
-        return await self.vector_db.delete_by_metadata(metadata_filter)
 
     async def _embed_chunks(self, documents: list[BaseDocument]) -> _ChunkVectors:
         """Contextualize chunks, then embed their content and every configured field vector.
@@ -2183,86 +1888,6 @@ class KnowledgeBase:
                 with contextlib.suppress(Exception):
                     _kb_llmobs_handle.close()
 
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize KB metadata for LLM discovery and UI display.
-
-        Mirrors the full set persisted by ``build_kb_config_dict`` (minus
-        ``tenant``, which is infrastructure scoped) so admins editing a KB
-        through the API or UI see every setting that was configured. The
-        derived ``capabilities`` block is for LLM discovery convenience.
-        """
-        multi_backend_supported = False
-        if hasattr(self, "_vector_db") and self._vector_db:
-            vector_db = self.vector_db
-            multi_backend_supported = isinstance(vector_db, PGVectorDB)
-
-        multi_vector_effective = bool(self.multi_vector_fields and multi_backend_supported)
-        website_cfg = self.source_config.get("website") or {}
-        processing_status = get_processing_status(self.source_config)
-        processing_error = website_cfg.get("processing_error")
-        searchable_index_fingerprint = website_cfg.get("searchable_index_fingerprint")
-        searchable_index_version = website_cfg.get("searchable_index_version")
-        requires_refresh = bool(website_cfg.get("needs_refresh")) if self.source_type == "website" else False
-        refresh_required_settings = list(website_cfg.get("refresh_required_settings") or [])
-        enrichment_schema = (
-            self.enrichment_schema.model_dump()
-            if self.enrichment_schema and hasattr(self.enrichment_schema, "model_dump")
-            else self.enrichment_schema
-        )
-        return {
-            "name": self.name,
-            "description": self.description,
-            "available": self.available,
-            "tags": self.tags,
-            "group": self.group,
-            "icon": self.icon,
-            "icon_variant": self.icon_variant,
-            "icon_color": self.icon_color,
-            "animation_type": self.animation_type,
-            "source_type": self.source_type,
-            "source_paths": self.source_paths if self.source_type in {"url", "website"} else [],
-            "files_without_readable_content": [Path(path).name for path in sorted(self._chunkless_source_paths)],
-            "vector_db_type": self.vector_db_type,
-            "chunk_size": self.chunk_size,
-            "overlap_percentage": self.overlap_percentage,
-            "chunking_strategy": self.chunking_strategy,
-            "embedding_model": self.embedding_model,
-            "enrichment_schema": enrichment_schema,
-            "contextual_model": self.contextual_model,
-            "contextual_mode": self.contextual_mode,
-            "contextual_batch_size": self.contextual_batch_size,
-            "context_max_chars": self.context_max_chars,
-            "multi_vector_fields": self.multi_vector_fields,
-            "default_title_alpha": self.default_title_alpha,
-            "default_field_alphas": self.default_field_alphas,
-            "reranker_model": self.reranker_model,
-            "reranker_top_n": self.reranker_top_n,
-            "query_processor_config": self.query_processor_config,
-            "source_config": self.source_config,
-            "processing_status": processing_status,
-            "processing_error": processing_error,
-            "requires_refresh": requires_refresh,
-            "refresh_required_settings": refresh_required_settings,
-            "requires_reindex": bool(self.source_config.get("needs_reindex")),
-            "searchable_index_fingerprint": searchable_index_fingerprint,
-            "searchable_index_version": searchable_index_version,
-            "enrichment_completed_at": (
-                self.enrichment_completed_at.isoformat() if self.enrichment_completed_at else None
-            ),
-            "capabilities": {
-                "search_types": ["semantic", "keyword", "hybrid"],
-                "features": {
-                    "reranking": bool(self.reranker_model),
-                    "query_expansion": True,
-                    "hyde": True,
-                    "surrounding_chunks": True,
-                    "llm_metadata_enrichment": bool(self.enrichment_schema),
-                    "contextual_retrieval": bool(self.contextual_model),
-                    "multi_vector": multi_vector_effective,
-                },
-            },
-        }
-
     def __str__(self) -> str:
         """String representation of the knowledge base."""
         return f"KnowledgeBase(name='{self.name}', chunk_size={self.chunk_size})"
@@ -2270,29 +1895,6 @@ class KnowledgeBase:
     def __repr__(self) -> str:
         """Detailed string representation."""
         return f"KnowledgeBase(name='{self.name}', description='{self.description}', group='{self.group}')"
-
-    async def get_stats(self) -> dict[str, Any]:
-        """Get comprehensive statistics for this knowledge base."""
-        total_chunks = 0
-        status = "not_initialized"
-
-        # Both gates required: ``_vector_db`` may be lazily created by
-        # ``build_or_load`` mid-rollback while ``_initialized`` stays
-        # ``False``, so without the ``_initialized`` guard a failed
-        # ``replace_files`` could leave us querying a partially-built
-        # backend.
-        if self._initialized and self._vector_db:
-            total_chunks = await self._vector_db.document_count()
-            status = "ready"
-
-        return {
-            "total_documents": total_chunks,
-            "total_chunks": total_chunks,
-            "status": status,
-            "initialized": self._initialized,
-            "created_at": self.created_at.isoformat(),
-            "updated_at": self.updated_at.isoformat(),
-        }
 
     async def save_to_database(
         self,
@@ -2378,8 +1980,6 @@ class KnowledgeBase:
 
         self._db_backed = True
         self.source_config = config["source_config"]
-        self._s3_bucket = s3_bucket
-        self._s3_prefix = s3_prefix
 
         return self._id
 
@@ -2482,10 +2082,7 @@ class KnowledgeBase:
                 kb._eval_namespace = knowledge_cache_namespace()
                 kb.source_paths = list(eval_source.source_paths)
             kb._db_backed = True
-            kb._s3_bucket = record.s3_bucket
-            kb._s3_prefix = record.s3_prefix
             kb.available = bool(record.available)
-            kb.source_index_empty = bool(record.source_index_empty)
             created_at = cast(datetime | None, record.created_at)
             updated_at = cast(datetime | None, record.updated_at)
             if created_at is not None:
@@ -2501,8 +2098,6 @@ class KnowledgeBase:
         metadata_filters: dict[str, Any] | None = None,
         limit: int | None = None,
         offset: int = 0,
-        sort_by: str | None = None,
-        sort_order: str = "asc",
         include_content: bool = True,
         denied_resource_ids: list[str] | None = None,
     ) -> list[Document]:
@@ -2527,14 +2122,7 @@ class KnowledgeBase:
                     where_parts.append(filters_sql)
                     params.extend(filter_params)
 
-            sort_direction = sort_order.lower()
-            if sort_direction not in {"asc", "desc"}:
-                raise ValueError("sort_order must be 'asc' or 'desc'")
-            if sort_by:
-                _, sort_expression, _ = metadata_field_sql(sort_by, params)
-                order_clause = f"ORDER BY {sort_expression} {sort_direction.upper()}, id ASC"
-            else:
-                order_clause = "ORDER BY id ASC"
+            order_clause = "ORDER BY id ASC"
 
             limit_clause = ""
             if limit is not None:

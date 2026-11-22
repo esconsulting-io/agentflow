@@ -25,7 +25,7 @@ from framework.knowledge.source_files import (
     SourceVersion,
     advance_source_generations_in_session,
     begin_source_processing,
-    list_source_files,
+    read_source_file_page,
 )
 from framework.knowledge.source_text import SourceTextReference
 from framework.plugins.contracts import ScopeRef
@@ -103,7 +103,7 @@ async def _ingest(owned, pipeline, tmp_path, monkeypatch):
     model = _model(monkeypatch)
     sources = _stage(owned.kb, tmp_path, [(path.name, path.read_bytes())])
     owned.jobs.append(await create_from_staged(owned.kb, sources, pipeline.storage, owned.tenant))
-    [row] = await list_source_files(kb_id=UUID(owned.kb.id))
+    [row] = (await read_source_file_page(kb_id=UUID(owned.kb.id))).sources
     assert row.state == "indexed"
     return next(iter(sources.values())), model
 
@@ -129,7 +129,7 @@ async def test_full_document_read_reuses_complete_published_text_after_reload(
         assert "Native supplier section heading" in read
         assert IMAGE_TEXT in read
         assert model.create_chat_completion.await_count == 1
-        rows = await list_source_files(kb_id=UUID(kb.id))
+        rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         assert [(row.document_id, row.state, row.chunk_count) for row in rows] == [(original.document_id, "indexed", 2)]
         # Damaged extracted bytes must not become a successful partial source read.
         saved = pipeline.stored[receipt.object_key]
@@ -235,7 +235,7 @@ async def test_failed_extracted_text_upload_preserves_the_previous_complete_proj
     original, model = await _ingest(owned_source_kb, pipeline, tmp_path, monkeypatch)
     kb = owned_source_kb.kb
     before = await lookup_kb_document_reference(kb_id=kb.id, document_id=original.document_id, file_path=None)
-    retained = (await list_source_files(kb_id=UUID(kb.id)))[0]
+    retained = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
     async with get_async_session() as session:
         versions = await advance_source_generations_in_session(
             session,
@@ -282,7 +282,7 @@ async def test_incremental_image_failure_cannot_publish_empty_or_replace_prior_e
     original, _model_service = await _ingest(owned_source_kb, pipeline, tmp_path, monkeypatch)
     kb = owned_source_kb.kb
     before = await lookup_kb_document_reference(kb_id=kb.id, document_id=original.document_id, file_path=None)
-    retained = (await list_source_files(kb_id=UUID(kb.id)))[0]
+    retained = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
     kb.source_config = {"file": {"image_text": {"version": "pdf-page-v1", "model": "openai/gpt-5.4"}}}
     await kb.save_to_database()
     async with get_async_session() as session:
@@ -309,7 +309,7 @@ async def test_incremental_image_failure_cannot_publish_empty_or_replace_prior_e
     with pytest.raises(IndexingError, match="Some image text is unreadable"):
         await kb.process_file_incrementally(original.object_key, force_reprocess=True, source_record=records[0])
     assert await lookup_kb_document_reference(kb_id=kb.id, document_id=original.document_id, file_path=None) == before
-    after = (await list_source_files(kb_id=UUID(kb.id)))[0]
+    after = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
     assert (after.state, after.published_generation, after.chunk_count) == (
         "processing",
         retained.published_generation,

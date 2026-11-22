@@ -35,7 +35,7 @@ from framework.knowledge.source_files import (
     advance_source_generations_in_session,
     begin_source_processing,
     fail_source_processing,
-    list_source_files,
+    read_source_file_page,
     register_source_files_in_session,
 )
 from framework.knowledge.source_jobs import SourceJobSubmission, submit_failed_source_retry_job
@@ -112,7 +112,7 @@ async def test_retry_admits_exact_retained_generations_and_job_in_bounded_io(
     kb, _database = source_kb
     sources = [_source(kb.id, f"source-{index:04}") for index in range(source_count)]
     versions = await _failed_sources(kb, sources)
-    before = await list_source_files(kb_id=UUID(kb.id))
+    before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     db = await get_database()
     statements = []
 
@@ -126,7 +126,7 @@ async def test_retry_admits_exact_retained_generations_and_job_in_bounded_io(
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
     try:
         assert len(statements) == 6  # Includes the per-KB pending-work guard, for either cardinality.
-        rows = await list_source_files(kb_id=UUID(kb.id))
+        rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         assert [row.document_id for row in rows] == [row.document_id for row in before]
         assert all(
             row.model_dump(include=set(SourceFileInput.model_fields))
@@ -166,7 +166,7 @@ async def test_retry_job_collision_rolls_back_source_generations(source_kb, proc
     """If queue admission fails, files must remain failed at their original generation and diagnostic."""
     kb, _database = source_kb
     versions = await _failed_sources(kb, [_source(kb.id, "one"), _source(kb.id, "two")])
-    before = await list_source_files(kb_id=UUID(kb.id))
+    before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     job_id = str(uuid4())
     async with get_async_session() as session:
         await create_job_in_session(
@@ -187,7 +187,7 @@ async def test_retry_job_collision_rolls_back_source_generations(source_kb, proc
     try:
         with pytest.raises(BatchJobAlreadyExists, match="identity is already in use"):
             await _retry(kb.id, versions, processing_tenant)
-        assert await list_source_files(kb_id=UUID(kb.id)) == before
+        assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == before
         assert (await get_status(job_id))["total_items"] == 1
     finally:
         await _delete_retry_jobs([job_id])
@@ -218,10 +218,10 @@ async def test_retry_rejects_entire_selection_without_changing_other_files(sourc
         denied_names = (sources[1].original_filename,)
     else:
         denied_names = (sources[1].source_file,)
-    before = await list_source_files(kb_id=UUID(kb.id))
+    before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     with pytest.raises(SourceGenerationConflict, match="Sources changed, are unavailable, or cannot be retried"):
         await _retry(kb.id, versions, processing_tenant, denied_ids=denied_ids, denied_names=denied_names)
-    assert await list_source_files(kb_id=UUID(kb.id)) == before
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == before
     async with get_async_session() as session:
         assert (
             await session.scalar(
@@ -244,7 +244,7 @@ async def test_duplicate_retry_clicks_admit_only_one_job(source_kb, processing_t
     try:
         assert len(submissions) == 1
         assert len([result for result in results if isinstance(result, SourceGenerationConflict)]) == 1
-        rows = await list_source_files(kb_id=UUID(kb.id))
+        rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         assert (rows[0].generation, rows[0].state) == (submissions[0].versions[0].generation, "queued")
         async with get_async_session() as session:
             assert (
@@ -309,7 +309,7 @@ async def test_retry_worker_reads_stored_original_after_reload(
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     submission = await _retry(kb.id, failed_versions, processing_tenant)
     try:
-        before = (await list_source_files(kb_id=UUID(kb.id)))[0]
+        before = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
         assert (before.state, before.chunk_count, before.published_generation) == (
             "queued",
             0 if empty_unavailable else 1,
@@ -323,7 +323,7 @@ async def test_retry_worker_reads_stored_original_after_reload(
         assert [row["result"]["status"] for row in await get_results(submission.job_id, 0, 10)] == [
             "added" if empty_unavailable else "updated"
         ]
-        after = (await list_source_files(kb_id=UUID(kb.id)))[0]
+        after = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
         assert (after.state, after.chunk_count, after.published_generation) == (
             "indexed",
             1,
@@ -402,7 +402,7 @@ async def test_invalid_claim_does_not_partially_start_the_other_file(source_kb, 
             await session.commit()
     with pytest.raises(SourceGenerationConflict):
         await begin_source_processing(kb_id=UUID(kb.id), versions=versions, processing_fingerprint=fingerprint)
-    assert [(row.document_id, row.state) for row in await list_source_files(kb_id=UUID(kb.id))] == (
+    assert [(row.document_id, row.state) for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources] == (
         [("two", "queued")] if conflict == "removed" else [("one", "queued"), ("two", "queued")]
     )
 
@@ -425,7 +425,7 @@ async def test_failed_attempt_cannot_clobber_publication_removal_or_new_retry(so
             for version in versions
         ],
     )
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.document_id, row.state, row.error_message, row.chunk_count) for row in rows] == [
         ("published", "indexed", None, 1),
         ("retry", "queued", None, 1),
@@ -437,7 +437,7 @@ async def test_failed_attempt_cannot_clobber_publication_removal_or_new_retry(so
         kb_id=UUID(kb.id),
         failures=[SourceProcessingFailure(**retried[0].model_dump(), error_message="Extraction failed")],
     )
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.document_id, row.state, row.chunk_count) for row in rows] == [
         ("published", "indexed", 1),
         ("retry", "failed", 1),
@@ -533,7 +533,7 @@ async def test_worker_indexes_exact_originals_and_recovers_checkpoint_without_re
         assert [
             (row["index"], row["status"], row["result"]["status"] if row["result"] else None) for row in results
         ] == [(0, "completed", "added"), (1, "completed", "skipped_empty"), (2, "failed", None)]
-        rows = {row.document_id: row for row in await list_source_files(kb_id=UUID(kb.id))}
+        rows = {row.document_id: row for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources}
         assert {key: row.state for key, row in rows.items()} == {
             "broken": "failed",
             "empty": "empty",
@@ -660,7 +660,7 @@ async def test_worker_rejects_invalid_attempt_before_embedding_and_preserves_pub
         assert len(embedding_inputs) == (1 if conflict == "cancel_during_embedding" else 0)
         assert len(downloads) == (1 if conflict == "changed_original" or cancelled else 0)
         assert all(not path.exists() for path in downloads)
-        row = (await list_source_files(kb_id=UUID(kb.id)))[0]
+        row = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
         assert (row.state, row.chunk_count, row.published_generation) == (
             "queued" if conflict == "stale_generation" else "failed",
             1,
@@ -725,7 +725,7 @@ async def test_cancelled_claim_cannot_start_sources_or_record_late_failures(sour
                     failures=[SourceProcessingFailure(**versions[0].model_dump(), error_message="Late worker failure")],
                     job_ownership=ownership,
                 )
-        row = (await list_source_files(kb_id=UUID(kb.id)))[0]
+        row = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
         assert (row.state, row.error_message) == ("failed", "Operation cancelled by user request")
     finally:
         async with get_async_session() as session:

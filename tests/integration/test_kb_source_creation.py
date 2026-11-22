@@ -33,7 +33,7 @@ from framework.knowledge.source_files import (
     SourceFileInput,
     SourceGenerationConflict,
     admit_initial_source_files_in_session,
-    list_source_files,
+    read_source_file_page,
 )
 from framework.services.s3_service import build_s3_key
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -207,7 +207,7 @@ async def create_from_staged(kb, sources, storage, tenant: str) -> str:
     from tests.fixtures.principals import canonical_test_user_id
 
     await kb.save_to_database(is_active=False, processing_status="queued")
-    await kb.initialize(load_source=False)
+    await kb.initialize()
     for path, source in sources.items():
         assert (
             await storage.upload_kb_file(kb_id=kb.id, local_file_path=path, original_filename=source.original_filename)
@@ -292,7 +292,7 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
                 0,
                 False,
             )
-            rows = await list_source_files(kb_id=UUID(kb_id))
+            rows = (await read_source_file_page(kb_id=UUID(kb_id))).sources
             assert sorted(row.state for row in rows) == sorted(
                 ["empty", "indexed", "indexed"] + (["failed"] if include_pdf else [])
             )
@@ -361,7 +361,7 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
     )
     job_id = await create_from_staged(kb, sources, pipeline.storage, processing_tenant)
     expected = list(sources.values())
-    rows = {row.document_id: row for row in await list_source_files(kb_id=UUID(kb.id))}
+    rows = {row.document_id: row for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources}
     assert [rows[source.document_id].state for source in expected] == ["indexed", "indexed", "empty", "failed"]
     assert [rows[source.document_id].chunk_count for source in expected] == [1, 1, 0, 0]
     assert rows[expected[3].document_id].error_message == "The file could not be read. Upload a valid copy."

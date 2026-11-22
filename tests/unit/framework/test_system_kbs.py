@@ -266,8 +266,8 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
         _initialized = False
         _last_build_chunk_count: int | None = None
 
-        async def initialize(self, *, load_source: bool = True) -> None:
-            calls.append(f"initialize:{load_source}")
+        async def initialize(self) -> None:
+            calls.append("initialize")
             self._initialized = True
 
         async def replace_files(self, paths: list[str]) -> None:
@@ -292,7 +292,7 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
     assert calls == [
         "catalog:1",
         "load:22222222-2222-2222-2222-222222222222",
-        "initialize:False",
+        "initialize",
         f"replace_files:['{source}']",
     ]
 
@@ -332,8 +332,7 @@ async def test_reindex_system_website_does_not_count_preserved_old_index_as_succ
         _initialized = False
         _last_build_chunk_count: int | None = None
 
-        async def initialize(self, *, load_source: bool = True) -> None:
-            assert load_source is False
+        async def initialize(self) -> None:
             self._initialized = True
 
         async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:

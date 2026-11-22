@@ -42,7 +42,7 @@ async def test_structured_source_temp_file_is_removed_when_parser_fails(
         raise RuntimeError("parser failed")
 
     monkeypatch.setattr(upload_staging, "save_temp_file", _save_temp_file)
-    monkeypatch.setattr(file_source, "extract_file_text", _fail_parser)
+    monkeypatch.setattr(file_source, "extract_file_document", _fail_parser)
 
     with pytest.raises(RuntimeError, match="parser failed"):
         await extract_file_bytes(b"not a real PDF", source_name="handbook.pdf")

@@ -80,7 +80,7 @@ class _FakeWebsiteKB:
             ),
         )
 
-    async def initialize(self, *, load_source: bool = True) -> None:
+    async def initialize(self) -> None:
         self._initialized = True
 
     async def build_or_load(

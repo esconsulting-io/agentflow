@@ -132,6 +132,7 @@ async def _create_kb(
     )
     await kb.save_to_database()
     await kb.initialize()
+    await kb.build_or_load()
     return kb
 
 
@@ -200,6 +201,7 @@ async def world(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
                     )
                     await kb_s.save_to_database()
                     await kb_s.initialize()
+                    await kb_s.build_or_load()
                     documents = {
                         **{f"A/{name}": document_id for name, document_id in (await _document_ids(kb_a.id)).items()},
                         "C/plover.md": (await _document_ids(kb_c.id))["plover.md"],

@@ -166,7 +166,7 @@ async def search_multiple_kbs(
 
                 async def _initialize_and_search() -> list[Document]:
                     if not kb._initialized:
-                        await kb.initialize(load_source=False)
+                        await kb.initialize()
                     documents = await kb.search(query=query, params=search_params)
                     return documents
 

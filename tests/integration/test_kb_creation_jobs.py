@@ -25,7 +25,7 @@ from framework.database.migration_models import Agent, AgentKnowledgeBases
 from framework.knowledge import creation_runtime, refresh
 from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import list_source_files
+from framework.knowledge.source_files import read_source_file_page
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_kb_source_creation import pipeline as pipeline, run_creation_job
@@ -182,7 +182,7 @@ async def test_file_creation_returns_job_and_publishes_without_any_agent_assignm
         False,
         "queued",
     )
-    assert [row.state for row in await list_source_files(kb_id=UUID(kb_id))] == ["queued"]
+    assert [row.state for row in (await read_source_file_page(kb_id=UUID(kb_id))).sources] == ["queued"]
     assert (await get_status(payload["job_id"]))["status"] == "queued"
 
     await run_creation_job(payload["job_id"])
@@ -191,7 +191,7 @@ async def test_file_creation_returns_job_and_publishes_without_any_agent_assignm
     published = await _kb_row(kb_id)
     assert (published["is_active"], published["source_index_empty"], published["agents"]) == (True, False, 0)
     assert published["source_config"]["processing_status"] == "ready"
-    assert [row.state for row in await list_source_files(kb_id=UUID(kb_id))] == ["indexed"]
+    assert [row.state for row in (await read_source_file_page(kb_id=UUID(kb_id))).sources] == ["indexed"]
     assert await _assignments(main_agent.id) == {main_agent.existing_kb_id}
     status = await _get(f"/api/v1/batches/{payload['job_id']}")
     assert status.status_code == 200, status.text
@@ -267,7 +267,7 @@ async def test_failed_file_creation_keeps_every_original_with_its_error(cleanup)
         True,
         "failed",
     )
-    [source] = await list_source_files(kb_id=UUID(payload["knowledge_base_id"]))
+    [source] = (await read_source_file_page(kb_id=UUID(payload["knowledge_base_id"]))).sources
     assert (source.state, source.original_filename) == ("empty", "Blank.txt")
     listing = await _get("/api/v1/knowledge-bases", params={"management_view": "true"})
     assert payload["knowledge_base_id"] in {item["id"] for item in listing.json()}
@@ -387,7 +387,10 @@ async def test_worker_crash_mid_creation_is_recovered_by_the_batch_store(cleanup
     assert (await get_status(job_id))["status"] == "completed"
     row = await _kb_row(kb_id)
     assert (row["is_active"], row["source_config"]["processing_status"]) == (True, "ready")
-    assert [source.state for source in await list_source_files(kb_id=UUID(kb_id))] == ["indexed", "indexed"]
+    assert [source.state for source in (await read_source_file_page(kb_id=UUID(kb_id))).sources] == [
+        "indexed",
+        "indexed",
+    ]
     assert len(pipeline.embeddings) == embedded  # Recovery replays checkpoints without repeating provider work.
 
 
@@ -593,7 +596,7 @@ async def test_failed_file_creation_is_retried_in_place(cleanup, pipeline, monke
     assert (await get_status(job_id))["status"] == "failed"
     row = await _kb_row(kb_id)
     assert (row["is_active"], row["source_index_empty"]) == (False, True)
-    [source] = await list_source_files(kb_id=UUID(kb_id))
+    [source] = (await read_source_file_page(kb_id=UUID(kb_id))).sources
     assert source.state == "failed"
 
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", working_embed)
@@ -607,4 +610,4 @@ async def test_failed_file_creation_is_retried_in_place(cleanup, pipeline, monke
     assert (await get_status(retry.json()["job_id"]))["status"] == "completed"
     row = await _kb_row(kb_id)
     assert (row["is_active"], row["source_index_empty"], row["agents"]) == (True, False, 0)
-    assert [item.state for item in await list_source_files(kb_id=UUID(kb_id))] == ["indexed"]
+    assert [item.state for item in (await read_source_file_page(kb_id=UUID(kb_id))).sources] == ["indexed"]

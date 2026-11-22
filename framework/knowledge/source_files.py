@@ -6,10 +6,10 @@ from datetime import datetime
 import hashlib
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, StrictStr
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,21 @@ if TYPE_CHECKING:
 
 SourceFileState = Literal["uploaded", "queued", "processing", "indexed", "empty", "failed", "removed"]
 
+SOURCE_FILE_COLUMNS = (
+    "kb_id, document_id, object_key, source_file, original_filename, media_type, size_bytes, checksum_sha256, "
+    "state, generation, processing_fingerprint, published_generation, error_message, created_at, updated_at, "
+    "replaces_document_id, replaces_generation"
+)
+
+
+def _require_exact_document_id(value: str) -> str:
+    if value != value.strip():
+        raise ValueError("document_id must be an exact non-empty identifier")
+    return value
+
+
+ExactDocumentId = Annotated[StrictStr, Field(min_length=1, max_length=255), AfterValidator(_require_exact_document_id)]
+
 
 class SourceGenerationConflict(ValueError):
     """An ingestion snapshot no longer owns the source it is trying to publish."""
@@ -32,34 +47,20 @@ class SourceGenerationConflict(ValueError):
 class SourceVersion(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    document_id: StrictStr = Field(min_length=1, max_length=255)
+    document_id: ExactDocumentId
     generation: UUID
-
-    @field_validator("document_id")
-    @classmethod
-    def exact_document_id(cls, value: str) -> str:
-        if value != value.strip():
-            raise ValueError("document_id must be an exact non-empty identifier")
-        return value
 
 
 class SourceFileInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    document_id: StrictStr = Field(min_length=1, max_length=255)
+    document_id: ExactDocumentId
     object_key: StrictStr = Field(min_length=1, max_length=1000)
     source_file: StrictStr = Field(min_length=1, max_length=500)
     original_filename: StrictStr | None = Field(default=None, min_length=1, max_length=255)
     media_type: StrictStr | None = Field(default=None, min_length=1, max_length=255)
     size_bytes: StrictInt | None = Field(default=None, ge=0)
     checksum_sha256: StrictStr | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-
-    @field_validator("document_id")
-    @classmethod
-    def exact_document_id(cls, value: str) -> str:
-        if value != value.strip():
-            raise ValueError("document_id must be an exact non-empty identifier")
-        return value
 
 
 class SourceFileRecord(SourceFileInput):
@@ -330,12 +331,9 @@ async def begin_source_processing(
             (
                 await session.execute(
                     sa.text(
-                        """
+                        f"""
                         WITH locked AS (
-                            SELECT kb_id, document_id, object_key, source_file, original_filename,
-                                   media_type, size_bytes, checksum_sha256, state, generation,
-                                   processing_fingerprint, published_generation, error_message, created_at, updated_at,
-                                   replaces_document_id, replaces_generation
+                            SELECT {SOURCE_FILE_COLUMNS}
                             FROM kb_source_files
                             WHERE kb_id = :kb_id AND document_id = ANY(CAST(:ids AS text[]))
                             ORDER BY document_id FOR UPDATE
@@ -442,13 +440,6 @@ async def fail_source_processing(
         await session.commit()
 
 
-async def list_source_files(
-    *, kb_id: UUID, after_document_id: str | None = None, limit: int = 100
-) -> list[SourceFileRecord]:
-    """Read one ordered source page without storage or runtime initialization."""
-    return (await read_source_file_page(kb_id=kb_id, after_document_id=after_document_id, limit=limit)).sources
-
-
 async def read_source_file_page(
     *,
     kb_id: UUID,
@@ -484,12 +475,9 @@ async def read_source_file_page(
             (
                 await session.execute(
                     sa.text(
-                        """
+                        f"""
                     WITH visible AS (
-                        SELECT kb_id, document_id, object_key, source_file, original_filename,
-                               media_type, size_bytes, checksum_sha256, state, generation,
-                               processing_fingerprint, published_generation, error_message, created_at, updated_at,
-                               replaces_document_id, replaces_generation
+                        SELECT {SOURCE_FILE_COLUMNS}
                         FROM kb_source_files
                         WHERE kb_id = :kb_id AND state <> 'removed'
                           AND document_id NOT IN (

@@ -10,7 +10,7 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_async_session, get_database
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import list_source_files
+from framework.knowledge.source_files import read_source_file_page
 from framework.services.s3_service import S3Service
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_source_custody import _register, _source, _write
@@ -78,7 +78,7 @@ async def test_management_catalog_respects_empty_kb_owner_and_read_authority(
         )
     elif caller == "denied":
         principal = _with_denials(owner, [kb.id], resource_type="knowledge_base")
-    before = await list_source_files(kb_id=UUID(kb.id))
+    before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     response = await _request(principal, "GET", params={"management_view": True})
     assert response.status_code == 200, response.text
     body = response.json()
@@ -105,7 +105,7 @@ async def test_management_catalog_respects_empty_kb_owner_and_read_authority(
         assert detail.json()["code"] == "knowledge_base_not_found"
     runtime = await _request(principal, "GET")
     assert runtime.status_code == 200 and runtime.json() == []
-    assert await list_source_files(kb_id=UUID(kb.id)) == before
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == before
 
 
 @pytest.mark.parametrize("source_count", [1, 128])
@@ -145,7 +145,7 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
     principal = _with_denials(
         owner, [f"{kb.id}/hidden-id", "Hidden pricing.pdf", "hidden/path.pdf", f"{uuid4()}/{sources[0].document_id}"]
     )
-    before = await list_source_files(kb_id=UUID(kb.id), limit=1000)
+    before = (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources
     db = await get_database()
     statements = []
 
@@ -182,7 +182,7 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
         "avg_chunk_size": float(len("Original searchable evidence")),
     }
     assert "files" not in detail.json()
-    assert await list_source_files(kb_id=UUID(kb.id), limit=1000) == before
+    assert (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources == before
 
 
 async def test_catalog_projects_visible_sources_independently_of_global_job_state(source_kb, owner):
@@ -276,7 +276,7 @@ async def test_empty_metadata_and_availability_updates_preserve_index_state(
     kb, database = source_kb
     await _set_access(kb, owner, public=True)
     await _publish_empty(kb, database)
-    before = await list_source_files(kb_id=UUID(kb.id))
+    before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     update = await _request(owner, "PATCH", f"/{kb.id}", json={"description": "Updated empty source guidance"})
     assert update.status_code == 200, update.text
     assert update.json()["description"] == "Updated empty source guidance"
@@ -310,7 +310,7 @@ async def test_empty_metadata_and_availability_updates_preserve_index_state(
                 )
             ).one()
         assert tuple(row) == (False, True, available, "Updated empty source guidance")
-    assert await list_source_files(kb_id=UUID(kb.id)) == before
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == before
 
 
 async def test_provisional_kb_is_absent_from_management_reads_and_mutations(source_kb, owner):

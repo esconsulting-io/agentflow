@@ -352,7 +352,7 @@ async def _refresh_website(kb: KnowledgeBase, *, force_rebuild: bool) -> dict[st
     if not kb.source_paths:
         raise ValueError("Knowledge base has no website source URL configured")
     if not kb._initialized:
-        await kb.initialize(load_source=False)
+        await kb.initialize()
 
     indexed_document_ids = await kb.build_or_load(
         force_rebuild=force_rebuild, allow_partial_website_crawl=force_rebuild
@@ -528,7 +528,7 @@ async def process_kb_refresh_job(
             logger.info("Recovered durable KB refresh finalization", data={"job_id": job_id, "kb_id": kb_id})
             return
 
-        await kb.initialize(load_source=False)
+        await kb.initialize()
         had_existing_index = (await kb.vector_db.document_count()) > 0
         await _persist_website_status(kb, status="processing")
         # A refresh is always a full recrawl; a cache-valid KB would otherwise
@@ -720,7 +720,7 @@ async def process_kb_reindex_job(
             processing_fingerprint=build_kb_cache_fingerprint(kb),
             job_ownership=ownership,
         )
-        await kb.initialize(load_source=False)
+        await kb.initialize()
         result = await run_with_processing_lease(
             _reindex_files(kb, records=records, tenant_id=tenant_id, ownership=ownership, creation=creation), ownership
         )

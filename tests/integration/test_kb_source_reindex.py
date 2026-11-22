@@ -28,7 +28,7 @@ from framework.database.connection import get_async_session, get_database
 from framework.knowledge import refresh
 from framework.knowledge.base import Document
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion, list_source_files
+from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion, read_source_file_page
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.test_kb_source_ingestion import _failed_sources, _publish, _register, _source
@@ -194,7 +194,7 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
             assert required in "\n".join(embedded)
         assert obsolete not in content
         assert obsolete not in "\n".join(embedded)
-        current = (await list_source_files(kb_id=UUID(kb.id)))[0]
+        current = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
         assert current.state == "indexed"
         assert current.generation != version.generation
         assert current.published_generation == current.generation
@@ -283,7 +283,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
     for source, version in zip(sources, versions, strict=True):
         await _publish(database, source, version)
     await database.retire_source(version=versions[-1])
-    before = await list_source_files(kb_id=UUID(kb.id))
+    before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     incumbent = await _chunks(kb.id)
     downloads = []
     embeddings = []
@@ -308,7 +308,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
         if outcome == "provider_failure":
             raise RuntimeError("Provider unavailable")
         if outcome == "removed_during_build":
-            current = (await list_source_files(kb_id=UUID(kb.id)))[0]
+            current = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
             await database.retire_source(
                 version=SourceVersion(document_id=current.document_id, generation=current.generation)
             )
@@ -336,7 +336,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
     )
     job_id = submission.job_id
     try:
-        admitted = await list_source_files(kb_id=UUID(kb.id))
+        admitted = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         assert [row.document_id for row in admitted] == [row.document_id for row in before]
         assert all(
             new.state == "queued"
@@ -349,7 +349,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
             job_id=job_id, request_payload={"kb_id": kb.id}, tenant_id=processing_tenant, operation="kb_reindex"
         )
         job = await get_status(job_id)
-        rows = await list_source_files(kb_id=UUID(kb.id))
+        rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         assert downloads == [sources[0].object_key, sources[1].object_key]
         assert not any("Superseded" in text for text in embeddings)
         assert not list(tmp_path.iterdir())
@@ -423,14 +423,14 @@ async def test_cancelled_reindex_cannot_stamp_changed_settings_on_published_chun
         fingerprints = await database.cache_fingerprints()
         assert fingerprints == {"__missing_kb_cache_fingerprint__"}
         chunks = await _chunks(kb.id)
-        sources = await list_source_files(kb_id=UUID(kb.id))
+        sources = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         with pytest.raises(BatchJobClaimLost):
             await refresh.process_kb_reindex_job(
                 ownership=ownership, request_payload={"kb_id": kb.id}, tenant_id=processing_tenant
             )
         assert await database.cache_fingerprints() == fingerprints
         assert await _chunks(kb.id) == chunks
-        assert await list_source_files(kb_id=UUID(kb.id)) == sources
+        assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == sources
         assert (await get_status(submission.job_id))["status"] == "cancelled"
     finally:
         async with get_async_session() as session:
@@ -474,22 +474,26 @@ async def test_reindex_admission_deduplication_and_resubmission_use_bounded_io(
         assert job["metadata"]["budget_context"] == tenant_budget_context(processing_tenant).model_dump(
             mode="json", by_alias=True
         )
-        admitted = await list_source_files(kb_id=UUID(kb.id), limit=1000)
+        admitted = (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources
         assert [(row.document_id, str(row.generation)) for row in admitted] == [
             (version["document_id"], version["generation"]) for version in versions
         ]
         duplicate = await submit()
         assert duplicate.job_id == first.job_id
-        assert await list_source_files(kb_id=UUID(kb.id), limit=1000) == admitted
+        assert (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources == admitted
         ownership = await mark_processing(first.job_id)
         await mark_failed(ownership, "Provider work never started")
-        assert all(row.state == "failed" for row in await list_source_files(kb_id=UUID(kb.id), limit=1000))
+        assert all(
+            row.state == "failed" for row in (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources
+        )
         second = await submit()
         job_ids.append(second.job_id)
         assert second.job_id != first.job_id
         assert second.status == "queued"
         await mark_cancelled(second.job_id)
-        assert all(row.state == "failed" for row in await list_source_files(kb_id=UUID(kb.id), limit=1000))
+        assert all(
+            row.state == "failed" for row in (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources
+        )
     finally:
         async with get_async_session() as session:
             await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=ANY(:ids)"), {"ids": job_ids})
@@ -506,7 +510,7 @@ async def test_reindex_rejection_preserves_entire_source_inventory(source_kb, pr
         await _register(kb.id, sources)
     elif conflict != "unreconciled":
         await _failed_sources(kb, sources)
-    before = await list_source_files(kb_id=UUID(kb.id))
+    before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     if conflict == "collision":
 
         async def collide(*_args, **_kwargs):
@@ -527,7 +531,7 @@ async def test_reindex_rejection_preserves_entire_source_inventory(source_kb, pr
             if conflict == "denied_path"
             else (),
         )
-    assert await list_source_files(kb_id=UUID(kb.id)) == before
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == before
     async with get_async_session() as session:
         assert (
             await session.scalar(
@@ -581,7 +585,7 @@ async def test_reindex_replay_after_publication_does_not_repeat_downloads_or_pro
             operation="kb_reindex",
         )
         assert (await get_status(submission.job_id))["status"] == "processing"
-        published = await list_source_files(kb_id=UUID(kb.id))
+        published = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         assert published[0].published_generation == published[0].generation
         assert await defer_processing_job(interrupted_claims[0], "Worker checkpoint was interrupted", delay_seconds=1)
         async with get_async_session() as session:
@@ -601,7 +605,7 @@ async def test_reindex_replay_after_publication_does_not_repeat_downloads_or_pro
         assert job["status"] == "completed"
         assert downloads == [source.object_key]
         assert embeddings == ["Supplier incident evidence"]
-        assert await list_source_files(kb_id=UUID(kb.id)) == published
+        assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == published
     finally:
         async with get_async_session() as session:
             await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": submission.job_id})

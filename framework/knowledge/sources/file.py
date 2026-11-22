@@ -92,12 +92,6 @@ async def extract_file_document(
     return content, {}, document_type
 
 
-async def extract_file_text(file_path: str, *, full_source: bool = False) -> str:
-    """Extract the same unchunked text used when a file enters a KB."""
-    content, _, _ = await extract_file_document(file_path, full_source=full_source)
-    return content
-
-
 async def extract_file_bytes(content: bytes, *, source_name: str) -> str:
     """Extract KB-ingestion text from source bytes, owning temporary-file cleanup."""
     suffix = Path(source_name).suffix.lower()
@@ -106,7 +100,8 @@ async def extract_file_bytes(content: bytes, *, source_name: str) -> str:
 
     temp_path = await save_temp_file(content, suffix=suffix, prefix="kb_source_")
     try:
-        return await extract_file_text(temp_path, full_source=True)
+        text, _, _ = await extract_file_document(temp_path, full_source=True)
+        return text
     finally:
         with contextlib.suppress(OSError):
             Path(temp_path).unlink()
@@ -162,7 +157,6 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 expanded_files.append(_SourceFile(source_file=source_identity, local_path=path))
                 continue
 
-            # API verified: zipfile from Python stdlib
             if path.lower().endswith(".zip") and zipfile.is_zipfile(path):
                 temp_dir = tempfile.mkdtemp(prefix="kb_zip_")
                 self._temp_dirs.append(temp_dir)

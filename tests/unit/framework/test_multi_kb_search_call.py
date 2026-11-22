@@ -55,10 +55,10 @@ class _ColdSearchKB(_FakeSearchKB):
     def __init__(self, name: str, embedder: _FakeEmbedder) -> None:
         super().__init__(name, embedder)
         self._initialized = False
-        self.initialization_modes: list[bool] = []
+        self.initialize_calls = 0
 
-    async def initialize(self, *, load_source: bool = True) -> None:
-        self.initialization_modes.append(load_source)
+    async def initialize(self) -> None:
+        self.initialize_calls += 1
         self._initialized = True
 
 
@@ -125,7 +125,7 @@ async def test_cold_search_with_query_capabilities_uses_runtime_only_initializat
         limit=5,
     )
 
-    assert kb.initialization_modes == [False]
+    assert kb.initialize_calls == 1
     assert len(kb.search_calls) == 1
 
 

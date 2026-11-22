@@ -72,7 +72,9 @@ async def main() -> None:
                     ]
                 },
             )
+            await kb.save_to_database()
             await kb.initialize()
+            await kb.build_or_load()
             documents = await kb.list_documents()
             assert len(documents) == 2, f"Expected two documents, got {len(documents)}"
             for document in documents:

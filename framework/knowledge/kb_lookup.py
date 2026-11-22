@@ -51,17 +51,10 @@ async def _single_flight_kb_load(kb_id: str) -> AsyncIterator[None]:
             _load_gates.pop(key, None)
 
 
-def _runtime_is_ready(kb: KnowledgeBase, *, load_source: bool) -> bool:
-    if not kb._initialized:
-        return False
-    return not (load_source and kb.source_paths and not kb._source_loaded)
-
-
 async def resolve_knowledge_base_record(
     record: KnowledgeBaseModel,
     *,
     include_unavailable: bool = False,
-    load_source: bool,
 ) -> KnowledgeBase | None:
     """Return a live ``KnowledgeBase`` for ``record``, reusing the registry.
 
@@ -74,13 +67,12 @@ async def resolve_knowledge_base_record(
     Cache hit only counts when the cached instance is not older than the
     row's ``updated_at`` (DB-managed ``onupdate``), so any KB config change
     — description, chunking, source, enrichment — invalidates the stale
-    instance and forces a one-time reload+re-register. Runtime-only callers
-    initialize the connection/search surface without loading sources; explicit
-    source-loading callers promote the cached instance when necessary.
+    instance and forces a one-time reload+re-register. Resolution initializes
+    the connection/search runtime only; it never indexes sources.
 
-    Initialization failures propagate when the cached instance is not ready for
-    the requested mode. Returning that instance would let reads use a disconnected
-    runtime or let mutations proceed before their required source load completed.
+    Initialization failures propagate when the cached instance is not
+    initialized. Returning that instance would let reads use a disconnected
+    runtime.
     """
     kb_id = str(record.id)
     from framework.evals.knowledge import knowledge_base_is_selected, resolve_knowledge_source
@@ -91,7 +83,7 @@ async def resolve_knowledge_base_record(
     cached = kb_registry.get_by_id(kb_id)
     if cached is not None and source is not None and cached._eval_source != source:
         raise ValueError("eval knowledge source changed inside its generation")
-    if cached is not None and not _is_stale(cached, record) and _runtime_is_ready(cached, load_source=load_source):
+    if cached is not None and not _is_stale(cached, record) and cached._initialized:
         return cached
 
     async with _single_flight_kb_load(kb_id):
@@ -99,8 +91,8 @@ async def resolve_knowledge_base_record(
         if cached is not None and source is not None and cached._eval_source != source:
             raise ValueError("eval knowledge source changed inside its generation")
         if cached is not None and not _is_stale(cached, record):
-            if not _runtime_is_ready(cached, load_source=load_source):
-                await cached.initialize(load_source=load_source)
+            if not cached._initialized:
+                await cached.initialize()
             return cached
 
         try:
@@ -113,7 +105,7 @@ async def resolve_knowledge_base_record(
         except Exception as e:  # noqa: BLE001 — keep serving the old instance on refresh failures
             if source is not None:
                 raise
-            if cached is not None and _runtime_is_ready(cached, load_source=load_source):
+            if cached is not None and cached._initialized:
                 logger.warning(f"Failed to refresh stale KB {kb_id}; using cached instance: {e}")
                 return cached
             raise
@@ -125,25 +117,19 @@ async def resolve_knowledge_base_record(
 
         if cached is not None:
             try:
-                if load_source:
-                    await kb_registry.replace(cached, kb)
-                else:
-                    await kb_registry.replace_runtime(cached, kb)
+                await kb_registry.replace(cached, kb)
             except Exception as e:  # noqa: BLE001 — preserve the still-serving cached instance if refresh init fails
                 await _close_kb(kb)
                 if source is not None:
                     raise
-                if _runtime_is_ready(cached, load_source=load_source):
+                if cached._initialized:
                     logger.warning(f"Failed to initialize refreshed KB {kb_id}; using cached instance: {e}")
                     return cached
                 raise
             await _close_kb(cached)
             return kb
 
-        if load_source:
-            await kb_registry.register(kb)
-        else:
-            await kb_registry.register_runtime(kb)
+        await kb_registry.register(kb)
         return kb
 
 
@@ -206,11 +192,7 @@ async def load_knowledge_base_for_runtime(
     if not record:
         return None
 
-    return await resolve_knowledge_base_record(
-        record,
-        include_unavailable=include_unavailable,
-        load_source=False,
-    )
+    return await resolve_knowledge_base_record(record, include_unavailable=include_unavailable)
 
 
 async def load_knowledge_base_without_initialization(
@@ -288,11 +270,7 @@ async def resolve_knowledge_base_records(
 
     async def _resolve(record: KnowledgeBaseModel) -> KnowledgeBase | None:
         async with sem:
-            return await resolve_knowledge_base_record(
-                record,
-                include_unavailable=include_unavailable,
-                load_source=False,
-            )
+            return await resolve_knowledge_base_record(record, include_unavailable=include_unavailable)
 
     results = await asyncio.gather(
         *(_resolve(record) for record in records),

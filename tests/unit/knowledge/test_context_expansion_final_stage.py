@@ -146,7 +146,7 @@ class _FakeSearchOnlyKB:
         self.vector_db = _FakeNeighborVectorDB([])
         self.vector_db.kb_id = self.id  # type: ignore[attr-defined]
 
-    async def initialize(self, *, load_source: bool = True) -> None:
+    async def initialize(self) -> None:
         self._initialized = True
 
     async def search(self, *, query: str, params: SearchParams) -> list[Document]:

@@ -371,7 +371,6 @@ def _build_test_kb(
     vector_db_type: str,
     source_paths: list[str],
     vector_db: Any,
-    stats: dict[str, Any],
     search_documents: list[KBDocument] | None = None,
 ) -> KnowledgeBase:
     kb = KnowledgeBase(
@@ -390,40 +389,15 @@ def _build_test_kb(
     kb.initialize_calls = 0
     kb.search_calls = 0
 
-    async def _initialize(*, load_source: bool = True) -> None:  # noqa: ARG001 — match real signature
+    async def _initialize() -> None:
         kb.initialize_calls += 1
         kb._initialized = True
-
-    async def _get_stats() -> dict[str, Any]:
-        return dict(stats)
-
-    def _to_dict() -> dict[str, Any]:
-        return {
-            "name": kb.name,
-            "description": kb.description,
-            "vector_db_type": kb.vector_db_type,
-            "source_type": kb.source_type,
-            "chunk_size": kb.chunk_size,
-            "overlap_percentage": kb.overlap_percentage,
-            "capabilities": {
-                "search_types": ["semantic", "keyword", "hybrid"],
-            },
-            "multi_vector": {
-                "enabled": False,
-                "fields": [],
-                "default_title_alpha": 0.1,
-                "default_field_alphas": {},
-            },
-            "defaults": {"legacy": True},
-        }
 
     async def _search(*, query: str, params: Any) -> list[KBDocument]:  # noqa: ARG001
         kb.search_calls += 1
         return list(search_documents or [])
 
     kb.initialize = _initialize  # type: ignore[method-assign]
-    kb.get_stats = _get_stats  # type: ignore[method-assign]
-    kb.to_dict = _to_dict  # type: ignore[method-assign]
     kb.search = _search  # type: ignore[method-assign]
     return kb
 
@@ -498,12 +472,6 @@ def kb_catalog(monkeypatch):
         vector_db_type="pgvector",
         source_paths=["/virtual/public/alpha.txt", "/virtual/public/beta.txt"],
         vector_db=FakePgVectorDB(listing_documents=public_listing_docs, doc_map_documents=public_doc_map_docs),
-        stats={
-            "total_chunks": 6,
-            "created_at": "2025-01-01T00:00:00Z",
-            "updated_at": "2025-01-01T12:00:00Z",
-            "avg_chunk_size": 500,
-        },
     )
 
     private_listing_docs = [
@@ -538,12 +506,6 @@ def kb_catalog(monkeypatch):
         vector_db_type="pgvector",
         source_paths=["/virtual/private/gamma.txt"],
         vector_db=FakePgVectorDB(listing_documents=private_listing_docs, doc_map_documents=private_doc_map_docs),
-        stats={
-            "total_chunks": 4,
-            "created_at": "2025-02-01T00:00:00Z",
-            "updated_at": "2025-02-01T12:00:00Z",
-            "avg_chunk_size": 700,
-        },
     )
 
     fallback_documents = [
@@ -567,12 +529,6 @@ def kb_catalog(monkeypatch):
         vector_db_type="faiss",
         source_paths=["/virtual/fallback/report.txt"],
         vector_db=FakeSearchOnlyVectorDB(),
-        stats={
-            "total_chunks": 1,
-            "created_at": "2025-03-01T00:00:00Z",
-            "updated_at": "2025-03-01T12:00:00Z",
-            "avg_chunk_size": 256,
-        },
         search_documents=fallback_documents,
     )
 

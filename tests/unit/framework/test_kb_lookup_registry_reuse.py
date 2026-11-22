@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -152,10 +152,8 @@ def _real_kb(
     kb._db_backed = True
     kb.updated_at = updated_at
 
-    async def _initialize(*, load_source: bool = True) -> None:
+    async def _initialize() -> None:
         kb._initialized = True
-        if load_source and kb.source_paths:
-            kb._source_loaded = True
 
     kb.initialize = AsyncMock(side_effect=_initialize)  # type: ignore[method-assign]
     return kb
@@ -247,8 +245,7 @@ async def test_two_retrievals_reuse_cached_kb_and_embedder(monkeypatch, _mock_em
     assert load_calls == 1
     assert kbs_turn1[0] is kbs_turn2[0]
     assert kbs_turn1[0].embedder is kbs_turn2[0].embedder
-    built.initialize.assert_awaited_once_with(load_source=False)  # type: ignore[attr-defined]
-    assert built._source_loaded is False
+    built.initialize.assert_awaited_once_with()  # type: ignore[attr-defined]
     # The embedder's per-instance LRU survived the second turn, so the query
     # hit the provider exactly once instead of being re-embedded every turn.
     assert len(_mock_embedding_io) == 1
@@ -329,8 +326,8 @@ async def test_kb_config_change_invalidates_cached_instance(monkeypatch, _mock_e
     # The stale instance was evicted from the registry in favor of the fresh one.
     assert kb_registry.get_by_id("kb-1") is refreshed
     first._vector_db.close.assert_awaited_once()  # type: ignore[union-attr]
-    first.initialize.assert_awaited_once_with(load_source=False)  # type: ignore[attr-defined]
-    refreshed.initialize.assert_awaited_once_with(load_source=False)  # type: ignore[attr-defined]
+    first.initialize.assert_awaited_once_with()  # type: ignore[attr-defined]
+    refreshed.initialize.assert_awaited_once_with()  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -364,8 +361,7 @@ async def test_concurrent_cold_runtime_loads_single_flight(monkeypatch):
 
     assert load_calls == 1
     assert all(result == [built] for result in results)
-    built.initialize.assert_awaited_once_with(load_source=False)  # type: ignore[attr-defined]
-    assert built._source_loaded is False
+    built.initialize.assert_awaited_once_with()  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -396,7 +392,7 @@ async def test_concurrent_stale_runtime_loads_single_flight(monkeypatch):
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
 
-    tasks = [asyncio.create_task(kb_lookup.resolve_knowledge_base_record(record, load_source=False)) for _ in range(8)]
+    tasks = [asyncio.create_task(kb_lookup.resolve_knowledge_base_record(record)) for _ in range(8)]
     await load_started.wait()
     release_load.set()
     results = await asyncio.gather(*tasks)
@@ -404,63 +400,26 @@ async def test_concurrent_stale_runtime_loads_single_flight(monkeypatch):
     assert load_calls == 1
     assert results == [fresh] * 8
     assert kb_registry.get_by_id("kb-1") is fresh
-    fresh.initialize.assert_awaited_once_with(load_source=False)  # type: ignore[attr-defined]
+    fresh.initialize.assert_awaited_once_with()  # type: ignore[attr-defined]
     stale.close.assert_awaited_once()  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
-async def test_source_loading_path_promotes_cached_runtime_instance(monkeypatch):
-    """An effectful caller deliberately loads sources after a prior read-only load."""
-    set_full_context_fixture(
-        bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
-    )
-    updated_at = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
-    record = _record("kb-1", "KB One", updated_at)
-    built = _real_kb("kb-1", "KB One", updated_at, source_paths=["https://example.com/docs"])
-    load = AsyncMock(return_value=built)
-    monkeypatch.setattr(KnowledgeBase, "load_from_database", load)
-
-    runtime_kb = await kb_lookup.resolve_knowledge_base_record(record, load_source=False)
-    source_loaded_kb = await kb_lookup.resolve_knowledge_base_record(record, load_source=True)
-
-    assert runtime_kb is built
-    assert source_loaded_kb is built
-    assert load.await_count == 1
-    assert built.initialize.await_args_list == [  # type: ignore[attr-defined]
-        call(load_source=False),
-        call(load_source=True),
-    ]
-    assert built._source_loaded is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("source_paths", "s3_bucket"),
-    [
-        (["https://example.com/docs"], None),
-        ([], "tenant-a-kb-bucket"),
-    ],
-)
-async def test_runtime_registration_connects_source_and_s3_backed_kbs_without_loading_sources(
-    source_paths: list[str],
-    s3_bucket: str | None,
-) -> None:
-    """Both persisted source shapes open PGVector without crawling or downloading."""
+@pytest.mark.parametrize("source_paths", [["https://example.com/docs"], []])
+async def test_registration_connects_persisted_kbs_without_loading_sources(source_paths: list[str]) -> None:
+    """Registration opens PGVector without crawling or downloading sources."""
     kb = KnowledgeBase(name="KB One", description="d", source_paths=source_paths, tenant="tenant-a")
     kb._id = "kb-1"
     kb._db_backed = True
-    kb._s3_bucket = s3_bucket
     kb._embedder = SimpleNamespace(initialize=AsyncMock())
     vector_db = SimpleNamespace(document_count=AsyncMock(return_value=0))
     kb._create_vector_db = MagicMock(return_value=vector_db)  # type: ignore[method-assign]
     kb.build_or_load = AsyncMock()  # type: ignore[method-assign]
 
-    await kb_registry.register_runtime(kb)
+    await kb_registry.register(kb)
 
     assert kb._initialized is True
     assert kb.vector_db is vector_db
-    assert kb._search_orchestrator is not None
-    assert kb._source_loaded is False
     kb.build_or_load.assert_not_awaited()  # type: ignore[attr-defined]
 
 
@@ -498,49 +457,6 @@ async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mo
     first._vector_db.close.assert_not_awaited()  # type: ignore[union-attr]
     fresh._vector_db.close.assert_awaited_once()  # type: ignore[union-attr]
     fresh.initialize.assert_awaited_once()  # type: ignore[attr-defined]
-
-
-@pytest.mark.asyncio
-async def test_source_loading_promotion_failure_does_not_serve_runtime_only_cached_kb(monkeypatch):
-    """A failed same-record promotion must propagate instead of serving a runtime-only KB."""
-    set_full_context_fixture(
-        bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
-    )
-
-    t0 = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
-    cached = _real_kb("kb-1", "KB One", t0, source_paths=["https://example.com/source"])
-    cached._initialized = True
-    cached.initialize = AsyncMock(side_effect=TimeoutError("source promotion failed"))  # type: ignore[method-assign]
-    await kb_registry.register(cached, auto_initialize=False)
-
-    with pytest.raises(TimeoutError, match="source promotion failed"):
-        await kb_lookup.resolve_knowledge_base_record(_record("kb-1", "KB One", t0), load_source=True)
-
-    assert kb_registry.get_by_id("kb-1") is cached
-    assert cached._source_loaded is False
-    cached.initialize.assert_awaited_once_with(load_source=True)  # type: ignore[attr-defined]
-
-
-@pytest.mark.asyncio
-async def test_source_loading_failure_does_not_serve_runtime_only_cached_kb(monkeypatch):
-    """Effectful callers must not receive a cached KB whose sources were never loaded."""
-    t0 = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
-    cached = _real_kb("kb-1", "KB One", t0, source_paths=["https://example.com/old"])
-    cached._initialized = True
-    await kb_registry.register(cached, auto_initialize=False)
-
-    record = _record("kb-1", "KB One", t0 + timedelta(minutes=5))
-    fresh = _real_kb("kb-1", "KB One", record.updated_at, source_paths=["https://example.com/new"])
-    fresh.close = AsyncMock()  # type: ignore[method-assign]
-    fresh.initialize = AsyncMock(side_effect=TimeoutError("source load failed"))  # type: ignore[method-assign]
-    monkeypatch.setattr(KnowledgeBase, "load_from_database", AsyncMock(return_value=fresh))
-
-    with pytest.raises(TimeoutError, match="source load failed"):
-        await kb_lookup.resolve_knowledge_base_record(record, load_source=True)
-
-    assert kb_registry.get_by_id("kb-1") is cached
-    assert cached._source_loaded is False
-    fresh.close.assert_awaited_once()  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio

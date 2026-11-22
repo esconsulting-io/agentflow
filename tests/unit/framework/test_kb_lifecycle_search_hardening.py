@@ -56,35 +56,6 @@ async def test_add_content_remembers_successful_s3_source_path(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_add_content_persists_exact_local_source_identity(monkeypatch, tmp_path):
-    source_path = tmp_path / "nested" / "guide.txt"
-    source_path.parent.mkdir()
-    source_path.write_text("content long enough to index")
-
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
-    kb._initialized = True
-    kb._db_backed = True
-    kb.save_to_database = AsyncMock()  # type: ignore[method-assign]
-    vector_db = AsyncMock()
-    vector_db.get_document_info.return_value = None
-    kb._vector_db = vector_db
-    embedder = AsyncMock()
-    embedder.embed_documents.return_value = [[0.1]]
-    kb._embedder = embedder
-
-    original_key = f"knowledge_bases/{kb.id}/guide.txt"
-    monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value=original_key))
-    storage = SimpleNamespace(
-        upload_bytes=AsyncMock(side_effect=lambda _data, folder, kb_id, name, **_kwargs: f"{folder}/{kb_id}/{name}")
-    )
-    monkeypatch.setattr("framework.knowledge.source_text.get_s3_service", lambda _tenant: storage)
-
-    await kb.add_content(path=str(source_path))
-
-    assert vector_db.add_document_chunks.await_args.kwargs["source_file"] == str(source_path)
-
-
-@pytest.mark.asyncio
 async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(monkeypatch, tmp_path):
     """A stored file that yields no chunks is a skip, not an error.
 
@@ -118,67 +89,6 @@ async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(mo
     assert kb.source_paths == [s3_key]
     assert kb._chunkless_source_paths == {s3_key}
     kb.save_to_database.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("existing_info", "cleanup_error", "expect_delete"),
-    [
-        (None, None, True),
-        (None, RuntimeError("S3 delete failed"), True),
-        ({"file_hash": "previous", "s3_key": "knowledge_bases/kb-id/source.txt"}, None, False),
-    ],
-)
-async def test_add_content_compensates_new_source_without_deleting_existing_source(
-    monkeypatch,
-    tmp_path,
-    existing_info,
-    cleanup_error,
-    expect_delete,
-):
-    source_path = tmp_path / "source.txt"
-    source_path.write_text("content long enough to index")
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
-    kb._initialized = True
-    kb._db_backed = True
-
-    class SingleDocumentSource:
-        def __init__(self, **_kwargs):
-            pass
-
-        async def load(self):
-            yield Document(id="source-0", content="content long enough to index", metadata={})
-
-    vector_db = AsyncMock()
-    vector_db.get_document_info.return_value = existing_info
-    vector_db.add_document_chunks.side_effect = RuntimeError("vector write failed")
-    embedder = AsyncMock()
-    embedder.embed_documents.return_value = [[0.1]]
-    s3_service = AsyncMock()
-    if cleanup_error is not None:
-        s3_service.delete_file.side_effect = cleanup_error
-
-    kb._vector_db = vector_db
-    kb._embedder = embedder
-    monkeypatch.setattr(
-        "framework.knowledge.sources.file.FileKnowledgeSource",
-        SingleDocumentSource,
-    )
-    monkeypatch.setattr(
-        kb,
-        "_upload_local_source_object",
-        AsyncMock(return_value="knowledge_bases/kb-id/source.txt"),
-    )
-    monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: s3_service)
-
-    with pytest.raises(RuntimeError, match="vector write failed"):
-        await kb.add_content(path=str(source_path))
-
-    if expect_delete:
-        s3_service.delete_file.assert_awaited_once_with("knowledge_bases/kb-id/source.txt")
-    else:
-        s3_service.delete_file.assert_not_awaited()
-    assert kb.source_paths == []
 
 
 @pytest.mark.asyncio
@@ -278,15 +188,15 @@ async def test_explicit_rerank_fails_before_initialization_without_a_reranker():
 
 @pytest.mark.asyncio
 async def test_multi_kb_timeout_includes_initialization(monkeypatch):
-    initialization_modes: list[bool] = []
+    initializations: list[str] = []
 
     class SlowInitKB:
         id = "kb-id"
         name = "slow-kb"
         _initialized = False
 
-        async def initialize(self, *, load_source: bool = True):
-            initialization_modes.append(load_source)
+        async def initialize(self):
+            initializations.append(self.id)
             await asyncio.sleep(0.05)
 
         async def search(self, **_kwargs):
@@ -297,7 +207,7 @@ async def test_multi_kb_timeout_includes_initialization(monkeypatch):
     with pytest.raises(asyncio.TimeoutError, match="timed out"):
         await search_multiple_kbs(knowledge_bases=[SlowInitKB()], params=SearchParams(query="q"), limit=1)
 
-    assert initialization_modes == [False]
+    assert initializations == ["kb-id"]
 
 
 @pytest.mark.asyncio

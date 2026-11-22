@@ -104,8 +104,8 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
 
     Delegates teardown to ``delete_kb_resources`` — the same helper the API
     endpoint and the cleanup script use, so the test fixture cleanup can
-    never drift from production behaviour. ``register`` runs inside the
-    try block so a partial failure inside ``initialize()`` (e.g. a timeout
+    never drift from production behaviour. Persistence, registration and
+    the build run inside the try block so a partial failure (e.g. a timeout
     after some chunks have already been written) still triggers full
     teardown — leaking those partial rows was the symptom this helper
     exists to prevent.
@@ -115,7 +115,9 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
     kb._embedder = embedder
     kb._upload_local_source_object = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source")
     try:
+        await kb.save_to_database()
         await kb_registry.register(kb, auto_initialize=True)
+        await kb.build_or_load()
         yield kb
     finally:
         with contextlib.suppress(Exception):

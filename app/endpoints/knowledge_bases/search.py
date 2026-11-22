@@ -194,9 +194,7 @@ async def search_multiple_knowledge_bases(
 
     async def load(record: KnowledgeBaseModel) -> KnowledgeBase | None:
         async with semaphore:
-            return await resolve_knowledge_base_record(
-                record, load_source=False, include_unavailable=access.is_tenant_admin
-            )
+            return await resolve_knowledge_base_record(record, include_unavailable=access.is_tenant_admin)
 
     loaded = await asyncio.gather(*(load(record) for record in records))
     knowledge_bases = [kb for kb in loaded if kb is not None]

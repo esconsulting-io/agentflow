@@ -506,7 +506,7 @@ async def reindex_system_kb_sources(
                     logger.warning(f"System KB '{spec.name}' is missing from the catalog; run catalog sync first")
                     continue
                 if doc_counts.get(spec.id, 0) > 0:
-                    await kb.initialize(load_source=False)
+                    await kb.initialize()
                     if not force_rebuild and await kb._is_cache_valid():
                         stats["source_kbs_skipped"] += 1
                         continue
@@ -518,7 +518,7 @@ async def reindex_system_kb_sources(
                     # source_paths/source_config were rehydrated by
                     # load_from_database() from the upserted row config above.
                     if not kb._initialized:
-                        await kb.initialize(load_source=False)
+                        await kb.initialize()
                     indexed_document_ids = await kb.build_or_load(force_rebuild=force_rebuild)
                     chunk_count = kb._last_build_chunk_count
                     if indexed_document_ids and chunk_count:
@@ -551,7 +551,7 @@ async def reindex_system_kb_sources(
                     continue
 
                 if not kb._initialized:
-                    await kb.initialize(load_source=False)
+                    await kb.initialize()
                 await kb.replace_files([str(source_file)])
                 chunk_count = kb._last_build_chunk_count
                 if chunk_count:

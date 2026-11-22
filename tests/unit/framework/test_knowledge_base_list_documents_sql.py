@@ -71,8 +71,6 @@ async def test_list_documents_sql_uses_schema_inferred_kb_id_parameter() -> None
         metadata_filters={"category": "Support"},
         limit=10,
         offset=5,
-        sort_by="category",
-        sort_order="desc",
     )
 
     assert [doc.id for doc in documents] == ["doc-1"]
@@ -80,7 +78,5 @@ async def test_list_documents_sql_uses_schema_inferred_kb_id_parameter() -> None
     assert "custom" not in documents[0].metadata
     sql, params = kb._vector_db.conn.calls[0]
     assert "WHERE kb_id = $1 AND chunk_metadata->>'category' = $2" in sql
-    assert "ORDER BY ((CASE WHEN COALESCE((jsonb_typeof(chunk_metadata->'custom') = 'object'" in sql
-    assert "THEN chunk_metadata->'custom'->$3::text ELSE chunk_metadata->$3::text END) #>> '{}') DESC" in sql
-    assert "LIMIT $4 OFFSET $5" in sql
-    assert params == ("ad760dc1-a344-4ab6-81d3-d85afcbe527b", "Support", "category", 10, 5)
+    assert "ORDER BY id ASC LIMIT $3 OFFSET $4" in sql
+    assert params == ("ad760dc1-a344-4ab6-81d3-d85afcbe527b", "Support", 10, 5)

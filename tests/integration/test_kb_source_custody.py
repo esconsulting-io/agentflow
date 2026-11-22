@@ -30,14 +30,14 @@ from framework.knowledge.kb_persistence import (
     build_kb_cache_fingerprint,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processing_status import write_processing_status
+from framework.knowledge.processing_status import get_processing_status, write_processing_status
 from framework.knowledge.source_files import (
     SourceFileInput,
     SourceGenerationConflict,
     SourceVersion,
     admit_initial_source_files_in_session,
     advance_source_generations_in_session,
-    list_source_files,
+    read_source_file_page,
     register_source_files_in_session,
 )
 from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
@@ -46,11 +46,18 @@ from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVecto
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
 
+async def _source_index_empty(kb_id: str) -> bool:
+    async with get_async_session() as session:
+        return await session.scalar(
+            sa.text("SELECT source_index_empty FROM knowledge_bases WHERE id = :id"), {"id": UUID(kb_id)}
+        )
+
+
 async def test_stale_metadata_save_preserves_current_processing_status(source_kb):
     kb, _database = source_kb
     await kb.save_to_database(processing_status="ready")
     stale = await KnowledgeBase.load_from_database(kb.id)
-    assert stale.to_dict()["processing_status"] == "ready"
+    assert get_processing_status(stale.source_config) == "ready"
     async with get_async_session() as session:
         await write_processing_status(session, kb.id, "failed")
         await session.commit()
@@ -58,7 +65,7 @@ async def test_stale_metadata_save_preserves_current_processing_status(source_kb
     await stale.save_to_database()
     reloaded = await KnowledgeBase.load_from_database(kb.id)
     assert reloaded.description == "Edited after processing failed"
-    assert reloaded.to_dict()["processing_status"] == "failed"
+    assert get_processing_status(reloaded.source_config) == "failed"
     assert "processing_status" not in reloaded.source_config.get("website", {})
 
 
@@ -158,7 +165,7 @@ async def test_inventory_lists_originals_without_chunks_in_one_read(source_kb, s
 
     sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record)
     try:
-        rows = await list_source_files(kb_id=UUID(kb.id), limit=1000)
+        rows = (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
     assert len(statements) == 1
@@ -184,11 +191,11 @@ async def test_inventory_lists_originals_without_chunks_in_one_read(source_kb, s
     assert all(row.size_bytes == 123 and row.checksum_sha256 == "a" * 64 for row in rows)
     pages = []
     cursor = None
-    while page := await list_source_files(kb_id=UUID(kb.id), after_document_id=cursor, limit=17):
+    while page := (await read_source_file_page(kb_id=UUID(kb.id), after_document_id=cursor, limit=17)).sources:
         pages.extend(row.document_id for row in page)
         cursor = page[-1].document_id
     assert pages == [row.document_id for row in rows]
-    assert await list_source_files(kb_id=uuid4()) == []
+    assert (await read_source_file_page(kb_id=uuid4())).sources == []
 
 
 async def test_registration_and_retry_roll_back_with_their_owner_transaction(source_kb):
@@ -203,7 +210,7 @@ async def test_registration_and_retry_roll_back_with_their_owner_transaction(sou
         )
         await advance_source_generations_in_session(session, kb_id=UUID(kb.id), versions=[version])
         await session.rollback()
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [
         (row.document_id, row.generation, row.published_generation, row.state, row.chunk_count) for row in rows
     ] == [("original", version.generation, version.generation, "indexed", 1)]
@@ -239,7 +246,7 @@ async def test_index_publication_rejects_stale_or_unowned_source_identity(source
             await _write(database, _source(kb.id, "missing"), batch.source_version)
         else:
             await database.replace_all_document_chunks([batch])
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [
         (row.document_id, row.generation, row.published_generation, row.state, row.chunk_count) for row in rows
     ] == [("original", admitted.generation, version.generation, "queued", 1)]
@@ -254,7 +261,7 @@ async def test_removed_source_and_recreated_kb_reject_previous_workers(source_kb
     await _write(database, source, version)
     removed = await database.retire_source(version=version)
     assert (removed.object_key, removed.chunks_deleted) == (source.object_key, 1)
-    assert await list_source_files(kb_id=UUID(kb.id)) == []
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
     assert await database.fetch_document_chunks("original") == []
     with pytest.raises(SourceGenerationConflict, match="Source changed or was removed"):
         await _write(database, source, version)
@@ -307,7 +314,7 @@ async def test_removal_waits_for_index_publication_then_removes_its_chunks(sourc
         release.set()
         await asyncio.gather(writer, *([remover] if remover is not None else []), return_exceptions=True)
     assert await database.fetch_document_chunks("original") == []
-    assert await list_source_files(kb_id=UUID(kb.id)) == []
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
 
 
 @pytest.mark.parametrize("writer_document", ["original", "different-new-source"])
@@ -328,7 +335,7 @@ async def test_registering_source_fences_an_already_started_untracked_writer(sou
     finally:
         if writer is not None:
             await asyncio.gather(writer, return_exceptions=True)
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.document_id, row.state, row.chunk_count, row.published_generation) for row in rows] == [
         ("original", "queued", 0, None)
     ]
@@ -358,7 +365,7 @@ async def test_failed_source_removal_rolls_back_custody_chunks_and_activation(so
         async with database._pool.acquire() as conn:
             await conn.execute(f"DROP TRIGGER {fault} ON kb_documents")
             await conn.execute(f"DROP FUNCTION {fault}()")
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [row.document_id for row in rows] == [source.document_id]
     row = rows[0]
     assert (row.document_id, row.state, row.generation, row.published_generation, row.chunk_count) == (
@@ -391,7 +398,7 @@ async def test_empty_generation_retires_only_its_previous_chunks(source_kb):
         )
         == 1
     )
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.document_id, row.state, row.chunk_count, row.published_generation) for row in rows] == [
         ("one", "empty", 0, None),
         ("two", "indexed", 1, versions[1].generation),
@@ -429,7 +436,7 @@ async def test_failed_multi_source_write_preserves_published_chunks_and_source_s
     finally:
         async with database._pool.acquire() as conn:
             await conn.execute(f"ALTER TABLE kb_documents DROP CONSTRAINT {constraint}")
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [
         (row.document_id, row.generation, row.published_generation, row.state, row.chunk_count) for row in rows
     ] == [
@@ -490,7 +497,7 @@ async def test_incremental_replacement_preserves_other_source_and_citation_ident
     assert [chunk[0].id for chunk in after_chunks] == [chunk[0].id for chunk in before_chunks]
     assert after_times == before_times
     assert [chunk[0].content for chunk in after_chunks] == ["Updated evidence", "Original searchable evidence"]
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.document_id, row.published_generation, row.chunk_count) for row in rows] == [
         ("one", admitted.generation, 1),
         ("two", versions[1].generation, 1),
@@ -530,7 +537,7 @@ async def test_unfenced_chunk_deletion_cannot_bypass_managed_source_removal(sour
             await database.delete_document_chunks("original")
         else:
             await database.delete_by_metadata({})
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.state, row.published_generation, row.chunk_count) for row in rows] == [
         ("indexed", version.generation, 1)
     ]
@@ -553,7 +560,7 @@ async def test_untracked_website_rebuild_replaces_all_documents_atomically(sourc
         "New new-one",
         "New new-two",
     ]
-    assert await list_source_files(kb_id=UUID(kb.id)) == []
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
 
 
 @pytest.mark.parametrize("source_count", [1, 128])
@@ -581,7 +588,7 @@ async def test_bulk_publication_database_round_trips_are_bounded(source_kb, monk
     calls.clear()
     assert await database.source_inventory_is_complete() is True
     assert len(calls) == 1 and calls[0][1].lstrip().startswith("WITH"), calls
-    rows = await list_source_files(kb_id=UUID(kb.id), limit=1000)
+    rows = (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources
     assert len(rows) == source_count
     assert all(row.state == "indexed" and row.chunk_count == 1 for row in rows)
 
@@ -601,7 +608,7 @@ async def test_full_rebuild_publishes_empty_sources_and_deactivates_only_an_empt
     admitted = await _retry(kb.id, versions)
     mixed = [replace(_batch(sources[0], admitted[0]), chunks=[], embeddings=[]), _batch(sources[1], admitted[1])]
     assert await database.replace_all_document_chunks(mixed) == 2
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.document_id, row.state, row.chunk_count, row.published_generation) for row in rows] == [
         ("one", "empty", 0, None),
         ("two", "indexed", 1, admitted[1].generation),
@@ -616,7 +623,7 @@ async def test_full_rebuild_publishes_empty_sources_and_deactivates_only_an_empt
         for source, version in zip(sources, admitted, strict=True)
     ]
     assert await database.replace_all_document_chunks(all_empty) == 1
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.document_id, row.state, row.chunk_count, row.published_generation) for row in rows] == [
         ("one", "empty", 0, None),
         ("two", "empty", 0, None),
@@ -640,7 +647,7 @@ async def test_full_rebuild_publishes_empty_sources_and_deactivates_only_an_empt
                 session, kb_id=UUID(kb.id), sources=sources, processing_fingerprint=build_kb_cache_fingerprint(kb)
             )
     managed = await load_knowledge_base_without_initialization(kb.id, include_empty=True)
-    assert managed is not None and managed.source_index_empty is True and managed._initialized is False
+    assert managed is not None and await _source_index_empty(managed.id) is True and managed._initialized is False
     assert await load_knowledge_base_without_initialization(kb.id) is None
     await kb_registry.register(kb, auto_initialize=False)
     try:
@@ -677,7 +684,7 @@ async def test_source_publication_cannot_make_provisional_creation_manageable(so
     await _write(database, source, version)
     assert await load_knowledge_base_without_initialization(kb.id, include_empty=True) is None
     provisional = await KnowledgeBase.load_from_database(kb.id, include_inactive=True)
-    assert provisional is not None and provisional.source_index_empty is False
+    assert provisional is not None and await _source_index_empty(provisional.id) is False
     assert (await database.fetch_document_chunks(source.document_id))[0].content == "Original searchable evidence"
     async with get_async_session() as session:
         assert (
@@ -703,11 +710,13 @@ async def test_system_catalog_preserves_empty_recovery_until_the_spec_is_removed
     result = await sync_system_kb_catalog(db, specs=[spec])
     assert result["kbs_upserted"] == 1
     managed = await load_knowledge_base_without_initialization(kb.id, include_empty=True)
-    assert managed is not None and managed.source_index_empty is True and managed.available is False
+    assert managed is not None and await _source_index_empty(managed.id) is True and managed.available is False
     assert await load_knowledge_base_for_runtime(kb.id, include_unavailable=True) is None
     assert (await sync_system_kb_catalog(db, specs=[]))["kbs_deactivated"] == 1
     assert await load_knowledge_base_without_initialization(kb.id, include_empty=True) is None
-    assert [(row.document_id, row.state) for row in await list_source_files(kb_id=UUID(kb.id))] == [("empty", "empty")]
+    assert [(row.document_id, row.state) for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources] == [
+        ("empty", "empty")
+    ]
 
 
 async def test_processing_settings_change_rejects_old_work_but_preserves_unrelated_settings(source_kb):
@@ -736,7 +745,7 @@ async def test_processing_settings_change_rejects_old_work_but_preserves_unrelat
     with pytest.raises(SourceGenerationConflict, match="Processing settings changed"):
         await database.replace_all_document_chunks([_batch(source, admitted, content="Forbidden old-settings rebuild")])
     assert (await database.fetch_document_chunks(source.document_id))[0].content == "Original searchable evidence"
-    row = (await list_source_files(kb_id=UUID(kb.id)))[0]
+    row = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
     assert (row.state, row.processing_fingerprint, row.published_generation) == (
         "queued",
         initial_fingerprint,
@@ -744,7 +753,7 @@ async def test_processing_settings_change_rejects_old_work_but_preserves_unrelat
     )
     current = (await _retry(kb.id, [admitted]))[0]
     await _write(database, source, current, content="New-settings evidence")
-    row = (await list_source_files(kb_id=UUID(kb.id)))[0]
+    row = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
     assert (row.state, row.processing_fingerprint, row.published_generation) == (
         "indexed",
         new_fingerprint,
@@ -786,7 +795,7 @@ async def test_managed_inventory_ignores_unpublished_sources_and_rejects_untrack
     assert await kb._cache_covers_source_paths() is True
     with pytest.raises(SourceGenerationConflict, match="Source changed or was removed"):
         await _write(database, _source(kb.id, "untracked-new"), None)
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.document_id, row.state, row.chunk_count) for row in rows] == [
         ("empty", "empty", 0),
         ("failed-new", "failed", 0),
@@ -852,7 +861,7 @@ async def test_custody_migration_refuses_data_loss_and_reverses_only_empty_inven
         with pytest.raises(RuntimeError, match="cannot downgrade a populated source inventory"):
             await connection.run_sync(refuse_downgrade)
         await session.rollback()
-    assert [row.document_id for row in await list_source_files(kb_id=UUID(kb.id))] == ["retained"]
+    assert [row.document_id for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources] == ["retained"]
     async with get_async_session() as session:
         await session.execute(sa.delete(KBSourceFileModel).where(KBSourceFileModel.kb_id == UUID(kb.id)))
         connection = await session.connection()
@@ -867,7 +876,7 @@ async def test_custody_migration_refuses_data_loss_and_reverses_only_empty_inven
 
         await connection.run_sync(roundtrip)
         await session.rollback()  # Transactional DDL also restores this test's retained row.
-    assert [row.document_id for row in await list_source_files(kb_id=UUID(kb.id))] == ["retained"]
+    assert [row.document_id for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources] == ["retained"]
 
 
 async def test_empty_index_migration_preserves_recovery_and_does_not_infer_legacy_state(source_kb):
@@ -890,7 +899,7 @@ async def test_empty_index_migration_preserves_recovery_and_does_not_infer_legac
             await connection.run_sync(refuse_downgrade)
         await session.rollback()
     managed = await load_knowledge_base_without_initialization(kb.id, include_empty=True)
-    assert managed is not None and managed.source_index_empty is True
+    assert managed is not None and await _source_index_empty(managed.id) is True
     async with get_async_session() as session:
         with pytest.raises(sa.exc.IntegrityError, match="ck_knowledge_bases_empty_index_inactive"):
             await session.execute(
@@ -914,8 +923,10 @@ async def test_empty_index_migration_preserves_recovery_and_does_not_infer_legac
         await connection.run_sync(roundtrip)
         await session.rollback()
     managed = await load_knowledge_base_without_initialization(kb.id, include_empty=True)
-    assert managed is not None and managed.source_index_empty is True
-    assert [(row.document_id, row.state) for row in await list_source_files(kb_id=UUID(kb.id))] == [("empty", "empty")]
+    assert managed is not None and await _source_index_empty(managed.id) is True
+    assert [(row.document_id, row.state) for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources] == [
+        ("empty", "empty")
+    ]
 
 
 async def test_replacement_migration_refuses_to_discard_pending_or_failed_intent(source_kb):
@@ -951,7 +962,9 @@ async def test_replacement_migration_refuses_to_discard_pending_or_failed_intent
             ):
                 await connection.run_sync(refuse_downgrade)
             await session.rollback()
-        record = next(row for row in await list_source_files(kb_id=UUID(kb.id)) if row.document_id == "replacement")
+        record = next(
+            row for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources if row.document_id == "replacement"
+        )
         assert (record.state, record.replaces_document_id, record.replaces_generation) == (
             state,
             incumbent.document_id,

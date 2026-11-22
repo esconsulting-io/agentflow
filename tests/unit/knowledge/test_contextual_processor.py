@@ -1,4 +1,4 @@
-"""ContxtProcessor response contract and concurrency wiring.
+"""ContextualChunkProcessor response contract and concurrency wiring.
 
 Per-file failure behaviour (one failed chunk context fails the file) is proven
 end to end in ``tests/integration/test_kb_enrichment_chunking.py``.
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from framework.knowledge.base import Document
-from framework.knowledge.processors.contextual_processor import ContextualConfig, ContxtProcessor
+from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
 
 
 def _completion(text: str = "ctx") -> SimpleNamespace:
@@ -36,7 +36,7 @@ async def test_empty_context_response_fails_with_contract_error(response: object
         async def create_chat_completion(self, messages, **_kwargs):  # noqa: ARG002
             return response
 
-    processor = ContxtProcessor(ContextualConfig(model="m"))
+    processor = ContextualChunkProcessor(ContextualConfig(model="m"))
     processor._llm_service = MalformedLLM()  # type: ignore[assignment]
 
     with pytest.raises(RuntimeError, match=message):
@@ -73,7 +73,7 @@ async def test_batch_size_bounds_context_call_concurrency() -> None:
             return _completion()
 
     llm = TrackingLLM()
-    processor = ContxtProcessor(ContextualConfig(model="m", batch_size=1))
+    processor = ContextualChunkProcessor(ContextualConfig(model="m", batch_size=1))
     processor._llm_service = llm  # type: ignore[assignment]
 
     await processor.process_document("full document", _chunks(5), document_id="doc-1")

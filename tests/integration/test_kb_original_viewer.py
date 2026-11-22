@@ -17,7 +17,7 @@ from app.endpoints import document_viewer
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_async_session
 from framework.knowledge.base import Document
-from framework.knowledge.source_files import list_source_files
+from framework.knowledge.source_files import read_source_file_page
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_source_custody import _register, _source, _write
 from tests.integration.test_kb_source_inventory import _set_access, _with_denials
@@ -120,7 +120,7 @@ async def test_retained_native_original_is_viewable_without_chunks_or_index_init
         raise AssertionError("Original viewing must not initialize retrieval")
 
     monkeypatch.setattr(KnowledgeBase, "initialize", forbidden)
-    before = await list_source_files(kb_id=UUID(kb.id))
+    before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     preview = await _request(owner, kb.id, source.document_id, route="viewer")
     assert preview.status_code == 200, preview.text
     payload = preview.json()
@@ -142,7 +142,7 @@ async def test_retained_native_original_is_viewable_without_chunks_or_index_init
     assert download.headers["x-content-type-options"] == "nosniff"
     assert "filename*=UTF-8''Quarterly%20r%C3%A9sum%C3%A9.pdf" in download.headers["content-disposition"]
     assert store.calls == [("HEAD", source.object_key), ("GET", source.object_key)]
-    assert await list_source_files(kb_id=UUID(kb.id)) == before
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == before
 
 
 @pytest.mark.parametrize("denial", ["id", "qualified", "filename", "path", "kb", "foreign_kb", "path_conflict"])
@@ -304,11 +304,11 @@ async def test_legacy_original_is_readable_only_while_entire_kb_is_untracked(sou
     legacy = _source(kb.id, "legacy", filename="Legacy report.pdf")
     await _write(database, legacy, None)
     store.objects[legacy.object_key] = b"%PDF legacy original"
-    before = await list_source_files(kb_id=UUID(kb.id))
+    before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     response = await _request(owner, kb.id, legacy.document_id)
     assert response.status_code == 200, response.text
     assert response.content == b"%PDF legacy original"
-    assert await list_source_files(kb_id=UUID(kb.id)) == before == []
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == before == []
     await _register(kb.id, [_source(kb.id, "tracked")])
     store.calls.clear()
     response = await _request(owner, kb.id, legacy.document_id)

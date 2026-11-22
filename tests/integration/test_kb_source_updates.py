@@ -19,7 +19,7 @@ from framework.batch.job_store import get_status
 from framework.batch.processor import process_kb_ingest_job
 from framework.database.connection import get_async_session
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.source_files import list_source_files
+from framework.knowledge.source_files import read_source_file_page
 from framework.services.s3_service import build_s3_key
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_source_custody import _register, _source, _write
@@ -123,7 +123,7 @@ async def test_replacement_publishes_or_preserves_incumbent_and_retry_reads_reta
     )
     assert response.status_code == 202, response.text
     job_id = response.json()["job_id"]
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     candidate = next(row for row in rows if row.document_id != original.document_id)
     assert (candidate.original_filename, candidate.size_bytes, candidate.checksum_sha256) == (
         "New policy.txt",
@@ -136,7 +136,7 @@ async def test_replacement_publishes_or_preserves_incumbent_and_retry_reads_reta
         await database.retire_source(version=target)
     store.fail_embeddings = outcome == "provider_failure"
     await process_kb_ingest_job(job_id, {"kb_id": kb.id}, processing_tenant)
-    rows = await list_source_files(kb_id=UUID(kb.id))
+    rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     candidate = next(row for row in rows if row.document_id == candidate.document_id)
     if outcome == "readable":
         assert [(row.document_id, row.state) for row in rows] == [(candidate.document_id, "indexed")]
@@ -204,7 +204,7 @@ async def test_rejected_replace_or_remove_keeps_original_and_compensates_only_ne
     if denial != "private":
         assert response.json()["code"] == "source_upload_conflict"
     assert store.objects == {}
-    assert [(row.document_id, row.state) for row in await list_source_files(kb_id=UUID(kb.id))] == [
+    assert [(row.document_id, row.state) for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources] == [
         (original.document_id, "indexed"),
     ]
     removed = await _request(
@@ -231,7 +231,9 @@ async def test_remove_empty_source_invalidates_exact_generation_and_does_not_rem
     )
     assert response.status_code == 202, response.text
     candidate = next(
-        row for row in await list_source_files(kb_id=UUID(kb.id)) if row.document_id != original.document_id
+        row
+        for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources
+        if row.document_id != original.document_id
     )
     response = await _request(
         owner,
@@ -285,7 +287,7 @@ async def test_untracked_file_kb_stays_searchable_and_file_changes_name_recreati
     assert inventory.json()["message"].endswith("recreate the knowledge base to change its files.")
 
     assert store.objects == {} and len(store.deletions) == 1
-    assert await list_source_files(kb_id=UUID(kb.id)) == []
+    assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
     assert await _chunks(kb) == [(legacy.document_id, "Original searchable evidence")]
     assert (await database.fetch_document_chunks(legacy.document_id))[0].content == "Original searchable evidence"
 
@@ -314,7 +316,9 @@ async def test_lost_admission_acknowledgement_never_deletes_accepted_originals(
             f"/knowledge-bases/{kb.id}/documents",
             files=[("files", ("Retained.txt", b"Accepted original", "text/plain"))],
         )
-    accepted = next(row for row in await list_source_files(kb_id=UUID(kb.id)) if row.document_id != "incumbent")
+    accepted = next(
+        row for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources if row.document_id != "incumbent"
+    )
     assert store.objects[accepted.object_key] == b"Accepted original"
     assert store.deletions == []
     assert not list(Path("uploads").rglob("*.txt"))
@@ -334,7 +338,7 @@ async def test_lost_admission_acknowledgement_never_deletes_accepted_originals(
     assert duplicate.json()["code"] == "source_upload_conflict"
     assert store.objects == {accepted.object_key: b"Accepted original"}
     assert len(store.deletions) == 1 and store.deletions[0] != accepted.object_key
-    assert [(row.document_id, row.state) for row in await list_source_files(kb_id=UUID(kb.id))] == [
+    assert [(row.document_id, row.state) for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources] == [
         (accepted.document_id, "queued"),
         ("incumbent", "indexed"),
     ]

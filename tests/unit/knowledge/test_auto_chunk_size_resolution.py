@@ -117,4 +117,4 @@ def test_auto_chunk_size_round_trips_as_null_through_persisted_config() -> None:
     persisted = build_kb_config_dict(_kb([], chunk_size=None))
 
     assert persisted["chunk_size"] is None
-    assert _kb([], chunk_size=persisted["chunk_size"]).to_dict()["chunk_size"] is None
+    assert _kb([], chunk_size=persisted["chunk_size"]).chunk_size is None

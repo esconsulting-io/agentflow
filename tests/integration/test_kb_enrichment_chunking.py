@@ -24,11 +24,11 @@ from framework.database.connection import get_async_session
 from framework.knowledge import kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processors.contextual_processor import ContxtProcessor
+from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor
 from framework.knowledge.source_files import (
     SourceFileInput,
     SourceIngestItem,
-    list_source_files,
+    read_source_file_page,
     register_source_files_in_session,
 )
 from tests.fixtures.principals import canonical_test_user_id
@@ -180,7 +180,7 @@ async def test_invalid_json_fails_only_that_file_with_a_retryable_error(
     broken_source = _source(kb.id, "broken", broken, ".json", "application/json")
     job_id, _ = await _ingest(kb, processing_tenant, monkeypatch, tmp_path, {good_source: good, broken_source: broken})
     try:
-        rows = {row.document_id: row for row in await list_source_files(kb_id=UUID(kb.id))}
+        rows = {row.document_id: row for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources}
         assert rows["good"].state == "indexed"
         assert rows["broken"].state == "failed"
         assert "is not valid JSON" in rows["broken"].error_message
@@ -204,14 +204,14 @@ async def test_one_failed_chunk_context_fails_the_whole_file(make_kb, processing
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Supplier evidence."))])
 
     monkeypatch.setattr(
-        ContxtProcessor,
+        ContextualChunkProcessor,
         "llm_service",
         property(lambda _self: SimpleNamespace(create_chat_completion=create_chat_completion)),
     )
     job_id, embedded = await _ingest(kb, processing_tenant, monkeypatch, tmp_path, {source: content})
     try:
         assert [row["status"] for row in await get_results(job_id, 0, 10)] == ["failed"]
-        [row] = await list_source_files(kb_id=UUID(kb.id))
+        [row] = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         assert row.state == "failed"
         assert "provider rejected the context request" in row.error_message
         assert embedded == []
@@ -244,7 +244,7 @@ async def test_failed_metadata_enrichment_fails_that_file_and_indexes_the_rest(
     monkeypatch.setattr("framework.knowledge.enrichment.processor.execute_operation", execute_operation)
     job_id, _ = await _ingest(kb, processing_tenant, monkeypatch, tmp_path, files)
     try:
-        rows = {row.document_id: row for row in await list_source_files(kb_id=UUID(kb.id))}
+        rows = {row.document_id: row for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources}
         assert rows["enriched"].state == "indexed"
         assert rows["unenriched"].state == "failed"
         assert rows["unenriched"].error_message == (

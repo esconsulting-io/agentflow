@@ -203,6 +203,7 @@ class TestQueryDimValidation:
             name=f"test_cache_refresh_{uuid.uuid4().hex[:8]}",
             description="Cache-refresh regression",
         )
+        await kb.save_to_database()
         await kb_registry.register(kb, auto_initialize=True)
         try:
             await kb.embedder.initialize()
@@ -287,6 +288,7 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows(local_kb_storage):
         name=f"test_dedup_{uuid.uuid4().hex[:8]}",
         description="Dedup regression test",
     )
+    await kb.save_to_database()
     await kb_registry.register(kb, auto_initialize=True)
     try:
         await kb.embedder.initialize()

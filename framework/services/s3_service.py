@@ -856,7 +856,7 @@ class S3Service:
         When ``s3_keys`` is None (default), enumerates all files under the KB's
         prefix and deletes them — used by full-KB cleanup. Pass an explicit
         ``s3_keys`` list to delete only specific orphan files (e.g. when
-        ``replace_files`` / ``remove_files`` drops a subset of documents).
+        ``replace_files`` drops a subset of documents).
         Selected PowerPoint originals also remove their checksum-bound slide
         archives after the original DELETEs complete.
 

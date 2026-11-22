@@ -315,6 +315,7 @@ async def _create_kb(
     )
     await kb.save_to_database()
     await kb.initialize()
+    await kb.build_or_load()
     return kb
 
 

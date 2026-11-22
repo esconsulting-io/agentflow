@@ -1,6 +1,6 @@
-from framework.knowledge.processors.contextual_processor import ContextualConfig, ContxtProcessor
+from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
 
 __all__ = [
-    "ContxtProcessor",
+    "ContextualChunkProcessor",
     "ContextualConfig",
 ]

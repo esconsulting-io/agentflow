@@ -90,7 +90,7 @@ async def test_source_drift_cannot_return_a_prepared_cached_instance(namespace):
         await kb_registry.register(private, auto_initialize=False)
         state["source"] = replace(state["source"], source_digest="b" * 64)
         with pytest.raises(ValueError, match="source changed inside its generation"):
-            await kb_lookup.resolve_knowledge_base_record(SimpleNamespace(id=KB_ID), load_source=False)
+            await kb_lookup.resolve_knowledge_base_record(SimpleNamespace(id=KB_ID))
 
 
 async def test_waiting_loader_rejects_different_source_installed_by_another_loader(namespace, monkeypatch):
@@ -106,14 +106,14 @@ async def test_waiting_loader_rejects_different_source_installed_by_another_load
 
     monkeypatch.setattr(kb_lookup, "_single_flight_kb_load", competing_loader)
     with eval_attempt_binding_scope(binding), pytest.raises(ValueError, match="source changed inside its generation"):
-        await kb_lookup.resolve_knowledge_base_record(SimpleNamespace(id=KB_ID), load_source=False)
+        await kb_lookup.resolve_knowledge_base_record(SimpleNamespace(id=KB_ID))
 
 
 async def test_unselected_kb_is_not_loaded_or_resolved_from_public_cache(namespace):
     binding, _ = namespace
     other = "00000000-0000-0000-0000-000000000002"
     with eval_attempt_binding_scope(binding):
-        assert await kb_lookup.resolve_knowledge_base_record(SimpleNamespace(id=other), load_source=False) is None
+        assert await kb_lookup.resolve_knowledge_base_record(SimpleNamespace(id=other)) is None
         with pytest.raises(EvalEnvironmentError, match="outside the bound eval resources"):
             await knowledge_document_table(other)
         assert await knowledge_document_table(KB_ID) == "eval_kb_neutral"

@@ -24,12 +24,11 @@ def _legacy_url_kb(source_paths: list[str] | None = None) -> KnowledgeBase:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("load_source", [True, False])
-async def test_runtime_initialization_rejects_url_source_type(load_source: bool) -> None:
+async def test_runtime_initialization_rejects_url_source_type() -> None:
     kb = _legacy_url_kb()
 
     with pytest.raises(RemovedKnowledgeSourceTypeError) as exc:
-        await kb.initialize(load_source=load_source)
+        await kb.initialize()
 
     assert str(exc.value) == _MESSAGE
     assert kb._initialized is False

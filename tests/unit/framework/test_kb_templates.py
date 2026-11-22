@@ -376,11 +376,11 @@ class _FakeWebsiteKB:
         self.vector_db = _FakeVectorDB()
         self.indexed_document_ids = indexed_document_ids
         self.saved = False
-        self.initialize_calls: list[bool] = []
+        self.initialize_calls = 0
         self.build_or_load_calls = 0
 
-    async def initialize(self, *, load_source: bool = True) -> None:
-        self.initialize_calls.append(load_source)
+    async def initialize(self) -> None:
+        self.initialize_calls += 1
         self._initialized = True
 
     async def build_or_load(
@@ -389,9 +389,6 @@ class _FakeWebsiteKB:
         assert force_rebuild is True
         self.build_or_load_calls += 1
         return self.indexed_document_ids
-
-    async def get_stats(self) -> dict[str, int]:
-        return {"total_chunks": 5}
 
     async def save_to_database(self, *, processing_status: str | None = None) -> None:
         self.saved = True
@@ -445,7 +442,6 @@ async def test_website_refresh_skips_initial_crawl_when_uninitialized() -> None:
 
     await refresh_service._refresh_website(kb, force_rebuild=True)
 
-    # Single crawl: build_or_load(force_rebuild=True). initialize() must be called
-    # with load_source=False so it doesn't trigger its own implicit crawl.
-    assert kb.initialize_calls == [False]
+    # Single crawl: initialize() opens the runtime and build_or_load(force_rebuild=True) crawls.
+    assert kb.initialize_calls == 1
     assert kb.build_or_load_calls == 1
