@@ -21,7 +21,6 @@ from framework.security.redaction import redact_text
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
-    from framework.knowledge.creation_ownership import CreationWorkerOwnership
 
 SourceFileState = Literal["uploaded", "queued", "processing", "indexed", "empty", "failed", "removed"]
 
@@ -310,7 +309,6 @@ async def begin_source_processing(
     versions: list[SourceVersion],
     processing_fingerprint: str,
     job_ownership: BatchJobOwnership | None = None,
-    creation_ownership: CreationWorkerOwnership | None = None,
 ) -> list[SourceFileRecord]:
     """Claim one job page before any object download, extraction, or provider work.
 
@@ -321,10 +319,6 @@ async def begin_source_processing(
     if not versions or len({version.document_id for version in versions}) != len(versions):
         raise ValueError("Source versions must be non-empty and refer to unique documents")
     async with get_async_session() as session:
-        if creation_ownership is not None:
-            from framework.knowledge.creation_ownership import lock_creation_worker_in_session
-
-            await lock_creation_worker_in_session(session, creation_ownership, kb_id=kb_id)
         if job_ownership is not None:
             from framework.batch.job_store import lock_processing_claim_in_session
 
@@ -419,7 +413,6 @@ async def fail_source_processing(
     kb_id: UUID,
     failures: list[SourceProcessingFailure],
     job_ownership: BatchJobOwnership | None = None,
-    creation_ownership: CreationWorkerOwnership | None = None,
 ) -> None:
     """Persist bounded safe diagnostics only for attempts that still own their source."""
     if not failures:
@@ -427,10 +420,6 @@ async def fail_source_processing(
     if len({failure.document_id for failure in failures}) != len(failures):
         raise ValueError("Source failures must refer to unique documents")
     async with get_async_session() as session:
-        if creation_ownership is not None:
-            from framework.knowledge.creation_ownership import lock_creation_worker_in_session
-
-            await lock_creation_worker_in_session(session, creation_ownership, kb_id=kb_id)
         if job_ownership is not None:
             from framework.batch.job_store import lock_processing_claim_in_session
 

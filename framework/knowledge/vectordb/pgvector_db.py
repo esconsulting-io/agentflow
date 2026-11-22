@@ -36,7 +36,6 @@ from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
-    from framework.knowledge.creation_ownership import CreationWorkerOwnership
 
 logger = get_logger()
 
@@ -881,17 +880,12 @@ class PGVectorDB(HybridSearchMixin):
         *,
         replace_all: bool,
         job_ownership: BatchJobOwnership | None = None,
-        creation_ownership: CreationWorkerOwnership | None = None,
     ) -> int:
         if not self.kb_id:
             raise ValueError("kb_id is required for document ingestion (got None)")
         await self._bootstrap()
 
         async with self._pool.acquire() as conn, conn.transaction():
-            if creation_ownership is not None:
-                from framework.knowledge.creation_ownership import lock_creation_worker_on_connection
-
-                await lock_creation_worker_on_connection(conn, creation_ownership, kb_id=self.kb_id)
             if job_ownership is not None:
                 from framework.batch.job_store import BatchJobClaimLost
 
@@ -975,7 +969,6 @@ class PGVectorDB(HybridSearchMixin):
         *,
         source_version: SourceVersion | None = None,
         job_ownership: BatchJobOwnership | None = None,
-        creation_ownership: CreationWorkerOwnership | None = None,
     ) -> None:
         """Add or replace one document's chunks in a single transaction."""
         if not chunks or not embeddings:
@@ -995,9 +988,7 @@ class PGVectorDB(HybridSearchMixin):
                 source_version=source_version,
             )
         )
-        await self._write_document_chunk_batches(
-            [batch], replace_all=False, job_ownership=job_ownership, creation_ownership=creation_ownership
-        )
+        await self._write_document_chunk_batches([batch], replace_all=False, job_ownership=job_ownership)
         self._cached_kb_dim = batch.embedding_dim
         self._dim_check_disabled = False
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
@@ -1006,13 +997,12 @@ class PGVectorDB(HybridSearchMixin):
         self,
         batches: list[DocumentChunkBatch],
         *,
-        creation_ownership: CreationWorkerOwnership | None = None,
         job_ownership: BatchJobOwnership | None = None,
     ) -> int:
         """Publish a bounded set of documents atomically, retaining unrelated evidence."""
         prepared = self._prepare_document_chunk_batches(batches)
         deleted_count = await self._write_document_chunk_batches(
-            prepared, replace_all=False, job_ownership=job_ownership, creation_ownership=creation_ownership
+            prepared, replace_all=False, job_ownership=job_ownership
         )
         self._cached_kb_dim = next((batch.embedding_dim for batch in prepared if batch.records), None)
         self._dim_check_disabled = False
@@ -1035,7 +1025,6 @@ class PGVectorDB(HybridSearchMixin):
         self,
         batches: list[DocumentChunkBatch],
         *,
-        creation_ownership: CreationWorkerOwnership | None = None,
         job_ownership: BatchJobOwnership | None = None,
     ) -> int:
         """Atomically replace every chunk in this KB with a rebuilt index."""
@@ -1044,7 +1033,7 @@ class PGVectorDB(HybridSearchMixin):
         prepared_batches = self._prepare_document_chunk_batches(batches)
         dimensions = {batch.embedding_dim for batch in prepared_batches if batch.records}
         deleted_count = await self._write_document_chunk_batches(
-            prepared_batches, replace_all=True, creation_ownership=creation_ownership, job_ownership=job_ownership
+            prepared_batches, replace_all=True, job_ownership=job_ownership
         )
         self._cached_kb_dim = next(iter(dimensions), None)
         self._dim_check_disabled = False

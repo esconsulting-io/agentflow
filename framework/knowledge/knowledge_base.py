@@ -116,7 +116,6 @@ from framework.services import ServiceRegistry
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
-    from framework.knowledge.creation_ownership import CreationWorkerOwnership
 from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_name
 
 # KBPersistence and KBIngestion removed - all methods are on KnowledgeBase directly
@@ -892,7 +891,6 @@ class KnowledgeBase:
         force_rebuild: bool = False,
         allow_partial_website_crawl: bool = False,
         managed_sources: dict[str, SourceFileRecord] | None = None,
-        creation_ownership: CreationWorkerOwnership | None = None,
         job_ownership: BatchJobOwnership | None = None,
         initial_build: bool = False,
     ) -> set[str]:
@@ -911,9 +909,7 @@ class KnowledgeBase:
             raise ValueError("eval knowledge indexes must be prepared before reads; rebuild is forbidden")
         if allow_partial_website_crawl and (self.source_type != "website" or not force_rebuild):
             raise ValueError("Partial website crawls require an explicit website rebuild")
-        if job_ownership is not None and (
-            managed_sources is None or not force_rebuild or creation_ownership is not None
-        ):
+        if job_ownership is not None and (managed_sources is None or not force_rebuild):
             raise ValueError("A reindex job must rebuild a complete managed source snapshot")
         if initial_build and job_ownership is None:
             raise ValueError("An initial build must run under its creation job's claim")
@@ -1138,9 +1134,7 @@ class KnowledgeBase:
                         if crawl_error_count
                         else self.vector_db.replace_all_document_chunks
                     )
-                    self._last_rebuild_deleted_chunks = await publish(
-                        document_batches, creation_ownership=creation_ownership
-                    )
+                    self._last_rebuild_deleted_chunks = await publish(document_batches)
                 elif managed_sources is None:
                     for batch in document_batches:
                         await self.vector_db.add_document_chunks(
@@ -1152,7 +1146,6 @@ class KnowledgeBase:
                             source_file=batch.source_file,
                             title_embeddings=batch.title_embeddings,
                             additional_field_embeddings=batch.additional_field_embeddings,
-                            creation_ownership=creation_ownership,
                         )
                 self._last_build_chunk_count = (
                     await self.vector_db.document_count()
@@ -1190,12 +1183,9 @@ class KnowledgeBase:
                     if job_ownership is not None and not initial_build:
                         await self.vector_db.replace_all_document_chunks(document_batches, job_ownership=job_ownership)
                     else:
-                        await self.vector_db.add_document_chunk_batches(
-                            document_batches, creation_ownership=creation_ownership, job_ownership=job_ownership
-                        )
+                        await self.vector_db.add_document_chunk_batches(document_batches, job_ownership=job_ownership)
                 await fail_source_processing(
                     kb_id=uuid.UUID(self.id),
-                    creation_ownership=creation_ownership,
                     job_ownership=job_ownership,
                     failures=[
                         SourceProcessingFailure(
@@ -2309,7 +2299,6 @@ class KnowledgeBase:
         self,
         *,
         is_active: bool | None = None,
-        creation_ownership: CreationWorkerOwnership | None = None,
         processing_status: str | None = None,
         session: AsyncSession | None = None,
     ) -> str:
@@ -2324,24 +2313,12 @@ class KnowledgeBase:
 
         async def write(session: AsyncSession) -> None:
             await validate_knowledge_base_owner_in_session(session, self.owner_scope)
-            if creation_ownership is not None:
-                from framework.knowledge.creation_ownership import lock_creation_worker_in_session
-
-                if is_active is not False:
-                    raise ValueError("Creation workers may only save unpublished knowledge bases")
-                await lock_creation_worker_in_session(session, creation_ownership, kb_id=uuid.UUID(self._id))
             result = await session.execute(
                 sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == self._id).with_for_update()
             )
             existing = result.scalar_one_or_none()
 
             if existing:
-                if creation_ownership is not None and (
-                    existing.is_active is True or existing.source_index_empty is True
-                ):
-                    from framework.knowledge.creation_ownership import CreationConflictError
-
-                    raise CreationConflictError("Creation cannot rewrite a published knowledge base")
                 persisted_owner_scope = owner_scope_from_columns(
                     getattr(existing, "owner_provider", None),
                     getattr(existing, "owner_scope_type", None),
@@ -2349,27 +2326,23 @@ class KnowledgeBase:
                 )
                 if persisted_owner_scope != self.owner_scope:
                     raise ValueError("Knowledge-base owner scope is immutable")
-                # File creation only ensures the initial row exists. Resuming
-                # its exact source checkpoints must preserve the prepared
-                # fingerprint already pinned by source admission.
-                if creation_ownership is None or self.source_type in {"url", "website"}:
-                    existing.name = self.name
-                    existing.is_public = self.is_public
-                    existing.created_by_user_id = self.created_by_user_id or existing.created_by_user_id
-                    existing.description = self.description
-                    persisted_status = get_processing_status((existing.config or {}).get("source_config") or {})
-                    config["source_config"] = with_processing_status(
-                        config["source_config"],
-                        processing_status if processing_status is not None else persisted_status,
-                    )
-                    existing.config = config
-                    existing.s3_bucket = s3_bucket
-                    existing.s3_prefix = s3_prefix
-                    existing.extra_metadata = self.kb_metadata
-                    if is_active is not None:
-                        existing.is_active = is_active
-                        if is_active:
-                            existing.source_index_empty = False
+                existing.name = self.name
+                existing.is_public = self.is_public
+                existing.created_by_user_id = self.created_by_user_id or existing.created_by_user_id
+                existing.description = self.description
+                persisted_status = get_processing_status((existing.config or {}).get("source_config") or {})
+                config["source_config"] = with_processing_status(
+                    config["source_config"],
+                    processing_status if processing_status is not None else persisted_status,
+                )
+                existing.config = config
+                existing.s3_bucket = s3_bucket
+                existing.s3_prefix = s3_prefix
+                existing.extra_metadata = self.kb_metadata
+                if is_active is not None:
+                    existing.is_active = is_active
+                    if is_active:
+                        existing.source_index_empty = False
                 # ``enrichment_completed_at`` is owned by ``mark_enrichment_completed``;
                 # writing it here from ``self`` would clobber a fresh DB value with a
                 # stale in-memory snapshot whenever a concurrent build_or_load races
