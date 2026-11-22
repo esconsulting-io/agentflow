@@ -6,12 +6,14 @@ tenant-scoped PostgreSQL connections. Database is required for all operations.
 """
 
 import asyncio
+from collections.abc import AsyncIterator
 import contextlib
 from contextvars import ContextVar, Token
 import os
 import re
 from typing import cast
 
+import asyncpg
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine.url import URL, make_url
@@ -337,6 +339,20 @@ async def get_async_session():
     db = await get_database()
     async with db.async_session_factory() as session:
         yield session
+
+
+@contextlib.asynccontextmanager
+async def tenant_asyncpg_connection() -> AsyncIterator[asyncpg.Connection]:
+    """Yield the raw asyncpg connection under an admitted session of the current tenant.
+
+    The lease is an ordinary ``get_async_session`` lease, so the tenant admission limit and the
+    pool budget cover it. The caller owns transactions on the yielded connection: statements
+    outside ``connection.transaction()`` run in autocommit, and ``SET LOCAL`` needs one.
+    """
+    async with get_async_session() as session:
+        connection = await session.connection()
+        raw = await connection.get_raw_connection()
+        yield cast(asyncpg.Connection, raw.driver_connection)
 
 
 async def close_database() -> None:

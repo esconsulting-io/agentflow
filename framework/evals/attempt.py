@@ -88,9 +88,4 @@ async def prepare_eval_attempt(
         finally:
             # The owner sees failures while the binding is still active; uncertain writes stay quarantined.
             async with asyncio.timeout(EVAL_ATTEMPT_LIFECYCLE_TIMEOUT_SECONDS):
-                try:
-                    from framework.knowledge.kb_registry import close_current_eval_namespace
-
-                    await close_current_eval_namespace()
-                finally:
-                    await stack.__aexit__(*sys.exc_info())
+                await stack.__aexit__(*sys.exc_info())

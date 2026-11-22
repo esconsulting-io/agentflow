@@ -1532,23 +1532,10 @@ class TenantLLMService:
                 )
 
             if frozenset(enabled_model_ids) != policy_state.enabled_embedding_models:
-                await session.execute(
-                    sa.text(
-                        """
-                        UPDATE knowledge_bases
-                        SET config = jsonb_set(
-                                COALESCE(config, '{}'::jsonb),
-                                '{source_config,needs_reindex}',
-                                'true'::jsonb,
-                                true
-                            ),
-                            updated_at = NOW()
-                        WHERE is_active IS TRUE
-                        """
-                    )
-                )
+                from framework.knowledge.index_state import mark_active_knowledge_bases_need_reindex
                 from framework.memory.reembed_job import enqueue_memory_reembed_in_session
 
+                await mark_active_knowledge_bases_need_reindex(session)
                 await enqueue_memory_reembed_in_session(session, tenant_id=tenant_id)
 
             await session.execute(

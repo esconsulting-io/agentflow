@@ -722,6 +722,6 @@ slots within the same total capacity avoids overflow close/reopen churn, but inc
 cached tenant engine. Before setting `DB_POOL_SIZE=15, DB_MAX_OVERFLOW=0` instead of `5/10`, verify all replicas and
 processes, warm/cached tenant counts, background/readiness pools, migration/other clients and actual server
 `max_connections` with headroom. A local same-capacity benchmark alone does not justify that fleet setting.
-The benchmark's fleet calculation includes one readiness slot per declared process, in addition to tenant and
-vector pools. Account for migrations and other services through `--other-connections`; these cannot be inferred
+The benchmark's fleet calculation includes one readiness slot per declared process, in addition to tenant
+pools; knowledge-base vector reads and writes borrow tenant pool sessions. Account for migrations and other services through `--other-connections`; these cannot be inferred
 from an application-only benchmark.

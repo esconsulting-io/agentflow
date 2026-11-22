@@ -1,5 +1,6 @@
 """Protect factual field discovery, scalar types, and empty/failure API contracts."""
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,20 +8,27 @@ from fastapi import Request
 import pytest
 
 from app.endpoints.knowledge_bases import filter as endpoint
-from framework.knowledge.base.document import Document
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 KB_ID = "11111111-1111-1111-1111-111111111111"
 
 
+@asynccontextmanager
+async def _no_connection():
+    yield None
+
+
+def _patch_sample(monkeypatch, metadata) -> AsyncMock:
+    sample = AsyncMock(return_value={KB_ID: list(metadata)})
+    monkeypatch.setattr(endpoint, "tenant_asyncpg_connection", _no_connection)
+    monkeypatch.setattr(endpoint, "sample_chunk_metadata", sample)
+    return sample
+
+
 async def schema(monkeypatch, metadata):
-    kb = SimpleNamespace(
-        id=KB_ID,
-        name="Public source",
-        enrichment_schema=None,
-        list_documents=AsyncMock(return_value=[Document(content="", metadata=m) for m in metadata]),
-    )
+    kb = SimpleNamespace(id=KB_ID, name="Public source", enrichment_schema=None)
+    _patch_sample(monkeypatch, metadata)
     monkeypatch.setattr(endpoint, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     user = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|metadata-reader"),
@@ -177,9 +185,8 @@ async def test_metadata_route_propagates_access_denial_without_reading_chunks(mo
 
 @pytest.mark.asyncio
 async def test_metadata_sample_passes_signed_file_denials_to_storage(monkeypatch):
-    kb = SimpleNamespace(
-        id=KB_ID, name="Public source", enrichment_schema=None, list_documents=AsyncMock(return_value=[])
-    )
+    kb = SimpleNamespace(id=KB_ID, name="Public source", enrichment_schema=None)
+    sample = _patch_sample(monkeypatch, [])
     monkeypatch.setattr(endpoint, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(endpoint, "runtime_denied_managed_file_document_ids", lambda *_args, **_kwargs: ["denied-doc"])
     monkeypatch.setattr(endpoint, "runtime_denied_managed_file_names", lambda *_args: ["private.pdf"])
@@ -189,6 +196,6 @@ async def test_metadata_sample_passes_signed_file_denials_to_storage(monkeypatch
         current_user=SimpleNamespace(),
         sample_size=100,
     )
-    kb.list_documents.assert_awaited_once_with(
-        limit=100, include_content=False, denied_resource_ids=["denied-doc", "private.pdf"]
+    sample.assert_awaited_once_with(
+        None, kb_ids=[KB_ID], denied_resource_ids=["denied-doc", "private.pdf"], sample_size=100
     )

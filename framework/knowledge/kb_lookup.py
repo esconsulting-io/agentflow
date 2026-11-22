@@ -75,36 +75,20 @@ async def resolve_knowledge_base_record(
     runtime.
     """
     kb_id = str(record.id)
-    from framework.evals.knowledge import knowledge_base_is_selected, resolve_knowledge_source
-
-    if not knowledge_base_is_selected(kb_id):
-        return None
-    source = await resolve_knowledge_source(kb_id)
     cached = kb_registry.get_by_id(kb_id)
-    if cached is not None and source is not None and cached._eval_source != source:
-        raise ValueError("eval knowledge source changed inside its generation")
     if cached is not None and not _is_stale(cached, record) and cached._initialized:
         return cached
 
     async with _single_flight_kb_load(kb_id):
         cached = kb_registry.get_by_id(kb_id)
-        if cached is not None and source is not None and cached._eval_source != source:
-            raise ValueError("eval knowledge source changed inside its generation")
         if cached is not None and not _is_stale(cached, record):
             if not cached._initialized:
                 await cached.initialize()
             return cached
 
         try:
-            if source is None:
-                kb = await KnowledgeBase.load_from_database(kb_id, include_unavailable=include_unavailable)
-            else:
-                kb = await KnowledgeBase.load_from_database(
-                    kb_id, include_unavailable=include_unavailable, eval_source=source
-                )
+            kb = await KnowledgeBase.load_from_database(kb_id, include_unavailable=include_unavailable)
         except Exception as e:  # noqa: BLE001 — keep serving the old instance on refresh failures
-            if source is not None:
-                raise
             if cached is not None and cached._initialized:
                 logger.warning(f"Failed to refresh stale KB {kb_id}; using cached instance: {e}")
                 return cached
@@ -120,8 +104,6 @@ async def resolve_knowledge_base_record(
                 await kb_registry.replace(cached, kb)
             except Exception as e:  # noqa: BLE001 — preserve the still-serving cached instance if refresh init fails
                 await _close_kb(kb)
-                if source is not None:
-                    raise
                 if cached._initialized:
                     logger.warning(f"Failed to initialize refreshed KB {kb_id}; using cached instance: {e}")
                     return cached
@@ -206,7 +188,6 @@ async def load_knowledge_base_without_initialization(
         str(uuid.UUID(kb_id)),
         include_unavailable=include_unavailable,
         include_empty=include_empty,
-        metadata_only=True,
     )
 
 
@@ -281,10 +262,6 @@ async def resolve_knowledge_base_records(
     for record, result in zip(records, results, strict=True):
         if isinstance(result, BaseException):
             if not isinstance(result, Exception):
-                raise result
-            from framework.evals.knowledge import knowledge_cache_namespace
-
-            if knowledge_cache_namespace() is not None:
                 raise result
             failures.append(
                 KnowledgeBaseLoadFailure(

@@ -8,7 +8,6 @@ the separate live quality and latency evaluation.
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -23,7 +22,12 @@ import sqlalchemy as sa
 from app.asgi import app
 from app.endpoints import document_viewer
 from app.middleware.auth0_middleware import get_current_user
-from framework.database.connection import _tenant_database_registry, get_async_session, get_database
+from framework.database.connection import (
+    _tenant_database_registry,
+    get_async_session,
+    get_database,
+    tenant_asyncpg_connection,
+)
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge import kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
@@ -388,7 +392,7 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
         await session.commit()
     assert snapshot["config"]["source_paths"] == []
     assert snapshot["config"]["chunkless_source_paths"] == []
-    async with kb.vector_db._pool.acquire() as conn:
+    async with tenant_asyncpg_connection() as conn:
         chunks = await conn.fetch(
             "SELECT document_id, source_file, s3_key, file_hash, chunk_metadata, "
             "description_embedding IS NOT NULL AS optional_vector FROM kb_documents WHERE kb_id=$1 "
@@ -398,7 +402,7 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
     assert len(chunks) == 2
     for chunk in chunks:
         original = next(source for source in expected if source.document_id == chunk["document_id"])
-        metadata = json.loads(chunk["chunk_metadata"])
+        metadata = chunk["chunk_metadata"]
         assert chunk["source_file"] == original.source_file == chunk["s3_key"]
         assert chunk["file_hash"] == original.checksum_sha256
         assert chunk["optional_vector"] is True

@@ -162,25 +162,28 @@ def _kb_doc(document_id: str, score: float) -> Document:
     )
 
 
-async def _fetch_neighbours_across_fake_kbs(
-    requests: list[tuple[Any, str, int, int]],
-) -> dict[tuple[str, str], list[Document]]:
+def _fetch_neighbours_across_fake_kbs(knowledge_bases: list[Any]):
     """The cross-KB batch fetch over the fake vector DBs (the SQL itself is covered by the integration tests)."""
-    fetched: dict[tuple[str, str], list[Document]] = {}
-    for vector_db, document_id, center, window in requests:
-        by_document = await vector_db.fetch_neighbor_chunks_batch([(document_id, center, window)])
-        fetched[(vector_db.kb_id, document_id)] = by_document[document_id]
-    return fetched
+    vector_dbs = {kb.vector_db.kb_id: kb.vector_db for kb in knowledge_bases}
+
+    async def fetch(requests: list[tuple[str, str, int, int]]) -> dict[tuple[str, str], list[Document]]:
+        fetched: dict[tuple[str, str], list[Document]] = {}
+        for kb_id, document_id, center, window in requests:
+            by_document = await vector_dbs[kb_id].fetch_neighbor_chunks_batch([(document_id, center, window)])
+            fetched[(kb_id, document_id)] = by_document[document_id]
+        return fetched
+
+    return fetch
 
 
 @pytest.mark.asyncio
 async def test_multi_kb_expansion_runs_after_cross_kb_fusion(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "framework.knowledge.vectordb.pgvector_db.fetch_neighbor_chunks_across_kbs",
-        _fetch_neighbours_across_fake_kbs,
-    )
     kb_a = _FakeSearchOnlyKB("alpha", [_kb_doc("docA", 0.9), _kb_doc("docB", 0.8), _kb_doc("docC", 0.7)])
     kb_b = _FakeSearchOnlyKB("beta", [_kb_doc("docD", 0.85)])
+    monkeypatch.setattr(
+        "framework.knowledge.vectordb.pgvector_db.fetch_neighbor_chunks_across_kbs",
+        _fetch_neighbours_across_fake_kbs([kb_a, kb_b]),
+    )
 
     params = SearchParams(query="q", top_k=2, neighboring_chunks_count=1)
     result = await search_multiple_kbs(knowledge_bases=[kb_a, kb_b], params=params, limit=2)

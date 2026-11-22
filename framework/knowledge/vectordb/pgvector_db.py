@@ -1,4 +1,3 @@
-# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
 """
 PostgreSQL + pgvector chunk store for one knowledge base.
 
@@ -10,20 +9,17 @@ both with Reciprocal Rank Fusion.
 from __future__ import annotations
 
 import asyncio
-import contextlib
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import json
-import os
-import re
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlparse
 import uuid
 
 import asyncpg
 
 from config.settings import settings
-from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
-from framework.database.connection import _build_tenant_database_url, get_current_tenant
+from framework.database.connection import resolved_tenant_name, tenant_asyncpg_connection
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.file_access import managed_file_read_predicate
@@ -33,11 +29,8 @@ from framework.knowledge.metadata_filters import compile_metadata_filters
 from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
 from framework.knowledge.mixins.scoring import apply_freshness_boost
 from framework.knowledge.source_files import SourceGenerationConflict, SourceRemoval, SourceVersion
-from framework.llm.embedding_dimensions import (
-    EMBEDDING_STORAGE_DIMENSION,
-    EmbeddingDimensionError,
-    pad_to_storage_dimension,
-)
+from framework.knowledge.vectordb.reads import CHUNK_IDENTITY_COLUMNS, chunk_metadata
+from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -46,6 +39,8 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 MISSING_CACHE_FINGERPRINT = "__missing_kb_cache_fingerprint__"
+
+IndexStatePublisher = Callable[[asyncpg.Connection], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -74,32 +69,11 @@ class _PreparedDocumentChunkBatch:
     file_hash: str
 
 
-_shared_pools: dict[str, asyncpg.Pool] = {}
-_shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
-_shared_pool_lock = asyncio.Lock()
-_SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
-
-
-async def close_shared_pools(*, timeout_seconds: float = 10.0) -> None:
-    """Drain process-owned vector pools after users stop; bound stuck borrowers."""
-    async with _shared_pool_lock:
-        pools = list(_shared_pools.values())
-        try:
-            async with asyncio.timeout(timeout_seconds):
-                await asyncio.gather(*(pool.close() for pool in pools))
-        finally:
-            # Termination is synchronous and also handles a failed/cancelled drain.
-            for pool in pools:
-                pool.terminate()
-            _shared_pools.clear()
-            _shared_pool_loops.clear()
-
-
 # Oldest pgvector release with ``hnsw.iterative_scan``. Without it a filtered
 # HNSW probe stops after ``ef_search`` neighbours from every KB in the shared
 # table, so a small KB gets only the few of them that are its own rows.
 _MIN_PGVECTOR_VERSION = (0, 8, 0)
-_VALID_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_iterative_scan_verified_tenants: set[str | None] = set()
 
 
 def _parse_command_tag_count(result: str | None, command: str) -> int:
@@ -118,8 +92,14 @@ def _vec_to_literal(vec: list[float] | Any) -> str:
     return "[" + ", ".join(str(float(x)) for x in vec) + "]"
 
 
-async def _require_iterative_index_scan(conn: Any) -> None:
-    """Raise unless this database's pgvector extension supports iterative HNSW scans (0.8.0+)."""
+async def _require_iterative_index_scan(conn: asyncpg.Connection) -> None:
+    """Raise unless this tenant database's pgvector extension supports iterative HNSW scans (0.8.0+).
+
+    A tenant is checked once per process; the extension version changes only through migrations.
+    """
+    tenant = resolved_tenant_name()
+    if tenant in _iterative_scan_verified_tenants:
+        return
     installed = await conn.fetchval("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
     if installed is None:
         raise VectorDBError(
@@ -140,6 +120,7 @@ async def _require_iterative_index_scan(conn: Any) -> None:
             details={"installed_version": installed, "required_version": required},
             retryable=False,
         )
+    _iterative_scan_verified_tenants.add(tenant)
 
 
 def _canonical_document_uuid_source(source_file: str | None, document_id: str) -> str:
@@ -172,183 +153,17 @@ def _document_uuid_for_source(
 class PGVectorDB:
     """Chunk store and search for one knowledge base on PostgreSQL + pgvector."""
 
-    def __init__(
-        self,
-        *,
-        kb_id: str,
-        dsn: str | None = None,
-        table_name: str = "kb_documents",
-        additional_vector_fields: list[str] | None = None,
-    ):
+    def __init__(self, *, kb_id: str, additional_vector_fields: list[str] | None = None):
         if not isinstance(kb_id, str) or not kb_id:
             raise ValueError(f"PGVectorDB requires a non-empty kb_id, got {kb_id!r}")
-        # No DATABASE_URL fallback — that would silently downgrade tenant
-        # isolation. Caller passes an explicit dsn (tests/admin) or we
-        # build one from the current tenant context.
-        if dsn:
-            self._dsn = dsn
-        else:
-            tenant = get_current_tenant()
-            if not tenant:
-                raise ValueError(
-                    "PGVectorDB requires a tenant context (call set_current_tenant) "
-                    "or an explicit dsn. Silent fallback to DATABASE_URL has been "
-                    "removed because it can leak data across tenants."
-                )
-            tenant_dsn = _build_tenant_database_url(tenant)
-            # asyncpg requires postgresql:// (not postgresql+asyncpg://)
-            self._dsn = tenant_dsn.replace("postgresql+asyncpg://", "postgresql://")
-
-        # table_name + additional_vector_fields are interpolated directly
-        # into SQL (asyncpg can't parameterise identifiers); restrict to
-        # plain identifiers to remove the injection surface.
-        if not isinstance(table_name, str) or not _VALID_SQL_IDENTIFIER_RE.fullmatch(table_name):
-            raise ValueError(
-                f"Invalid table_name {table_name!r}: must be a valid SQL identifier "
-                "(letters, digits, underscore; cannot start with a digit)"
-            )
+        # Field names are interpolated into SQL as column names, so only the fixed field set is accepted.
         resolved_fields = list(additional_vector_fields or [])
         unknown_fields = sorted(set(resolved_fields) - set(KB_VECTOR_FIELDS))
         if unknown_fields:
             raise ValueError(f"Unknown vector fields {unknown_fields}; allowed fields are {list(KB_VECTOR_FIELDS)}")
-        self._pool: asyncpg.Pool | None = None
-        self.table_name = table_name
         self.kb_id = kb_id
         self.additional_vector_fields = resolved_fields
         self._fusion = ReciprocalRankFusion()
-
-    async def _ensure_pool(self):
-        current_loop = asyncio.get_running_loop()
-        dsn = self._dsn
-        cached = _shared_pools.get(dsn)
-        cached_loop = _shared_pool_loops.get(dsn)
-
-        if cached is not None and cached_loop is current_loop:
-            self._pool = cached
-            return
-
-        async with _shared_pool_lock:
-            cached = _shared_pools.get(dsn)
-            cached_loop = _shared_pool_loops.get(dsn)
-            if cached is not None and cached_loop is current_loop:
-                self._pool = cached
-                return
-
-            if cached is not None and cached_loop is not None and cached_loop.is_closed():
-                # Nothing can be awaited on a closed loop; drop its sockets and start over.
-                with contextlib.suppress(Exception):
-                    cached.terminate()
-                _shared_pools.pop(dsn, None)
-                _shared_pool_loops.pop(dsn, None)
-                cached = None
-
-            if cached is not None:
-                raise RuntimeError(
-                    "Shared PGVector pool belongs to another event loop; "
-                    "close shared pools on their owner loop before restarting"
-                )
-
-            pool = await asyncpg.create_pool(
-                dsn=dsn,
-                min_size=1,
-                max_size=_SHARED_POOL_MAX_SIZE,
-                **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
-            )
-            try:
-                async with pool.acquire() as conn:
-                    await _require_iterative_index_scan(conn)
-            except BaseException:
-                pool.terminate()
-                raise
-            _shared_pools[dsn] = pool
-            _shared_pool_loops[dsn] = current_loop
-            self._pool = pool
-
-    @staticmethod
-    def _parse_row_metadata(row: dict, *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Parse chunk_metadata from a DB row into a plain dict.
-
-        Handles JSONB (dict or str) and merges authoritative column values
-        (document_id, chunk_index, source_file, s3_key).
-        """
-        md_raw = row.get("chunk_metadata") or row.get("metadata") or {}
-        if isinstance(md_raw, str):
-            try:
-                md = json.loads(md_raw)
-            except (json.JSONDecodeError, TypeError):
-                md = {}
-        else:
-            md = dict(md_raw) if isinstance(md_raw, dict) else {}
-
-        # Authoritative columns override metadata values
-        for col in ("document_id", "chunk_index", "source_file", "s3_key"):
-            if col == "s3_key" and col in row and row[col] is None:
-                md.pop(col, None)
-            elif col in row and row[col] is not None:
-                md[col] = row[col]
-
-        if extra:
-            md.update(extra)
-
-        return md
-
-    async def _bootstrap(self):
-        """Create what Alembic does not own: an eval table.
-
-        Alembic owns the tenant ``kb_documents`` table, its field-vector columns and every index on it, so a
-        ``kb_documents`` store runs no DDL here.
-        """
-        await self._ensure_pool()
-        if self.table_name == "kb_documents":
-            return
-        vector_type = f"VECTOR({EMBEDDING_STORAGE_DIMENSION})"
-        async with self._pool.acquire() as conn:
-            await conn.execute(
-                f"""
-                CREATE TABLE IF NOT EXISTS {self.table_name} (
-                    id TEXT PRIMARY KEY,
-                    kb_id TEXT NOT NULL,
-                    document_id TEXT NOT NULL,
-                    chunk_index INTEGER NOT NULL,
-                    source_file TEXT NOT NULL,
-                    s3_key TEXT,
-                    file_hash TEXT,
-                    content TEXT NOT NULL,
-                    chunk_metadata JSONB,
-                    embedding {vector_type},
-                    title_embedding {vector_type},
-                    description_embedding {vector_type},
-                    context_embedding {vector_type},
-                    created_at TIMESTAMPTZ DEFAULT NOW(),
-                    updated_at TIMESTAMPTZ DEFAULT NOW(),
-                    content_tsvector TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', content)) STORED
-                );
-                """
-            )
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
-                f"ON {self.table_name}(kb_id, document_id, chunk_index);"
-            )
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx "
-                f"ON {self.table_name}(kb_id, source_file, chunk_index);"
-            )
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta "
-                f"ON {self.table_name} USING GIN (chunk_metadata);"
-            )
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts "
-                f"ON {self.table_name} USING GIN (content_tsvector);"
-            )
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_emb_hnsw ON {self.table_name} "
-                "USING hnsw (embedding vector_cosine_ops) WITH (m = 24, ef_construction = 200);"
-            )
-
-    def managed_file_read_predicate(self, denied_param: str) -> str:
-        """Apply exact file identities before ranking, counting or pagination."""
-        return managed_file_read_predicate(denied_param, include_source_inventory=self.table_name == "kb_documents")
 
     async def fetch_chunk_page(
         self,
@@ -363,7 +178,6 @@ class PGVectorDB:
         Returns ``(total_count, documents)``. ``source_file`` is the exact
         persisted source identity, not a basename or pattern.
         """
-        # Cast to UUID since migration creates kb_id as UUID type but PGVectorDB passes string
         where_sql = "kb_id = $1::uuid"
         params: list[Any] = [self.kb_id]
         if source_file:
@@ -372,99 +186,27 @@ class PGVectorDB:
         if denied_resource_ids:
             params.append(sorted(set(denied_resource_ids)))
             denied_param = f"${len(params)}::text[]"
-            where_sql += " AND " + self.managed_file_read_predicate(denied_param)
+            where_sql += " AND " + managed_file_read_predicate(denied_param)
         page_sql = (
             f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key "
-            f"FROM {self.table_name} WHERE {where_sql} "
+            f"FROM kb_documents WHERE {where_sql} "
             f"ORDER BY source_file, chunk_index, id LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
         )
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
-            total_count = await conn.fetchval(f"SELECT COUNT(*) FROM {self.table_name} WHERE {where_sql}", *params)
-            rows = await conn.fetch(page_sql, *params, page_size, (page - 1) * page_size)
-        return total_count, [
-            Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows
-        ]
-
-    async def fetch_document_chunks(self, document_id: str) -> list[Document]:
-        """
-        Fetch all chunks for a given logical document (document_id), ordered by chunk_index.
-        """
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
-            rows = await conn.fetch(
-                f"""
-                SELECT id, content, chunk_metadata, source_file, document_id, chunk_index, s3_key
-                FROM {self.table_name}
-                WHERE kb_id = $1 AND document_id = $2
-                ORDER BY chunk_index ASC
-                """,
-                self.kb_id,
-                document_id,
+        async with tenant_asyncpg_connection() as conn:
+            total_count = cast(
+                int, await conn.fetchval(f"SELECT COUNT(*) FROM kb_documents WHERE {where_sql}", *params)
             )
-        return [Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows]
+            rows = await conn.fetch(page_sql, *params, page_size, (page - 1) * page_size)
+        return total_count, [Document(id=r["id"], content=r["content"], metadata=chunk_metadata(r)) for r in rows]
 
     async def fetch_neighbor_chunks_batch(
         self,
         requests: list[tuple[str, int, int]],
     ) -> dict[str, list[Document]]:
         """Fetch neighbor chunks for multiple (document_id, center, window) in one round-trip."""
-        fetched = await fetch_neighbor_chunks_across_kbs([(self, *request) for request in requests])
+        fetched = await fetch_neighbor_chunks_across_kbs([(self.kb_id, *request) for request in requests])
         return {document_id: chunks for (_kb_id, document_id), chunks in fetched.items()}
 
-    async def fetch_neighbors_by_chunk_id(self, chunk_id: str, window: int) -> list[Document]:
-        """
-        Deterministic neighbor fetch using the chunk id pattern '<prefix>_<index>'.
-        Computes neighbor ids and fetches them in a single query.
-        """
-        # Parse prefix and center index
-        center_index = None
-        ids: list[str] = []
-        if ":" in chunk_id:
-            # New canonical format: {kb_id}:{document_uuid}:{chunk_index}
-            try:
-                kb_part, doc_uuid, idx_str = chunk_id.rsplit(":", 2)
-                center_index = int(idx_str)
-                base_prefix = f"{kb_part}:{doc_uuid}"
-                ids = [f"{base_prefix}:{i}" for i in range(max(center_index - window, 0), center_index + window + 1)]
-            except (ValueError, IndexError):
-                ids = []
-        elif "_" in chunk_id:
-            # Legacy underscore format: <prefix>_<index>
-            try:
-                prefix, idx_str = chunk_id.rsplit("_", 1)
-                center_index = int(idx_str)
-                ids = [f"{prefix}_{i}" for i in range(max(center_index - window, 0), center_index + window + 1)]
-            except (ValueError, IndexError):
-                ids = []
-        else:
-            ids = []
-        if not ids:
-            return []
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
-            rows = await conn.fetch(
-                f"""
-                SELECT id, content, chunk_metadata, s3_key
-                FROM {self.table_name}
-                WHERE kb_id = $1 AND id = ANY($2::text[])
-                """,
-                self.kb_id,
-                ids,
-            )
-        # Preserve input order by index
-        index_map = {idv: i for i, idv in enumerate(ids)}
-        docs = []
-        for r in sorted(rows, key=lambda rr: index_map.get(rr["id"], 10**9)):
-            md = self._parse_row_metadata(r)
-            # Parse chunk_index from canonical id suffix if not in metadata
-            if "chunk_index" not in md:
-                with contextlib.suppress(ValueError, IndexError):
-                    md["chunk_index"] = int(r["id"].rsplit(":" if ":" in r["id"] else "_", 1)[1])
-            docs.append(Document(id=r["id"], content=r["content"], metadata=md))
-        return docs
-
-    # Incremental update methods for document-level operations
     def _prepare_document_chunk_batch(self, batch: DocumentChunkBatch) -> _PreparedDocumentChunkBatch:
         if len(batch.chunks) != len(batch.embeddings):
             raise ValueError(f"Chunks ({len(batch.chunks)}) and embeddings ({len(batch.embeddings)}) count mismatch")
@@ -520,14 +262,8 @@ class PGVectorDB:
         records: list[tuple] = []
 
         for index, (chunk, embedding) in enumerate(zip(batch.chunks, batch.embeddings, strict=True)):
-            md = chunk.metadata or {}
-            if hasattr(md, "model_dump"):
-                md = md.model_dump()
-            elif not isinstance(md, dict):
-                md = dict(md)
-            md["document_id"] = batch.document_id
-            md["chunk_index"] = index
-            chunk_source_file = md.get("source_file") or batch.source_file or batch.document_id
+            # The identity columns are the only stored source of these keys.
+            md = {key: value for key, value in chunk.metadata.items() if key not in CHUNK_IDENTITY_COLUMNS}
             canonical_id = f"{self.kb_id}:{document_uuid}:{index}"
             records.append(
                 (
@@ -537,7 +273,7 @@ class PGVectorDB:
                     index,
                     chunk.content,
                     json.dumps(md),
-                    chunk_source_file,
+                    batch.source_file,
                     batch.s3_key,
                     batch.file_hash,
                     storage_literal(embedding),
@@ -567,7 +303,7 @@ class PGVectorDB:
 
     async def _insert_prepared_document_chunk_batch(
         self,
-        conn: Any,
+        conn: asyncpg.Connection,
         batches: list[_PreparedDocumentChunkBatch],
         existing_created_at: dict[str, Any],
     ) -> None:
@@ -576,8 +312,8 @@ class PGVectorDB:
         ]
         if records_with_timestamp:
             await conn.executemany(
-                f"""
-            INSERT INTO {self.table_name}
+                """
+            INSERT INTO kb_documents
             (id, kb_id, document_id, chunk_index, content, chunk_metadata,
              source_file, s3_key, file_hash, embedding,
              title_embedding, description_embedding, context_embedding, created_at)
@@ -588,20 +324,15 @@ class PGVectorDB:
             )
 
     async def _lock_source_batches(
-        self, conn: Any, batches: list[_PreparedDocumentChunkBatch], *, replace_all: bool
+        self, conn: asyncpg.Connection, batches: list[_PreparedDocumentChunkBatch], *, replace_all: bool
     ) -> tuple[list[str], list[str]]:
         """Admit exact generations under the same locks as chunk replacement.
 
         The KB lock covers missing source rows: registration cannot turn an
         untracked write into an unfenced write while this transaction is open.
-        Standalone vector tables do not own tenant source custody.
         """
         if len({batch.document_id for batch in batches}) != len(batches):
             raise ValueError("Document batches must refer to unique documents")
-        if self.table_name != "kb_documents":
-            if any(batch.source_version is not None for batch in batches):
-                raise ValueError("Source custody requires the canonical knowledge-base index")
-            return [], []
         kb = await conn.fetchrow(
             "SELECT id, config->>'cache_fingerprint' AS processing_fingerprint "
             "FROM knowledge_bases WHERE id = $1 FOR UPDATE",
@@ -638,7 +369,6 @@ class PGVectorDB:
                 or source["object_key"] != batch.s3_key
                 or source["source_file"] != batch.source_file
                 or (source["checksum_sha256"] is not None and source["checksum_sha256"] != batch.file_hash)
-                or any(record[6] != source["source_file"] for record in batch.records)
             ):
                 raise SourceGenerationConflict("Source changed or was removed before its index could be published")
             if source["processing_fingerprint"] != kb["processing_fingerprint"]:
@@ -659,16 +389,15 @@ class PGVectorDB:
                     replacements.add(target_id)
         return sorted(sources.keys() & batch_ids), sorted(replacements)
 
-    async def _synchronize_published_index_state(self, conn: Any) -> None:
+    async def _synchronize_published_index_state(self, conn: asyncpg.Connection) -> None:
         """Preserve management of an empty published KB and reactivate only its new readable index."""
-        if self.table_name == "kb_documents":
-            await conn.execute(
-                "WITH index_state AS (SELECT EXISTS (SELECT 1 FROM kb_documents WHERE kb_id = $1) AS has_chunks) "
-                "UPDATE knowledge_bases k SET is_active = i.has_chunks, source_index_empty = NOT i.has_chunks, "
-                "updated_at = NOW() FROM index_state i WHERE k.id = $1 "
-                "AND (k.is_active OR k.source_index_empty) AND k.is_active IS DISTINCT FROM i.has_chunks",
-                self.kb_id,
-            )
+        await conn.execute(
+            "WITH index_state AS (SELECT EXISTS (SELECT 1 FROM kb_documents WHERE kb_id = $1) AS has_chunks) "
+            "UPDATE knowledge_bases k SET is_active = i.has_chunks, source_index_empty = NOT i.has_chunks, "
+            "updated_at = NOW() FROM index_state i WHERE k.id = $1 "
+            "AND (k.is_active OR k.source_index_empty) AND k.is_active IS DISTINCT FROM i.has_chunks",
+            self.kb_id,
+        )
 
     async def _write_document_chunk_batches(
         self,
@@ -676,14 +405,9 @@ class PGVectorDB:
         *,
         replace_all: bool,
         job_ownership: BatchJobOwnership | None = None,
-        built_cache_fingerprint: str | None = None,
+        publish_index_state: IndexStatePublisher | None = None,
     ) -> int:
-        publishes_index_state = replace_all and job_ownership is not None
-        if publishes_index_state and built_cache_fingerprint is None:
-            raise ValueError("A claimed rebuild must name the cache fingerprint its index was built with")
-        await self._bootstrap()
-
-        async with self._pool.acquire() as conn, conn.transaction():
+        async with tenant_asyncpg_connection() as conn, conn.transaction():
             if job_ownership is not None:
                 from framework.batch.job_store import BatchJobClaimLost
 
@@ -706,15 +430,14 @@ class PGVectorDB:
             source_ids, replacements = await self._lock_source_batches(conn, batches, replace_all=replace_all)
             document_ids = [batch.document_id for batch in batches] + replacements
             existing_rows = await conn.fetch(
-                f"SELECT id, created_at FROM {self.table_name} "
-                "WHERE kb_id = $1 AND ($3 OR document_id = ANY($2::text[]))",
+                "SELECT id, created_at FROM kb_documents WHERE kb_id = $1 AND ($3 OR document_id = ANY($2::text[]))",
                 self.kb_id,
                 document_ids,
                 replace_all,
             )
             existing_created_at = {row["id"]: row["created_at"] for row in existing_rows}
             delete_result = await conn.execute(
-                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND ($3 OR document_id = ANY($2::text[]))",
+                "DELETE FROM kb_documents WHERE kb_id = $1 AND ($3 OR document_id = ANY($2::text[]))",
                 self.kb_id,
                 document_ids,
                 replace_all,
@@ -741,20 +464,8 @@ class PGVectorDB:
                     [batch.document_id for batch in batches if batch.records],
                 )
             await self._synchronize_published_index_state(conn)
-            if publishes_index_state:
-                # needs_reindex is cleared only while the stored settings fingerprint is the one this index was
-                # built with; a settings edit during the rebuild changes it, so the flag that edit set stays.
-                await conn.execute(
-                    "UPDATE knowledge_bases SET config=jsonb_set(jsonb_set(jsonb_set("
-                    "CASE WHEN config->>'cache_fingerprint' = $4 THEN config #- '{source_config,needs_reindex}' "
-                    "ELSE config END, '{source_paths}', $2::jsonb), "
-                    "'{chunkless_source_paths}', $3::jsonb), '{source_config,processing_status}', "
-                    "'\"ready\"'::jsonb), updated_at=NOW() WHERE id=$1",
-                    self.kb_id,
-                    json.dumps([batch.source_file for batch in batches]),
-                    json.dumps([batch.source_file for batch in batches if not batch.records]),
-                    built_cache_fingerprint,
-                )
+            if publish_index_state is not None:
+                await publish_index_state(conn)
 
         return deleted_count
 
@@ -824,13 +535,12 @@ class PGVectorDB:
         batches: list[DocumentChunkBatch],
         *,
         job_ownership: BatchJobOwnership | None = None,
-        built_cache_fingerprint: str | None = None,
+        publish_index_state: IndexStatePublisher | None = None,
     ) -> int:
         """Atomically replace every chunk in this KB with a rebuilt index.
 
-        A rebuild under a job claim also publishes the KB's index state and
-        must name ``built_cache_fingerprint``, the stored settings fingerprint
-        the rebuild loaded.
+        ``publish_index_state`` runs inside the replacement's transaction, after the chunk swap, so the
+        KB lifecycle's state write commits or rolls back with it.
         """
         if not batches:
             raise ValueError("At least one document batch is required for an atomic rebuild")
@@ -838,7 +548,7 @@ class PGVectorDB:
             self._prepare_document_chunk_batches(batches),
             replace_all=True,
             job_ownership=job_ownership,
-            built_cache_fingerprint=built_cache_fingerprint,
+            publish_index_state=publish_index_state,
         )
 
     async def publish_empty_source(
@@ -875,10 +585,7 @@ class PGVectorDB:
         denied_file_names: tuple[str, ...] = (),
     ) -> SourceRemoval:
         """Retire exact custody and chunks together; original-object cleanup belongs to the caller."""
-        if self.table_name != "kb_documents":
-            raise ValueError("Source custody requires the canonical knowledge-base index")
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn, conn.transaction():
+        async with tenant_asyncpg_connection() as conn, conn.transaction():
             if await conn.fetchval("SELECT id FROM knowledge_bases WHERE id = $1 FOR UPDATE", self.kb_id) is None:
                 raise SourceGenerationConflict("Knowledge base was removed before its source could be retired")
             object_key = await conn.fetchval(
@@ -897,17 +604,14 @@ class PGVectorDB:
             if object_key is None:
                 raise SourceGenerationConflict("Source changed or was removed before this removal")
             result = await conn.execute(
-                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2", self.kb_id, version.document_id
+                "DELETE FROM kb_documents WHERE kb_id = $1 AND document_id = $2", self.kb_id, version.document_id
             )
             await self._synchronize_published_index_state(conn)
         return SourceRemoval(object_key=object_key, chunks_deleted=_parse_command_tag_count(result, "DELETE"))
 
     async def source_inventory_is_complete(self) -> bool | None:
         """Validate published source projection in one read; None explicitly identifies an untracked KB."""
-        if self.table_name != "kb_documents":
-            return None
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
+        async with tenant_asyncpg_connection() as conn:
             return await conn.fetchval(
                 """
                 WITH sources AS (
@@ -942,9 +646,7 @@ class PGVectorDB:
         Returns:
             Number of chunks deleted
         """
-        await self._ensure_pool()
-
-        async with self._pool.acquire() as conn, conn.transaction():
+        async with tenant_asyncpg_connection() as conn, conn.transaction():
             await self._lock_source_batches(
                 conn,
                 [
@@ -961,7 +663,7 @@ class PGVectorDB:
                 replace_all=False,
             )
             result = await conn.execute(
-                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2", self.kb_id, document_id
+                "DELETE FROM kb_documents WHERE kb_id = $1 AND document_id = $2", self.kb_id, document_id
             )
 
             deleted_count = _parse_command_tag_count(result, "DELETE")
@@ -980,11 +682,9 @@ class PGVectorDB:
         Returns:
             Dict with file_hash, s3_key, chunk_count, etc. or None if not found
         """
-        await self._ensure_pool()
-
-        async with self._pool.acquire() as conn:
+        async with tenant_asyncpg_connection() as conn:
             row = await conn.fetchrow(
-                f"""
+                """
                 SELECT
                     file_hash,
                     s3_key,
@@ -992,7 +692,7 @@ class PGVectorDB:
                     COUNT(*) as chunk_count,
                     MIN(created_at) as created_at,
                     MAX(updated_at) as updated_at
-                FROM {self.table_name}
+                FROM kb_documents
                 WHERE kb_id = $1 AND document_id = $2
                 GROUP BY file_hash, s3_key, source_file
                 """,
@@ -1033,11 +733,9 @@ class PGVectorDB:
         Returns:
             List of document info dicts
         """
-        await self._ensure_pool()
-
-        async with self._pool.acquire() as conn:
+        async with tenant_asyncpg_connection() as conn:
             rows = await conn.fetch(
-                f"""
+                """
                 SELECT
                     document_id,
                     source_file,
@@ -1061,7 +759,7 @@ class PGVectorDB:
                     MAX(NULLIF(chunk_metadata->>'content_type', '')) as content_type,
                     MIN(created_at) as created_at,
                     MAX(updated_at) as updated_at
-                FROM {self.table_name}
+                FROM kb_documents
                 WHERE kb_id = $1
                 GROUP BY document_id, source_file, s3_key, file_hash
                 ORDER BY MAX(updated_at) DESC
@@ -1086,109 +784,6 @@ class PGVectorDB:
                 }
                 for row in rows
             ]
-
-    async def update_document_metadata(self, document_id: str, metadata: dict[str, Any]) -> int:
-        """
-        Update metadata for all chunks of a document without reprocessing.
-
-        Merges new metadata with existing (doesn't overwrite entirely).
-        Useful for post-processing enrichment like adding categories, tags, sentiment.
-
-        Args:
-            document_id: Document identifier
-            metadata: New metadata to merge (e.g., {"category": "support", "priority": "high"})
-
-        Returns:
-            Number of chunks updated
-
-        Example:
-            # Add category after initial ingestion
-            updated = await kb.vector_db.update_document_metadata(
-                "customer_guide",
-                {"category": "support", "urgency": "high"}
-            )
-        """
-        await self._ensure_pool()
-
-        import json
-
-        async with self._pool.acquire() as conn:
-            # Merge new metadata with existing using JSONB || operator
-            # AsyncPG expects JSON as string for JSONB type
-            metadata_json = json.dumps(metadata)
-
-            result = await conn.execute(
-                f"""
-                UPDATE {self.table_name}
-                SET chunk_metadata = COALESCE(chunk_metadata, '{{}}'::jsonb) || $1::jsonb,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE kb_id = $2 AND document_id = $3
-                """,
-                metadata_json,
-                self.kb_id,
-                document_id,
-            )
-
-            updated_count = _parse_command_tag_count(result, "UPDATE")
-
-        logger.info(f"Updated metadata for {updated_count} chunks in document '{document_id}'")
-        return updated_count
-
-    async def delete_by_metadata(self, metadata_filter: dict[str, Any]) -> int:
-        """
-        Delete all chunks matching a metadata filter.
-
-        Useful for bulk cleanup operations (e.g., remove all test documents,
-        delete all chunks with certain category).
-
-        Args:
-            metadata_filter: Metadata to match (e.g., {"category": "test"})
-
-        Returns:
-            Number of chunks deleted
-
-        Example:
-            # Remove all test documents
-            deleted = await kb.vector_db.delete_by_metadata({"test": True})
-
-            # Remove old documents
-            deleted = await kb.vector_db.delete_by_metadata({"year": "2020"})
-        """
-        await self._ensure_pool()
-
-        import json
-
-        async with self._pool.acquire() as conn, conn.transaction():
-            # Use JSONB @> operator (contains)
-            # AsyncPG expects JSON as string for JSONB type
-            filter_json = json.dumps(metadata_filter)
-
-            if self.table_name == "kb_documents":
-                if await conn.fetchval("SELECT id FROM knowledge_bases WHERE id = $1 FOR UPDATE", self.kb_id) is None:
-                    raise SourceGenerationConflict("Knowledge base was removed before its sources could change")
-                if await conn.fetchval(
-                    "SELECT EXISTS (SELECT 1 FROM kb_source_files s WHERE s.kb_id = $1 AND EXISTS "
-                    "(SELECT 1 FROM kb_documents d WHERE d.kb_id = s.kb_id AND d.document_id = s.document_id "
-                    "AND d.chunk_metadata @> $2::jsonb))",
-                    self.kb_id,
-                    filter_json,
-                ):
-                    raise SourceGenerationConflict("Retire sources by their generation before deleting their chunks")
-
-            result = await conn.execute(
-                f"""
-                DELETE FROM {self.table_name}
-                WHERE kb_id = $1 AND chunk_metadata @> $2::jsonb
-                """,
-                self.kb_id,
-                filter_json,
-            )
-
-            deleted_count = _parse_command_tag_count(result, "DELETE")
-
-        logger.info(f"Deleted {deleted_count} chunks matching metadata filter")
-
-        return deleted_count
 
     async def _semantic_search(
         self,
@@ -1243,8 +838,6 @@ class PGVectorDB:
         visited. Relaxed order is safe because the outer query re-ranks the
         candidates by blended similarity.
         """
-        await self._ensure_pool()
-
         # Push every filter into the DB so selectivity is applied BEFORE each
         # probe's ``LIMIT`` cut — otherwise a selective metadata filter against
         # the top vector matches can silently return zero rows even when
@@ -1253,8 +846,8 @@ class PGVectorDB:
         where_parts: list[str] = ["kb_id = $1"]
         if denied_resource_ids:
             params.append(sorted(set(denied_resource_ids)))
-            where_parts.append(self.managed_file_read_predicate(f"${len(params)}::text[]"))
-        meta_where, meta_params = self._compile_filters(metadata_filters, start_param=len(params) + 1)
+            where_parts.append(managed_file_read_predicate(f"${len(params)}::text[]"))
+        meta_where, meta_params = compile_metadata_filters(metadata_filters, start_param=len(params) + 1)
         if meta_where:
             where_parts.append(meta_where)
             params.extend(meta_params)
@@ -1344,12 +937,12 @@ class PGVectorDB:
         # restricted to the same filters; ``id`` is the PK so the union of PK
         # sets is the exact candidate superset for the blended re-rank.
         union_branches = [
-            f"(SELECT id FROM {self.table_name} WHERE {where_clause} AND embedding IS NOT NULL "
+            f"(SELECT id FROM kb_documents WHERE {where_clause} AND embedding IS NOT NULL "
             f"ORDER BY embedding <=> {body_vec_ph} LIMIT {cand_ph})"
         ]
         for col, vec_ph in probes:
             union_branches.append(
-                f"(SELECT id FROM {self.table_name} WHERE {where_clause} AND {col} IS NOT NULL "
+                f"(SELECT id FROM kb_documents WHERE {where_clause} AND {col} IS NOT NULL "
                 f"ORDER BY {col} <=> {vec_ph} LIMIT {cand_ph})"
             )
         cand_union = " UNION ".join(union_branches)
@@ -1361,14 +954,15 @@ class PGVectorDB:
         sql_final = (
             f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, t.s3_key, "
             f"({blended_expr}) AS similarity "
-            f"FROM {self.table_name} AS t "
+            "FROM kb_documents AS t "
             f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({cand_union}) AS cand)) "
             f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {cand_ph}"
         )
 
         # SET LOCAL lasts only for the explicit transaction, so the HNSW scan
         # settings apply to this query alone and never to the pooled session.
-        async with self._pool.acquire() as conn, conn.transaction():
+        async with tenant_asyncpg_connection() as conn, conn.transaction():
+            await _require_iterative_index_scan(conn)
             await conn.execute(
                 f"SET LOCAL hnsw.ef_search = {effective_ef}; "
                 "SET LOCAL hnsw.iterative_scan = relaxed_order; "
@@ -1379,7 +973,7 @@ class PGVectorDB:
         results: list[tuple[Document, float]] = []
         for row in rows:
             similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
-            md = self._parse_row_metadata(row, extra={"source": "semantic", "semantic_score": similarity})
+            md = chunk_metadata(row) | {"source": "semantic", "semantic_score": similarity}
             results.append((Document(id=row["id"], content=row["content"], metadata=md), similarity))
         return results
 
@@ -1387,10 +981,9 @@ class PGVectorDB:
         """Fetch stored vector embeddings for final result ids of this KB."""
         if not ids:
             return {}
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
+        async with tenant_asyncpg_connection() as conn:
             rows = await conn.fetch(
-                f"SELECT id, embedding FROM {self.table_name} WHERE kb_id = $1 AND id = ANY($2::text[])",
+                "SELECT id, embedding FROM kb_documents WHERE kb_id = $1 AND id = ANY($2::text[])",
                 self.kb_id,
                 ids,
             )
@@ -1438,8 +1031,8 @@ class PGVectorDB:
 
         if denied_resource_ids:
             params.append(sorted(set(denied_resource_ids)))
-            where_parts.append(self.managed_file_read_predicate(f"${len(params)}::text[]"))
-        meta_where, meta_params = self._compile_filters(metadata_filters, start_param=len(params) + 1)
+            where_parts.append(managed_file_read_predicate(f"${len(params)}::text[]"))
+        meta_where, meta_params = compile_metadata_filters(metadata_filters, start_param=len(params) + 1)
         if meta_where:
             where_parts.append(meta_where)
             params.extend(meta_params)
@@ -1460,51 +1053,46 @@ class PGVectorDB:
                        websearch_to_tsquery('english', $1),
                        32
                    ) as rank
-            FROM {self.table_name}
+            FROM kb_documents
             WHERE {where_clause}
             ORDER BY rank DESC, id ASC
             LIMIT ${len(params) + 1}
         """
         params.append(top_k)
 
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
+        async with tenant_asyncpg_connection() as conn:
             rows = await conn.fetch(sql, *params)
 
         results: list[tuple[Document, float]] = []
         for row in rows:
             rank = float(row["rank"]) if row["rank"] is not None else 0.0
-            md = self._parse_row_metadata(
-                row,
-                extra={"source": "keyword", "search_source": "keyword", "ts_rank_score": rank, "fts_rank": rank},
-            )
+            md = chunk_metadata(row) | {
+                "source": "keyword",
+                "search_source": "keyword",
+                "ts_rank_score": rank,
+                "fts_rank": rank,
+            }
             results.append((Document(id=row["id"], content=row["content"], metadata=md), rank))
         return results
 
     async def document_count(self) -> int:
         """Return the number of chunks stored for this KB; query errors propagate."""
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
-            return await conn.fetchval(f"SELECT COUNT(*) FROM {self.table_name} WHERE kb_id = $1", self.kb_id)
+        async with tenant_asyncpg_connection() as conn:
+            return cast(int, await conn.fetchval("SELECT COUNT(*) FROM kb_documents WHERE kb_id = $1", self.kb_id))
 
     async def distinct_source_files(self) -> set[str]:
         """Return distinct ``source_file`` identities indexed for this KB."""
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
-            rows = await conn.fetch(
-                f"SELECT DISTINCT source_file FROM {self.table_name} WHERE kb_id = $1",
-                self.kb_id,
-            )
-        return {row["source_file"] for row in rows if row["source_file"]}
+        async with tenant_asyncpg_connection() as conn:
+            rows = await conn.fetch("SELECT DISTINCT source_file FROM kb_documents WHERE kb_id = $1", self.kb_id)
+        return {row["source_file"] for row in rows}
 
     async def cache_fingerprints(self) -> set[str]:
         """Return distinct KB cache fingerprints stored on indexed chunks."""
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
+        async with tenant_asyncpg_connection() as conn:
             rows = await conn.fetch(
-                f"""
+                """
                 SELECT DISTINCT chunk_metadata->>'kb_cache_fingerprint' AS fingerprint
-                FROM {self.table_name}
+                FROM kb_documents
                 WHERE kb_id = $1
                 """,
                 self.kb_id,
@@ -1519,12 +1107,11 @@ class PGVectorDB:
         chunks bearing a different (stale-config) fingerprint still trigger
         a real rebuild.
         """
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
+        async with tenant_asyncpg_connection() as conn:
             result = await conn.execute(
-                f"""
-                UPDATE {self.table_name}
-                SET chunk_metadata = COALESCE(chunk_metadata, '{{}}'::jsonb)
+                """
+                UPDATE kb_documents
+                SET chunk_metadata = COALESCE(chunk_metadata, '{}'::jsonb)
                                      || jsonb_build_object('kb_cache_fingerprint', $2::text),
                     updated_at = CURRENT_TIMESTAMP
                 WHERE kb_id = $1
@@ -1536,36 +1123,17 @@ class PGVectorDB:
         return _parse_command_tag_count(result, "UPDATE")
 
     async def fetch_document_by_id(self, doc_id: str) -> Document | None:
-        """Look up one document by id.
-
-        Returns `None` for a clean miss; raises `RuntimeError` on backend
-        failure. The chunk-details endpoint
-        (`app/endpoints/knowledge_bases/chunk_details.py`) is the only
-        production caller and explicitly handles both branches — the miss
-        becomes a 404 and the raise becomes a 500. If a future caller
-        wants to swallow backend failures (e.g. `for chunk in batch:`
-        loops where one bad row shouldn't kill the whole pass), it should
-        catch `RuntimeError` at its own boundary rather than reverting
-        this function to silent-return-None semantics, which would hide
-        connectivity issues from the existing 500 path.
-        """
-        await self._ensure_pool()
-        async with self._pool.acquire() as conn:
-            try:
-                row = await conn.fetchrow(
-                    f"SELECT id, content, chunk_metadata, source_file, "
-                    f"document_id, chunk_index, s3_key "
-                    f"FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
-                    doc_id,
-                    self.kb_id,
-                )
-                if not row:
-                    return None
-                md = self._parse_row_metadata(row)
-                return Document(id=row["id"], content=row["content"], metadata=md)
-            except Exception as e:  # noqa: BLE001 — preserve lookup miss vs backend failure for callers
-                logger.warning(f"PG fetch_document_by_id failed for doc_id={doc_id}: {e}")
-                raise RuntimeError(f"Error fetching document by ID '{doc_id}'") from e
+        """Look up one chunk of this KB by id; ``None`` is a miss and query errors propagate."""
+        async with tenant_asyncpg_connection() as conn:
+            row = await conn.fetchrow(
+                "SELECT id, content, chunk_metadata, source_file, document_id, chunk_index, s3_key "
+                "FROM kb_documents WHERE id = $1 AND kb_id = $2",
+                doc_id,
+                self.kb_id,
+            )
+        if row is None:
+            return None
+        return Document(id=row["id"], content=row["content"], metadata=chunk_metadata(row))
 
     def _storage_query_embedding(self, query_embedding: list[float]) -> list[float]:
         """Zero-extend a query vector to the storage width; a wider or empty vector is a typed search error."""
@@ -1661,65 +1229,36 @@ class PGVectorDB:
         results.sort(key=lambda item: (-item[1], item[0].id))
         return results[:top_k]
 
-    async def load(self, _path: str):
-        """Initialize connection pool."""
-        await self._bootstrap()
-
-    def _compile_filters(self, filters: dict[str, Any] | None, *, start_param: int = 1) -> tuple[str, list[Any]]:
-        return compile_metadata_filters(filters, start_param=start_param)
-
-    async def close(self) -> None:
-        """
-        Clean up database connection pool and unregister from resource manager.
-        """
-        try:
-            self._pool = None
-
-            logger.debug(f"PGVector database connection closed for KB {self.kb_id}")
-
-        except Exception as e:  # noqa: BLE001 — teardown; don't mask other cleanup errors
-            logger.error(f"Error during PGVector database cleanup: {e}")
-            # Don't re-raise to avoid masking other cleanup errors
-
 
 async def fetch_neighbor_chunks_across_kbs(
-    requests: list[tuple[PGVectorDB, str, int, int]],
+    requests: list[tuple[str, str, int, int]],
 ) -> dict[tuple[str, str], list[Document]]:
-    """Fetch the chunk windows ``(database, document_id, center, window)`` of any number of KBs.
+    """Fetch the chunk windows ``(kb_id, document_id, center, window)`` of any number of KBs in one SELECT.
 
-    Issues one SELECT per distinct ``(dsn, table_name)`` -- one in practice, since
-    every KB of a tenant shares the tenant ``kb_documents`` table -- so the round
-    trips do not grow with the number of KBs or documents. Returns each
-    ``(kb_id, document_id)`` window's chunks in ``chunk_index`` order.
+    Every KB of a tenant shares the ``kb_documents`` table, so the round trips do not grow with the number
+    of KBs or documents. Returns each ``(kb_id, document_id)`` window's chunks in ``chunk_index`` order.
     """
-    groups: dict[tuple[str, str], list[tuple[PGVectorDB, str, int, int]]] = {}
-    for request in requests:
-        database = request[0]
-        groups.setdefault((database._dsn, database.table_name), []).append(request)
-
+    if not requests:
+        return {}
+    conditions: list[str] = []
+    params: list[object] = []
+    for kb_id, document_id, center, window in requests:
+        base = len(params)
+        conditions.append(
+            f"(kb_id = ${base + 1}::uuid AND document_id = ${base + 2} "
+            f"AND chunk_index BETWEEN ${base + 3} AND ${base + 4})"
+        )
+        params.extend([kb_id, document_id, max(center - window, 0), center + window])
+    async with tenant_asyncpg_connection() as conn:
+        rows = await conn.fetch(
+            "SELECT id, content, chunk_metadata, source_file, chunk_index, document_id, s3_key, kb_id "
+            f"FROM kb_documents WHERE {' OR '.join(conditions)} "
+            "ORDER BY kb_id, document_id, chunk_index ASC",
+            *params,
+        )
     fetched: dict[tuple[str, str], list[Document]] = {}
-    for (_dsn, table_name), group in groups.items():
-        conditions: list[str] = []
-        params: list[object] = []
-        for database, document_id, center, window in group:
-            base = len(params)
-            conditions.append(
-                f"(kb_id = ${base + 1} AND document_id = ${base + 2} "
-                f"AND chunk_index BETWEEN ${base + 3} AND ${base + 4})"
-            )
-            params.extend([database.kb_id, document_id, max(center - window, 0), center + window])
-        pool_owner = group[0][0]
-        await pool_owner._ensure_pool()
-        async with pool_owner._pool.acquire() as conn:
-            rows = await conn.fetch(
-                f"SELECT id, content, chunk_metadata, source_file, chunk_index, document_id, s3_key, kb_id "
-                f"FROM {table_name} WHERE {' OR '.join(conditions)} "
-                f"ORDER BY kb_id, document_id, chunk_index ASC",
-                *params,
-            )
-        for row in rows:
-            key = (str(row["kb_id"]), row["document_id"])
-            fetched.setdefault(key, []).append(
-                Document(id=row["id"], content=row["content"], metadata=PGVectorDB._parse_row_metadata(row))
-            )
+    for row in rows:
+        fetched.setdefault((str(row["kb_id"]), row["document_id"]), []).append(
+            Document(id=row["id"], content=row["content"], metadata=chunk_metadata(row))
+        )
     return fetched

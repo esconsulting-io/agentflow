@@ -119,6 +119,7 @@ async def test_is_cache_valid_backfills_when_chunks_have_no_fingerprint() -> Non
     fake_db = SimpleNamespace(
         document_count=AsyncMock(return_value=5),
         cache_fingerprints=AsyncMock(return_value={"__missing_kb_cache_fingerprint__"}),
+        source_inventory_is_complete=AsyncMock(return_value=None),
         distinct_source_files=AsyncMock(return_value={"legacy.txt"}),
         backfill_cache_fingerprint=AsyncMock(return_value=5),
     )
@@ -126,30 +127,6 @@ async def test_is_cache_valid_backfills_when_chunks_have_no_fingerprint() -> Non
 
     assert await kb._is_cache_valid() is True
     fake_db.backfill_cache_fingerprint.assert_awaited_once_with(build_kb_cache_fingerprint(kb))
-
-
-@pytest.mark.asyncio
-async def test_is_cache_valid_falls_through_when_backfill_unavailable() -> None:
-    kb = _kb()
-    fake_db = MagicMock(spec=["document_count", "cache_fingerprints"])
-    fake_db.document_count = AsyncMock(return_value=5)
-    fake_db.cache_fingerprints = AsyncMock(return_value={"__missing_kb_cache_fingerprint__"})
-    kb._vector_db = fake_db
-
-    assert await kb._is_cache_valid() is False
-
-
-@pytest.mark.asyncio
-async def test_is_cache_valid_returns_false_without_document_count_attr() -> None:
-    kb = _kb()
-
-    class VectorDBWithoutCount:
-        async def load(self, _path: str) -> None:
-            return None
-
-    kb._vector_db = VectorDBWithoutCount()
-
-    assert await kb._is_cache_valid() is False
 
 
 # ---------------------------------------------------------------------------
@@ -909,9 +886,6 @@ class _StatefulVectorDB:
         self.documents: dict[str, list] = {}
         self.source_files: dict[str, str] = {}
 
-    async def load(self, _path: str) -> None:
-        return None
-
     async def add_document_chunks(self, *, document_id, chunks, embeddings, source_file, **_kwargs):  # noqa: ARG002
         self.documents[document_id] = list(chunks)
         self.source_files[document_id] = source_file
@@ -925,6 +899,9 @@ class _StatefulVectorDB:
 
     async def document_count(self) -> int:
         return sum(len(chunks) for chunks in self.documents.values())
+
+    async def source_inventory_is_complete(self) -> None:
+        return None
 
     async def cache_fingerprints(self) -> set[str]:
         return {

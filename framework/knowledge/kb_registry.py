@@ -22,11 +22,8 @@ logger = get_logger()
 def _tenant_key() -> str:
     """Get the current tenant key for registry scoping."""
     from framework.database.connection import get_current_tenant
-    from framework.evals.knowledge import knowledge_cache_namespace
 
-    tenant = get_current_tenant() or "_default"
-    namespace = knowledge_cache_namespace()
-    return tenant if namespace is None else f"{tenant}:eval:{namespace}"
+    return get_current_tenant() or "_default"
 
 
 # Tenant-scoped storage
@@ -218,16 +215,3 @@ def clear(global_clear: bool = False) -> None:
         tenant = _tenant_key()
         _knowledge_bases.pop(tenant, None)
         _name_to_id.pop(tenant, None)
-
-
-async def close_current_eval_namespace() -> None:
-    """Release only this verified lease's KB instances; public caches stay intact."""
-    from framework.evals.knowledge import knowledge_cache_namespace
-
-    if knowledge_cache_namespace() is None:
-        return
-    namespace = _tenant_key()
-    instances = _knowledge_bases.pop(namespace, {})
-    _name_to_id.pop(namespace, None)
-    for kb in instances.values():
-        await kb.close()

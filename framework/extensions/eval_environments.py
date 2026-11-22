@@ -177,31 +177,6 @@ EvalEnvironmentJudgeAttemptPreparer = Callable[
 ]
 
 
-@dataclass(frozen=True, slots=True)
-class EvalEnvironmentKnowledgeSource:
-    """Prepared, read-only index for an existing entitled KB; never a caller override."""
-
-    source_paths: tuple[str, ...]
-    vector_table_name: str
-    source_digest: str
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.source_paths, tuple) or any(not _is_exact_string(path) for path in self.source_paths):
-            raise EvalEnvironmentError("eval knowledge source_paths must be exact strings in a tuple")
-        if (
-            not isinstance(self.vector_table_name, str)
-            or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", self.vector_table_name)
-            or self.vector_table_name == "kb_documents"
-        ):
-            raise EvalEnvironmentError("eval knowledge source requires an isolated SQL table identifier")
-        if not isinstance(self.source_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", self.source_digest):
-            raise EvalEnvironmentError("eval knowledge source_digest must be an exact SHA256")
-
-
-EvalEnvironmentKnowledgeSourceResolver = Callable[
-    [EvalEnvironmentAttemptRequest, EvalEnvironmentAttemptResources, str], Awaitable[EvalEnvironmentKnowledgeSource]
-]
-
 EvalEnvironmentMetadataSubjectResolver = Callable[
     [EvalEnvironmentAttemptRequest, EvalEnvironmentAttemptResources], Awaitable[SharedIntegrationSubject]
 ]
@@ -219,7 +194,6 @@ class EvalEnvironmentContribution:
     prepare_attempt: EvalEnvironmentAttemptPreparer | None = None
     verify_attempt: EvalEnvironmentAttemptVerifier | None = None
     prepare_judge_attempt: EvalEnvironmentJudgeAttemptPreparer | None = None
-    resolve_knowledge_source: EvalEnvironmentKnowledgeSourceResolver | None = None
     resolve_metadata_subject: EvalEnvironmentMetadataSubjectResolver | None = None
 
     def __post_init__(self) -> None:
@@ -240,7 +214,6 @@ class EvalEnvironmentContribution:
             "prepare_attempt",
             "verify_attempt",
             "prepare_judge_attempt",
-            "resolve_knowledge_source",
             "resolve_metadata_subject",
         ):
             hook = getattr(self, hook_name)
@@ -248,8 +221,6 @@ class EvalEnvironmentContribution:
                 raise EvalEnvironmentError(f"eval environment {hook_name} must be callable")
         if self.verify_attempt is not None and self.prepare_attempt is None:
             raise EvalEnvironmentError("eval environment verification requires an attempt preparer")
-        if self.resolve_knowledge_source is not None and self.verify_attempt is None:
-            raise EvalEnvironmentError("eval knowledge source resolution requires attempt verification")
         if self.resolve_metadata_subject is not None and self.verify_attempt is None:
             raise EvalEnvironmentError("eval metadata subject resolution requires attempt verification")
 
@@ -374,8 +345,6 @@ __all__ = [
     "EvalEnvironmentJudgeAttemptPreparer",
     "EvalEnvironmentJudgeAttemptRequest",
     "EvalEnvironmentKeyResolver",
-    "EvalEnvironmentKnowledgeSource",
-    "EvalEnvironmentKnowledgeSourceResolver",
     "EvalEnvironmentMetadataSubjectResolver",
     "EvalEnvironmentReferenceGuidance",
     "EvalEnvironmentReferenceGuidanceProvider",

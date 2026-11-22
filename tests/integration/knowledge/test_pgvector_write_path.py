@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import json
 import math
 import uuid
@@ -15,13 +16,17 @@ import uuid
 import asyncpg
 import pytest
 import pytest_asyncio
+from sqlalchemy import event
 
 from framework.batch.job_store import BatchJobOwnership
+from framework.database.connection import get_database
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import VectorDBError
+from framework.knowledge.index_state import publish_rebuilt_index_state
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
 from framework.llm.embedding_dimensions import EmbeddingDimensionError
+from tests.fixtures.vector_store import tenant_asyncpg_dsn
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge, pytest.mark.asyncio]
 
@@ -59,7 +64,7 @@ async def _publish(db: PGVectorDB, document_id: str, vectors: list[list[float]])
 @pytest_asyncio.fixture
 async def tenant_conn(processing_tenant):
     """A raw connection to the migrated tenant database."""
-    conn = await asyncpg.connect(PGVectorDB(kb_id=str(uuid.uuid4()))._dsn)
+    conn = await asyncpg.connect(tenant_asyncpg_dsn())
     try:
         yield conn
     finally:
@@ -190,7 +195,13 @@ async def test_claimed_rebuild_clears_needs_reindex_only_for_the_settings_it_bui
                 )
             ],
             job_ownership=ownership,
-            built_cache_fingerprint=built,
+            publish_index_state=partial(
+                publish_rebuilt_index_state,
+                kb_id=kb_id,
+                source_files=["policy.md"],
+                chunkless_source_files=[],
+                built_cache_fingerprint=built,
+            ),
         )
         config = json.loads(await tenant_conn.fetchval("SELECT config FROM knowledge_bases WHERE id = $1::uuid", kb_id))
     finally:
@@ -199,3 +210,50 @@ async def test_claimed_rebuild_clears_needs_reindex_only_for_the_settings_it_bui
     assert config["source_paths"] == ["policy.md"]
     assert config["source_config"]["processing_status"] == "ready"
     assert config["source_config"].get("needs_reindex") is (True if edited_during_rebuild else None)
+
+
+async def test_vector_store_reads_lease_the_tenant_engine_pool(processing_tenant):
+    """Fails when the vector layer reads through a connection outside the tenant engine's pool and admission."""
+    db = PGVectorDB(kb_id=await _new_kb(processing_tenant))
+    engine = (await get_database()).engine
+    checkouts: list[object] = []
+
+    def record_checkout(dbapi_connection, _record, _proxy) -> None:
+        checkouts.append(dbapi_connection)
+
+    event.listen(engine.sync_engine, "checkout", record_checkout)
+    try:
+        assert await db.document_count() == 0
+    finally:
+        event.remove(engine.sync_engine, "checkout", record_checkout)
+
+    assert len(checkouts) == 1
+
+
+async def test_chunk_identities_are_stored_and_read_only_from_their_columns(processing_tenant, tenant_conn):
+    """Fails when chunk metadata stores copies of, or overrides, the four chunk identity columns."""
+    kb_id = await _new_kb(processing_tenant)
+    db = PGVectorDB(kb_id=kb_id)
+    stale = {"document_id": "stale", "chunk_index": 7, "source_file": "stale.md", "s3_key": "stale", "team": "ops"}
+    await db.add_document_chunks(
+        document_id="policy",
+        chunks=[Document(id="policy-0", content="Policy text", metadata=stale)],
+        embeddings=[_unit(1, _STORAGE_DIM)],
+        file_hash="0" * 64,
+        s3_key=f"knowledge_bases/{kb_id}/policy.md",
+        source_file="policy.md",
+    )
+
+    stored = await tenant_conn.fetchval("SELECT chunk_metadata FROM kb_documents WHERE kb_id = $1::uuid", kb_id)
+    [(document, _score)] = await db.search(
+        _unit(1, _STORAGE_DIM), top_k=1, threshold=0.0, query="", search_type="semantic"
+    )
+
+    assert json.loads(stored) == {"team": "ops"}
+    assert {key: document.metadata[key] for key in ("document_id", "chunk_index", "source_file", "s3_key", "team")} == {
+        "document_id": "policy",
+        "chunk_index": 0,
+        "source_file": "policy.md",
+        "s3_key": f"knowledge_bases/{kb_id}/policy.md",
+        "team": "ops",
+    }

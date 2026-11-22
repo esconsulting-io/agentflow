@@ -29,7 +29,6 @@ async def _kb_with_chunk(tenant: str, name: str, content: str, **settings) -> st
         name=name, description="search weight isolation", tenant=tenant, source_paths=["notes.txt"], **settings
     )
     await kb.save_to_database()
-    await kb.vector_db._bootstrap()
     document_id = uuid.uuid4().hex
     async with get_async_session() as session:
         await session.execute(
@@ -52,7 +51,6 @@ async def _kb_with_chunk(tenant: str, name: str, content: str, **settings) -> st
             },
         )
         await session.commit()
-    await kb.vector_db.close()
     return kb.id
 
 

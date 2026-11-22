@@ -22,6 +22,7 @@ from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.source_files import read_source_file_page
 from framework.services.s3_service import build_s3_key
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.vector_store import document_chunks
 from tests.integration.test_kb_source_custody import _register, _source, _write
 from tests.integration.test_kb_source_inventory import _set_access, _with_denials
 
@@ -289,7 +290,7 @@ async def test_untracked_file_kb_stays_searchable_and_file_changes_name_recreati
     assert store.objects == {} and len(store.deletions) == 1
     assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
     assert await _chunks(kb) == [(legacy.document_id, "Original searchable evidence")]
-    assert (await database.fetch_document_chunks(legacy.document_id))[0].content == "Original searchable evidence"
+    assert (await document_chunks(database.kb_id, legacy.document_id))[0].content == "Original searchable evidence"
 
 
 async def test_lost_admission_acknowledgement_never_deletes_accepted_originals(

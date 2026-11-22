@@ -146,10 +146,8 @@ async def seeded() -> AsyncIterator[Seeded]:
     finally:
         clear_context()
         from framework.knowledge import kb_registry
-        from framework.knowledge.vectordb.pgvector_db import close_shared_pools
 
         kb_registry.clear(global_clear=True)
-        await close_shared_pools()
         await close_database()
         await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 

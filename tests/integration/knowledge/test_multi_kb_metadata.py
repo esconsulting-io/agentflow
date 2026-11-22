@@ -44,6 +44,7 @@ async def catalog(monkeypatch):
             text("""
                 CREATE TEMP TABLE kb_documents (
                     id text PRIMARY KEY, kb_id uuid, document_id text, source_file text,
+                    chunk_index integer DEFAULT 0, s3_key text,
                     content text DEFAULT 'Same text from different sources', chunk_metadata jsonb
                 ) ON COMMIT DROP
             """)
@@ -84,10 +85,23 @@ async def catalog(monkeypatch):
             async with CountedSession(bind=connection) as value:
                 yield value
 
+        driver = (await connection.get_raw_connection()).driver_connection
+
+        class CountedChunkConnection:
+            async def fetch(self, query, *params):
+                reads.append(query)
+                return await driver.fetch(query, *params)
+
+        @asynccontextmanager
+        async def chunk_connection():
+            # The samples read this connection's temporary tables inside its open transaction.
+            yield CountedChunkConnection()
+
         async def agent_refs(identifiers):
             return {identifier: [] for identifier in identifiers}
 
         monkeypatch.setattr(metadata_routes, "get_async_session", session)
+        monkeypatch.setattr(metadata_routes, "tenant_asyncpg_connection", chunk_connection)
         monkeypatch.setattr(
             list_get,
             "get_database",
@@ -174,7 +188,7 @@ async def test_bulk_sample_is_one_read_preserves_sources_and_filters_files_befor
     assert body["samples"] == [{"kb_id": identifier, "sample_count": 100} for identifier in reversed(selected)]
     assert body["total_documents_analyzed"] == 100 * count
     fields = {field["value"]: field for field in body["fields"]}
-    assert set(fields) == {"amount", "approved", "region"}
+    assert set(fields) == {"amount", "approved", "region", "source_file", "chunk_index"}
     assert (
         fields["amount"]["type"],
         fields["amount"]["min"],
@@ -183,8 +197,10 @@ async def test_bulk_sample_is_one_read_preserves_sources_and_filters_files_befor
     ) == ("number", 0, 99, 100)
     assert fields["approved"]["sample_values"] == [False]
     assert fields["region"]["type"] == ("select" if count == 1 else "unsupported")
-    assert len(catalog.reads) == 1
-    assert catalog.reads[0].lstrip().startswith("WITH readable")
+    # One authorization read and one sample read, whatever the number of KBs.
+    assert len(catalog.reads) == 2
+    assert catalog.reads[0].lstrip().startswith("SELECT k.id::text AS kb_id FROM knowledge_bases")
+    assert "unnest($1::uuid[])" in catalog.reads[1]
     KnowledgeBase.initialize.assert_not_awaited()
 
 
@@ -262,7 +278,7 @@ async def test_metadata_and_list_have_same_scope_and_read_boundary(catalog, case
             "message": "One or more selected knowledge bases are unavailable.",
             "details": None,
         }
-    assert len(catalog.reads) == 1
+    assert len(catalog.reads) == (2 if visible else 1)
 
 
 async def test_empty_sample_and_qualified_file_denial_are_exact(catalog):
@@ -277,7 +293,7 @@ async def test_empty_sample_and_qualified_file_denial_are_exact(catalog):
     principal = runtime_principal(catalog.owner, scope=True, decisions=[decision("managed_file", f"{second}/source-0")])
     response = await request(principal, "POST", json={"kb_ids": [first, second], "sample_size": 10})
     assert response.status_code == 200, response.text
-    assert response.json()["fields"] == []
+    assert {field["value"] for field in response.json()["fields"]} == {"chunk_index", "source_file"}
 
     assert response.json()["samples"] == [{"kb_id": first, "sample_count": 0}, {"kb_id": second, "sample_count": 10}]
     assert response.json()["total_documents_analyzed"] == 10
@@ -290,7 +306,7 @@ async def test_empty_sample_and_qualified_file_denial_are_exact(catalog):
         {"id": second},
     )
     response = await request(principal, "POST", json={"kb_ids": [second], "sample_size": 10})
-    assert response.json()["fields"] == []
+    assert {field["value"] for field in response.json()["fields"]} == {"chunk_index", "source_file"}
 
 
 async def test_admin_catalog_mode_preserves_machine_authority_without_widening_metadata_access(catalog):

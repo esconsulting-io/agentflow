@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.batch.job_store import get_status, recover_stale_batch_jobs
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, tenant_asyncpg_connection
 from framework.database.migration_models import Agent, AgentKnowledgeBases
 from framework.knowledge import creation_runtime, refresh
 from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
@@ -428,7 +428,7 @@ async def test_migration_finishes_inflight_web_process_creations(source_kb, proc
             await kb.save_to_database(is_active=False, processing_status=status)
             ids[name] = kb.id
             if chunks:
-                async with database._pool.acquire() as conn:
+                async with tenant_asyncpg_connection() as conn:
                     await conn.execute(
                         "INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, source_file, s3_key, "
                         "chunk_metadata, created_at, updated_at) "
@@ -656,7 +656,7 @@ async def test_refresh_started_before_an_edit_keeps_the_edit_and_its_refresh_req
     assert edits == [200]
     job = await get_status(refresh_job)
     assert job["status"] == "completed", job["error"]
-    kb = await KnowledgeBase.load_from_database(kb_id, metadata_only=True)
+    kb = await KnowledgeBase.load_from_database(kb_id)
     assert kb is not None
     assert kb.description == "Edited during the crawl"
     website_config = kb.source_config["website"]
@@ -696,7 +696,7 @@ async def test_edit_conflicts_only_with_a_write_committed_between_its_read_and_i
         "message": "This knowledge base changed while your update was being saved. Reload it and try again.",
         "details": {"knowledge_base_id": kb_id},
     }
-    kb = await KnowledgeBase.load_from_database(kb_id, metadata_only=True)
+    kb = await KnowledgeBase.load_from_database(kb_id)
     assert kb is not None
     assert (kb.description, kb.chunk_size, kb.source_config["processing_status"]) == (
         "Course policies",
@@ -708,7 +708,7 @@ async def test_edit_conflicts_only_with_a_write_committed_between_its_read_and_i
     retried = await _patch(f"/api/v1/knowledge-bases/{kb_id}", json=edit)
 
     assert retried.status_code == 200, retried.text
-    kb = await KnowledgeBase.load_from_database(kb_id, metadata_only=True)
+    kb = await KnowledgeBase.load_from_database(kb_id)
     assert kb is not None
     assert (kb.description, kb.chunk_size, kb.source_config["processing_status"]) == (
         "Conflicting edit",

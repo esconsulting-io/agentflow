@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable
 import contextlib
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import inspect
 import os
@@ -47,7 +48,6 @@ from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_names,
     runtime_managed_file_is_enabled,
 )
-from framework.extensions.eval_environments import EvalEnvironmentKnowledgeSource
 
 # Import knowledge base components
 from framework.knowledge.base import (
@@ -63,6 +63,7 @@ from framework.knowledge.constants import DEFAULT_CONTEXT_MAX_CHARS
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.enrichment import EnrichmentSchema
 from framework.knowledge.exceptions import IndexingError, SearchError, SearchTimeoutError
+from framework.knowledge.index_state import publish_rebuilt_index_state
 from framework.knowledge.kb_config import REMOVED_SOURCE_TYPES, KBConfig, RemovedKnowledgeSourceTypeError
 
 # Import VDB types
@@ -267,8 +268,6 @@ class KnowledgeBase:
 
         # Basic properties
         self._id = str(uuid.uuid4())
-        self._eval_source: EvalEnvironmentKnowledgeSource | None = None
-        self._eval_namespace: str | None = None
         self.name = cfg.name
         self.description = cfg.description
         self.available = True
@@ -497,8 +496,6 @@ class KnowledgeBase:
 
     async def _is_cache_valid(self) -> bool:
         """Check if KB already has data (no need to rebuild)."""
-        if not hasattr(self.vector_db, "document_count"):
-            return False
         count = await self.vector_db.document_count()
         if count <= 0:
             return False
@@ -506,36 +503,29 @@ class KnowledgeBase:
         if self._db_backed:
             await self._prepare_embedding_model()
 
-        get_fingerprints = getattr(self.vector_db, "cache_fingerprints", None)
-        if callable(get_fingerprints):
-            get_fingerprints_fn = cast(Callable[[], Awaitable[set[str]]], get_fingerprints)
-            fingerprints = await get_fingerprints_fn()
-            expected = build_kb_cache_fingerprint(self)
-            if fingerprints != {expected}:
-                if self._eval_source is not None:
-                    return False
-                # Legacy chunks predate fingerprint tracking. Stamp them in
-                # place rather than re-embedding what we'd produce
-                # identically — a real config change would have left a
-                # different fingerprint, not no fingerprint at all.
-                backfill_attr = getattr(self.vector_db, "backfill_cache_fingerprint", None)
-                effective_model = self._current_embedding_model()
-                configured_model = getattr(self.embedder, "model", None)
-                if fingerprints == {MISSING_CACHE_FINGERPRINT} and effective_model != configured_model:
-                    return False
-                if fingerprints == {MISSING_CACHE_FINGERPRINT} and callable(backfill_attr):
-                    backfill_fn = cast(Callable[[str], Awaitable[int]], backfill_attr)
-                    stamped = await backfill_fn(expected)
-                    logger.info(
-                        f"KB '{self.name}' backfilled cache fingerprint on legacy chunks",
-                        data={"kb_id": self.id, "fingerprint": expected, "rows_updated": stamped},
-                    )
-                else:
-                    logger.info(
-                        f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
-                        data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
-                    )
-                    return False
+        fingerprints = await self.vector_db.cache_fingerprints()
+        expected = build_kb_cache_fingerprint(self)
+        if fingerprints != {expected}:
+            # Legacy chunks predate fingerprint tracking. Stamp them in
+            # place rather than re-embedding what we'd produce
+            # identically — a real config change would have left a
+            # different fingerprint, not no fingerprint at all.
+            effective_model = self._current_embedding_model()
+            configured_model = getattr(self.embedder, "model", None)
+            if fingerprints == {MISSING_CACHE_FINGERPRINT} and effective_model != configured_model:
+                return False
+            if fingerprints == {MISSING_CACHE_FINGERPRINT}:
+                stamped = await self.vector_db.backfill_cache_fingerprint(expected)
+                logger.info(
+                    f"KB '{self.name}' backfilled cache fingerprint on legacy chunks",
+                    data={"kb_id": self.id, "fingerprint": expected, "rows_updated": stamped},
+                )
+            else:
+                logger.info(
+                    f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
+                    data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
+                )
+                return False
 
         cache_is_complete = await self._cache_covers_source_paths()
         if cache_is_complete:
@@ -557,15 +547,10 @@ class KnowledgeBase:
         """
         if self.source_type in {"website", "url"}:
             return True
-        if callable(getattr(type(self.vector_db), "source_inventory_is_complete", None)):
-            inventory_complete = await self.vector_db.source_inventory_is_complete()
-            if inventory_complete is not None:
-                return inventory_complete
-        get_source_files = getattr(self.vector_db, "distinct_source_files", None)
-        if not callable(get_source_files):
-            return True
-        get_source_files_fn = cast(Callable[[], Awaitable[set[str]]], get_source_files)
-        indexed_source_files = await get_source_files_fn()
+        inventory_complete = await self.vector_db.source_inventory_is_complete()
+        if inventory_complete is not None:
+            return inventory_complete
+        indexed_source_files = await self.vector_db.distinct_source_files()
         configured = set(self.source_paths)
         represented = set(indexed_source_files)
         unexpected = []
@@ -628,11 +613,7 @@ class KnowledgeBase:
         if self.vector_db_type != "pgvector":
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}. Only 'pgvector' is supported.")
 
-        return PGVectorDB(
-            kb_id=self._id,
-            table_name="kb_documents" if self._eval_source is None else self._eval_source.vector_table_name,
-            additional_vector_fields=self.multi_vector_fields,
-        )
+        return PGVectorDB(kb_id=self._id, additional_vector_fields=self.multi_vector_fields)
 
     def _file_extraction_kwargs(self) -> dict[str, Any]:
         from framework.knowledge.sources.image_text import file_image_text_config
@@ -702,10 +683,7 @@ class KnowledgeBase:
         """Attach stored vector embeddings for final MMR candidates."""
         if not documents:
             return
-        fetch_embeddings = getattr(self.vector_db, "fetch_embeddings_by_ids", None)
-        if fetch_embeddings is None:
-            return
-        embeddings = await fetch_embeddings([str(doc.id) for doc in documents if doc.id])
+        embeddings = await self.vector_db.fetch_embeddings_by_ids([str(doc.id) for doc in documents if doc.id])
         for doc in documents:
             embedding = embeddings.get(str(doc.id))
             if embedding is not None:
@@ -767,19 +745,6 @@ class KnowledgeBase:
         """Get the unique ID of the knowledge base."""
         return self._id
 
-    async def _require_eval_read_scope(self) -> None:
-        from framework.evals.attempt import verify_eval_attempt
-        from framework.evals.knowledge import knowledge_cache_namespace
-        from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase, EvalEnvironmentError
-
-        namespace = knowledge_cache_namespace()
-        if self._eval_source is not None:
-            if namespace is None or namespace != self._eval_namespace:
-                raise EvalEnvironmentError("eval knowledge instance is outside its bound generation")
-            await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
-        elif namespace is not None:
-            raise EvalEnvironmentError("public knowledge instance cannot serve a bound private eval")
-
     async def initialize(self) -> None:
         """Open the runtime of a persisted knowledge base.
 
@@ -789,7 +754,6 @@ class KnowledgeBase:
         """
         if self.source_type in REMOVED_SOURCE_TYPES:
             raise RemovedKnowledgeSourceTypeError(kb_name=self.name, source_type=self.source_type)
-        await self._require_eval_read_scope()
         async with self._init_lock:
             if self._initialized:
                 return
@@ -804,11 +768,7 @@ class KnowledgeBase:
                 # compared with stored chunks.
                 self._vector_db = self._create_vector_db()
                 count = await self.vector_db.document_count()
-                if self._eval_source is not None and (
-                    (count == 0 and self.source_paths) or (count > 0 and not await self._is_cache_valid())
-                ):
-                    raise ValueError("eval knowledge index is missing or has a stale fingerprint")
-                if self._eval_source is None and count > 0 and not await self._is_cache_valid():
+                if count > 0 and not await self._is_cache_valid():
                     # A stale index cannot be served; searches fail closed until reindex.
                     self._embedding_model_mismatch = self._current_embedding_model()
 
@@ -850,8 +810,6 @@ class KnowledgeBase:
         base adds its readable files and records unreadable ones as failed.
         Published rebuilds keep the strict, replace-all default.
         """
-        if self._eval_source is not None:
-            raise ValueError("eval knowledge indexes must be prepared before reads; rebuild is forbidden")
         if allow_partial_website_crawl and (self.source_type != "website" or not force_rebuild):
             raise ValueError("Partial website crawls require an explicit website rebuild")
         if job_ownership is not None and (managed_sources is None or not force_rebuild):
@@ -892,7 +850,6 @@ class KnowledgeBase:
                 and not self._force_rebuild_after_failure
                 and await self._is_cache_valid()
             ):
-                await self.vector_db.load("")
                 return set()
 
             indexed_document_ids: set[str] = set()
@@ -1127,7 +1084,15 @@ class KnowledgeBase:
                         await self.vector_db.replace_all_document_chunks(
                             document_batches,
                             job_ownership=job_ownership,
-                            built_cache_fingerprint=self.persisted_cache_fingerprint,
+                            publish_index_state=partial(
+                                publish_rebuilt_index_state,
+                                kb_id=self.id,
+                                source_files=[batch.source_file for batch in document_batches],
+                                chunkless_source_files=[
+                                    batch.source_file for batch in document_batches if not batch.chunks
+                                ],
+                                built_cache_fingerprint=self.persisted_cache_fingerprint,
+                            ),
                         )
                     else:
                         await self.vector_db.add_document_chunk_batches(document_batches, job_ownership=job_ownership)
@@ -1628,7 +1593,6 @@ class KnowledgeBase:
             # With default params
             results = await kb.search("my query")
         """
-        await self._require_eval_read_scope()
         if self._initialized:
             await self._prepare_embedding_model()
         if self._embedding_model_mismatch:
@@ -1927,8 +1891,6 @@ class KnowledgeBase:
         *,
         include_unavailable: bool = False,
         include_inactive: bool = False,
-        eval_source: EvalEnvironmentKnowledgeSource | None = None,
-        metadata_only: bool = False,
         include_empty: bool = False,
     ) -> KnowledgeBase | None:
         """Load KB from PostgreSQL by UUID.
@@ -1938,14 +1900,6 @@ class KnowledgeBase:
         provisional row without making it discoverable to either caller.
         """
         db = await get_database()
-        if eval_source is None:
-            from framework.evals.knowledge import knowledge_base_is_selected, resolve_knowledge_source
-
-            if not knowledge_base_is_selected(kb_id):
-                return None
-            if not metadata_only:
-                eval_source = await resolve_knowledge_source(kb_id)
-
         async with db.async_session_factory() as session:
             query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
             if not include_inactive:
@@ -2011,12 +1965,6 @@ class KnowledgeBase:
             ):
                 raise ValueError(f"KB {kb_id} has invalid chunkless source paths in database")
             kb._chunkless_source_paths = set(chunkless_source_paths)
-            kb._eval_source = eval_source
-            if eval_source is not None:
-                from framework.evals.knowledge import knowledge_cache_namespace
-
-                kb._eval_namespace = knowledge_cache_namespace()
-                kb.source_paths = list(eval_source.source_paths)
             kb._db_backed = True
             kb.persisted_cache_fingerprint = config.get("cache_fingerprint")
             kb.available = bool(record.available)
@@ -2029,66 +1977,6 @@ class KnowledgeBase:
             kb.enrichment_completed_at = getattr(record, "enrichment_completed_at", None)
 
             return kb
-
-    async def list_documents(
-        self,
-        metadata_filters: dict[str, Any] | None = None,
-        limit: int | None = None,
-        offset: int = 0,
-        include_content: bool = True,
-        denied_resource_ids: list[str] | None = None,
-    ) -> list[Document]:
-        """List documents with optional metadata filtering."""
-        if not self._initialized:
-            await self.initialize()
-
-        documents: list[Document] = []
-        vdb = self.vector_db
-
-        if hasattr(vdb, "_pool"):
-            await vdb._ensure_pool()
-            params: list[Any] = [self.id]
-            where_parts = ["kb_id = $1"]
-            if denied_resource_ids:
-                params.append(sorted(set(denied_resource_ids)))
-                denied_param = f"${len(params)}::text[]"
-                where_parts.append(vdb.managed_file_read_predicate(denied_param))
-            if metadata_filters:
-                filters_sql, filter_params = vdb._compile_filters(metadata_filters, start_param=len(params) + 1)
-                if filters_sql:
-                    where_parts.append(filters_sql)
-                    params.extend(filter_params)
-
-            order_clause = "ORDER BY id ASC"
-
-            limit_clause = ""
-            if limit is not None:
-                if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
-                    raise ValueError("limit must be a non-negative integer")
-                params.append(limit)
-                limit_clause = f" LIMIT ${len(params)}"
-            offset_clause = ""
-            if offset:
-                if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-                    raise ValueError("offset must be a non-negative integer")
-                params.append(offset)
-                offset_clause = f" OFFSET ${len(params)}"
-
-            async with vdb._pool.acquire() as conn:
-                selected_columns = "id, chunk_metadata, document_id, chunk_index, source_file, s3_key"
-                if include_content:
-                    selected_columns += ", content"
-                rows = await conn.fetch(
-                    f"SELECT {selected_columns} FROM {vdb.table_name} "
-                    f"WHERE {' AND '.join(where_parts)} {order_clause}{limit_clause}{offset_clause}",
-                    *params,
-                )
-                for row in rows:
-                    metadata = vdb._parse_row_metadata(row)
-                    content = row["content"] if include_content else ""
-                    documents.append(Document(id=row["id"], content=content, metadata=metadata))
-
-        return documents
 
     @property
     def is_public(self) -> bool:

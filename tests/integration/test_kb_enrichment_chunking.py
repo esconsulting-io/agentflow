@@ -74,7 +74,6 @@ async def make_kb(processing_tenant, monkeypatch):
             name=f"enrichment-chunking-{uuid4()}", description="Chunking fixture", tenant=processing_tenant, **settings
         )
         await kb.save_to_database()
-        await kb.vector_db._bootstrap()
         created.append(kb)
         return kb
 
@@ -84,8 +83,6 @@ async def make_kb(processing_tenant, monkeypatch):
             sa.text("DELETE FROM knowledge_bases WHERE id = ANY(:ids)"), {"ids": [UUID(kb.id) for kb in created]}
         )
         await session.commit()
-    for kb in created:
-        await kb.vector_db.close()
 
 
 async def _ingest(kb, processing_tenant, monkeypatch, tmp_path, files: dict[SourceFileInput, bytes]):

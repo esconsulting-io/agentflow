@@ -377,6 +377,7 @@ class _FakeWebsiteKB:
         self.indexed_document_ids = indexed_document_ids
         self.initialize_calls = 0
         self.build_or_load_calls = 0
+        self._last_build_chunk_count = None
 
     async def initialize(self) -> None:
         self.initialize_calls += 1

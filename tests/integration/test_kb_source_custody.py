@@ -18,7 +18,7 @@ import asyncpg
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_async_session, get_database, tenant_asyncpg_connection
 from framework.database.migration_models import KBSourceFileModel
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document
@@ -43,6 +43,7 @@ from framework.knowledge.source_files import (
 )
 from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
+from tests.fixtures.vector_store import document_chunks
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -100,7 +101,7 @@ async def _retry(kb_id: str, versions: list[SourceVersion]) -> list[SourceVersio
 
 
 async def _wait_for_kb_lock(database: PGVectorDB) -> None:
-    async with database._pool.acquire() as conn:
+    async with tenant_asyncpg_connection() as conn:
         while not await conn.fetchval(
             "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
             "AND wait_event_type = 'Lock' AND query LIKE '%knowledge_bases%FOR UPDATE%')"
@@ -220,9 +221,7 @@ async def test_registration_and_retry_roll_back_with_their_owner_transaction(sou
     ] == [("original", version.generation, version.generation, "indexed", 1)]
 
 
-@pytest.mark.parametrize(
-    "defect", ["stale", "unfenced", "wrong_object", "wrong_source", "wrong_chunk_source", "wrong_hash", "missing"]
-)
+@pytest.mark.parametrize("defect", ["stale", "unfenced", "wrong_object", "wrong_source", "wrong_hash", "missing"])
 async def test_index_publication_rejects_stale_or_unowned_source_identity(source_kb, defect):
     """A stale or malformed worker cannot replace an already published source's chunks."""
     kb, database = source_kb
@@ -239,8 +238,6 @@ async def test_index_publication_rejects_stale_or_unowned_source_identity(source
         batch = replace(batch, s3_key=f"knowledge_bases/{kb.id}/other.pdf")
     elif defect == "wrong_source":
         batch = replace(batch, source_file="other.pdf")
-    elif defect == "wrong_chunk_source":
-        batch.chunks[0].metadata["source_file"] = "other.pdf"
     elif defect == "wrong_hash":
         batch = replace(batch, file_hash="b" * 64)
     else:
@@ -254,7 +251,7 @@ async def test_index_publication_rejects_stale_or_unowned_source_identity(source
     assert [
         (row.document_id, row.generation, row.published_generation, row.state, row.chunk_count) for row in rows
     ] == [("original", admitted.generation, version.generation, "queued", 1)]
-    assert (await database.fetch_document_chunks("original"))[0].content == "Original searchable evidence"
+    assert (await document_chunks(database.kb_id, "original"))[0].content == "Original searchable evidence"
 
 
 async def test_removed_source_and_recreated_kb_reject_previous_workers(source_kb):
@@ -266,7 +263,7 @@ async def test_removed_source_and_recreated_kb_reject_previous_workers(source_kb
     removed = await database.retire_source(version=version)
     assert (removed.object_key, removed.chunks_deleted) == (source.object_key, 1)
     assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
-    assert await database.fetch_document_chunks("original") == []
+    assert await document_chunks(database.kb_id, "original") == []
     with pytest.raises(SourceGenerationConflict, match="Source changed or was removed"):
         await _write(database, source, version)
     with pytest.raises(SourceGenerationConflict, match="Source changed or was removed"):
@@ -284,7 +281,7 @@ async def test_removed_source_and_recreated_kb_reject_previous_workers(source_kb
     with pytest.raises(SourceGenerationConflict, match="Source changed or was removed"):
         await _write(database, source, version)
     await _write(database, source, recreated, content="Recreated source evidence")
-    assert (await database.fetch_document_chunks("original"))[0].content == "Recreated source evidence"
+    assert (await document_chunks(database.kb_id, "original"))[0].content == "Recreated source evidence"
 
 
 async def test_removal_waits_for_index_publication_then_removes_its_chunks(source_kb, monkeypatch):
@@ -317,7 +314,7 @@ async def test_removal_waits_for_index_publication_then_removes_its_chunks(sourc
     finally:
         release.set()
         await asyncio.gather(writer, *([remover] if remover is not None else []), return_exceptions=True)
-    assert await database.fetch_document_chunks("original") == []
+    assert await document_chunks(database.kb_id, "original") == []
     assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
 
 
@@ -343,8 +340,8 @@ async def test_registering_source_fences_an_already_started_untracked_writer(sou
     assert [(row.document_id, row.state, row.chunk_count, row.published_generation) for row in rows] == [
         ("original", "queued", 0, None)
     ]
-    assert await database.fetch_document_chunks("original") == []
-    assert await database.fetch_document_chunks(writer_document) == []
+    assert await document_chunks(database.kb_id, "original") == []
+    assert await document_chunks(database.kb_id, writer_document) == []
 
 
 async def test_failed_source_removal_rolls_back_custody_chunks_and_activation(source_kb):
@@ -354,7 +351,7 @@ async def test_failed_source_removal_rolls_back_custody_chunks_and_activation(so
     version = (await _register(kb.id, [source]))[0]
     await _write(database, source, version)
     fault = f"source_removal_fault_{uuid4().hex}"
-    async with database._pool.acquire() as conn:
+    async with tenant_asyncpg_connection() as conn:
         await conn.execute(
             f"CREATE FUNCTION {fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
             f"IF OLD.kb_id = '{kb.id}'::uuid THEN RAISE EXCEPTION 'Source removal fault'; END IF; RETURN OLD; END $$"
@@ -366,7 +363,7 @@ async def test_failed_source_removal_rolls_back_custody_chunks_and_activation(so
         with pytest.raises(asyncpg.RaiseError, match="Source removal fault"):
             await database.retire_source(version=version)
     finally:
-        async with database._pool.acquire() as conn:
+        async with tenant_asyncpg_connection() as conn:
             await conn.execute(f"DROP TRIGGER {fault} ON kb_documents")
             await conn.execute(f"DROP FUNCTION {fault}()")
     rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
@@ -379,7 +376,7 @@ async def test_failed_source_removal_rolls_back_custody_chunks_and_activation(so
         version.generation,
         1,
     )
-    assert (await database.fetch_document_chunks("original"))[0].content == "Original searchable evidence"
+    assert (await document_chunks(database.kb_id, "original"))[0].content == "Original searchable evidence"
     async with get_async_session() as session:
         assert (
             await session.scalar(sa.text("SELECT is_active FROM knowledge_bases WHERE id = :id"), {"id": UUID(kb.id)})
@@ -410,8 +407,8 @@ async def test_empty_generation_retires_only_its_previous_chunks(source_kb):
     assert rows[0].object_key == sources[0].object_key
     assert rows[0].original_filename == sources[0].original_filename
     assert rows[0].checksum_sha256 == sources[0].checksum_sha256
-    assert await database.fetch_document_chunks("one") == []
-    assert (await database.fetch_document_chunks("two"))[0].content == "Original searchable evidence"
+    assert await document_chunks(database.kb_id, "one") == []
+    assert (await document_chunks(database.kb_id, "two"))[0].content == "Original searchable evidence"
 
 
 async def test_failed_multi_source_write_preserves_published_chunks_and_source_states(source_kb):
@@ -424,7 +421,7 @@ async def test_failed_multi_source_write_preserves_published_chunks_and_source_s
     )
     admitted = await _retry(kb.id, versions)
     constraint = f"source_fault_{uuid4().hex}"
-    async with database._pool.acquire() as conn:
+    async with tenant_asyncpg_connection() as conn:
         await conn.execute(
             f"ALTER TABLE kb_documents ADD CONSTRAINT {constraint} "
             f"CHECK (kb_id <> '{kb.id}'::uuid OR content <> 'Rejected insert') NOT VALID"
@@ -438,7 +435,7 @@ async def test_failed_multi_source_write_preserves_published_chunks_and_source_s
                 ]
             )
     finally:
-        async with database._pool.acquire() as conn:
+        async with tenant_asyncpg_connection() as conn:
             await conn.execute(f"ALTER TABLE kb_documents DROP CONSTRAINT {constraint}")
     rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [
@@ -447,7 +444,7 @@ async def test_failed_multi_source_write_preserves_published_chunks_and_source_s
         (source.document_id, current.generation, original.generation, "queued", 1)
         for source, current, original in zip(sources, admitted, versions, strict=True)
     ]
-    assert [(await database.fetch_document_chunks(source.document_id))[0].content for source in sources] == [
+    assert [(await document_chunks(database.kb_id, source.document_id))[0].content for source in sources] == [
         "Original searchable evidence"
     ] * 2
 
@@ -462,15 +459,15 @@ async def test_rebuild_requires_active_sources_and_preserves_removal_tombstones(
     )
     with pytest.raises(SourceGenerationConflict, match="outside its generation snapshot"):
         await database.replace_all_document_chunks([_batch(sources[1], versions[1], content="Incomplete rebuild")])
-    assert [(await database.fetch_document_chunks(source.document_id))[0].content for source in sources] == [
+    assert [(await document_chunks(database.kb_id, source.document_id))[0].content for source in sources] == [
         "Original searchable evidence"
     ] * 2
 
     await database.retire_source(version=versions[0])
     admitted = (await _retry(kb.id, [versions[1]]))[0]
     assert await database.replace_all_document_chunks([_batch(sources[1], admitted, content="Rebuilt evidence")]) == 1
-    assert await database.fetch_document_chunks("one") == []
-    assert (await database.fetch_document_chunks("two"))[0].content == "Rebuilt evidence"
+    assert await document_chunks(database.kb_id, "one") == []
+    assert (await document_chunks(database.kb_id, "two"))[0].content == "Rebuilt evidence"
     async with get_async_session() as session:
         retired = (
             await session.execute(
@@ -492,11 +489,11 @@ async def test_incremental_replacement_preserves_other_source_and_citation_ident
     await database.replace_all_document_chunks(
         [_batch(source, version) for source, version in zip(sources, versions, strict=True)]
     )
-    before_chunks = [await database.fetch_document_chunks(source.document_id) for source in sources]
+    before_chunks = [await document_chunks(database.kb_id, source.document_id) for source in sources]
     before_times = [(await database.get_document_info(source.document_id))["created_at"] for source in sources]
     admitted = (await _retry(kb.id, [versions[0]]))[0]
     await _write(database, sources[0], admitted, content="Updated evidence")
-    after_chunks = [await database.fetch_document_chunks(source.document_id) for source in sources]
+    after_chunks = [await document_chunks(database.kb_id, source.document_id) for source in sources]
     after_times = [(await database.get_document_info(source.document_id))["created_at"] for source in sources]
     assert [chunk[0].id for chunk in after_chunks] == [chunk[0].id for chunk in before_chunks]
     assert after_times == before_times
@@ -514,10 +511,10 @@ async def test_partial_website_publication_preserves_failed_pages_and_is_atomic(
     good = _source(kb.id, "good").model_copy(update={"source_file": "https://example.test/good"})
     failed = _source(kb.id, "failed").model_copy(update={"source_file": "https://example.test/unavailable"})
     await database.replace_all_document_chunks([_batch(good, None), _batch(failed, None)])
-    preserved = await database.fetch_document_chunks(failed.document_id)
+    preserved = await document_chunks(database.kb_id, failed.document_id)
     await database.add_document_chunk_batches([_batch(good, None, content="Updated good page")])
-    assert (await database.fetch_document_chunks(good.document_id))[0].content == "Updated good page"
-    assert await database.fetch_document_chunks(failed.document_id) == preserved
+    assert (await document_chunks(database.kb_id, good.document_id))[0].content == "Updated good page"
+    assert await document_chunks(database.kb_id, failed.document_id) == preserved
 
     async def fail_insert(*args, **kwargs):
         raise RuntimeError("publication write failed")
@@ -525,27 +522,23 @@ async def test_partial_website_publication_preserves_failed_pages_and_is_atomic(
     monkeypatch.setattr(database, "_insert_prepared_document_chunk_batch", fail_insert)
     with pytest.raises(RuntimeError, match="publication write failed"):
         await database.add_document_chunk_batches([_batch(good, None, content="Must never publish")])
-    assert (await database.fetch_document_chunks(good.document_id))[0].content == "Updated good page"
-    assert await database.fetch_document_chunks(failed.document_id) == preserved
+    assert (await document_chunks(database.kb_id, good.document_id))[0].content == "Updated good page"
+    assert await document_chunks(database.kb_id, failed.document_id) == preserved
 
 
-@pytest.mark.parametrize("method", ["direct", "metadata"])
-async def test_unfenced_chunk_deletion_cannot_bypass_managed_source_removal(source_kb, method):
+async def test_unfenced_chunk_deletion_cannot_bypass_managed_source_removal(source_kb):
     """Legacy chunk-only deletion cannot discard evidence behind the durable source owner's back."""
     kb, database = source_kb
     source = _source(kb.id, "original")
     version = (await _register(kb.id, [source]))[0]
     await _write(database, source, version)
     with pytest.raises(SourceGenerationConflict):
-        if method == "direct":
-            await database.delete_document_chunks("original")
-        else:
-            await database.delete_by_metadata({})
+        await database.delete_document_chunks("original")
     rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     assert [(row.state, row.published_generation, row.chunk_count) for row in rows] == [
         ("indexed", version.generation, 1)
     ]
-    assert (await database.fetch_document_chunks("original"))[0].content == "Original searchable evidence"
+    assert (await document_chunks(database.kb_id, "original"))[0].content == "Original searchable evidence"
 
 
 async def test_untracked_website_rebuild_replaces_all_documents_atomically(source_kb):
@@ -558,9 +551,9 @@ async def test_untracked_website_rebuild_replaces_all_documents_atomically(sourc
         [_batch(source, None, content=f"New {source.document_id}") for source in sources[2:]]
     )
     assert deleted == 2
-    assert await database.fetch_document_chunks("obsolete") == []
-    assert await database.fetch_document_chunks("original") == []
-    assert [(await database.fetch_document_chunks(source.document_id))[0].content for source in sources[2:]] == [
+    assert await document_chunks(database.kb_id, "obsolete") == []
+    assert await document_chunks(database.kb_id, "original") == []
+    assert [(await document_chunks(database.kb_id, source.document_id))[0].content for source in sources[2:]] == [
         "New new-one",
         "New new-two",
     ]
@@ -673,7 +666,7 @@ async def test_full_rebuild_publishes_empty_sources_and_deactivates_only_an_empt
             )
         ).one()
     assert tuple(after) == (before_config, True, False, False)
-    assert (await database.fetch_document_chunks("two"))[0].content == "Recovered evidence"
+    assert (await document_chunks(database.kb_id, "two"))[0].content == "Recovered evidence"
     assert await load_knowledge_base_for_runtime(kb.id) is None
 
 
@@ -689,7 +682,7 @@ async def test_source_publication_cannot_make_provisional_creation_manageable(so
     assert await load_knowledge_base_without_initialization(kb.id, include_empty=True) is None
     provisional = await KnowledgeBase.load_from_database(kb.id, include_inactive=True)
     assert provisional is not None and await _source_index_empty(provisional.id) is False
-    assert (await database.fetch_document_chunks(source.document_id))[0].content == "Original searchable evidence"
+    assert (await document_chunks(database.kb_id, source.document_id))[0].content == "Original searchable evidence"
     async with get_async_session() as session:
         assert (
             await session.scalar(sa.text("SELECT is_active FROM knowledge_bases WHERE id=:id"), {"id": UUID(kb.id)})
@@ -748,7 +741,7 @@ async def test_processing_settings_change_rejects_old_work_but_preserves_unrelat
         await session.commit()
     with pytest.raises(SourceGenerationConflict, match="Processing settings changed"):
         await database.replace_all_document_chunks([_batch(source, admitted, content="Forbidden old-settings rebuild")])
-    assert (await database.fetch_document_chunks(source.document_id))[0].content == "Original searchable evidence"
+    assert (await document_chunks(database.kb_id, source.document_id))[0].content == "Original searchable evidence"
     row = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
     assert (row.state, row.processing_fingerprint, row.published_generation) == (
         "queued",
@@ -805,7 +798,7 @@ async def test_managed_inventory_ignores_unpublished_sources_and_rejects_untrack
         ("failed-new", "failed", 0),
         ("original", "queued", 1),
     ]
-    assert (await database.fetch_document_chunks("original"))[0].content == "Original searchable evidence"
+    assert (await document_chunks(database.kb_id, "original"))[0].content == "Original searchable evidence"
     current = next(row for row in rows if row.document_id == "original")
     removed = await database.retire_source(
         version=SourceVersion(document_id=current.document_id, generation=current.generation)
@@ -992,4 +985,4 @@ async def test_replacement_migration_refuses_to_discard_pending_or_failed_intent
 
         await connection.run_sync(roundtrip)
         await session.rollback()
-    assert (await database.fetch_document_chunks(incumbent.document_id))[0].content == "Original searchable evidence"
+    assert (await document_chunks(database.kb_id, incumbent.document_id))[0].content == "Original searchable evidence"

@@ -14,7 +14,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import set_knowledge_base_scope
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
-from framework.evals.knowledge import knowledge_base_is_selected
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.scope_policy import owner_scope_from_columns
@@ -165,7 +164,6 @@ async def resolve_agent_knowledge_base_scope(
         row = reachable[kb_id]
         if not (
             row.available
-            and knowledge_base_is_selected(kb_id)
             and runtime_resource_is_enabled(
                 current_user, resource_type="knowledge_base", resource_name=row.name, resource_id=kb_id
             )

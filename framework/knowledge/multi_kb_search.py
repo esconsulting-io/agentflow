@@ -367,10 +367,9 @@ async def _expand_final_documents(
     for doc in documents:
         grouped.setdefault(str(doc.metadata["kb_id"]), []).append(doc)
     requests = [
-        (kb_by_id[kb_id].vector_db, doc.metadata["document_id"], int(doc.metadata.get("chunk_index", 0) or 0), window)
+        (kb_by_id[kb_id].vector_db.kb_id, doc.metadata["document_id"], doc.metadata["chunk_index"], window)
         for kb_id, docs in grouped.items()
         for doc in docs
-        if doc.metadata.get("document_id")
     ]
     fetched = await fetch_neighbor_chunks_across_kbs(requests)
 

@@ -213,7 +213,6 @@ async def test_pool_diagnostic_rejects_budget_that_has_no_room_for_readiness():
             replicas=1,
             workers=1,
             tenant_pools=1,
-            vector_max=0,
             reserved=0,
             other_connections=maximum - 1,
         )

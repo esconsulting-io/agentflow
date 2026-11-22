@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 import contextlib
 import copy
 from dataclasses import dataclass, replace
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 import uuid
 from uuid import UUID
 
@@ -373,11 +373,8 @@ async def _refresh_website(kb: KnowledgeBase, *, force_rebuild: bool) -> dict[st
     if not indexed_document_ids:
         raise ValueError("Website recrawl produced no documents; existing index preserved")
 
-    build_chunk_count = getattr(kb, "_last_build_chunk_count", None)
-    # Test doubles and older custom vector owners do not expose the count
-    # captured by the atomic build owner; retain their established count path
-    # while the production owner avoids a post-publish query.
-    chunks_indexed = int(await kb.vector_db.document_count()) if build_chunk_count is None else int(build_chunk_count)
+    build_chunk_count = kb._last_build_chunk_count
+    chunks_indexed = await kb.vector_db.document_count() if build_chunk_count is None else build_chunk_count
     if chunks_indexed <= 0:
         raise ValueError("Website recrawl produced no chunks; existing index preserved")
     return {"documents_indexed": len(indexed_document_ids), "chunks_indexed": chunks_indexed}
@@ -391,10 +388,7 @@ async def _prepare_refresh_finalization(
 ) -> dict[str, Any]:
     """Persist a resumable marker after the atomic index has been validated."""
     fingerprint = build_kb_cache_fingerprint(kb)
-    fingerprints = getattr(kb.vector_db, "cache_fingerprints", None)
-    if not callable(fingerprints):
-        raise ValueError("Published website index cannot be validated")
-    stored_fingerprints = await cast(Callable[[], Awaitable[set[str]]], fingerprints)()
+    stored_fingerprints = await kb.vector_db.cache_fingerprints()
     if stored_fingerprints != {fingerprint}:
         raise ValueError("Published website index fingerprint does not match the active configuration")
     marker = {

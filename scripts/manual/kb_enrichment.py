@@ -12,7 +12,9 @@ import os
 from pathlib import Path
 import tempfile
 
+from framework.database.connection import tenant_asyncpg_connection
 from framework.knowledge import KnowledgeBase, kb_registry
+from framework.knowledge.vectordb.reads import sample_chunk_metadata
 from framework.llm.litellm_service import LiteLLMService
 from framework.services import ServiceRegistry
 
@@ -75,24 +77,18 @@ async def main() -> None:
             await kb.save_to_database()
             await kb.initialize()
             await kb.build_or_load()
-            documents = await kb.list_documents()
+            async with tenant_asyncpg_connection() as conn:
+                samples = await sample_chunk_metadata(conn, kb_ids=[kb.id], denied_resource_ids=[], sample_size=100)
+            documents = samples[kb.id]
             assert len(documents) == 2, f"Expected two documents, got {len(documents)}"
-            for document in documents:
-                metadata = document.metadata
+            for metadata in documents:
                 assert metadata.get("category") in _CATEGORIES
                 assert metadata.get("urgency") in _URGENCIES
                 assert metadata.get("sentiment") in _SENTIMENTS
                 assert isinstance(metadata.get("has_deadline"), bool)
                 assert metadata.get("source_file")
 
-            selected_category = documents[0].metadata["category"]
-            filtered = await kb.list_documents(metadata_filters={"category": selected_category})
-            assert filtered, f"Expected at least one {selected_category} document"
-            assert all(document.metadata.get("category") == selected_category for document in filtered)
-            print(
-                "PASS KB enrichment: all documents have schema-valid metadata and "
-                f"category filtering returned {len(filtered)} matching document(s)"
-            )
+            print("PASS KB enrichment: all documents have schema-valid metadata")
     finally:
         kb_registry.clear()
         ServiceRegistry.clear()

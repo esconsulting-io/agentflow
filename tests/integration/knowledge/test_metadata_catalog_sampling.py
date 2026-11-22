@@ -4,8 +4,6 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import os
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 import uuid
 
 import asyncpg
@@ -14,7 +12,9 @@ import pytest
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.search_orchestrator import SearchExecutor
+from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from framework.knowledge.vectordb.reads import sample_chunk_metadata
 
 pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
 
@@ -27,6 +27,8 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
     if not dsn:
         pytest.fail("DATABASE_URL is required for metadata sampling PostgreSQL tests")
     connection = await asyncpg.connect(dsn.replace("postgresql+asyncpg://", "postgresql://"))
+    # Tenant connections decode jsonb to Python values and take JSON text for jsonb parameters.
+    await connection.set_type_codec("jsonb", encoder=str, decoder=json.loads, schema="pg_catalog")
     try:
         await connection.execute(
             "CREATE TEMP TABLE kb_documents (id text PRIMARY KEY, kb_id uuid, "
@@ -119,16 +121,22 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
         reads = []
 
         class CountedConnection:
+            """Counts chunk-table reads; the per-tenant pgvector version check is not one."""
+
+            def _count(self, query):
+                if "kb_documents" in query:
+                    reads.append(query)
+
             async def fetch(self, query, *params):
-                reads.append(query)
+                self._count(query)
                 return await connection.fetch(query, *params)
 
             async def fetchval(self, query, *params):
-                reads.append(query)
+                self._count(query)
                 return await connection.fetchval(query, *params)
 
             async def fetchrow(self, query, *params):
-                reads.append(query)
+                self._count(query)
                 return await connection.fetchrow(query, *params)
 
             def transaction(self):
@@ -145,9 +153,8 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
             async with fixture_connection_lock:
                 yield CountedConnection()
 
-        db = PGVectorDB(dsn=dsn, table_name="kb_documents", kb_id=kb_id)
-        db._pool = SimpleNamespace(acquire=acquire)
-        monkeypatch.setattr(db, "_ensure_pool", AsyncMock())
+        monkeypatch.setattr(pgvector_db, "tenant_asyncpg_connection", acquire)
+        db = PGVectorDB(kb_id=kb_id)
         kb = KnowledgeBase(name="Metadata sample", description="Public fixture")
         kb._id = kb_id
         kb._initialized = True
@@ -161,15 +168,17 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
             "inventory-hidden.pdf",
         ]
         if read_kind == "metadata":
-            docs = await kb.list_documents(
-                limit=count,
-                include_content=False,
-                denied_resource_ids=denied,
-                metadata_filters={"approved": False, "amount": 0},
+            samples = await sample_chunk_metadata(
+                CountedConnection(), kb_ids=[kb_id], denied_resource_ids=denied, sample_size=count
             )
             assert len(reads) == 1
-            assert all(doc.content == "" for doc in docs)
-        elif read_kind == "browse":
+            metadata = samples[kb_id]
+            assert len(metadata) == count
+            assert {item["document_id"] for item in metadata} == {f"visible-{i}" for i in range(count)}
+            assert all(item["approved"] is False and type(item["amount"]) is int for item in metadata)
+            assert all("secret" not in item for item in metadata)
+            return
+        if read_kind == "browse":
             total, docs = await db.fetch_chunk_page(page=1, page_size=count, denied_resource_ids=denied)
             assert len(reads) == 2
             assert total == count

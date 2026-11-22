@@ -34,7 +34,6 @@ from framework.context.discovery import import_context_modules
 from framework.database.connection import close_database, get_database, tenant_context
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
-from framework.knowledge.vectordb.pgvector_db import close_shared_pools
 from framework.llm.batch_service import BatchLLMService
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.service_tier import validate_service_tier_environment
@@ -386,14 +385,7 @@ class Application:
             logger.debug("Registry cache cleared")
 
         # Close all tenant database connections
-        try:
-            await close_database()
-        finally:
-            try:
-                await close_shared_pools()
-            except Exception:
-                # A stuck borrower was already terminated; later shutdown steps must still run.
-                logger.warning("Shared vector pools did not drain cleanly; terminated", exc_info=True)
+        await close_database()
         logger.debug("All database connections closed")
 
         self._initialized = False

@@ -10,7 +10,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock
-from uuid import uuid4
 import zipfile
 
 from httpx import ASGITransport, AsyncClient
@@ -40,6 +39,7 @@ from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.models.memory_policy import MemoryPolicy
@@ -291,13 +291,7 @@ class FakeBrowseConnection:
             row
             for row in self.rows
             if not denied.intersection(
-                {
-                    str(row.get("document_id") or ""),
-                    str(row.get("source_file") or ""),
-                    str(row.get("chunk_metadata", {}).get("document_id") or ""),
-                    str(row.get("chunk_metadata", {}).get("source_file") or ""),
-                    str(row.get("chunk_metadata", {}).get("filename") or ""),
-                }
+                {row["document_id"], row["source_file"], str(row["chunk_metadata"].get("filename") or "")}
             )
         ]
 
@@ -313,22 +307,13 @@ class FakeBrowseAcquire:
         return False
 
 
-class FakeBrowsePool:
-    def __init__(self, connection: FakeBrowseConnection) -> None:
-        self.connection = connection
-
-    def acquire(self) -> FakeBrowseAcquire:
-        return FakeBrowseAcquire(self.connection)
-
-
-def _browse_pgvector_db(*, table_name: str, kb_id: str, rows: list[dict[str, Any]]) -> PGVectorDB:
-    """Real PGVectorDB over a canned pool so browse tests exercise the real SQL."""
-    vdb = PGVectorDB(dsn="postgresql://test-host/test-db", table_name=table_name, kb_id=kb_id)
-    vdb.connection = FakeBrowseConnection(rows)  # type: ignore[attr-defined]
-    vdb._pool = FakeBrowsePool(vdb.connection)  # type: ignore[assignment]
-    vdb._ensure_pool = AsyncMock()  # type: ignore[method-assign]
-    vdb._bootstrap = AsyncMock(side_effect=AssertionError("content reads must not bootstrap schema"))  # type: ignore[method-assign]
-    return vdb
+def _browse_pgvector_db(
+    monkeypatch: pytest.MonkeyPatch, *, kb_id: str, rows: list[dict[str, Any]]
+) -> tuple[PGVectorDB, FakeBrowseConnection]:
+    """Real PGVectorDB over a canned tenant connection so browse tests exercise the real SQL."""
+    connection = FakeBrowseConnection(rows)
+    monkeypatch.setattr(pgvector_db, "tenant_asyncpg_connection", lambda: FakeBrowseAcquire(connection))
+    return PGVectorDB(kb_id=kb_id), connection
 
 
 class FakeChatAgent:
@@ -1510,21 +1495,31 @@ async def test_get_knowledge_base_requires_authentication(monkeypatch, kb_catalo
     assert kb.initialize_calls == 0
 
 
-async def test_browse_kb_content_returns_chunks_with_frontend_fields(kb_catalog, auth_user: AuthenticatedPrincipal):
+async def test_browse_kb_content_returns_chunks_with_frontend_fields(
+    monkeypatch, kb_catalog, auth_user: AuthenticatedPrincipal
+):
     kb = kb_catalog["public"]
-    kb._vector_db = _browse_pgvector_db(
-        table_name="kb_documents",
+    kb._vector_db, _connection = _browse_pgvector_db(
+        monkeypatch,
         kb_id=kb.id,
         rows=[
             {
                 "id": "public-alpha-chunk",
                 "content": "Alpha chunk body",
-                "chunk_metadata": {"source_file": "kb/alpha.txt", "chunk_number": 1},
+                "document_id": "alpha",
+                "chunk_index": 1,
+                "source_file": "kb/alpha.txt",
+                "s3_key": None,
+                "chunk_metadata": {},
             },
             {
                 "id": "public-beta-chunk",
                 "content": "Beta chunk body",
-                "chunk_metadata": {"source_file": "kb/beta.txt", "chunk_number": 2},
+                "document_id": "beta",
+                "chunk_index": 2,
+                "source_file": "kb/beta.txt",
+                "s3_key": None,
+                "chunk_metadata": {},
             },
         ],
     )
@@ -1554,38 +1549,51 @@ async def test_browse_kb_content_returns_chunks_with_frontend_fields(kb_catalog,
 
 
 async def test_browse_kb_content_filters_denied_files_before_count_and_pagination(
+    monkeypatch,
     kb_catalog,
     auth_user: AuthenticatedPrincipal,
 ):
     kb = kb_catalog["public"]
     kb.owner_scope = ScopeRef(provider="fake", scope_type="account", scope_id="athens")
-    kb._vector_db = _browse_pgvector_db(
-        table_name="kb_documents",
+    kb._vector_db, _connection = _browse_pgvector_db(
+        monkeypatch,
         kb_id=kb.id,
         rows=[
             {
                 "id": "denied-1",
                 "content": "Denied first",
                 "document_id": "denied-doc-1",
-                "chunk_metadata": {"document_id": "denied-doc-1", "source_file": "denied-1.md"},
+                "chunk_index": 0,
+                "source_file": "denied-1.md",
+                "s3_key": None,
+                "chunk_metadata": {},
             },
             {
                 "id": "denied-2",
                 "content": "Denied second",
                 "document_id": "denied-doc-2",
-                "chunk_metadata": {"document_id": "denied-doc-2", "source_file": "denied-2.md"},
+                "chunk_index": 0,
+                "source_file": "denied-2.md",
+                "s3_key": None,
+                "chunk_metadata": {},
             },
             {
                 "id": "allowed-1",
                 "content": "Allowed first",
                 "document_id": "allowed-doc-1",
-                "chunk_metadata": {"document_id": "allowed-doc-1", "source_file": "allowed-1.md"},
+                "chunk_index": 0,
+                "source_file": "allowed-1.md",
+                "s3_key": None,
+                "chunk_metadata": {},
             },
             {
                 "id": "allowed-2",
                 "content": "Allowed second",
                 "document_id": "allowed-doc-2",
-                "chunk_metadata": {"document_id": "allowed-doc-2", "source_file": "allowed-2.md"},
+                "chunk_index": 0,
+                "source_file": "allowed-2.md",
+                "s3_key": None,
+                "chunk_metadata": {},
             },
         ],
     )
@@ -1631,72 +1639,17 @@ async def test_browse_kb_content_filters_denied_files_before_count_and_paginatio
         app.dependency_overrides.pop(get_current_user, None)
 
 
-@pytest.mark.parametrize("table_name", ["kb_documents", "standalone_kb_documents"])
-async def test_browse_kb_content_reads_existing_pgvector_table_without_ddl(
-    kb_catalog,
-    auth_user: AuthenticatedPrincipal,
-    table_name: str,
+async def test_browse_kb_content_surfaces_database_failure_as_500(
+    monkeypatch, kb_catalog, auth_user: AuthenticatedPrincipal
 ):
-    kb = kb_catalog["public"]
-    chunk_id = str(uuid4())
-    vector_db = _browse_pgvector_db(
-        table_name=table_name,
-        kb_id=kb.id,
-        rows=[
-            {
-                "id": chunk_id,
-                "content": f"Chunk from {table_name}",
-                "chunk_metadata": {
-                    "source_file": f"{table_name}/guide.txt",
-                    "chunk_number": 4,
-                },
-            }
-        ],
-    )
-    kb._vector_db = vector_db
-
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content", params={"page_size": 10})
-
-        assert response.status_code == 200, response.text
-        payload = response.json()
-        assert payload["total_chunks"] == 1
-        assert payload["chunks"][0]["id"] == chunk_id
-        assert payload["chunks"][0]["content"] == f"Chunk from {table_name}"
-        assert payload["chunks"][0]["source_file"] == f"{table_name}/guide.txt"
-
-        vector_db._ensure_pool.assert_awaited_once_with()
-        vector_db._bootstrap.assert_not_awaited()
-        assert len(vector_db.connection.statements) == 2
-
-        count_statement, count_params = vector_db.connection.statements[0]
-        page_statement, page_params = vector_db.connection.statements[1]
-        assert count_statement == f"SELECT COUNT(*) FROM {table_name} WHERE kb_id = $1::uuid"
-        assert f"FROM {table_name} WHERE kb_id = $1::uuid" in page_statement
-        assert count_params == (kb.id,)
-        assert page_params == (kb.id, 10, 0)
-        assert all(
-            statement.lstrip().upper().startswith("SELECT ")
-            and not any(ddl in statement.upper() for ddl in ("CREATE ", "ALTER ", " INDEX "))
-            for statement, _params in vector_db.connection.statements
-        )
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-
-
-async def test_browse_kb_content_surfaces_database_failure_as_500(kb_catalog, auth_user: AuthenticatedPrincipal):
     """A failing chunk query must return 500, not a 200 empty page that hides the outage."""
     kb = kb_catalog["public"]
-    vdb = _browse_pgvector_db(table_name="kb_documents", kb_id=kb.id, rows=[])
+    vdb, connection = _browse_pgvector_db(monkeypatch, kb_id=kb.id, rows=[])
 
     async def _db_down(_statement: str, *_params: Any) -> int:
         raise RuntimeError("connection refused")
 
-    vdb.connection.fetchval = _db_down  # type: ignore[method-assign]
+    connection.fetchval = _db_down  # type: ignore[method-assign]
     kb._vector_db = vdb
 
     try:

@@ -3,25 +3,17 @@
 from __future__ import annotations
 
 import math
-import os
 import uuid
 
 import pytest
 
 from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from tests.fixtures.vector_store import new_knowledge_base_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
 
 _EMBEDDING_DIM = 16
-
-
-def _required_database_url() -> str:
-    database_url = os.getenv("DATABASE_URL")
-    if not database_url:
-        pytest.fail("DATABASE_URL is required for PGVector metadata-filter integration tests")
-    return database_url.replace("postgresql+asyncpg://", "postgresql://")
 
 
 def _unit_vector(seed: int) -> list[float]:
@@ -30,26 +22,13 @@ def _unit_vector(seed: int) -> list[float]:
     return [value / norm for value in vector]
 
 
-async def _fresh_database() -> PGVectorDB:
-    database = PGVectorDB(
-        dsn=_required_database_url(),
-        table_name=f"test_semantic_filters_{uuid.uuid4().hex[:12]}",
-        kb_id=str(uuid.uuid4()),
-    )
-    await database._bootstrap()
-    return database
-
-
-async def _drop_test_table(database: PGVectorDB) -> None:
-    await database._ensure_pool()
-    async with database._pool.acquire() as connection:
-        await connection.execute(f"DROP TABLE IF EXISTS {database.table_name}")
-    await database.close()
+async def _fresh_database(tenant: str) -> PGVectorDB:
+    return PGVectorDB(kb_id=await new_knowledge_base_id(tenant, name="semantic-filters"))
 
 
 @pytest.mark.asyncio
-async def test_semantic_search_applies_json_dsl_filters_before_ranking() -> None:
-    database = await _fresh_database()
+async def test_semantic_search_applies_json_dsl_filters_before_ranking(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
     documents = [
         Document(
             id=str(uuid.uuid4()),
@@ -68,250 +47,227 @@ async def test_semantic_search_applies_json_dsl_filters_before_ranking() -> None
         ),
     ]
 
-    try:
-        await database.add_document_chunks(
-            document_id=str(uuid.uuid4()),
-            chunks=documents,
-            embeddings=[_unit_vector(index + 1) for index in range(len(documents))],
-            file_hash=uuid.uuid4().hex,
-            source_file="filter-fixture.txt",
-            s3_key=f"knowledge_bases/{database.kb_id}/filter-fixture.txt",
-        )
+    await database.add_document_chunks(
+        document_id=str(uuid.uuid4()),
+        chunks=documents,
+        embeddings=[_unit_vector(index + 1) for index in range(len(documents))],
+        file_hash=uuid.uuid4().hex,
+        source_file="filter-fixture.txt",
+        s3_key=f"knowledge_bases/{database.kb_id}/filter-fixture.txt",
+    )
 
-        date_filtered = await database.search(
-            query_embedding=_unit_vector(10),
-            top_k=5,
-            threshold=-1.0,
-            query="financial report",
-            search_type="semantic",
-            metadata_filters={
-                "$and": [
-                    {"category": "finance"},
-                    {"created_date": {"$gte": "2023-01-01", "$lte": "2023-12-31"}},
-                ]
-            },
-        )
-        assert [document.content for document, _score in date_filtered] == [documents[0].content]
+    date_filtered = await database.search(
+        query_embedding=_unit_vector(10),
+        top_k=5,
+        threshold=-1.0,
+        query="financial report",
+        search_type="semantic",
+        metadata_filters={
+            "$and": [
+                {"category": "finance"},
+                {"created_date": {"$gte": "2023-01-01", "$lte": "2023-12-31"}},
+            ]
+        },
+    )
+    assert [document.content for document, _score in date_filtered] == [documents[0].content]
 
-        sibling_filtered = await database.search(
-            query_embedding=_unit_vector(11),
-            top_k=5,
-            threshold=-1.0,
-            query="financial",
-            search_type="semantic",
-            metadata_filters={
-                "$or": [{"category": "finance"}, {"category": "product"}],
-                "region": "EU",
-            },
-        )
-        assert [document.content for document, _score in sibling_filtered] == [documents[1].content]
+    sibling_filtered = await database.search(
+        query_embedding=_unit_vector(11),
+        top_k=5,
+        threshold=-1.0,
+        query="financial",
+        search_type="semantic",
+        metadata_filters={
+            "$or": [{"category": "finance"}, {"category": "product"}],
+            "region": "EU",
+        },
+    )
+    assert [document.content for document, _score in sibling_filtered] == [documents[1].content]
 
-        source_filtered = await database.search(
-            query_embedding=_unit_vector(12),
-            top_k=5,
-            threshold=-1.0,
-            query="financial",
-            search_type="semantic",
-            metadata_filters={"source_file": "filter-fixture.txt"},
-        )
-        assert {document.content for document, _score in source_filtered} == {
-            document.content for document in documents
-        }
-    finally:
-        await _drop_test_table(database)
+    source_filtered = await database.search(
+        query_embedding=_unit_vector(12),
+        top_k=5,
+        threshold=-1.0,
+        query="financial",
+        search_type="semantic",
+        metadata_filters={"source_file": "filter-fixture.txt"},
+    )
+    assert {document.content for document, _score in source_filtered} == {document.content for document in documents}
 
 
 @pytest.mark.asyncio
-async def test_keyword_search_accepts_punctuation_in_metadata_keys() -> None:
-    database = await _fresh_database()
+async def test_keyword_search_accepts_punctuation_in_metadata_keys(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
     document = Document(
         id=str(uuid.uuid4()),
         content="Hyphenated team metadata handbook",
         metadata={"team-name": "platform"},
     )
 
-    try:
-        await database.add_document_chunks(
-            document_id=str(uuid.uuid4()),
-            chunks=[document],
-            embeddings=[_unit_vector(30)],
-            file_hash=uuid.uuid4().hex,
-            source_file="punctuated-metadata-fixture.txt",
-            s3_key=f"knowledge_bases/{database.kb_id}/punctuated-metadata-fixture.txt",
-        )
+    await database.add_document_chunks(
+        document_id=str(uuid.uuid4()),
+        chunks=[document],
+        embeddings=[_unit_vector(30)],
+        file_hash=uuid.uuid4().hex,
+        source_file="punctuated-metadata-fixture.txt",
+        s3_key=f"knowledge_bases/{database.kb_id}/punctuated-metadata-fixture.txt",
+    )
 
-        results = await database.search(
-            query_embedding=_unit_vector(31),
-            top_k=5,
-            threshold=-1.0,
-            query="hyphenated metadata",
-            search_type="keyword",
-            metadata_filters={"team-name": "platform"},
-        )
+    results = await database.search(
+        query_embedding=_unit_vector(31),
+        top_k=5,
+        threshold=-1.0,
+        query="hyphenated metadata",
+        search_type="keyword",
+        metadata_filters={"team-name": "platform"},
+    )
 
-        assert [result.content for result, _score in results] == [document.content]
-    finally:
-        await _drop_test_table(database)
+    assert [result.content for result, _score in results] == [document.content]
 
 
 @pytest.mark.asyncio
-async def test_semantic_search_filters_flat_metadata_and_reads_custom_as_an_ordinary_key() -> None:
-    database = await _fresh_database()
+async def test_semantic_search_filters_flat_metadata_and_reads_custom_as_an_ordinary_key(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
     platform_content = "Platform engineering handbook"
     sales_content = "Sales enablement handbook"
     unlabeled_content = "General operations handbook"
     nested_content = "Nested metadata handbook"
 
-    try:
-        await database.add_document_chunks(
-            document_id=str(uuid.uuid4()),
-            chunks=[
-                Document(
-                    id=str(uuid.uuid4()),
-                    content=platform_content,
-                    metadata={"team": "platform"},
-                ),
-                Document(
-                    id=str(uuid.uuid4()),
-                    content=sales_content,
-                    metadata={"team": "sales"},
-                ),
-                Document(
-                    id=str(uuid.uuid4()),
-                    content=unlabeled_content,
-                    metadata={"category": "operations"},
-                ),
-                Document(
-                    id=str(uuid.uuid4()),
-                    content=nested_content,
-                    metadata={"custom": {"team": "platform"}},
-                ),
-            ],
-            embeddings=[_unit_vector(20), _unit_vector(21), _unit_vector(22), _unit_vector(23)],
-            file_hash=uuid.uuid4().hex,
-            source_file="custom-metadata-fixture.txt",
-            s3_key=f"knowledge_bases/{database.kb_id}/custom-metadata-fixture.txt",
-        )
+    await database.add_document_chunks(
+        document_id=str(uuid.uuid4()),
+        chunks=[
+            Document(
+                id=str(uuid.uuid4()),
+                content=platform_content,
+                metadata={"team": "platform"},
+            ),
+            Document(
+                id=str(uuid.uuid4()),
+                content=sales_content,
+                metadata={"team": "sales"},
+            ),
+            Document(
+                id=str(uuid.uuid4()),
+                content=unlabeled_content,
+                metadata={"category": "operations"},
+            ),
+            Document(
+                id=str(uuid.uuid4()),
+                content=nested_content,
+                metadata={"custom": {"team": "platform"}},
+            ),
+        ],
+        embeddings=[_unit_vector(20), _unit_vector(21), _unit_vector(22), _unit_vector(23)],
+        file_hash=uuid.uuid4().hex,
+        source_file="custom-metadata-fixture.txt",
+        s3_key=f"knowledge_bases/{database.kb_id}/custom-metadata-fixture.txt",
+    )
 
-        results = await database.search(
-            query_embedding=_unit_vector(20),
-            top_k=5,
-            threshold=-1.0,
-            query="engineering handbook",
-            search_type="semantic",
-            metadata_filters={"team": "platform"},
-        )
+    results = await database.search(
+        query_embedding=_unit_vector(20),
+        top_k=5,
+        threshold=-1.0,
+        query="engineering handbook",
+        search_type="semantic",
+        metadata_filters={"team": "platform"},
+    )
 
-        assert [document.content for document, _score in results] == [platform_content]
-        assert results[0][0].metadata["team"] == "platform"
+    assert [document.content for document, _score in results] == [platform_content]
+    assert results[0][0].metadata["team"] == "platform"
 
-        existing = await database.search(
-            query_embedding=_unit_vector(20),
-            top_k=5,
-            threshold=-1.0,
-            query="handbook",
-            search_type="semantic",
-            metadata_filters={"team": {"$exists": True}},
-        )
-        assert {document.content for document, _score in existing} == {platform_content, sales_content}
+    existing = await database.search(
+        query_embedding=_unit_vector(20),
+        top_k=5,
+        threshold=-1.0,
+        query="handbook",
+        search_type="semantic",
+        metadata_filters={"team": {"$exists": True}},
+    )
+    assert {document.content for document, _score in existing} == {platform_content, sales_content}
 
-        missing = await database.search(
-            query_embedding=_unit_vector(20),
-            top_k=5,
-            threshold=-1.0,
-            query="handbook",
-            search_type="semantic",
-            metadata_filters={"team": {"$exists": False}},
-        )
-        assert {document.content for document, _score in missing} == {unlabeled_content, nested_content}
+    missing = await database.search(
+        query_embedding=_unit_vector(20),
+        top_k=5,
+        threshold=-1.0,
+        query="handbook",
+        search_type="semantic",
+        metadata_filters={"team": {"$exists": False}},
+    )
+    assert {document.content for document, _score in missing} == {unlabeled_content, nested_content}
 
-        negated_existing = await database.search(
-            query_embedding=_unit_vector(20),
-            top_k=5,
-            threshold=-1.0,
-            query="handbook",
-            search_type="semantic",
-            metadata_filters={"$not": {"team": {"$exists": True}}},
-        )
-        assert {document.content for document, _score in negated_existing} == {unlabeled_content, nested_content}
+    negated_existing = await database.search(
+        query_embedding=_unit_vector(20),
+        top_k=5,
+        threshold=-1.0,
+        query="handbook",
+        search_type="semantic",
+        metadata_filters={"$not": {"team": {"$exists": True}}},
+    )
+    assert {document.content for document, _score in negated_existing} == {unlabeled_content, nested_content}
 
-        nested = await database.search(
-            query_embedding=_unit_vector(20),
-            top_k=5,
-            threshold=-1.0,
-            query="handbook",
-            search_type="semantic",
-            metadata_filters={"custom": {"$exists": True}},
-        )
-        assert [(document.content, document.metadata["custom"]) for document, _score in nested] == [
-            (nested_content, {"team": "platform"})
-        ]
-
-        kb = KnowledgeBase(name="flat metadata", description="test", source_paths=[])
-        kb._id = database.kb_id
-        kb._initialized = True
-        kb._vector_db = database
-        listed = await kb.list_documents(metadata_filters={"team": "platform"}, include_content=False)
-
-        assert [document.id for document in listed] == [results[0][0].id]
-        assert listed[0].metadata["team"] == "platform"
-    finally:
-        await _drop_test_table(database)
+    nested = await database.search(
+        query_embedding=_unit_vector(20),
+        top_k=5,
+        threshold=-1.0,
+        query="handbook",
+        search_type="semantic",
+        metadata_filters={"custom": {"$exists": True}},
+    )
+    assert [(document.content, document.metadata["custom"]) for document, _score in nested] == [
+        (nested_content, {"team": "platform"})
+    ]
 
 
 @pytest.mark.asyncio
-async def test_custom_metadata_values_never_project_nested_keys() -> None:
-    database = await _fresh_database()
+async def test_custom_metadata_values_never_project_nested_keys(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
     array_content = "Array custom metadata handbook"
     scalar_content = "Scalar custom metadata handbook"
 
-    try:
-        await database.add_document_chunks(
-            document_id=str(uuid.uuid4()),
-            chunks=[
-                Document(
-                    id=str(uuid.uuid4()),
-                    content=array_content,
-                    metadata={"custom": ["team"]},
-                ),
-                Document(
-                    id=str(uuid.uuid4()),
-                    content=scalar_content,
-                    metadata={"custom": "team"},
-                ),
-            ],
-            embeddings=[_unit_vector(40), _unit_vector(41)],
-            file_hash=uuid.uuid4().hex,
-            source_file="non-object-custom-fixture.txt",
-            s3_key=f"knowledge_bases/{database.kb_id}/non-object-custom-fixture.txt",
-        )
+    await database.add_document_chunks(
+        document_id=str(uuid.uuid4()),
+        chunks=[
+            Document(
+                id=str(uuid.uuid4()),
+                content=array_content,
+                metadata={"custom": ["team"]},
+            ),
+            Document(
+                id=str(uuid.uuid4()),
+                content=scalar_content,
+                metadata={"custom": "team"},
+            ),
+        ],
+        embeddings=[_unit_vector(40), _unit_vector(41)],
+        file_hash=uuid.uuid4().hex,
+        source_file="non-object-custom-fixture.txt",
+        s3_key=f"knowledge_bases/{database.kb_id}/non-object-custom-fixture.txt",
+    )
 
-        existing = await database.search(
-            query_embedding=_unit_vector(40),
-            top_k=5,
-            threshold=-1.0,
-            query="custom metadata handbook",
-            search_type="semantic",
-            metadata_filters={"team": {"$exists": True}},
-        )
-        missing = await database.search(
-            query_embedding=_unit_vector(40),
-            top_k=5,
-            threshold=-1.0,
-            query="custom metadata handbook",
-            search_type="semantic",
-            metadata_filters={"team": {"$exists": False}},
-        )
+    existing = await database.search(
+        query_embedding=_unit_vector(40),
+        top_k=5,
+        threshold=-1.0,
+        query="custom metadata handbook",
+        search_type="semantic",
+        metadata_filters={"team": {"$exists": True}},
+    )
+    missing = await database.search(
+        query_embedding=_unit_vector(40),
+        top_k=5,
+        threshold=-1.0,
+        query="custom metadata handbook",
+        search_type="semantic",
+        metadata_filters={"team": {"$exists": False}},
+    )
 
-        assert existing == []
-        assert {document.content for document, _score in missing} == {array_content, scalar_content}
-    finally:
-        await _drop_test_table(database)
+    assert existing == []
+    assert {document.content for document, _score in missing} == {array_content, scalar_content}
 
 
 @pytest.mark.asyncio
-async def test_filters_preserve_scalar_types_and_bind_arbitrary_keys() -> None:
-    database = await _fresh_database()
+async def test_filters_preserve_scalar_types_and_bind_arbitrary_keys(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
     injected_key = "x') OR TRUE --"
     documents = [
         Document(
@@ -330,30 +286,27 @@ async def test_filters_preserve_scalar_types_and_bind_arbitrary_keys() -> None:
             metadata={"amount": "10", "approved": "false"},
         ),
     ]
-    try:
-        await database.add_document_chunks(
-            document_id=str(uuid.uuid4()),
-            chunks=documents,
-            embeddings=[_unit_vector(60 + index) for index in range(len(documents))],
-            file_hash=uuid.uuid4().hex,
-            source_file="typed-custom.txt",
-            s3_key=f"knowledge_bases/{database.kb_id}/typed-custom.txt",
+    await database.add_document_chunks(
+        document_id=str(uuid.uuid4()),
+        chunks=documents,
+        embeddings=[_unit_vector(60 + index) for index in range(len(documents))],
+        file_hash=uuid.uuid4().hex,
+        source_file="typed-custom.txt",
+        s3_key=f"knowledge_bases/{database.kb_id}/typed-custom.txt",
+    )
+    for filters, expected in [
+        ({"amount": {"$gt": 2}}, [documents[0].content]),
+        ({"approved": False}, [documents[0].content]),
+        ({"amount": "10"}, [documents[2].content]),
+        ({injected_key: "match"}, [documents[0].content]),
+        ({"$not": {injected_key: {"$exists": True}}}, [documents[2].content]),
+    ]:
+        results = await database.search(
+            query_embedding=_unit_vector(60),
+            top_k=5,
+            threshold=-1.0,
+            query="operations handbook",
+            search_type="semantic",
+            metadata_filters=filters,
         )
-        for filters, expected in [
-            ({"amount": {"$gt": 2}}, [documents[0].content]),
-            ({"approved": False}, [documents[0].content]),
-            ({"amount": "10"}, [documents[2].content]),
-            ({injected_key: "match"}, [documents[0].content]),
-            ({"$not": {injected_key: {"$exists": True}}}, [documents[2].content]),
-        ]:
-            results = await database.search(
-                query_embedding=_unit_vector(60),
-                top_k=5,
-                threshold=-1.0,
-                query="operations handbook",
-                search_type="semantic",
-                metadata_filters=filters,
-            )
-            assert [document.content for document, _score in results] == expected
-    finally:
-        await _drop_test_table(database)
+        assert [document.content for document, _score in results] == expected

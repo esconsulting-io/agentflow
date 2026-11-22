@@ -52,14 +52,12 @@ async def source_kb(processing_tenant):
     )
     await kb.save_to_database()
     database = kb.vector_db
-    await database._bootstrap()
     try:
         yield kb, database
     finally:
         async with get_async_session() as session:
             await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id = :id"), {"id": uuid.UUID(kb.id)})
             await session.commit()
-        await database.close()
 
 
 @pytest_asyncio.fixture

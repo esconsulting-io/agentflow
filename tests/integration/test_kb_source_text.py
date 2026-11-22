@@ -53,7 +53,6 @@ async def owned_source_kb(requires_database, monkeypatch):
         owner_scope=ScopeRef(provider="external", scope_type="account", scope_id="account-1"),
     )
     kb.source_config = {"file": {"image_text": {"version": "pdf-page-v1", "model": "openai/gpt-5.4-mini"}}}
-    await kb.vector_db._bootstrap()
     agent_id = f"source-text-reader-{uuid4()}"
     async with get_async_session() as session:
         session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))

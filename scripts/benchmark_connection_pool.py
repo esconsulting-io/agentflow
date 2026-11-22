@@ -129,11 +129,11 @@ async def _run(args) -> dict:
         "candidate": await _profile(url, args.candidate, args.capacity, args.concurrency, args.waves),
         "fleet_budget": {"status": "unverified: supply allocation and fleet inputs required"},
     }
-    inputs = (args.replicas, args.workers, args.tenant_pools, args.vector_max, args.reserved, args.other_connections)
+    inputs = (args.replicas, args.workers, args.tenant_pools, args.reserved, args.other_connections)
     if all(value is not None for value in inputs):
         processes = args.replicas * args.workers
         readiness = processes  # connection.py reserves a separate one-slot readiness pool per process.
-        peak = processes * args.tenant_pools * (args.capacity + args.vector_max) + readiness
+        peak = processes * args.tenant_pools * args.capacity + readiness
         available = maximum - args.reserved - args.other_connections
         output["fleet_budget"] = {
             "peak_application_connections": peak,
@@ -154,14 +154,14 @@ def main() -> None:
     parser.add_argument("--capacity", type=int, default=15)
     parser.add_argument("--concurrency", type=int, default=12)
     parser.add_argument("--waves", type=int, default=3)
-    for name in ("replicas", "workers", "tenant-pools", "vector-max", "reserved", "other-connections"):
+    for name in ("replicas", "workers", "tenant-pools", "reserved", "other-connections"):
         parser.add_argument(f"--{name}", type=int)
     args = parser.parse_args()
     if not (1 <= args.baseline <= args.capacity and 1 <= args.candidate <= args.capacity):
         parser.error("retained sizes must be positive and no larger than fixed capacity")
     if not 1 <= args.concurrency <= args.capacity or args.waves < 2:
         parser.error("concurrency must fit capacity and at least two waves are required")
-    fleet = (args.replicas, args.workers, args.tenant_pools, args.vector_max, args.reserved, args.other_connections)
+    fleet = (args.replicas, args.workers, args.tenant_pools, args.reserved, args.other_connections)
     if any(value is not None for value in fleet) and (
         not all(value is not None and value >= 0 for value in fleet) or any(value == 0 for value in fleet[:3])
     ):

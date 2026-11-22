@@ -13,7 +13,6 @@ import uuid
 
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_knowledge_bases, get_user_id
 from framework.database.migration_models import KnowledgeBaseModel
-from framework.evals.knowledge import knowledge_base_is_selected
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_managed_file_is_enabled, runtime_resource_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base
@@ -75,7 +74,7 @@ async def readable_run_knowledge_bases(
         requested = _canonical_kb_ids(kb_ids)
         candidate_ids = requested if candidate_ids is None else [kb_id for kb_id in requested if kb_id in candidate_ids]
     records = await list_agent_knowledge_base_records(agent_id=agent_id, kb_ids=candidate_ids)
-    return [record for record in records if knowledge_base_is_selected(str(record.id)) and _principal_can_read(record)]
+    return [record for record in records if _principal_can_read(record)]
 
 
 async def require_readable_kb_document(

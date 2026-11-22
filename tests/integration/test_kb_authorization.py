@@ -436,58 +436,6 @@ async def test_chat_turn_kb_authorization_lets_admins_read_private_but_not_unava
     )
 
 
-async def test_chat_turn_kb_authorization_refuses_kbs_the_eval_attempt_does_not_select(
-    processing_tenant, forbid_kb_loads, tmp_path, monkeypatch
-):
-    """Fails when an eval attempt can search an assigned KB outside its bound eval resources."""
-    from framework.evals.context import EvalEnvironmentAttemptBinding, eval_attempt_binding_scope
-    from framework.extensions.eval_environments import (
-        EvalEnvironmentAttemptRequest,
-        EvalEnvironmentAttemptResources,
-        EvalEnvironmentContribution,
-        eval_environment_registry,
-    )
-
-    selected, unselected = _kb("Selected"), _kb("Unselected")
-    agent_id = await _agent_with_kbs([selected, unselected], assigned=[selected, unselected])
-    principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("kb-authz-reader"), tenant_name=processing_tenant
-    )
-    root = tmp_path / "kb_authz_eval"
-    root.mkdir()
-    (root / "ENVIRONMENT.json").write_text("{}")
-    monkeypatch.setattr(eval_environment_registry, "_environments", {})
-
-    async def verify(*_args):
-        return None
-
-    async def resolve(*_args):
-        raise AssertionError("authorization must not resolve eval KB sources")
-
-    eval_environment_registry.register(
-        EvalEnvironmentContribution(
-            name="kb_authz_eval",
-            environment_root=root,
-            prepare_attempt=lambda _request: None,
-            verify_attempt=verify,
-            resolve_knowledge_source=resolve,
-        )
-    )
-    binding = EvalEnvironmentAttemptBinding(
-        EvalEnvironmentAttemptRequest("kb_authz_eval", processing_tenant, "owner", agent_id, "run", "attempt"),
-        EvalEnvironmentAttemptResources((str(selected.id),), "lease", 1),
-    )
-
-    with eval_attempt_binding_scope(binding):
-        assert await _authorize(agent_id, [str(selected.id)], principal) == [str(selected.id)]
-        with pytest.raises(ApiError) as refused:
-            await _authorize(agent_id, [str(selected.id), str(unselected.id)], principal)
-    assert (refused.value.status_code, refused.value.body.message) == (
-        404,
-        f"Knowledge base '{unselected.id}' not found.",
-    )
-
-
 async def test_chat_turn_kb_authorization_follows_a_governed_runtime_catalog(processing_tenant, forbid_kb_loads):
     """Fails when a runtime token can search an assigned, in-scope KB missing from its signed KB catalog."""
     signed, unsigned = _scoped_kb("Signed"), _scoped_kb("Unsigned")

@@ -12,6 +12,7 @@ from framework.database.connection import get_async_session, get_database
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.vector_store import document_chunks
 from tests.integration.test_kb_source_custody import _register, _source, _write
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -310,7 +311,7 @@ async def test_source_api_distinguishes_legacy_and_removed_inventory_without_rep
     if inventory == "legacy":
         assert response.status_code == 409, response.text
         assert response.json()["code"] == "source_inventory_untracked"
-        assert (await database.fetch_document_chunks(source.document_id))[0].content == "Original searchable evidence"
+        assert (await document_chunks(database.kb_id, source.document_id))[0].content == "Original searchable evidence"
         assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == []
     else:
         assert response.status_code == 200, response.text
@@ -342,7 +343,6 @@ async def test_source_api_never_projects_another_kbs_originals(source_kb, source
         async with get_async_session() as session:
             await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id=:id"), {"id": UUID(foreign.id)})
             await session.commit()
-        await foreign.vector_db.close()
 
 
 @pytest.mark.parametrize(

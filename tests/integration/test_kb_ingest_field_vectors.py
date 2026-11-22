@@ -66,7 +66,6 @@ async def field_vector_kb(processing_tenant, monkeypatch, tmp_path):
         chunk_context_model="openai/gpt-5.4-mini",
     )
     await kb.save_to_database()
-    await kb.vector_db._bootstrap()
     embed_calls: list[list[str]] = []
 
     async def download(object_key):
@@ -100,7 +99,6 @@ async def field_vector_kb(processing_tenant, monkeypatch, tmp_path):
             )
             await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id = :id"), {"id": UUID(kb.id)})
             await session.commit()
-        await kb.vector_db.close()
 
 
 async def _build_initial_file(kb: KnowledgeBase, tmp_path) -> None:
@@ -163,9 +161,9 @@ async def test_added_file_gets_the_same_field_vectors_as_built_files(field_vecto
         rows = (
             await session.execute(
                 sa.text(
-                    f"SELECT document_id, chunk_metadata->>'context' AS context, "  # noqa: S608 - fixture-owned table name
-                    f"title_embedding IS NOT NULL AS has_title, context_embedding IS NOT NULL AS has_context "
-                    f"FROM {kb.vector_db.table_name} WHERE kb_id = :kb_id ORDER BY document_id"
+                    "SELECT document_id, chunk_metadata->>'context' AS context, "  # noqa: S608 - fixture-owned table name
+                    "title_embedding IS NOT NULL AS has_title, context_embedding IS NOT NULL AS has_context "
+                    "FROM kb_documents WHERE kb_id = :kb_id ORDER BY document_id"
                 ),
                 {"kb_id": kb.id},
             )

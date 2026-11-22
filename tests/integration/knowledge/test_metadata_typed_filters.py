@@ -7,8 +7,11 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from framework.knowledge.metadata_filters import matches_metadata_filters, validate_metadata_filters
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from framework.knowledge.metadata_filters import (
+    compile_metadata_filters,
+    matches_metadata_filters,
+    validate_metadata_filters,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
 
@@ -101,8 +104,7 @@ async def connection():
     ],
 )
 async def test_exact_chunk_ids_for_typed_filters(connection, filters, expected):
-    db = PGVectorDB(dsn="postgresql://fixture", kb_id="fixture")
-    where, params = db._compile_filters(filters, start_param=2)
+    where, params = compile_metadata_filters(filters, start_param=2)
     # Exercise real bound-parameter offsets rather than inspecting SQL text.
     selected = await connection.fetch(
         "SELECT id FROM typed_filter_chunks WHERE $1::boolean AND " + (where or "TRUE"), True, *params
@@ -135,8 +137,7 @@ async def test_literal_date_field_does_not_search_creation_or_modification_dates
     await connection.executemany(
         "INSERT INTO typed_filter_chunks VALUES ($1,$2)", [(key, json.dumps(value)) for key, value in rows.items()]
     )
-    db = PGVectorDB(dsn="postgresql://fixture", kb_id="fixture")
-    where, params = db._compile_filters(filters)
+    where, params = compile_metadata_filters(filters)
     selected = await connection.fetch("SELECT id FROM typed_filter_chunks WHERE " + where, *params)
     assert {row["id"] for row in selected} == expected
     validate_metadata_filters(filters)
@@ -156,13 +157,12 @@ async def test_timestamp_strings_retain_offsets_and_do_not_assume_a_timezone(con
         "INSERT INTO typed_filter_chunks VALUES ($1,$2)", [(key, json.dumps(value)) for key, value in rows.items()]
     )
     await connection.execute("SELECT set_config('TimeZone', $1, false)", session_timezone)
-    db = PGVectorDB(dsn="postgresql://fixture", kb_id="fixture")
     for filters, expected in [
         ({"event_time": rows["utc"]["event_time"]}, {"utc"}),
         ({"event_time": {"$gte": rows["utc"]["event_time"]}}, {"utc"}),
         ({"event_time": {"$gte": "2024-02-29", "$lt": "2024-03-01"}}, {"offset", "invalid_calendar"}),
     ]:
-        where, params = db._compile_filters(filters)
+        where, params = compile_metadata_filters(filters)
         selected = await connection.fetch("SELECT id FROM typed_filter_chunks WHERE " + where, *params)
         assert {row["id"] for row in selected} == expected
         validate_metadata_filters(filters)

@@ -95,22 +95,11 @@ async def expand_context_window(
     expanded_docs: set[str] = set()
     expanded_results: list[tuple[Document, float]] = []
 
-    docs_needing_fetch: list[tuple[Document, float]] = []
-    fetch_requests: list[tuple[str, int, int]] = []  # (document_id, center_index, window)
-    for doc, score in results:
-        document_id = doc.metadata.get("document_id")
-        if document_id:
-            center = int(doc.metadata.get("chunk_index", 0) or 0)
-            fetch_requests.append((document_id, center, context_window))
-            docs_needing_fetch.append((doc, score))
-        elif doc.id not in expanded_docs:
-            # No document_id, include as-is
-            expanded_results.append((doc, score))
-            expanded_docs.add(doc.id)
-
+    # (document_id, center_index, window); every search result carries its chunk identity columns.
+    fetch_requests = [(doc.metadata["document_id"], doc.metadata["chunk_index"], context_window) for doc, _ in results]
     if fetch_requests:
         batch_results = await chunk_fetcher.fetch_neighbor_chunks_batch(fetch_requests)
-        for (doc, score), (document_id, _center, _window) in zip(docs_needing_fetch, fetch_requests, strict=True):
+        for (doc, score), (document_id, _center, _window) in zip(results, fetch_requests, strict=True):
             source_chunks = batch_results.get(document_id, [])
             if source_chunks:
                 _process_source_chunks(doc, score, source_chunks, context_window, expanded_docs, expanded_results)

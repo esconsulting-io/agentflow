@@ -20,6 +20,7 @@ from framework.knowledge.chunking import _document_metadata_fields
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.metadata_extractor import metadata_extractor
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from tests.fixtures.vector_store import tenant_asyncpg_dsn
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge, pytest.mark.asyncio]
 
@@ -61,8 +62,7 @@ async def _insert_chunks(conn: asyncpg.Connection, kb_id: str, rows: list[tuple[
 @pytest_asyncio.fixture
 async def chunk_store(processing_tenant):
     """A raw connection to the tenant database plus a factory for KB-scoped stores."""
-    probe = PGVectorDB(kb_id=str(uuid.uuid4()))
-    conn = await asyncpg.connect(probe._dsn)
+    conn = await asyncpg.connect(tenant_asyncpg_dsn())
     try:
         yield conn, lambda kb_id, **kwargs: PGVectorDB(kb_id=kb_id, **kwargs)
     finally:
@@ -255,8 +255,8 @@ async def test_document_count_counts_this_kb_and_raises_on_a_query_error(process
     await _insert_chunks(conn, other_kb, [("c", "c", {}, _unit(3))])
 
     assert await store(kb_id).document_count() == 2
-    with pytest.raises(asyncpg.UndefinedTableError):
-        await store(kb_id, table_name="table_that_does_not_exist").document_count()
+    with pytest.raises(asyncpg.DataError):
+        await store("not-a-kb-uuid").document_count()
 
 
 async def test_stored_embeddings_are_read_only_from_the_stores_own_kb(processing_tenant, chunk_store):
@@ -273,9 +273,9 @@ async def test_stored_embeddings_are_read_only_from_the_stores_own_kb(processing
 
 def test_a_store_requires_its_kb_id():
     with pytest.raises(TypeError):
-        PGVectorDB(dsn="postgresql://example.invalid/db")  # type: ignore[call-arg]
+        PGVectorDB()  # type: ignore[call-arg]
     with pytest.raises(ValueError, match="non-empty kb_id"):
-        PGVectorDB(dsn="postgresql://example.invalid/db", kb_id="")
+        PGVectorDB(kb_id="")
 
 
 async def test_office_core_property_dates_are_stored_as_utc(tmp_path):

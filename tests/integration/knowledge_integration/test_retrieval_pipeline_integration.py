@@ -22,6 +22,7 @@ from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.vector_store import new_knowledge_base_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -90,18 +91,8 @@ class _FailingNeighborDatabase:
         raise RuntimeError("neighbor storage unavailable")
 
 
-def _database_url() -> str:
-    return os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://")
-
-
-async def _fresh_database() -> PGVectorDB:
-    database = PGVectorDB(
-        dsn=_database_url(),
-        table_name=f"test_retrieval_pipeline_{uuid.uuid4().hex[:12]}",
-        kb_id=str(uuid.uuid4()),
-    )
-    await database._bootstrap()
-    return database
+async def _fresh_database(tenant: str) -> PGVectorDB:
+    return PGVectorDB(kb_id=await new_knowledge_base_id(tenant, name="retrieval-pipeline"))
 
 
 async def _seed_documents(
@@ -148,18 +139,13 @@ async def _seed_document(
     )
 
 
-async def _drop_test_table(database: PGVectorDB) -> None:
-    await database._ensure_pool()
-    async with database._pool.acquire() as connection:
-        await connection.execute(f"DROP TABLE IF EXISTS {database.table_name}")
-    await database.close()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("principal_mode", [None, "authenticated", "scoped-denial"])
-async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k(principal_mode: str | None) -> None:
+async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k(
+    processing_tenant, principal_mode: str | None
+) -> None:
     """Authenticated selection retains eligible candidates beyond the final result limit."""
-    database = await _fresh_database()
+    database = await _fresh_database(processing_tenant)
     query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
     principal_token = current_auth_principal.set(None)
     try:
@@ -228,221 +214,205 @@ async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k(principal_mo
         assert [document.content for document in results] == ["primary topic", "distinct topic"]
     finally:
         current_auth_principal.reset(principal_token)
-        await _drop_test_table(database)
 
 
 @pytest.mark.asyncio
-async def test_live_reranker_receives_the_full_candidate_pool() -> None:
-    database = await _fresh_database()
-    try:
-        await _seed_documents(
-            database,
-            [f"retrieval candidate {index}" for index in range(9)],
-            [[1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))] for _index in range(9)],
-        )
-        kb = KnowledgeBase(
-            name="live-reranker",
-            description="test",
-            source_paths=[],
-            tenant="tenant-a",
-            reranker_model="test/deterministic-reranker",
-            reranker_top_n=10,
-        )
-        reranker = _ReverseReranker()
-        kb._vector_db = database
-        kb._reranker = reranker
-        kb._initialized = True
+async def test_live_reranker_receives_the_full_candidate_pool(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
+    await _seed_documents(
+        database,
+        [f"retrieval candidate {index}" for index in range(9)],
+        [[1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))] for _index in range(9)],
+    )
+    kb = KnowledgeBase(
+        name="live-reranker",
+        description="test",
+        source_paths=[],
+        tenant="tenant-a",
+        reranker_model="test/deterministic-reranker",
+        reranker_top_n=10,
+    )
+    reranker = _ReverseReranker()
+    kb._vector_db = database
+    kb._reranker = reranker
+    kb._initialized = True
 
-        results = await kb.search(
-            "retrieval candidate",
-            params=SearchParams(top_k=3, search_type="keyword", rerank=True, enable_mmr=False),
-        )
+    results = await kb.search(
+        "retrieval candidate",
+        params=SearchParams(top_k=3, search_type="keyword", rerank=True, enable_mmr=False),
+    )
 
-        assert len(reranker.seen_documents) == 9
-        assert reranker.requested_top_n == 10
-        assert [document.metadata["chunk_index"] for document in results] == [8, 7, 6]
-    finally:
-        await _drop_test_table(database)
+    assert len(reranker.seen_documents) == 9
+    assert reranker.requested_top_n == 10
+    assert [document.metadata["chunk_index"] for document in results] == [8, 7, 6]
 
 
 @pytest.mark.asyncio
-async def test_live_reranker_preserves_candidates_for_semantic_mmr() -> None:
-    database = await _fresh_database()
+async def test_live_reranker_preserves_candidates_for_semantic_mmr(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
     query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
-    try:
-        await _seed_documents(
-            database,
-            [f"semantic candidate {index}" for index in range(15)],
-            [query_embedding for _index in range(15)],
-        )
-        kb = KnowledgeBase(
-            name="live-reranker-mmr",
-            description="test",
-            source_paths=[],
-            tenant="tenant-a",
-            reranker_model="test/deterministic-reranker",
-        )
-        reranker = _ReverseReranker()
-        kb._vector_db = database
-        kb._embedder = _DeterministicEmbedder(query_embedding)
-        kb._reranker = reranker
-        kb._initialized = True
+    await _seed_documents(
+        database,
+        [f"semantic candidate {index}" for index in range(15)],
+        [query_embedding for _index in range(15)],
+    )
+    kb = KnowledgeBase(
+        name="live-reranker-mmr",
+        description="test",
+        source_paths=[],
+        tenant="tenant-a",
+        reranker_model="test/deterministic-reranker",
+    )
+    reranker = _ReverseReranker()
+    kb._vector_db = database
+    kb._embedder = _DeterministicEmbedder(query_embedding)
+    kb._reranker = reranker
+    kb._initialized = True
 
-        results = await kb.search(
-            "semantic candidate",
-            params=SearchParams(top_k=5, search_type="semantic", rerank=True, similarity_threshold=0.0),
-        )
+    results = await kb.search(
+        "semantic candidate",
+        params=SearchParams(top_k=5, search_type="semantic", rerank=True, similarity_threshold=0.0),
+    )
 
-        assert len(reranker.seen_documents) == 15
-        assert reranker.requested_top_n == 15
-        assert len(results) == 5
-    finally:
-        await _drop_test_table(database)
+    assert len(reranker.seen_documents) == 15
+    assert reranker.requested_top_n == 15
+    assert len(results) == 5
 
 
 @pytest.mark.asyncio
-async def test_live_multi_kb_neighbors_remain_with_each_distinct_source() -> None:
-    database_a = await _fresh_database()
-    database_b = await _fresh_database()
-    try:
-        shared_document_id = "shared-document"
-        shared_document_uuid = "shared-document-uuid"
-        await _seed_document(
-            database_a,
-            document_id="a-distractor",
-            document_uuid="a-distractor-uuid",
-            contents=["target target target distractor from A"],
-        )
-        await _seed_document(
-            database_a,
-            document_id=shared_document_id,
-            document_uuid=shared_document_uuid,
-            contents=["target shared answer from A", "neighbor only in A"],
-        )
-        await _seed_document(
-            database_b,
-            document_id=shared_document_id,
-            document_uuid=shared_document_uuid,
-            contents=["target shared answer from B", "neighbor only in B"],
-        )
+async def test_live_multi_kb_neighbors_remain_with_each_distinct_source(processing_tenant) -> None:
+    database_a = await _fresh_database(processing_tenant)
+    database_b = await _fresh_database(processing_tenant)
+    shared_document_id = "shared-document"
+    shared_document_uuid = "shared-document-uuid"
+    await _seed_document(
+        database_a,
+        document_id="a-distractor",
+        document_uuid="a-distractor-uuid",
+        contents=["target target target distractor from A"],
+    )
+    await _seed_document(
+        database_a,
+        document_id=shared_document_id,
+        document_uuid=shared_document_uuid,
+        contents=["target shared answer from A", "neighbor only in A"],
+    )
+    await _seed_document(
+        database_b,
+        document_id=shared_document_id,
+        document_uuid=shared_document_uuid,
+        contents=["target shared answer from B", "neighbor only in B"],
+    )
 
-        kb_a = KnowledgeBase(name="kb-a", description="test", source_paths=[], tenant="tenant-a")
-        kb_a._vector_db = database_a
-        kb_a._initialized = True
-        kb_b = KnowledgeBase(name="kb-b", description="test", source_paths=[], tenant="tenant-a")
-        kb_b._vector_db = database_b
-        kb_b._initialized = True
+    kb_a = KnowledgeBase(name="kb-a", description="test", source_paths=[], tenant="tenant-a")
+    kb_a._vector_db = database_a
+    kb_a._initialized = True
+    kb_b = KnowledgeBase(name="kb-b", description="test", source_paths=[], tenant="tenant-a")
+    kb_b._vector_db = database_b
+    kb_b._initialized = True
 
-        response = await search_multiple_kbs(
-            knowledge_bases=[kb_a, kb_b],
-            params=SearchParams(
-                query="target",
-                top_k=3,
-                search_type="keyword",
-                enable_mmr=False,
-                neighboring_chunks_count=1,
-            ),
-            limit=3,
-        )
+    response = await search_multiple_kbs(
+        knowledge_bases=[kb_a, kb_b],
+        params=SearchParams(
+            query="target",
+            top_k=3,
+            search_type="keyword",
+            enable_mmr=False,
+            neighboring_chunks_count=1,
+        ),
+        limit=3,
+    )
 
-        by_content = {result["chunk"]["content"]: result for result in response["results"]}
-        assert len(response["results"]) == len(by_content) == 5
-        for kb, contents in (
-            (kb_a, ["target target target distractor from A", "target shared answer from A", "neighbor only in A"]),
-            (kb_b, ["target shared answer from B", "neighbor only in B"]),
-        ):
-            for content in contents:
-                assert by_content[content]["kb_id"] == str(kb.id)
-                assert by_content[content]["kb_name"] == kb.name
-    finally:
-        await _drop_test_table(database_a)
-        await _drop_test_table(database_b)
+    by_content = {result["chunk"]["content"]: result for result in response["results"]}
+    assert len(response["results"]) == len(by_content) == 5
+    for kb, contents in (
+        (kb_a, ["target target target distractor from A", "target shared answer from A", "neighbor only in A"]),
+        (kb_b, ["target shared answer from B", "neighbor only in B"]),
+    ):
+        for content in contents:
+            assert by_content[content]["kb_id"] == str(kb.id)
+            assert by_content[content]["kb_name"] == kb.name
 
 
 @pytest.mark.asyncio
-async def test_live_multi_query_rrf_uses_the_request_rrf_k() -> None:
-    database = await _fresh_database()
+async def test_live_multi_query_rrf_uses_the_request_rrf_k(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
     query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
-    try:
-        await _seed_document(
-            database,
-            document_id="alpha-document",
-            document_uuid="alpha-document-uuid",
-            contents=["alpha result"],
-        )
-        await _seed_document(
-            database,
-            document_id="beta-document",
-            document_uuid="beta-document-uuid",
-            contents=["beta result"],
-        )
-        kb = KnowledgeBase(name="live-multi-query", description="test", source_paths=[], tenant="tenant-a")
-        kb._vector_db = database
-        kb._embedder = _DeterministicEmbedder(query_embedding)
-        kb._initialized = True
+    await _seed_document(
+        database,
+        document_id="alpha-document",
+        document_uuid="alpha-document-uuid",
+        contents=["alpha result"],
+    )
+    await _seed_document(
+        database,
+        document_id="beta-document",
+        document_uuid="beta-document-uuid",
+        contents=["beta result"],
+    )
+    kb = KnowledgeBase(name="live-multi-query", description="test", source_paths=[], tenant="tenant-a")
+    kb._vector_db = database
+    kb._embedder = _DeterministicEmbedder(query_embedding)
+    kb._initialized = True
 
-        results = await kb.search(
-            "alpha",
-            params=SearchParams(
-                top_k=2,
-                search_type="keyword",
-                enable_mmr=False,
-                rrf_k=1,
-                precomputed_queries=["alpha", "beta"],
-                precomputed_primary_query="alpha",
-            ),
-        )
+    results = await kb.search(
+        "alpha",
+        params=SearchParams(
+            top_k=2,
+            search_type="keyword",
+            enable_mmr=False,
+            rrf_k=1,
+            precomputed_queries=["alpha", "beta"],
+            precomputed_primary_query="alpha",
+        ),
+    )
 
-        assert [document.metadata["score"] for document in results] == [0.5, 0.5]
-    finally:
-        await _drop_test_table(database)
+    assert [document.metadata["score"] for document in results] == [0.5, 0.5]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_type", ["keyword", "hybrid"])
-async def test_live_cross_kb_rrf_preserves_distinct_stored_sources_and_request_k(search_type: str) -> None:
-    database_a = await _fresh_database()
-    database_b = await _fresh_database()
+async def test_live_cross_kb_rrf_preserves_distinct_stored_sources_and_request_k(
+    processing_tenant, search_type: str
+) -> None:
+    database_a = await _fresh_database(processing_tenant)
+    database_b = await _fresh_database(processing_tenant)
     query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
-    try:
-        await _seed_document(
-            database_a,
-            document_id="shared-policy",
-            document_uuid="shared-document-uuid",
-            contents=["target policy requires manager approval"],
-        )
-        await _seed_document(
-            database_b,
-            document_id="shared-policy",
-            document_uuid="shared-document-uuid",
-            contents=["target policy requires manager approval"],
-        )
-        kb_a = KnowledgeBase(name="rrf-kb-a", description="test", source_paths=[], tenant="tenant-a")
-        kb_a._vector_db = database_a
-        kb_a._initialized = True
-        kb_b = KnowledgeBase(name="rrf-kb-b", description="test", source_paths=[], tenant="tenant-a")
-        kb_b._vector_db = database_b
-        kb_b._initialized = True
-        embedder = _DeterministicEmbedder(query_embedding)
-        kb_a._embedder = kb_b._embedder = embedder
+    await _seed_document(
+        database_a,
+        document_id="shared-policy",
+        document_uuid="shared-document-uuid",
+        contents=["target policy requires manager approval"],
+    )
+    await _seed_document(
+        database_b,
+        document_id="shared-policy",
+        document_uuid="shared-document-uuid",
+        contents=["target policy requires manager approval"],
+    )
+    kb_a = KnowledgeBase(name="rrf-kb-a", description="test", source_paths=[], tenant="tenant-a")
+    kb_a._vector_db = database_a
+    kb_a._initialized = True
+    kb_b = KnowledgeBase(name="rrf-kb-b", description="test", source_paths=[], tenant="tenant-a")
+    kb_b._vector_db = database_b
+    kb_b._initialized = True
+    embedder = _DeterministicEmbedder(query_embedding)
+    kb_a._embedder = kb_b._embedder = embedder
 
-        response = await search_multiple_kbs(
-            knowledge_bases=[kb_a, kb_b],
-            params=SearchParams(query="target policy", top_k=2, search_type=search_type, rrf_k=1, enable_mmr=False),
-            limit=2,
-        )
+    response = await search_multiple_kbs(
+        knowledge_bases=[kb_a, kb_b],
+        params=SearchParams(query="target policy", top_k=2, search_type=search_type, rrf_k=1, enable_mmr=False),
+        limit=2,
+    )
 
-        assert [result["score"] for result in response["results"]] == [0.5, 0.5]
-        assert {result["chunk"]["id"] for result in response["results"]} == {
-            f"{database_a.kb_id}:shared-document-uuid:0",
-            f"{database_b.kb_id}:shared-document-uuid:0",
-        }
-        assert all(
-            result["chunk"]["content"] == "target policy requires manager approval" for result in response["results"]
-        )
-    finally:
-        await _drop_test_table(database_a)
-        await _drop_test_table(database_b)
+    assert [result["score"] for result in response["results"]] == [0.5, 0.5]
+    assert {result["chunk"]["id"] for result in response["results"]} == {
+        f"{database_a.kb_id}:shared-document-uuid:0",
+        f"{database_b.kb_id}:shared-document-uuid:0",
+    }
+    assert all(
+        result["chunk"]["content"] == "target policy requires manager approval" for result in response["results"]
+    )
 
 
 @pytest.mark.asyncio
@@ -450,143 +420,130 @@ async def test_live_cross_kb_rrf_preserves_distinct_stored_sources_and_request_k
     ("alpha", "expected_content"),
     [(0.0, "alpha exact phrase"), (1.0, "unrelated semantic passage")],
 )
-async def test_live_hybrid_alpha_boundaries_exclude_zero_weight_branches(alpha: float, expected_content: str) -> None:
-    database = await _fresh_database()
+async def test_live_hybrid_alpha_boundaries_exclude_zero_weight_branches(
+    processing_tenant, alpha: float, expected_content: str
+) -> None:
+    database = await _fresh_database(processing_tenant)
     query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
-    try:
-        await _seed_documents(
-            database,
-            ["alpha exact phrase", "unrelated semantic passage"],
-            [
-                [0.0, 1.0, *([0.0] * (_EMBEDDING_DIM - 2))],
-                query_embedding,
-            ],
-        )
-        kb = KnowledgeBase(name="live-alpha", description="test", source_paths=[], tenant="tenant-a")
-        kb._vector_db = database
-        kb._embedder = _DeterministicEmbedder(query_embedding)
-        kb._initialized = True
+    await _seed_documents(
+        database,
+        ["alpha exact phrase", "unrelated semantic passage"],
+        [
+            [0.0, 1.0, *([0.0] * (_EMBEDDING_DIM - 2))],
+            query_embedding,
+        ],
+    )
+    kb = KnowledgeBase(name="live-alpha", description="test", source_paths=[], tenant="tenant-a")
+    kb._vector_db = database
+    kb._embedder = _DeterministicEmbedder(query_embedding)
+    kb._initialized = True
 
-        results = await kb.search(
-            "alpha exact phrase",
+    results = await kb.search(
+        "alpha exact phrase",
+        params=SearchParams(
+            top_k=2,
+            search_type="hybrid",
+            similarity_threshold=0.8,
+            alpha=alpha,
+            enable_mmr=False,
+        ),
+    )
+
+    assert [document.content for document in results] == [expected_content]
+
+
+@pytest.mark.asyncio
+async def test_live_explicit_rerank_fails_without_a_configured_reranker(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
+    await _seed_document(
+        database,
+        document_id="rerank-unconfigured",
+        document_uuid="rerank-unconfigured-uuid",
+        contents=["rerank contract test"],
+    )
+    kb = KnowledgeBase(name="live-no-reranker", description="test", source_paths=[], tenant="tenant-a")
+    kb._vector_db = database
+    kb._initialized = True
+
+    with pytest.raises(SearchError, match="rerank=True requested"):
+        await kb.search(
+            "rerank contract",
+            params=SearchParams(top_k=1, search_type="keyword", rerank=True, enable_mmr=False),
+        )
+    with pytest.raises(SearchError, match="rerank=True requested"):
+        await kb.search(
+            "no matching document",
+            params=SearchParams(top_k=1, search_type="keyword", rerank=True, enable_mmr=False),
+        )
+
+
+@pytest.mark.asyncio
+async def test_live_mmr_failure_is_not_replaced_with_unranked_results(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
+    query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
+    await _seed_document(
+        database,
+        document_id="mmr-failure",
+        document_uuid="mmr-failure-uuid",
+        contents=["semantic failure target"],
+    )
+    kb = KnowledgeBase(name="live-mmr-failure", description="test", source_paths=[], tenant="tenant-a")
+    kb._vector_db = _FailingMMREmbeddingDatabase(database)
+    kb._embedder = _DeterministicEmbedder(query_embedding)
+    kb._initialized = True
+
+    with pytest.raises(SearchError, match="MMR reranking failed"):
+        await kb.search(
+            "semantic failure",
             params=SearchParams(
-                top_k=2,
-                search_type="hybrid",
-                similarity_threshold=0.8,
-                alpha=alpha,
-                enable_mmr=False,
+                top_k=1,
+                search_type="semantic",
+                similarity_threshold=0.0,
+                enable_mmr=True,
             ),
         )
 
-        assert [document.content for document in results] == [expected_content]
-    finally:
-        await _drop_test_table(database)
+
+@pytest.mark.asyncio
+async def test_live_neighbor_failure_is_not_replaced_with_unexpanded_results(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
+    await _seed_document(
+        database,
+        document_id="neighbor-failure",
+        document_uuid="neighbor-failure-uuid",
+        contents=["neighbor failure target", "neighbor failure context"],
+    )
+    kb = KnowledgeBase(name="live-neighbor-failure", description="test", source_paths=[], tenant="tenant-a")
+    kb._vector_db = _FailingNeighborDatabase(database)
+    kb._initialized = True
+
+    with pytest.raises(SearchError, match="Neighboring chunk expansion failed"):
+        await kb.search(
+            "neighbor failure target",
+            params=SearchParams(top_k=1, search_type="keyword", neighboring_chunks_count=1),
+        )
 
 
 @pytest.mark.asyncio
-async def test_live_explicit_rerank_fails_without_a_configured_reranker() -> None:
-    database = await _fresh_database()
-    try:
-        await _seed_document(
-            database,
-            document_id="rerank-unconfigured",
-            document_uuid="rerank-unconfigured-uuid",
-            contents=["rerank contract test"],
-        )
-        kb = KnowledgeBase(name="live-no-reranker", description="test", source_paths=[], tenant="tenant-a")
-        kb._vector_db = database
-        kb._initialized = True
+async def test_live_neighbor_count_honors_the_api_bound_of_ten(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
+    center_index = 10
+    await _seed_document(
+        database,
+        document_id="neighbor-bound",
+        document_uuid="neighbor-bound-uuid",
+        contents=[
+            "center retrieval target" if index == center_index else f"context chunk {index}" for index in range(21)
+        ],
+    )
+    kb = KnowledgeBase(name="live-neighbor-bound", description="test", source_paths=[], tenant="tenant-a")
+    kb._vector_db = database
+    kb._initialized = True
 
-        with pytest.raises(SearchError, match="rerank=True requested"):
-            await kb.search(
-                "rerank contract",
-                params=SearchParams(top_k=1, search_type="keyword", rerank=True, enable_mmr=False),
-            )
-        with pytest.raises(SearchError, match="rerank=True requested"):
-            await kb.search(
-                "no matching document",
-                params=SearchParams(top_k=1, search_type="keyword", rerank=True, enable_mmr=False),
-            )
-    finally:
-        await _drop_test_table(database)
+    results = await kb.search(
+        "center retrieval target",
+        params=SearchParams(top_k=1, search_type="keyword", neighboring_chunks_count=10),
+    )
 
-
-@pytest.mark.asyncio
-async def test_live_mmr_failure_is_not_replaced_with_unranked_results() -> None:
-    database = await _fresh_database()
-    query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
-    try:
-        await _seed_document(
-            database,
-            document_id="mmr-failure",
-            document_uuid="mmr-failure-uuid",
-            contents=["semantic failure target"],
-        )
-        kb = KnowledgeBase(name="live-mmr-failure", description="test", source_paths=[], tenant="tenant-a")
-        kb._vector_db = _FailingMMREmbeddingDatabase(database)
-        kb._embedder = _DeterministicEmbedder(query_embedding)
-        kb._initialized = True
-
-        with pytest.raises(SearchError, match="MMR reranking failed"):
-            await kb.search(
-                "semantic failure",
-                params=SearchParams(
-                    top_k=1,
-                    search_type="semantic",
-                    similarity_threshold=0.0,
-                    enable_mmr=True,
-                ),
-            )
-    finally:
-        await _drop_test_table(database)
-
-
-@pytest.mark.asyncio
-async def test_live_neighbor_failure_is_not_replaced_with_unexpanded_results() -> None:
-    database = await _fresh_database()
-    try:
-        await _seed_document(
-            database,
-            document_id="neighbor-failure",
-            document_uuid="neighbor-failure-uuid",
-            contents=["neighbor failure target", "neighbor failure context"],
-        )
-        kb = KnowledgeBase(name="live-neighbor-failure", description="test", source_paths=[], tenant="tenant-a")
-        kb._vector_db = _FailingNeighborDatabase(database)
-        kb._initialized = True
-
-        with pytest.raises(SearchError, match="Neighboring chunk expansion failed"):
-            await kb.search(
-                "neighbor failure target",
-                params=SearchParams(top_k=1, search_type="keyword", neighboring_chunks_count=1),
-            )
-    finally:
-        await _drop_test_table(database)
-
-
-@pytest.mark.asyncio
-async def test_live_neighbor_count_honors_the_api_bound_of_ten() -> None:
-    database = await _fresh_database()
-    try:
-        center_index = 10
-        await _seed_document(
-            database,
-            document_id="neighbor-bound",
-            document_uuid="neighbor-bound-uuid",
-            contents=[
-                "center retrieval target" if index == center_index else f"context chunk {index}" for index in range(21)
-            ],
-        )
-        kb = KnowledgeBase(name="live-neighbor-bound", description="test", source_paths=[], tenant="tenant-a")
-        kb._vector_db = database
-        kb._initialized = True
-
-        results = await kb.search(
-            "center retrieval target",
-            params=SearchParams(top_k=1, search_type="keyword", neighboring_chunks_count=10),
-        )
-
-        assert len(results) == 21
-        assert {document.metadata["chunk_index"] for document in results} == set(range(21))
-    finally:
-        await _drop_test_table(database)
+    assert len(results) == 21
+    assert {document.metadata["chunk_index"] for document in results} == set(range(21))

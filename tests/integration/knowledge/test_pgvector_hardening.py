@@ -19,6 +19,7 @@ import pytest
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from tests.fixtures.vector_store import document_chunks
 
 pytestmark = pytest.mark.usefixtures("requires_database")
 
@@ -73,9 +74,8 @@ def _pg_available() -> bool:
 
 @pytest.fixture
 def fake_db() -> PGVectorDB:
-    # Explicit DSN skips the tenant-context requirement; the pool is lazy
-    # so no connection opens for pure-Python tests.
-    return PGVectorDB(table_name="kb_documents", dsn="postgres://fake/db", kb_id="kb-unit")
+    # Batch validation runs before any connection is borrowed.
+    return PGVectorDB(kb_id="kb-unit")
 
 
 class TestBatchDimValidation:
@@ -201,7 +201,7 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows(local_kb_storage):
             s3_key=f"knowledge_bases/{kb.id}/source.txt",
         )
 
-        chunks_after = await kb.vector_db.fetch_document_chunks("regression_doc")
+        chunks_after = await document_chunks(kb.id, "regression_doc")
         assert len(chunks_after) == 3, (
             f"Expected only 3 chunks after re-ingest; found {len(chunks_after)}. "
             "Stale chunks from the first pass were not removed."
