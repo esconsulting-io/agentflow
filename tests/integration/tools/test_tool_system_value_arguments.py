@@ -717,6 +717,7 @@ async def test_worker_background_tools_agent_lab_and_prompt_preview_use_the_agen
             ),
             agent_id="prospective:locked",
             current_user=get_auth_principal(),
+            memory_enabled=True,
         )
     finally:
         async with (await get_database()).async_session_factory() as session:

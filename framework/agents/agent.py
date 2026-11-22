@@ -1746,7 +1746,8 @@ class Agent(PromptMixin, Executable):
 
         eval_environment = request_context.eval_environment if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
-        memory_enabled = request_context is None or request_context.memory_enabled
+        # A catalog read with no request context has no resolved memory consent, so memory is off, as for runs.
+        memory_enabled = request_context is not None and request_context.memory_enabled
         automated_run = request_context is not None and request_context.automated
         delegated = (
             request_context is not None and request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
@@ -1923,7 +1924,10 @@ class Agent(PromptMixin, Executable):
         *,
         request_context: RuntimeContext | None = None,
     ) -> set[str]:
-        """Resolve selected tool names/IDs to registered runtime tool names."""
+        """Resolve selected tool names/IDs to registered runtime tool names.
+
+        Without a ``request_context`` memory is off, so the memory tools are not included.
+        """
         self._ensure_initialized()
         return self._tool_names_from_definitions(
             self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)

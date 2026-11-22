@@ -23,7 +23,7 @@ from framework.agents.agent import Agent
 from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs, get_status, recover_stale_async_jobs
 from framework.budget.providers import tenant_budget_context
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
+from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import Agent as AgentRow, Conversation, ToolModel
 from framework.services import outbox_service
 from framework.services.conversation_service import ConversationService
@@ -295,12 +295,17 @@ async def deliver(completion, job):
 
     metadata = job["metadata"]
 
-    await process_async_job(
-        job["id"],
-        request_payload=_request_payload_from_job({"request_payload": metadata["config"]}, metadata),
-        tenant_id=completion.tenant,
-        user_id=completion.user_id,
-    )
+    # The batch worker runs each job in its own task, created inside a poll bound to the job's tenant, so the job's
+    # context teardown never reaches the poller (or the next attempt).
+    async with tenant_context(completion.tenant):
+        await asyncio.create_task(
+            process_async_job(
+                job["id"],
+                request_payload=_request_payload_from_job({"request_payload": metadata["config"]}, metadata),
+                tenant_id=completion.tenant,
+                user_id=completion.user_id,
+            )
+        )
 
 
 async def make_delivery(completion):

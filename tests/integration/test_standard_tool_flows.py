@@ -821,6 +821,7 @@ async def test_unsaved_artifact_preview_composes_the_real_catalog_without_writin
         ),
         agent_id="prospective:test",
         current_user=get_auth_principal(),
+        memory_enabled=True,
     )
     assert {"create_html_canvas", "load_skill", "load_artifact_spec"}.issubset(preview.list_tools())
     assert "<name>html-canvas</name>" in blocks["available_skills"]

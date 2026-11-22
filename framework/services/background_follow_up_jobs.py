@@ -132,7 +132,7 @@ async def enqueue_background_follow_up_job(
         raise ValueError("Background completion requires a tool_async or sub_agent_async child")
     context = snapshot.to_request_context()
     context.agent_invocation_mode = AgentInvocationMode.DIRECT
-    # The child run's memory switch carries over; the root agent resolves its own policy for the follow-up turn.
+    # The root agent resolves its own policy, and the follow-up turn re-reads the user's memory switch when it runs.
     context.memory_policy = None
     if context.goal_mode_active:
         context.tool_approval_policies = None
@@ -291,6 +291,7 @@ async def deliver_background_completion(
 ) -> str:
     """Continue the root conversation with one background result; returns the saved job status."""
     from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
+    from framework.execution.request_preparation import load_follow_up_memory_enabled
     from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
     from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 
@@ -338,10 +339,11 @@ async def deliver_background_completion(
         goal_context = await load_goal_follow_up_context(
             conversation_id=request.conversation_id, request_context=request_context
         )
-        return {
-            "enable_reflection": False,
-            "request_context": goal_context.request_context if goal_context is not None else request_context,
-        }
+        run_context = goal_context.request_context if goal_context is not None else request_context.copy()
+        # The turn runs with the user's current memory switch, not the one the child run started with, so turning
+        # memory off while the child ran applies; an evaluation conversation stays off.
+        run_context.memory_enabled = await load_follow_up_memory_enabled(request.conversation_id, request.user_id)
+        return {"enable_reflection": False, "request_context": run_context}
 
     async def review_goal_turn(follow_up: AgentFollowUpResult) -> None:
         # Goal review and enforcement write against this root turn, so they run under its lease.

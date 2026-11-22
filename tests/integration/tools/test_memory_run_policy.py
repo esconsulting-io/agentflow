@@ -13,10 +13,15 @@ from typing import Any
 import uuid
 
 import pytest
+from starlette.requests import Request
 
+from app.endpoints import shared as shared_endpoint
 from app.endpoints.execution import _isolate_evaluation_settings
 from app.endpoints.prompt_blocks import PromptBlockPreviewRequest, preview_prompt_block
+from app.endpoints.prompts import preview_agent_prompt
+from app.endpoints.shared import SystemPromptPreviewRequest
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.tool_executor import _apply_delegated_agent_memory
 from framework.artifacts import specs as artifact_specs
 from framework.artifacts.action_specs import ArtifactToolActionConfig
@@ -53,7 +58,7 @@ async def _run_context(tenant: Tenant, *, is_evaluation: bool) -> RuntimeContext
     return _build_request_context(current_user=launcher, user_settings=run_settings, user_timezone=None)
 
 
-async def _main_agent_tool_names(tenant: Tenant, run_context: RuntimeContext) -> set[str]:
+async def _main_agent_tool_names(tenant: Tenant, run_context: RuntimeContext | None) -> set[str]:
     [row] = await tenant.sql("SELECT id::text AS id FROM agents WHERE name = 'MainAgent'")
     async with tenant_context(tenant.name):
         set_full_context_fixture(bearer_token=None, tenant_id=tenant.name, user_id=tenant.user_id)
@@ -72,6 +77,16 @@ async def test_evaluation_run_is_not_offered_the_memory_tools(tenant: Tenant) ->
 
     assert memory_on >= MEMORY_TOOL_NAMES
     assert memory_off == memory_on - MEMORY_TOOL_NAMES
+
+
+async def test_tool_catalog_read_without_a_request_context_omits_the_memory_tools(tenant: Tenant) -> None:
+    """Fails when resolving an agent's tools with no request context, which has no resolved memory consent, offers
+    save_memory, recall_memory or forget_memory, as a run with no request context does not."""
+    memory_on = await _main_agent_tool_names(tenant, RuntimeContext(memory_enabled=True))
+    no_context = await _main_agent_tool_names(tenant, None)
+
+    assert memory_on >= MEMORY_TOOL_NAMES
+    assert no_context == memory_on - MEMORY_TOOL_NAMES
 
 
 async def _render(tenant: Tenant, names: list[str], *, memory_enabled: bool) -> dict[str, str]:
@@ -247,3 +262,43 @@ async def test_artifact_tool_action_cannot_use_memory_tools_when_the_users_memor
 
     assert await _active_contents(tenant) == ["Private codename is BLUEHERON."]
     assert tenant.provider.requests == []
+
+
+async def _preview_main_agent_prompt(tenant: Tenant, **principal_fields: Any) -> str:
+    [row] = await tenant.sql("SELECT id::text AS id FROM agents WHERE name = 'MainAgent'")
+    admin = authenticated_principal_fixture(
+        user_id=tenant.user_id, tenant_name=tenant.name, token_scopes=["agentflow:admin"], **principal_fields
+    )
+    try:
+        previous_registry = shared_endpoint.get_agent_registry()
+    except RuntimeError:
+        previous_registry = None
+    shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
+    async with tenant_context(tenant.name):
+        try:
+            preview = await preview_agent_prompt(
+                row["id"],
+                SystemPromptPreviewRequest(message=None),
+                http_request=Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
+                current_user=admin,
+                credentials=None,
+            )
+        finally:
+            clear_context()
+            shared_endpoint.set_agent_registry(previous_registry)
+    return preview.model_dump_json()
+
+
+async def test_agent_prompt_preview_uses_the_scoped_session_memory_switch(tenant: Tenant) -> None:
+    """Fails when the agent prompt preview reads the user's stored memory switch (on) instead of the switch with the
+    principal's scoped runtime settings merged over it (off), and so renders the user's core memories that a chat
+    turn in the same scoped session does not see."""
+    await tenant.seed_memory("Private codename is BLUEHERON.", kind="core")
+
+    assert "BLUEHERON" in await _preview_main_agent_prompt(tenant)
+    assert "BLUEHERON" not in await _preview_main_agent_prompt(
+        tenant,
+        runtime_provider="external",
+        runtime_scope_path=({"provider": "external", "scopeType": "hq", "scopeId": "hq-1"},),
+        runtime_effective_config={"settings": {"capabilities": {"memoryEnabled": False}}},
+    )

@@ -85,7 +85,7 @@ from framework.execution.request_preparation import (
     _load_user_settings,
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
@@ -457,6 +457,7 @@ async def preview_agent_prompt(
         id=agent_id,
         agent=agent,
         current_user=current_user,
+        user_settings=merge_runtime_effective_settings(await _load_user_settings(current_user.user_id), current_user),
         credentials=credentials,
         http_request=http_request,
     )
@@ -476,8 +477,13 @@ async def preview_prospective_agent_prompt(
 ) -> SystemPromptPreviewResponse:
     """Preview a create draft without persisting or borrowing another agent."""
     draft_id = f"prospective:{uuid.uuid4()}"
+    user_settings = merge_runtime_effective_settings(await _load_user_settings(current_user.user_id), current_user)
     agent, context_blocks = await _build_draft_preview_agent(
-        request, agent_id=draft_id, current_user=current_user, http_request=http_request
+        request,
+        agent_id=draft_id,
+        current_user=current_user,
+        memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+        http_request=http_request,
     )
     preview_request = SystemPromptPreviewRequest(
         invocation_mode=request.invocation_mode,
@@ -490,6 +496,7 @@ async def preview_prospective_agent_prompt(
         id=draft_id,
         agent=agent,
         current_user=current_user,
+        user_settings=user_settings,
         credentials=credentials,
         http_request=http_request,
         prospective_agent=request,
@@ -502,10 +509,15 @@ async def _build_draft_preview_agent(
     *,
     agent_id: str,
     current_user: AuthenticatedPrincipal,
+    memory_enabled: bool,
     saved_agent: Agent | None = None,
     http_request: Request | None = None,
 ) -> tuple[Agent, dict[str, str]]:
-    """Render the editor definition without changing the saved or cached agent."""
+    """Render the editor definition without changing the saved or cached agent.
+
+    ``memory_enabled`` is the previewing user's memory switch; the prospective catalog omits the memory tools when
+    it is off, as that user's runs do.
+    """
     db = await get_database()
     preview_tool_ids = definition.tool_ids
     tool_rows = await ToolService.list_tools_by_ids(preview_tool_ids)
@@ -603,7 +615,9 @@ async def _build_draft_preview_agent(
             unavailable_tool_names=resources.unavailable_tool_names,
         )
     )
-    available_tool_names = frozenset(agent.resolve_selected_tool_names(None))
+    available_tool_names = frozenset(
+        agent.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=memory_enabled))
+    )
     prospective_context_blocks: dict[str, str] = {}
     if skills and "load_skill" in available_tool_names:
         available_skills = filter_skills_for_runtime(skills, available_tool_names)
@@ -633,6 +647,7 @@ async def _preview_system_prompt_for_agent(
     id: str,
     agent: Agent,
     current_user: AuthenticatedPrincipal,
+    user_settings: dict[str, Any],
     credentials: HTTPAuthorizationCredentials | None,
     http_request: Request | None = None,
     prospective_agent: AgentPromptPreviewDefinition | None = None,
@@ -640,13 +655,18 @@ async def _preview_system_prompt_for_agent(
 ) -> SystemPromptPreviewResponse:
     """
     Preview the outbound LLM messages for an agent request.
+
+    ``user_settings`` are the previewing user's settings with the principal's scoped runtime settings merged over
+    them, as a chat turn reads them, so the preview resolves memory, timezone and personalization as chat does.
     """
     try:
+        memory_enabled = user_settings["capabilities"]["memoryEnabled"]
         if request.agent_draft is not None:
             agent, prospective_context_blocks = await _build_draft_preview_agent(
                 request.agent_draft,
                 agent_id=_resolve_agent_db_id(agent, id),
                 current_user=current_user,
+                memory_enabled=memory_enabled,
                 saved_agent=agent,
                 http_request=http_request,
             )
@@ -657,14 +677,12 @@ async def _preview_system_prompt_for_agent(
             is_tenant_admin=True,
         )
         await bind_knowledge_base_scope_authority(http_request, current_user)
-        user_settings = await _load_user_settings(current_user.user_id)
         settings_service = await get_settings_service()
         user_timezone = await settings_service.resolve_user_timezone(
             current_user.user_id,
             client_timezone=request.client_timezone,
             user_settings=user_settings,
         )
-        memory_enabled = user_settings["capabilities"]["memoryEnabled"]
         memory_policy = effective_memory_policy(
             agent.config.memory_policy,
             request.memory_policy,

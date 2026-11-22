@@ -1,7 +1,8 @@
 """A follow-up turn runs with the memory switch its user set.
 
-The real artifact-action follow-up over real PostgreSQL and Redis; only the provider SDK is substituted. The
-observable boundary is the provider request: a turn with memory off is not offered the memory tools.
+The real artifact-action and background-completion follow-ups over real PostgreSQL and Redis; only the provider SDK
+is substituted. The observable boundary is the provider request: a turn with memory off is not offered the memory
+tools.
 """
 
 from __future__ import annotations
@@ -12,10 +13,19 @@ import pytest
 import sqlalchemy as sa
 
 from framework.artifacts.follow_up import trigger_artifact_action_follow_up
+from framework.batch import job_store
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.registry import tool_registry
+from framework.services import background_follow_up_jobs
+from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_service import enqueue_outbox
 from framework.services.settings_service import SettingsPatch, SettingsService
+from tests.integration.test_background_completion_follow_up_recovery import (
+    poll_then_crash,
+    recover_dead_claim,
+    run_queued_jobs,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -75,6 +85,45 @@ async def test_follow_up_turn_offers_memory_tools_only_when_memory_is_on_for_the
         await _mark_evaluation_conversation(state.cid)
 
     await _run_artifact_follow_up(state.cid)
+
+    assert len(state.provider_calls) == 1
+    offered = {tool.get("name") for tool in state.provider_calls[0].get("tools", [])}
+    assert ("recall_memory" in offered) is memory_tool_offered
+
+
+async def _run_background_completion_follow_up(state) -> None:
+    """Queue the finished child's completion and let the batch worker run the root follow-up turn."""
+    await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, state.payload, apply_inline=False)
+    assert await poll_then_crash(state) == 1
+    job_id = background_follow_up_jobs.background_follow_up_job_id(state.source_id)
+    await recover_dead_claim(state, job_id)
+    await run_queued_jobs(state)
+    assert (await job_store.get_status(job_id))["status"] == "completed"
+
+
+@pytest.mark.sub_agents
+@pytest.mark.parametrize(
+    ("stored_memory_enabled", "evaluation_conversation", "memory_tool_offered"),
+    [(False, False, False), (True, False, True), (True, True, False)],
+    ids=["user-turned-memory-off-during-the-child-run", "user-memory-on", "evaluation-conversation"],
+)
+async def test_background_completion_follow_up_uses_the_users_current_memory_switch(
+    completion_intent, stored_memory_enabled, evaluation_conversation, memory_tool_offered
+):
+    """Fails when the root follow-up for a finished background child keeps the memory switch from the child run's
+    snapshot (memory on) after the user turned memory off, treats an evaluation conversation's memory as on, or drops
+    memory although the user's switch is on."""
+    state = completion_intent
+    child_config = (await job_store.get_status(state.source_id))["metadata"]["config"]
+    assert child_config["request_context"]["memory_enabled"] is True
+    await _assign_recall_memory(state.agent_id)
+    await SettingsService().update_settings(
+        state.owner, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": stored_memory_enabled}})
+    )
+    if evaluation_conversation:
+        await _mark_evaluation_conversation(state.cid)
+
+    await _run_background_completion_follow_up(state)
 
     assert len(state.provider_calls) == 1
     offered = {tool.get("name") for tool in state.provider_calls[0].get("tools", [])}
