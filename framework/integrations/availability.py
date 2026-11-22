@@ -14,7 +14,7 @@ from framework.evals.context import active_eval_attempt, active_eval_tool_catalo
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.manifests import integration_providers_for_capability
+from framework.integrations.manifests import integration_error_details, integration_providers_for_capability
 from framework.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
@@ -37,6 +37,7 @@ from framework.tools.integration_dependencies import (
 )
 
 if TYPE_CHECKING:
+    from framework.integrations.custom_api_service import CustomApiIntegrationRecord
     from framework.services.slack_integration_service import SlackIntegrationAvailabilitySnapshot
 
 
@@ -225,11 +226,7 @@ async def _resolve_integration_availability(
     tenant_id: str | None,
 ) -> IntegrationAvailability:
     if integration_id not in INTEGRATION_SPECS and is_custom_api_reference(integration_id):
-        from framework.integrations.custom_api_service import get_custom_api_integration_service
-
-        record = (
-            await get_custom_api_integration_service().get_integration(tenant_id, integration_id) if tenant_id else None
-        )
+        record = await _custom_api_record(integration_id, tenant_id)
         configured = bool(record and record.is_active and record.configured)
         return IntegrationAvailability(
             integration_id=integration_id,
@@ -264,6 +261,26 @@ async def _resolve_integration_availability(
 
     statuses = await _get_external_integration_statuses(tenant_id)
     return _integration_availability_from_statuses(integration_id, statuses)
+
+
+async def _custom_api_record(integration_id: str, tenant_id: str | None) -> CustomApiIntegrationRecord | None:
+    """The tenant's custom API definition for ``integration_id`` (id or slug), read once per request."""
+    if not tenant_id:
+        return None
+    from framework.integrations.custom_api_service import get_custom_api_integration_service
+
+    return await resolve_request_cached_integration_availability(
+        ("custom_api_record", tenant_id, integration_id),
+        lambda: get_custom_api_integration_service().get_integration(tenant_id, integration_id),
+    )
+
+
+async def _integration_display_name(integration_id: str, tenant_id: str | None) -> str | None:
+    """The manifest display name, or a custom API's own name; null for a custom API the tenant does not define."""
+    if integration_id in INTEGRATION_SPECS:
+        return INTEGRATION_SPECS[integration_id].display_name
+    record = await _custom_api_record(integration_id, tenant_id)
+    return record.display_name if record is not None else None
 
 
 async def _get_external_integration_statuses(tenant_id: str | None) -> list[IntegrationStatus]:
@@ -395,7 +412,9 @@ async def build_tool_integration_availability_snapshot(
         if spec and spec.uses_external_api_keys and provider_id not in _CUSTOM_AVAILABILITY_RESOLVERS:
             statuses = await _get_external_integration_statuses(effective_tenant_id)
             integration_availability = _integration_availability_from_statuses(spec.provider_id, statuses)
-            return _dependency_availability_from_integration(dependency, integration_availability)
+            return _dependency_availability_from_integration(
+                dependency, integration_availability, display_name=spec.display_name
+            )
         return await get_integration_dependency_availability(dependency, tenant_id=effective_tenant_id)
 
     dependency_keys = tuple(unique_dependencies)
@@ -440,6 +459,7 @@ async def get_integration_dependency_availability(
         result = await custom_resolver(effective_tenant_id, dependency, get_auth_principal())
         if (
             result.provider_id != dependency.provider_id
+            or result.display_name != INTEGRATION_SPECS[dependency.provider_id].display_name
             or result.capability != dependency.capability
             or result.required != dependency.required
             or result.visibility != dependency.visibility
@@ -452,7 +472,11 @@ async def get_integration_dependency_availability(
         return snapshot.for_dependency(dependency)
 
     availability = await get_integration_availability(dependency.provider_id, tenant_id=effective_tenant_id)
-    return _dependency_availability_from_integration(dependency, availability)
+    return _dependency_availability_from_integration(
+        dependency,
+        availability,
+        display_name=await _integration_display_name(dependency.provider_id, effective_tenant_id),
+    )
 
 
 async def _capability_dependency_availability(
@@ -479,6 +503,7 @@ async def _capability_dependency_availability(
         source = "mixed"
     return ToolIntegrationDependencyAvailability(
         provider_id=None,
+        display_name=None,
         required=dependency.required,
         capability=capability,
         visibility=dependency.visibility,
@@ -495,6 +520,8 @@ async def _capability_dependency_availability(
 def _dependency_availability_from_integration(
     dependency: ToolIntegrationDependency,
     availability: IntegrationAvailability,
+    *,
+    display_name: str | None,
 ) -> ToolIntegrationDependencyAvailability:
     configured = availability.configured
     source = cast(
@@ -506,6 +533,7 @@ def _dependency_availability_from_integration(
     )
     return ToolIntegrationDependencyAvailability(
         provider_id=dependency.provider_id,
+        display_name=display_name,
         required=dependency.required,
         capability=dependency.capability,
         visibility=dependency.visibility,
@@ -653,29 +681,29 @@ async def resolve_required_integration_api_key(
     *,
     integration_id: str,
     tool_name: str,
-    display_name: str,
     tenant_id: str | None = None,
 ) -> str:
-    """Resolve a provider key or raise INTEGRATION_NOT_CONFIGURED with ``details={"integration_id": ...}``."""
+    """Resolve a provider key or raise INTEGRATION_NOT_CONFIGURED whose details name the integration."""
+    details = integration_error_details(integration_id)
     availability = await get_integration_availability(integration_id, tenant_id=tenant_id)
     if not availability.configured:
         raise ToolError(
-            availability.reason or f"{display_name} integration is not configured.",
+            availability.reason or f"{details['integration_display_name']} integration is not configured.",
             tool_name=tool_name,
             is_retryable=False,
             error_type="INTEGRATION_NOT_CONFIGURED",
-            details={"integration_id": integration_id},
+            details=details,
         )
 
     api_key = await resolve_external_api_key(provider, tenant_id=tenant_id)
     if api_key:
         return api_key
     raise ToolError(
-        f"{display_name} integration is not configured.",
+        f"{details['integration_display_name']} integration is not configured.",
         tool_name=tool_name,
         is_retryable=False,
         error_type="INTEGRATION_NOT_CONFIGURED",
-        details={"integration_id": integration_id},
+        details=details,
     )
 
 

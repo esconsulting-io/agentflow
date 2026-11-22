@@ -57,7 +57,10 @@ async def test_weather_without_a_key_names_the_openweather_integration(
         "tool_configuration",
         "No OpenWeatherMap key is configured - an admin can add one in Integrations settings.",
     )
-    assert error["error_info"]["details"] == {"integration_id": "openweather"}
+    assert error["error_info"]["details"] == {
+        "integration_id": "openweather",
+        "integration_display_name": "OpenWeather",
+    }
 
 
 async def test_weather_with_a_rejected_key_names_the_openweather_integration(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,5 +84,9 @@ async def test_weather_with_a_rejected_key_names_the_openweather_integration(mon
         False,
         "OpenWeatherMap rejected the configured key - an admin can update it in Integrations settings.",
     )
-    assert error["error_info"]["details"] == {"integration_id": "openweather"}
+    assert error["error_info"]["tool_display_name"] == "Get Current Weather"
+    assert error["error_info"]["details"] == {
+        "integration_id": "openweather",
+        "integration_display_name": "OpenWeather",
+    }
     assert len(requests) == 1

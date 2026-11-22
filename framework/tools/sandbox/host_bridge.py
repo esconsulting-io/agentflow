@@ -10,6 +10,7 @@ from typing import Any
 from framework.exceptions import ToolError
 from framework.integrations.availability import get_integration_availability
 from framework.integrations.custom_api_identity import is_custom_api_reference
+from framework.integrations.manifests import integration_error_details
 from framework.integrations.tool_dependencies import IntegrationToolDependency, parse_tool_integration_dependencies
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
@@ -108,15 +109,15 @@ class SandboxHostBridge:
                 error_type="INVALID_ARGUMENT",
             )
 
+        details = integration_error_details(integration_id)
         availability = await get_integration_availability(integration_id, tenant_id=tenant_id)
         if not availability.configured:
-            display_name = INTEGRATION_SPECS[integration_id].display_name
             raise ToolError(
-                availability.reason or f"{display_name} integration is not configured.",
+                availability.reason or f"{details['integration_display_name']} integration is not configured.",
                 tool_name=self._context.tool_name,
                 is_retryable=False,
                 error_type="INTEGRATION_NOT_CONFIGURED",
-                details={"integration_id": integration_id},
+                details=details,
             )
 
         credentials = await resolve_integration_credentials(integration_id, tenant_id=tenant_id)
@@ -125,13 +126,12 @@ class SandboxHostBridge:
             field.field_id for field in spec.fields if field.required and field.field_id not in credentials
         ]
         if missing_required:
-            display_name = spec.display_name
             raise ToolError(
-                f"{display_name} integration is not configured.",
+                f"{details['integration_display_name']} integration is not configured.",
                 tool_name=self._context.tool_name,
                 is_retryable=False,
                 error_type="INTEGRATION_NOT_CONFIGURED",
-                details={"integration_id": integration_id},
+                details=details,
             )
         return {field.field_id: credentials[field.field_id] for field in spec.fields if field.field_id in credentials}
 
@@ -160,11 +160,11 @@ class SandboxHostBridge:
             ) from None
         except ValueError:
             raise ToolError(
-                "Custom API credential is not configured.",
+                f"{definition.display_name} credential is not configured.",
                 tool_name=self._context.tool_name,
                 is_retryable=False,
                 error_type="INTEGRATION_NOT_CONFIGURED",
-                details={"integration_id": integration_id},
+                details={"integration_id": integration_id, "integration_display_name": definition.display_name},
             ) from None
         if key:
             credentials["api_key"] = key

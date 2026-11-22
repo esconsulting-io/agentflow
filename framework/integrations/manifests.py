@@ -767,6 +767,14 @@ def get_integration_manifest(provider_id: str) -> IntegrationManifest:
     return manifest
 
 
+def integration_error_details(provider_id: str) -> dict[str, str]:
+    """Tool error ``details`` naming the registered integration an admin must set up, by id and display name."""
+    return {
+        "integration_id": provider_id,
+        "integration_display_name": get_integration_manifest(provider_id).display_name,
+    }
+
+
 def is_integration_provider_id(provider_id: str) -> bool:
     return provider_id in INTEGRATION_MANIFESTS
 

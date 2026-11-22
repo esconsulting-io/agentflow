@@ -60,7 +60,7 @@ ERROR_CLASSIFICATION_KEYS = (
     "retry_after_seconds",
     "request_id",
 )
-STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "inputs", "details")
+STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "tool_display_name", "inputs", "details")
 PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
 GENERATED_CONTENT_FAILURE_USER_MESSAGE = (
     "I couldn't create a valid result after trying to correct it. Please try again."
@@ -607,7 +607,7 @@ def _public_mcp_connection_details(error_type: object, details: object) -> dict[
     if type(server_id) is not str or not server_id or type(server_name) is not str or not server_name:
         return None
 
-    return {
+    public: dict[str, str | bool] = {
         "auth_type": "oauth",
         "credential_scope": "user",
         "reason": reason,
@@ -615,6 +615,11 @@ def _public_mcp_connection_details(error_type: object, details: object) -> dict[
         "server_id": redact_text(server_id),
         "server_name": redact_text(server_name),
     }
+    # Saved errors may name the server by id and name only.
+    server_display_name = details.get("server_display_name")
+    if type(server_display_name) is str and server_display_name:
+        public["server_display_name"] = redact_text(server_display_name)
+    return public
 
 
 def project_public_error_content(content: Mapping[str, Any], *, request_id: str | None = None) -> dict[str, Any]:
@@ -631,7 +636,9 @@ def project_public_error_content(content: Mapping[str, Any], *, request_id: str 
     )
     error_info = content.get("error_info")
     if isinstance(error_info, Mapping) and content.get("error_source") == "tool":
-        diagnostics = {key: error_info[key] for key in ("tool_name", "details") if key in error_info}
+        diagnostics = {
+            key: error_info[key] for key in ("tool_name", "tool_display_name", "details") if key in error_info
+        }
         if diagnostics:
             # Give diagnostics their own depth budget, rather than losing page rows
             # beneath the transport envelope's extra nesting.

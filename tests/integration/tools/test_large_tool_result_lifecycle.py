@@ -97,6 +97,7 @@ async def _source_tool(kind, payload, monkeypatch):
             integration_id = str(uuid4())
             definition = CustomApiRuntimeDefinition(
                 id=integration_id,
+                display_name="Example API",
                 base_url=f"http://127.0.0.1:{port}",
                 auth_type="none",
                 auth_header_name=None,

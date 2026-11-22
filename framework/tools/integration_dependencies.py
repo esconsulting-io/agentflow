@@ -113,9 +113,14 @@ class ToolIntegrationDependencyFieldAvailability:
 
 @dataclass(frozen=True, slots=True)
 class ToolIntegrationDependencyAvailability:
-    """Non-secret availability for one tool dependency; ``provider_id`` is null for a capability dependency."""
+    """Non-secret availability for one tool dependency.
+
+    ``provider_id`` and ``display_name`` are null for a capability dependency, which any integration declaring the
+    capability satisfies. ``display_name`` is also null for a custom API reference this tenant does not define.
+    """
 
     provider_id: str | None
+    display_name: str | None
     required: bool
     capability: str | None
     visibility: ToolIntegrationDependencyVisibility
@@ -131,6 +136,7 @@ class ToolIntegrationDependencyAvailability:
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "provider_id": self.provider_id,
+            "display_name": self.display_name,
             "required": self.required,
             "visibility": self.visibility,
             "configured": self.configured,

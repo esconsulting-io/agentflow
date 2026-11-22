@@ -163,6 +163,7 @@ async def test_mcp_oauth_server_always_resolves_current_user_credential(
         "resume_safe": True,
         "server_id": server.id,
         "server_name": server.name,
+        "server_display_name": server.display_name,
     }
 
 
@@ -331,6 +332,7 @@ async def test_connection_capability_emits_auth_details_and_rechecks_disabled_se
         "resume_safe": True,
         "server_id": server.id,
         "server_name": server.name,
+        "server_display_name": server.display_name,
     }
     from dataclasses import replace
 

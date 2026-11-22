@@ -215,6 +215,7 @@ async def test_custom_api_argument_bound_to_current_user_is_hidden_refused_and_f
                 AsyncMock(
                     return_value=CustomApiRuntimeDefinition(
                         id=integration.id,
+                        display_name=integration.display_name,
                         base_url=base_url,
                         auth_type="none",
                         auth_header_name=None,

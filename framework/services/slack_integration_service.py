@@ -37,6 +37,7 @@ from framework.database.migration_models import (
 )
 from framework.identity.principal import parse_canonical_principal_id
 from framework.integrations.availability import IntegrationAvailability
+from framework.integrations.manifests import INTEGRATION_SPECS
 from framework.integrations.shared_grants import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
@@ -1750,6 +1751,7 @@ def _slack_dependency_availability(
     )
     return ToolIntegrationDependencyAvailability(
         provider_id=dependency.provider_id,
+        display_name=INTEGRATION_SPECS[SLACK_APP_INTEGRATION_ID].display_name,
         required=dependency.required,
         capability=dependency.capability,
         visibility=dependency.visibility,

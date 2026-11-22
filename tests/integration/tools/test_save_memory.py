@@ -359,6 +359,7 @@ async def test_unavailable_budget_authority_surfaces_the_typed_error(
     }
     assert error["error_info"] == {
         "tool_name": "save_memory",
+        "tool_display_name": "Remember",
         "inputs": {"content": "Codename is BLUEHERON.", "kind": "archival"},
     }
     assert tenant.provider.requests == []

@@ -1365,6 +1365,11 @@ class Executable(ABC):
                 if isinstance(error_info, dict)
                 else {"error_type": safe_error_type, "error_message": safe_error_message}
             )
+            if (
+                self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL)
+                and base_error_info.get("tool_name") == self.name
+            ):
+                base_error_info = {**base_error_info, "tool_display_name": self._resolve_display_name(self.label)}
             explicit_retryable = getattr(e, "is_retryable", None)
             if explicit_retryable is None and isinstance(base_error_info.get("retryable"), bool):
                 explicit_retryable = base_error_info["retryable"]

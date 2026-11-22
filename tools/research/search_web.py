@@ -13,6 +13,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
 from framework.integrations.availability import resolve_required_integration_api_key
+from framework.integrations.manifests import integration_error_details
 from framework.integrations.web_search import (
     WEB_SEARCH_CAPABILITY,
     WebSearchProviderUnresolved,
@@ -186,7 +187,7 @@ def _require_num_results(value: Any) -> int:
 
 
 def _configuration_error(message: str, *, details: dict[str, str]) -> ToolError:
-    """A CONFIGURATION_ERROR whose ``details`` names the ``integration_id`` or ``capability`` an admin must set up."""
+    """A CONFIGURATION_ERROR whose ``details`` name the integration (id and display name) or capability to set up."""
     return ToolError(
         message, tool_name=TOOL_NAME, error_type="CONFIGURATION_ERROR", is_retryable=False, details=details
     )
@@ -209,7 +210,7 @@ def _raise_provider_status_error(provider: WebSearchProvider, status: int, raw: 
     if status in {401, 403}:
         raise _configuration_error(
             f"{provider.display_name} credentials were rejected: {detail}",
-            details={"integration_id": provider.provider_id},
+            details=integration_error_details(provider.provider_id),
         )
     if status in {400, 422}:
         raise ToolError(
@@ -348,7 +349,7 @@ async def _resolve_web_search_provider(tenant_id: str | None) -> WebSearchProvid
         if exc.integration_id is None:
             details = {"capability": WEB_SEARCH_CAPABILITY}
         else:
-            details = {"integration_id": exc.integration_id}
+            details = integration_error_details(exc.integration_id)
         raise _configuration_error(str(exc), details=details) from exc
     return WEB_SEARCH_PROVIDERS[provider_id]
 
@@ -371,7 +372,6 @@ async def _search(
         provider.provider_id,
         integration_id=provider.provider_id,
         tool_name=TOOL_NAME,
-        display_name=provider.display_name,
         tenant_id=tenant_id,
     )
     logger.info(

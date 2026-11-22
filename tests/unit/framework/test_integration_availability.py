@@ -386,6 +386,7 @@ async def test_eval_catalog_bypasses_credentials_only_for_exact_mocked_tools(
             guard_business_egress(boundary="graphql_client", operation="IntegrationGrantAvailability")
         return ToolIntegrationDependencyAvailability(
             provider_id=dependency.provider_id,
+            display_name=INTEGRATION_SPECS[dependency.provider_id].display_name,
             required=dependency.required,
             capability=dependency.capability,
             visibility=dependency.visibility,
@@ -691,7 +692,6 @@ async def test_resolve_required_integration_api_key_raises_tool_error_when_uncon
             "perplexity",
             integration_id="perplexity",
             tool_name="search_web",
-            display_name="Perplexity",
             tenant_id="tenant-a",
         )
 
@@ -711,7 +711,6 @@ async def test_resolve_required_integration_api_key_returns_resolved_key_when_co
         "perplexity",
         integration_id="perplexity",
         tool_name="search_web",
-        display_name="Perplexity",
         tenant_id="tenant-a",
     )
 
@@ -726,13 +725,16 @@ async def test_custom_api_tool_catalog_uses_tenant_availability(monkeypatch, con
     integration_id = "3612cdfe-9e6c-4396-97ef-499012fc1974"
     service = SimpleNamespace(
         get_integration=AsyncMock(
-            return_value=SimpleNamespace(configured=configured, is_active=active) if exists else None
+            return_value=SimpleNamespace(configured=configured, is_active=active, display_name="Orders API")
+            if exists
+            else None
         )
     )
     monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
     tool = SimpleNamespace(name="call_api", integration_dependencies=[{"provider_id": integration_id}])
     result = (await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-custom")).for_tool(tool.name)
     assert result.dependencies[0].configured is (configured and active and exists)
+    assert result.dependencies[0].display_name == ("Orders API" if exists else None)
     service.get_integration.assert_awaited_once_with("tenant-custom", integration_id)
     snapshot = await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-custom")
     assert not snapshot.errors_by_tool_name
@@ -766,6 +768,7 @@ async def test_requester_dependency_owner_is_authoritative_over_an_installed_bot
         assert actor is principal
         return ToolIntegrationDependencyAvailability(
             provider_id=dependency.provider_id,
+            display_name=INTEGRATION_SPECS[dependency.provider_id].display_name,
             required=dependency.required,
             capability=dependency.capability,
             visibility=dependency.visibility,

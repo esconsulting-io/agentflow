@@ -132,6 +132,7 @@ async def test_custom_api_runtime_injects_tenant_key_into_fixed_header_and_hides
     secret = "never-return-this-secret"
     definition = CustomApiRuntimeDefinition(
         id=INTEGRATION_ID,
+        display_name="Example API",
         base_url="https://api.example.com/root",
         auth_type="api_key",
         auth_header_name="X-Workspace-Key",

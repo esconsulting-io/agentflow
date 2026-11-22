@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import json
 from typing import Any, cast
@@ -73,6 +73,7 @@ class CustomApiRuntimeDefinition:
     auth_query_param: str | None = None
     test_method: str = "GET"
     test_path: str | None = None
+    display_name: str = field(kw_only=True)
 
 
 class CustomApiIntegrationService:
@@ -165,6 +166,7 @@ class CustomApiIntegrationService:
             return None
         return CustomApiRuntimeDefinition(
             id=str(row.id),
+            display_name=row.display_name,
             base_url=row.base_url,
             auth_type=row.auth_type,
             auth_header_name=row.auth_header_name,

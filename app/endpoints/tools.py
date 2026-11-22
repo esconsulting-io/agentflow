@@ -142,6 +142,12 @@ class ToolIntegrationDependencyAvailabilityInfo(BaseModel):
     """Non-secret availability state for one tool integration dependency."""
 
     provider_id: str | None
+    display_name: str | None = Field(
+        description=(
+            "The integration's display name; null for a capability dependency (provider_id null) and for a custom "
+            "API reference this workspace does not define."
+        )
+    )
     required: bool
     visibility: Literal["catalog", "runtime"]
     configured: bool

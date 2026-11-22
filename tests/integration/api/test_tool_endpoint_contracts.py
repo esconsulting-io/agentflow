@@ -221,7 +221,7 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the catalog omits a tool whose integration is unconfigured, reports a requirement the tool does
-    not declare, or reads tenant integration state once per listed tool."""
+    not declare or without its integration's display name, or reads tenant integration state once per listed tool."""
     for env_var in ("OPENWEATHER_API_KEY", "PERPLEXITY_API_KEY", "EXA_API_KEY", "PARALLEL_API_KEY"):
         monkeypatch.delenv(env_var, raising=False)
     monkeypatch.setenv("GOOGLE_API_KEY", "platform-youtube-key")
@@ -250,6 +250,7 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
         "dependencies": [
             {
                 "provider_id": "openweather",
+                "display_name": "OpenWeather",
                 "required": True,
                 "visibility": "catalog",
                 "configured": False,
@@ -267,6 +268,7 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
     assert by_name["search_web"]["integration_availability"]["dependencies"] == [
         {
             "provider_id": None,
+            "display_name": None,
             "required": True,
             "visibility": "catalog",
             "configured": False,
@@ -281,7 +283,11 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
         }
     ]
     youtube = by_name["search_youtube_videos"]["integration_availability"]
-    assert (youtube["available"], youtube["dependencies"][0]["source"]) == (True, "platform")
+    assert (youtube["available"], youtube["dependencies"][0]["source"], youtube["dependencies"][0]["display_name"]) == (
+        True,
+        "platform",
+        "YouTube Data API",
+    )
     assert (
         by_name["get_url_context"]["integration_dependencies"],
         by_name["get_url_context"]["integration_availability"],

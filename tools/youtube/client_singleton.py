@@ -12,6 +12,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
 from framework.integrations.availability import resolve_required_integration_api_key
+from framework.integrations.manifests import integration_error_details
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.result_summarizers import TTL_REALTIME
@@ -24,7 +25,6 @@ MAX_YOUTUBE_VIDEO_IDS = 10
 MAX_YOUTUBE_DESCRIPTION_CHARS = 500
 MAX_YOUTUBE_ERROR_CHARS = 300
 YOUTUBE_INTEGRATION_ID = "youtube"
-YOUTUBE_DISPLAY_NAME = "YouTube Data API"
 YOUTUBE_WATCH_URL = "https://www.youtube.com/watch?v="
 YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 YOUTUBE_STATISTICS_KEYS = ("viewCount", "likeCount", "commentCount")
@@ -236,7 +236,6 @@ async def _resolve_api_key(tool_name: str) -> str:
             "youtube",
             integration_id=YOUTUBE_INTEGRATION_ID,
             tool_name=tool_name,
-            display_name=YOUTUBE_DISPLAY_NAME,
             tenant_id=get_tenant_id() or get_current_tenant(),
         )
     except ToolError as exc:
@@ -247,7 +246,7 @@ async def _resolve_api_key(tool_name: str) -> str:
                 tool_name=tool_name,
                 error_type="CONFIGURATION_ERROR",
                 is_retryable=False,
-                details={"integration_id": YOUTUBE_INTEGRATION_ID},
+                details=integration_error_details(YOUTUBE_INTEGRATION_ID),
             ) from exc
         raise
 
@@ -307,7 +306,7 @@ def _raise_status_error(response: httpx.Response, *, tool_name: str) -> NoReturn
             tool_name=tool_name,
             error_type="CONFIGURATION_ERROR",
             is_retryable=False,
-            details={"integration_id": YOUTUBE_INTEGRATION_ID},
+            details=integration_error_details(YOUTUBE_INTEGRATION_ID),
         )
     if status == 400:
         message = error.get("message") if error is not None else None

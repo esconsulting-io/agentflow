@@ -277,7 +277,12 @@ async def test_list_youtube_videos_maps_provider_rejections_without_retrying(
 
     assert (error["error_type"], error["retryable"]) == (error_type, retryable)
     assert error["error_info"]["tool_name"] == "list_youtube_videos"
-    expected_details = {"integration_id": "youtube"} if error_type == "CONFIGURATION_ERROR" else None
+    assert error["error_info"]["tool_display_name"] == "Get Video Details"
+    expected_details = (
+        {"integration_id": "youtube", "integration_display_name": "YouTube Data API"}
+        if error_type == "CONFIGURATION_ERROR"
+        else None
+    )
     assert error["error_info"].get("details") == expected_details
     assert tenant_key not in json.dumps(error)
     assert len(youtube.requests) == 1
@@ -339,7 +344,10 @@ async def test_list_youtube_videos_without_a_key_is_a_configuration_error(
         "settings. Do not retry.",
     )
     assert error["error_info"]["tool_name"] == "list_youtube_videos"
-    assert error["error_info"]["details"] == {"integration_id": "youtube"}
+    assert error["error_info"]["details"] == {
+        "integration_id": "youtube",
+        "integration_display_name": "YouTube Data API",
+    }
     assert youtube.requests == []
 
 

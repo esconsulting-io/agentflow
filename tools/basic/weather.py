@@ -6,6 +6,7 @@ from pydantic import Field
 
 from framework import tool
 from framework.exceptions import ToolError
+from framework.integrations.manifests import integration_error_details
 from framework.models.core_models import RetryConfig, RetryStrategy
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
@@ -43,7 +44,7 @@ def _configuration_error(message: str, *, tool_name: str) -> ToolError:
         tool_name=tool_name,
         error_type="CONFIGURATION_ERROR",
         is_retryable=False,
-        details={"integration_id": OPENWEATHER_INTEGRATION_ID},
+        details=integration_error_details(OPENWEATHER_INTEGRATION_ID),
     )
 
 

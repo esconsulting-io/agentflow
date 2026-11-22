@@ -65,6 +65,20 @@ class _ResolvedCredentialContext:
     credential_scope: CredentialScope | None
 
 
+def mcp_server_identity(server: McpServerRecord) -> dict[str, str]:
+    """The ``details`` keys that identify an MCP server in tool errors: its id, name, and display name."""
+    return {"server_id": server.id, "server_name": server.name, "server_display_name": server.display_name}
+
+
+class McpServerRequestError(Exception):
+    """A request failure (one of ``MCP_SERVER_FAILURES``) attributed to the server the request was for."""
+
+    def __init__(self, *, server: McpServerRecord, error: Exception) -> None:
+        super().__init__(str(error))
+        self.server = server
+        self.error = error
+
+
 class _McpAuthRequiredError(McpCredentialError):
     def __init__(
         self,
@@ -87,12 +101,10 @@ class _McpAuthRequiredError(McpCredentialError):
             "credential_scope": credential_scope_for_auth_type(self.server.auth_type),
             "reason": self.reason,
             "resume_safe": self.resume_safe,
-            "server_id": self.server.id,
-            "server_name": self.server.name,
         }
 
 
-MCP_REQUEST_FAILURES = (
+MCP_SERVER_FAILURES = (
     McpReauthRequiredError,
     _McpAuthRequiredError,
     McpClientError,
@@ -101,6 +113,7 @@ MCP_REQUEST_FAILURES = (
     ValueError,
     TypeError,
 )
+MCP_REQUEST_FAILURES = (McpServerRequestError, *MCP_SERVER_FAILURES)
 
 
 def mcp_request_tool_error(
@@ -110,7 +123,15 @@ def mcp_request_tool_error(
     inputs: dict[str, Any],
     call_id: str,
 ) -> ToolExecutionError:
-    """Map an MCP server request failure (any ``MCP_REQUEST_FAILURES``) to a redacted tool error."""
+    """Map an MCP server request failure (any ``MCP_REQUEST_FAILURES``) to a redacted tool error.
+
+    A failure attributed to its server carries that server's identity in ``details``; only a server that could not
+    be loaded leaves it out.
+    """
+    server_details: dict[str, Any] = {}
+    if isinstance(exc, McpServerRequestError):
+        server_details = mcp_server_identity(exc.server)
+        exc = exc.error
     if isinstance(exc, McpReauthRequiredError):
         # Scope-aware so the agent can tell the user who must re-authorize.
         return ToolExecutionError(
@@ -124,6 +145,7 @@ def mcp_request_tool_error(
                 "auth_type": "oauth",
                 "server_id": exc.server_id,
                 "server_name": exc.server_name,
+                **server_details,
                 "credential_scope": exc.credential_scope,
                 "reason": "reauth_required",
                 "resume_safe": False,
@@ -137,7 +159,7 @@ def mcp_request_tool_error(
             execution_id=call_id,
             is_retryable=False,
             error_type=exc.error_type,
-            details=exc.details,
+            details={**server_details, **exc.details},
         )
     return ToolExecutionError(
         message=redact_text(str(exc)),
@@ -146,6 +168,7 @@ def mcp_request_tool_error(
         execution_id=call_id,
         is_retryable=False,
         error_type="MCP_EXECUTION_ERROR",
+        details=server_details or None,
     )
 
 
@@ -298,7 +321,9 @@ class McpTool(Tool):
         if server is None:
             raise McpCredentialError(f"MCP server '{self.mcp_config.server_id}' was not found")
         if not server.available:
-            raise McpCredentialError(f"MCP server '{server.name}' is not available")
+            raise McpServerRequestError(
+                server=server, error=McpCredentialError(f"MCP server '{server.name}' is not available")
+            )
         return server
 
     async def _resolve_credential_context(
@@ -443,12 +468,15 @@ class McpTool(Tool):
         checks so they never reach a server the agent could not call.
         """
         server = await self._resolve_server()
-        resolved = await self._resolve_credential_context(server=server, runtime=runtime)
         try:
-            return await request(self._mcp_client, server.endpoint_url, resolved.headers)
-        except McpClientError as exc:
-            await self._handle_mcp_call_error(exc, server=server, resolved=resolved)
-            raise
+            resolved = await self._resolve_credential_context(server=server, runtime=runtime)
+            try:
+                return await request(self._mcp_client, server.endpoint_url, resolved.headers)
+            except McpClientError as exc:
+                await self._handle_mcp_call_error(exc, server=server, resolved=resolved)
+                raise
+        except MCP_SERVER_FAILURES as exc:
+            raise McpServerRequestError(server=server, error=exc) from exc
 
     def _validate_output(self, payload: dict[str, Any], context: ExecutionContext) -> None:
         output_schema = self.mcp_config.output_schema

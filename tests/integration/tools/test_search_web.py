@@ -809,7 +809,7 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
             None,
             "Parallel is this tenant's selected web search provider but has no key - an admin can add its key in "
             "Integrations settings.",
-            {"integration_id": "parallel"},
+            {"integration_id": "parallel", "integration_display_name": "Parallel"},
         ),
         (
             (),
@@ -844,7 +844,7 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
             "parallel",
             "Parallel is this deployment's default web search provider but the deployment has no key for it - an "
             "admin can add its key in Integrations settings.",
-            {"integration_id": "parallel"},
+            {"integration_id": "parallel", "integration_display_name": "Parallel"},
         ),
         (
             (),
@@ -881,6 +881,7 @@ async def test_search_web_reports_an_unresolvable_provider_as_a_configuration_er
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == ("CONFIGURATION_ERROR", False, message)
     assert error["error_info"]["details"] == details
+    assert error["error_info"]["tool_display_name"] == "Search Web"
     assert error["error_category"] == "tool_configuration"
     assert provider_http.requests == []
 

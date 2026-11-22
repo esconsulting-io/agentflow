@@ -22,7 +22,9 @@ ID = "18d0447a-8bca-47e7-a687-bdf757b86175"
     ],
 )
 def test_auth_injection(auth, header, param, expected_headers, expected_query):
-    definition = CustomApiRuntimeDefinition(ID, "https://api.example.com", auth, header, True, param)
+    definition = CustomApiRuntimeDefinition(
+        ID, "https://api.example.com", auth, header, True, param, display_name="Example API"
+    )
     assert connection.custom_api_auth(definition, "secret" if auth != "none" else None) == (
         expected_headers,
         expected_query,
@@ -42,7 +44,15 @@ def test_probe_configuration_rejects_nonliteral_paths(path):
 async def test_probe_uses_saved_auth_no_redirects_and_never_reads_body(monkeypatch, status, ok, path):
     captured = {}
     definition = CustomApiRuntimeDefinition(
-        ID, "https://api.example.com/v1", "api_key_query", None, True, "access_key", "HEAD", path
+        ID,
+        "https://api.example.com/v1",
+        "api_key_query",
+        None,
+        True,
+        "access_key",
+        "HEAD",
+        path,
+        display_name="Example API",
     )
     monkeypatch.setattr(
         get_custom_api_integration_service(), "get_runtime_definition", AsyncMock(return_value=definition)
@@ -87,7 +97,7 @@ async def test_probe_uses_saved_auth_no_redirects_and_never_reads_body(monkeypat
 
 async def test_probe_blocks_unsafe_destinations_before_key_lookup(monkeypatch):
     definition = CustomApiRuntimeDefinition(
-        ID, "https://api.example.com", "bearer", "Authorization", True, test_path="/health"
+        ID, "https://api.example.com", "bearer", "Authorization", True, test_path="/health", display_name="Example API"
     )
     monkeypatch.setattr(
         get_custom_api_integration_service(), "get_runtime_definition", AsyncMock(return_value=definition)
@@ -101,7 +111,7 @@ async def test_probe_blocks_unsafe_destinations_before_key_lookup(monkeypatch):
 
 async def test_probe_sanitizes_transport_errors(monkeypatch):
     definition = CustomApiRuntimeDefinition(
-        ID, "https://api.example.com", "api_key", "X-Key", True, test_path="/health"
+        ID, "https://api.example.com", "api_key", "X-Key", True, test_path="/health", display_name="Example API"
     )
     monkeypatch.setattr(
         get_custom_api_integration_service(), "get_runtime_definition", AsyncMock(return_value=definition)

@@ -4167,6 +4167,7 @@ class ToolExecutor:
                         "resume_safe",
                         "server_id",
                         "server_name",
+                        "server_display_name",
                     }
                     safe_mcp_details = {
                         key: value

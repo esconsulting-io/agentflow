@@ -13,7 +13,7 @@ from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.mcp.models import McpServerRecord
-from framework.mcp.runtime_tool import McpTool
+from framework.mcp.runtime_tool import McpTool, mcp_server_identity
 from framework.mcp.service import McpService
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
@@ -81,8 +81,7 @@ class McpConnectionPromptTool(Tool):
                     "credential_scope": "user",
                     "reason": "reauth_required" if reauth else "missing_credential",
                     "resume_safe": True,
-                    "server_id": self.server_id,
-                    "server_name": server_now.name,
+                    **mcp_server_identity(server_now),
                 },
             )
 
