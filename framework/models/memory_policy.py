@@ -1,12 +1,17 @@
-"""Agent-owned memory retrieval policy."""
+"""Agent-owned memory retrieval policy and its per-run resolution."""
+
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+# The tools that read or change the user's stored memories. A run with memory off is not offered them.
+MEMORY_TOOL_NAMES = frozenset({"save_memory", "recall_memory", "forget_memory"})
 
 
 class MemoryPolicy(BaseModel):
     """Default memory retrieval and injection controls for one agent."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     archival_auto_recall: bool = False
     conversation_auto_recall: bool = False
@@ -20,18 +25,31 @@ class MemoryPolicy(BaseModel):
     include_agent_core: bool = True
 
 
-def resolve_memory_policy(
-    explicit_policy: MemoryPolicy | None,
+_MEMORY_OFF_POLICY = MemoryPolicy(
+    archival_auto_recall=False,
+    conversation_auto_recall=False,
+    include_user_core=False,
+    include_agent_core=False,
+)
+
+
+def effective_memory_policy(
     agent_policy: MemoryPolicy,
+    request_override: MemoryPolicy | None,
+    principal: Any,
     *,
     memory_enabled: bool,
 ) -> MemoryPolicy:
-    """Resolve request override -> agent default, bounded by the user privacy switch."""
+    """The policy one agent run uses.
+
+    The request override replaces the agent's policy; the result is bounded by the principal's scoped maximum.
+    With memory off for the run, nothing is recalled or injected.
+    """
+    from framework.execution.scoped_runtime import constrain_runtime_memory_policy
+
     if not memory_enabled:
-        return MemoryPolicy(
-            archival_auto_recall=False,
-            conversation_auto_recall=False,
-            include_user_core=False,
-            include_agent_core=False,
-        )
-    return explicit_policy if explicit_policy is not None else agent_policy
+        return _MEMORY_OFF_POLICY
+    return constrain_runtime_memory_policy(
+        request_override if request_override is not None else agent_policy,
+        principal,
+    )

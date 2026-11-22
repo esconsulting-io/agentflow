@@ -101,6 +101,7 @@ from framework.execution.scoped_runtime import (
 from framework.guardrails.prompt_block import prepare_prompt_guardrails
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
+from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy, effective_memory_policy
 from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
 from framework.services import agent_chat_runtime
@@ -161,9 +162,11 @@ def _direct_tool_runtime_context(
     *,
     origin_type: str,
     memory_enabled: bool,
+    memory_policy: MemoryPolicy,
 ) -> RuntimeContext:
     return RuntimeContext(
         memory_enabled=memory_enabled,
+        memory_policy=memory_policy,
         knowledge_base_scope=get_knowledge_base_scope(),
         tool_approval_policies=_direct_tool_approval_policy_context(request.tool_approval_policies),
         automated=_resolve_automated_turn(request, origin_type),
@@ -462,6 +465,16 @@ async def run_tool_directly(
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        memory_enabled = await load_run_memory_enabled(current_user.user_id, current_user)
+        # With memory off the memory tools are hidden, here as in agent runs.
+        if not memory_enabled and tool.name in MEMORY_TOOL_NAMES:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        memory_policy = effective_memory_policy(
+            tool_owner.config.memory_policy,
+            None,
+            current_user,
+            memory_enabled=memory_enabled,
+        )
         agent_scope_id = _resolve_agent_db_id(agent, agent_id)
         # Unconditional so a sub-agent owner without ``_db_agent_id``
         # clears the parent's value set above instead of letting it
@@ -615,7 +628,8 @@ async def run_tool_directly(
             request_context = _direct_tool_runtime_context(
                 request,
                 origin_type=origin_type,
-                memory_enabled=await load_run_memory_enabled(current_user.user_id, current_user),
+                memory_enabled=memory_enabled,
+                memory_policy=memory_policy,
             )
             run_kwargs: dict[str, Any] = {
                 "input": request.arguments,
@@ -806,7 +820,7 @@ async def run_sub_agent_directly(
                 "sub_agent_id": subagent_id,
             },
         )
-        tool_preflight = _ToolPreflightState()
+        tool_preflight = _ToolPreflightState(memory_enabled=user_settings["capabilities"]["memoryEnabled"])
         # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
         # Continuations wait for the serialized goal snapshot below.
         if requested_conversation_id is None and origin_id is None and _request_needs_tool_validation(request):
@@ -918,7 +932,7 @@ async def run_sub_agent_directly(
 
         _apply_agent_defaults(request, user_settings, sub_agent)
 
-        set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
+        set_memory_policy(request.memory_policy, memory_enabled=user_settings["capabilities"]["memoryEnabled"])
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
             agent_db_id=getattr(sub_agent, "_db_agent_id", None),
             agent_name=sub_agent.name,

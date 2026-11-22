@@ -34,10 +34,13 @@ from app.endpoints.request_context import set_request_tool_context as _set_reque
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
-from framework.context.tool_context import set_agent_id, set_agent_name
+from framework.context.tool_context import set_agent_id, set_agent_name, set_memory_policy
 from framework.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_database
+from framework.execution.request_preparation import load_run_memory_enabled
 from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import AgentConfig
+from framework.models.memory_policy import effective_memory_policy
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
     default_prompt_block_message,
@@ -458,7 +461,7 @@ async def _db_prompt_block(name: str, owner_agent_id: str | None = None):
     )
 
 
-async def _bind_preview_agent_context(agent_name: str, db: Any) -> None:
+async def _bind_preview_agent_context(agent_name: str, db: Any) -> AgentConfig:
     agent = await db.get_agent_by_name(agent_name)
     if agent is None:
         raise ApiError(
@@ -468,6 +471,7 @@ async def _bind_preview_agent_context(agent_name: str, db: Any) -> None:
     if agent_id:
         set_agent_id(str(agent_id))
     set_agent_name(agent_name)
+    return agent
 
 
 async def _require_prompt_block_admin(
@@ -1096,7 +1100,7 @@ async def preview_prompt_block(
     block_name = prompt_block_id
     preview_agent_name = request.agent_name
     db = await get_database()
-    await _bind_preview_agent_context(preview_agent_name, db)
+    preview_agent = await _bind_preview_agent_context(preview_agent_name, db)
     db_row = await db.get_prompt_block(block_name)
     if db_row is not None and not can_read_catalog_owner(db_row.owner_scope, current_user):
         raise _not_found(block_name)
@@ -1118,6 +1122,12 @@ async def preview_prompt_block(
         return PromptBlockPreviewResponse(
             id=block_name, status="ok" if wrapped else "empty", body=static_body, wrapped=wrapped
         )
+    # A dynamic block renders with the memory policy a run of this agent resolves for the previewing user.
+    memory_enabled = await load_run_memory_enabled(current_user.user_id, current_user)
+    set_memory_policy(
+        effective_memory_policy(preview_agent.memory_policy, None, current_user, memory_enabled=memory_enabled),
+        memory_enabled=memory_enabled,
+    )
     try:
         metadata_overrides = {block_name: db_row} if db_row is not None and db_row.type == "dynamic" else None
         built = await asyncio.wait_for(

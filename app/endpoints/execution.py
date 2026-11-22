@@ -169,7 +169,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
-    constrain_runtime_memory_policy,
     executable_is_enabled_by_runtime_decisions,
     has_runtime_scope_context,
     merge_runtime_effective_settings,
@@ -191,7 +190,7 @@ from framework.memory.sleep_time import schedule_memory_creation
 # Third-party / framework imports
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import Event, EventMetadata
-from framework.models.memory_policy import resolve_memory_policy
+from framework.models.memory_policy import effective_memory_policy
 from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
@@ -406,13 +405,11 @@ def _apply_agent_defaults(
 ) -> None:
     """Apply the executing agent's defaults, bounded by user privacy settings."""
     request.retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
-    request.memory_policy = constrain_runtime_memory_policy(
-        resolve_memory_policy(
-            request.memory_policy,
-            agent.config.memory_policy,
-            memory_enabled=user_settings["capabilities"]["memoryEnabled"],
-        ),
+    request.memory_policy = effective_memory_policy(
+        agent.config.memory_policy,
+        request.memory_policy,
         get_auth_principal(),
+        memory_enabled=user_settings["capabilities"]["memoryEnabled"],
     )
 
 
@@ -1414,6 +1411,8 @@ async def _fail_unhanded_chat_turn(
 
 @dataclass(slots=True)
 class _ToolPreflightState:
+    # Whether memory is on for the turn; the preflight catalog omits the memory tools when it is off.
+    memory_enabled: bool
     approval_policy_context: str | dict[str, list[str]] | None = None
     prepared_active_goal: _PreparedActiveGoal | None = None
 
@@ -1439,6 +1438,7 @@ async def _prepare_tool_preflight(
     request_context = RuntimeContext(
         goal_mode_active=state.prepared_active_goal.snapshot is not None,
         artifacts=request.artifacts,
+        memory_enabled=state.memory_enabled,
     )
     await tool_catalog.bind_runtime_artifact_types(request_context)
     state.approval_policy_context = _resolve_and_validate_tools(
@@ -2556,7 +2556,7 @@ def _apply_chat_request_context(
     """Install request-scoped agent settings before concurrent preparation."""
     _apply_agent_defaults(request, user_settings, agent)
     set_personalization(_extract_personalization(user_settings))
-    set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
+    set_memory_policy(request.memory_policy, memory_enabled=user_settings["capabilities"]["memoryEnabled"])
     set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
 
@@ -3497,7 +3497,7 @@ async def _chat_with_agent_impl(
             default_surface="playground",
             origin_override=_chat_experiment_origin_override(experiment_id, eval_environment),
         )
-        tool_preflight = _ToolPreflightState()
+        tool_preflight = _ToolPreflightState(memory_enabled=user_settings["capabilities"]["memoryEnabled"])
         # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
         # Continuations wait for the serialized goal snapshot below.
         if requested_conversation_id is None and origin_id is None and _request_needs_tool_validation(request):

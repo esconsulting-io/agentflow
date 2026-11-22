@@ -84,7 +84,7 @@ def _without_agent(harness: BackgroundChildren) -> Any:
     runtime = harness.runtime()
     return type(runtime)(
         execution=runtime.execution,
-        memory_enabled=runtime.memory_enabled,
+        memory_policy=runtime.memory_policy,
         conversation=runtime.conversation,
         identity=type(runtime.identity)(agent_id=None, tenant_id=harness.tenant, user_id=harness.user_id),
         resources=runtime.resources,

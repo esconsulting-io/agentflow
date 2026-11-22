@@ -4,6 +4,7 @@ import pytest
 
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.context.tool_context import clear_context
+from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, PromptContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -51,6 +52,8 @@ async def test_runtime_prompt_context_exposes_timezone_and_scopes_cached_output(
             names=["timezone_runtime_probe"],
             metadata_overrides={},
             eval_environment=None,
+            memory_policy=MemoryPolicy(),
+            memory_enabled=True,
             user_timezone=timezone,
         )
 

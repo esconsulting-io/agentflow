@@ -211,7 +211,7 @@ async def test_origin_create_race_reloads_goal_visibility_before_staged_sync(
 
     catalog = _GoalAwareToolCatalog()
     request = _request_for("selected_tools")
-    state = execution_module._ToolPreflightState()
+    state = execution_module._ToolPreflightState(memory_enabled=True)
 
     async def fresh_origin_preflight() -> None:
         await execution_module._prepare_tool_preflight(

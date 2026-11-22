@@ -11,6 +11,7 @@ from framework.context.tool_context import (
     set_memory_policy,
 )
 from framework.database.base import MemoryData
+from framework.models.memory_policy import MemoryPolicy
 import framework.prompts  # noqa: F401 - trigger content discovery
 from framework.prompts.block_registry import prompt_block_registry
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -76,6 +77,7 @@ async def test_returns_empty_when_no_user_id():
 
 async def test_returns_user_only_when_no_agent_id():
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
+    set_memory_policy(MemoryPolicy(), memory_enabled=True)
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
         assert scope == "user"
@@ -91,6 +93,7 @@ async def test_returns_user_only_when_no_agent_id():
 
 async def test_renders_both_sections_when_agent_active_and_both_have_content():
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
+    set_memory_policy(MemoryPolicy(), memory_enabled=True)
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
         if scope == "user":
@@ -112,6 +115,7 @@ async def test_render_ignores_stored_conversation_memory_and_reads_current_rows(
     monkeypatch: pytest.MonkeyPatch,
 ):
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
+    set_memory_policy(MemoryPolicy(), memory_enabled=True)
     set_conversation_metadata(
         {
             "user_memory_snapshot": _user_section("- Stale snapshot fact."),
@@ -133,6 +137,7 @@ async def test_registry_build_renders_current_memory_after_conversation_snapshot
     first_content = _user_section("- First turn memory.")
     second_content = _user_section("- Later memory.")
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
+    set_memory_policy(MemoryPolicy(), memory_enabled=True)
     set_conversation_id("conv-memory")
     prompt_block_registry.invalidate_block_cache("user_memory", tenant_id="t")
     calls = 0
@@ -164,6 +169,7 @@ async def test_renders_empty_when_both_scopes_empty():
     from framework.prompts.block_registry import PromptBlockEmpty
 
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
+    set_memory_policy(MemoryPolicy(), memory_enabled=True)
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
         return []
@@ -174,7 +180,7 @@ async def test_renders_empty_when_both_scopes_empty():
 
 async def test_memory_policy_can_skip_user_core_when_agent_active():
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
-    set_memory_policy({"include_user_core": False, "include_agent_core": True})
+    set_memory_policy(MemoryPolicy(include_user_core=False, include_agent_core=True), memory_enabled=True)
     calls: list[dict[str, str | None]] = []
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
@@ -205,7 +211,7 @@ async def test_user_memory_registration_targets_all_agents_by_default():
 
 async def test_memory_policy_can_skip_agent_core_when_agent_active():
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
-    set_memory_policy({"include_user_core": True, "include_agent_core": False})
+    set_memory_policy(MemoryPolicy(include_user_core=True, include_agent_core=False), memory_enabled=True)
     calls: list[dict[str, str | None]] = []
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
@@ -221,6 +227,7 @@ async def test_memory_policy_can_skip_agent_core_when_agent_active():
 
 async def test_memory_content_escapes_wrapper_breakout():
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
+    set_memory_policy(MemoryPolicy(), memory_enabled=True)
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
         if scope == "user":
@@ -244,6 +251,7 @@ async def test_activated_unscoped_execution_omits_core_memory_without_reading_le
     from framework.prompts.block_registry import PromptBlockEmpty
 
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
+    set_memory_policy(MemoryPolicy(), memory_enabled=True)
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001

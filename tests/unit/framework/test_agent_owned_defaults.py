@@ -10,7 +10,7 @@ from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, Knowle
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.agent_models import AgentConfig
-from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
+from framework.models.memory_policy import MemoryPolicy, effective_memory_policy
 from framework.plugins.contracts import ScopeRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -50,7 +50,7 @@ def test_explicit_memory_policy_overrides_agent_default() -> None:
     agent_policy = MemoryPolicy(archival_auto_recall=True)
     explicit = MemoryPolicy(conversation_auto_recall=True, min_score=0.4)
 
-    assert resolve_memory_policy(explicit, agent_policy, memory_enabled=True) is explicit
+    assert effective_memory_policy(agent_policy, explicit, None, memory_enabled=True) is explicit
 
 
 def test_delegated_agent_inherits_kb_authority_without_root_assignment_selection() -> None:
@@ -122,4 +122,4 @@ async def test_delegated_agent_replaces_parent_recall_with_its_own_policy(
             "agent_id": "child-id",
         }
     ]
-    assert child_context.memory_policy == sub_agent.config.memory_policy.model_dump()
+    assert child_context.memory_policy == sub_agent.config.memory_policy

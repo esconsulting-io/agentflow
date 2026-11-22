@@ -1845,9 +1845,11 @@ async def _prepare_agent_chat_run(
     kb_search_task = (
         create_preparation_task("kb_search", kb_search_awaitable) if kb_search_awaitable is not None else None
     )
-    # Auto-recall is opt-in: when the request carries no memory policy, or the
-    # matching flag is off, the recall coroutine is never created.
+    # Auto-recall is opt-in: when the matching flag of the run's resolved policy
+    # is off, the recall coroutine is never created.
     memory_policy = request.memory_policy
+    if memory_policy is None:
+        raise ValueError("Chat preparation requires the request's resolved memory policy")
     archival_recall_task = (
         create_preparation_task(
             "archival_recall",
@@ -1860,7 +1862,7 @@ async def _prepare_agent_chat_run(
                 label=f"{gather_label} archival_recall",
             ),
         )
-        if memory_policy is not None and memory_policy.archival_auto_recall
+        if memory_policy.archival_auto_recall
         else None
     )
     conversation_recall_task = (
@@ -1875,7 +1877,7 @@ async def _prepare_agent_chat_run(
                 gather_label=gather_label,
             ),
         )
-        if memory_policy is not None and memory_policy.conversation_auto_recall
+        if memory_policy.conversation_auto_recall
         else None
     )
     user_profile_task = (
@@ -2112,8 +2114,7 @@ async def _prepare_agent_chat_run(
     }
     if response_preference_overrides:
         request_context.set_agent_response_preferences(response_preference_overrides)
-    if request.memory_policy:
-        request_context.set_memory_policy(request.memory_policy.model_dump())
+    request_context.set_memory_policy(memory_policy)
     if archival_recall_matches:
         request_context.set_archival_recall_items(build_archival_recall_items(archival_recall_matches))
     # The root agent's registered-block overrides must use the already-scoped

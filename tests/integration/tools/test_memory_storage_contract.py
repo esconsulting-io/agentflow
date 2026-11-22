@@ -10,7 +10,7 @@ import json
 import pytest
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import clear_context, set_memory_policy
 from framework.database.connection import tenant_context
 from framework.memory import memory_service
 from framework.memory.auto_recall import auto_recall_archival_memory
@@ -41,6 +41,7 @@ def _filler(index: int) -> str:
 async def _render(tenant: Tenant, *, agent_id: str | None = None) -> str:
     async with tenant_context(tenant.name):
         set_full_context_fixture(bearer_token=None, tenant_id=tenant.name, user_id=tenant.user_id, agent_id=agent_id)
+        set_memory_policy(MemoryPolicy(), memory_enabled=True)
         try:
             return await render_user_memory()
         finally:

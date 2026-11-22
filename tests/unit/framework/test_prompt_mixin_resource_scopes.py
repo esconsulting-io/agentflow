@@ -8,6 +8,7 @@ from framework.evals.context import active_prompt_eval_environment
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
+from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import prompt_block_registry
 
 pytestmark = pytest.mark.unit
@@ -36,7 +37,13 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
 
     try:
         await _PromptHost()._prepare_request_context(
-            RuntimeContext(knowledge_bases=[], skills=["brand"], artifacts=[], eval_environment="generic"),
+            RuntimeContext(
+                knowledge_bases=[],
+                skills=["brand"],
+                artifacts=[],
+                eval_environment="generic",
+                memory_policy=MemoryPolicy(),
+            ),
             ExecutionContext(call_id="call_1"),
         )
     finally:

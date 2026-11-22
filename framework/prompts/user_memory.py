@@ -67,14 +67,14 @@ async def _load_core_memory_sections() -> tuple[list[MemoryData], list[MemoryDat
         # Activated unscoped execution has no Memory namespace; omit the block rather than read legacy rows.
         raise PromptBlockEmpty() from exc
     agent_id = get_agent_id()
-    policy = get_memory_policy() or {}
-    include_user_core = bool(policy.get("include_user_core", True))
-    include_agent_core = bool(policy.get("include_agent_core", True))
+    policy = get_memory_policy()
+    if policy is None:
+        raise RuntimeError("user_memory requires the run's resolved memory policy")
 
     tasks = []
-    if include_user_core:
+    if policy.include_user_core:
         tasks.append(("user", list_core_memories(user_id)))
-    if include_agent_core and agent_id:
+    if policy.include_agent_core and agent_id:
         tasks.append(("agent", list_core_memories(user_id, scope="agent", agent_id=agent_id)))
 
     results = await asyncio.gather(*(task for _, task in tasks))

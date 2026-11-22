@@ -117,15 +117,14 @@ class ToolRuntimeContext:
     """The only hidden dependency-injection contract exposed to tool functions."""
 
     execution: ToolExecutionContext
-    # Whether memory is on for this run: the user's setting after scoped-session and evaluation overrides.
-    memory_enabled: bool
+    # The run's resolved memory policy (``effective_memory_policy``). None only for a call outside an agent's
+    # policy: an artifact tool action, or a queued call whose stored snapshot predates the policy.
+    memory_policy: MemoryPolicy | None
     conversation: ToolConversationContext = field(default_factory=ToolConversationContext)
     identity: ToolPrincipalContext = field(default_factory=ToolPrincipalContext)
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
     client: ToolClientContext = field(default_factory=ToolClientContext)
     budget_context: BudgetContext | None = None
-    # The agent's resolved memory policy; the agent default when the request carries none.
-    memory_policy: MemoryPolicy = field(default_factory=MemoryPolicy)
     cancellation_token: asyncio.Event | None = field(default=None, repr=False)
     # Seqs of conversation rows this call consumed but did not write (``message_parent``
     # consuming the parent's injected reply inline). Executor-owned and never part of the
@@ -138,10 +137,11 @@ class ToolRuntimeSnapshot:
     """Serializable, non-secret runtime state for queued tool execution."""
 
     memory_enabled: bool
+    # None for a snapshot whose run carried no resolved policy; a queued call's stored payload may omit it.
+    memory_policy: MemoryPolicy | None
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
     client: ToolClientContext = field(default_factory=ToolClientContext)
     budget_context: BudgetContext | None = None
-    memory_policy: MemoryPolicy | None = None
 
     @classmethod
     def from_request_context(cls, request: RuntimeContext | None) -> ToolRuntimeSnapshot:
@@ -200,7 +200,7 @@ class ToolRuntimeSnapshot:
                 list(self.client.owner_pre_authorized_tools) if self.client.owner_pre_authorized_tools else None
             ),
             budget_context=self.budget_context,
-            memory_policy=self.memory_policy.model_dump() if self.memory_policy is not None else None,
+            memory_policy=self.memory_policy,
             memory_enabled=self.memory_enabled,
         )
 
@@ -307,7 +307,7 @@ def _project_request_context(
             timezone=request.user_timezone,
         ),
         request.budget_context,
-        MemoryPolicy.model_validate(request.memory_policy) if request.memory_policy is not None else None,
+        request.memory_policy,
         request.memory_enabled,
     )
 
@@ -345,7 +345,7 @@ def build_tool_runtime_context(
         raise ValueError("result_model and result_budget_tokens must be supplied together")
     if result_budget_tokens is not None and (type(result_budget_tokens) is not int or result_budget_tokens <= 0):
         raise ValueError("result_budget_tokens must be a positive integer")
-    resources, client, budget_context, memory_policy, memory_enabled = _project_request_context(request_context)
+    resources, client, budget_context, memory_policy, _ = _project_request_context(request_context)
     background_task_id = _optional_exact_id(
         request_context.background_task_id if request_context is not None else None,
         "background_task_id",
@@ -369,7 +369,7 @@ def build_tool_runtime_context(
                 MappingProxyType(dict(turn_budget_checkpoint)) if turn_budget_checkpoint is not None else None
             ),
         ),
-        memory_enabled=memory_enabled,
+        memory_policy=memory_policy,
         conversation=ToolConversationContext(
             conversation_id=conversation_id,
             message_id=message_id,
@@ -383,7 +383,6 @@ def build_tool_runtime_context(
         resources=resources,
         client=client,
         budget_context=budget_context,
-        memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
         cancellation_token=cancellation_token,
         consumed_seqs=consumed_seqs if consumed_seqs is not None else [],
     )

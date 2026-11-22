@@ -83,7 +83,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments(mocked
             message_id="msg_1",
             parent_call_id="a1",
             root_call_id="a1",
-            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True),
+            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True, memory_policy=None),
         )
 
     calls = record_event.await_args_list
@@ -126,7 +126,7 @@ async def test_process_tool_job_continues_when_interaction_projection_fails(mock
             message_id="msg_1",
             parent_call_id="a1",
             root_call_id="a1",
-            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True),
+            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True, memory_policy=None),
         )
 
     save_results.assert_awaited_once()
@@ -163,7 +163,7 @@ async def test_process_tool_job_triggers_follow_up_when_display_label_lookup_fai
             message_id="msg_1",
             parent_call_id="a1",
             root_call_id="a1",
-            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True),
+            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True, memory_policy=None),
         )
 
     save_results.assert_awaited_once()
@@ -293,7 +293,7 @@ async def test_queued_tool_is_rejected_by_policy_registered_after_tool_creation(
         return "unexpected"
 
     tool = Tool(name="queued_policy_tool", description="fixture", func=queued_tool)
-    runtime_snapshot = ToolRuntimeSnapshot(memory_enabled=True)
+    runtime_snapshot = ToolRuntimeSnapshot(memory_enabled=True, memory_policy=None)
     snapshot = extension_contribution_registry.snapshot()
     try:
         register_tool_runtime_policy("test.worker", disabled_tools={tool.name})

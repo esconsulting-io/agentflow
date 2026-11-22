@@ -9,7 +9,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
 from framework.memory import memory_service
+from framework.models.memory_policy import MemoryPolicy
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
 from tools.memory import memory_tools
@@ -54,6 +56,7 @@ async def test_recall_stops_its_embedding_before_returning_a_failure(
     runtime = build_tool_runtime_context(
         call_id="memory-recall-lifecycle",
         user_id=canonical_test_user_id("memory-recall-lifecycle"),
+        request_context=RuntimeContext(memory_policy=MemoryPolicy()),
     )
     consumer = asyncio.create_task(memory_tools.recall_memory("BLUEHERON", runtime=runtime))
     try:

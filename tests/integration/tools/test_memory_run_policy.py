@@ -1,9 +1,10 @@
-"""Memory tools obey the run's memory switch, not the stored user setting.
+"""A run's memory switch and memory policy decide what memory the agent sees.
 
 A scoped runtime session or an evaluation turns memory off on the run's own settings copy only
 (``RuntimeContext.memory_enabled``); the user's stored setting stays on. Evaluation turns run as the human who
-launched them, in a conversation the whole tenant can read, so a memory tool that ignored the run's switch would
-copy, change or delete the launcher's private memories.
+launched them, in a conversation the whole tenant can read, so a run with memory off must not offer the memory tools
+or the shorthand guidance that tells the model to use them. Every run resolves one ``MemoryPolicy`` through
+``effective_memory_policy``, so a delegated agent is bounded by the same scoped maximum as a direct one.
 """
 
 from datetime import datetime, timezone
@@ -14,25 +15,25 @@ import uuid
 import pytest
 
 from app.endpoints.execution import _isolate_evaluation_settings
+from app.endpoints.prompt_blocks import PromptBlockPreviewRequest, preview_prompt_block
+from framework.agents.agent_factory import AgentFactory
+from framework.agents.tool_executor import _apply_delegated_agent_memory
 from framework.artifacts import specs as artifact_specs
 from framework.artifacts.action_specs import ArtifactToolActionConfig
-from framework.artifacts.tool_action_execution import ArtifactToolExecutionError, execute_artifact_tool
-from framework.context.tool_context import clear_context
+from framework.artifacts.tool_action_execution import ArtifactToolUnavailableError, execute_artifact_tool
+from framework.context.tool_context import clear_context, memory_policy_scope, set_auth_principal, set_tools
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
 from framework.execution.request_preparation import _build_request_context
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
+from framework.prompts.block_registry import prompt_block_registry
+import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including memory_guidance and user_memory
 from framework.services.settings_service import SettingsPatch, SettingsService
-from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
-from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error
-from tests.utils.real_data_factory import RealTestDataFactory
-from tools.memory.memory_tools import forget_memory, recall_memory, save_memory
+from tests.integration.tools.memory_wiki_harness import Tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
-
-MEMORY_OFF = ("MEMORY_DISABLED", "Memory is turned off for this conversation.", False)
 
 
 async def _active_contents(tenant: Tenant) -> list[str]:
@@ -40,78 +41,146 @@ async def _active_contents(tenant: Tenant) -> list[str]:
     return [row["content"] for row in rows]
 
 
-async def _evaluation_run_context(tenant: Tenant) -> RuntimeContext:
-    """The run context the chat endpoint builds for an evaluation turn launched by the tenant user."""
+async def _run_context(tenant: Tenant, *, is_evaluation: bool) -> RuntimeContext:
+    """The run context the chat endpoint builds for a turn launched by the tenant user."""
     async with tenant_context(tenant.name):
         stored_settings = await SettingsService().get_settings(tenant.user_id)
     assert stored_settings["capabilities"]["memoryEnabled"] is True
     run_settings = _isolate_evaluation_settings(
-        SimpleNamespace(session_context=None), stored_settings, is_evaluation=True
+        SimpleNamespace(session_context=None), stored_settings, is_evaluation=is_evaluation
     )
     launcher = authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)
     return _build_request_context(current_user=launcher, user_settings=run_settings, user_timezone=None)
 
 
-async def _run(tenant: Tenant, run_context: RuntimeContext, tool: Any, arguments: dict[str, Any]) -> list[Event]:
+async def _main_agent_tool_names(tenant: Tenant, run_context: RuntimeContext) -> set[str]:
+    [row] = await tenant.sql("SELECT id::text AS id FROM agents WHERE name = 'MainAgent'")
     async with tenant_context(tenant.name):
         set_full_context_fixture(bearer_token=None, tenant_id=tenant.name, user_id=tenant.user_id)
         try:
-            runtime = build_tool_runtime_context(
-                call_id=RealTestDataFactory.create_unique_id("memory-run-policy"),
-                tenant_id=tenant.name,
-                user_id=tenant.user_id,
-                conversation_id="conv-memory-run-policy",
-                request_context=run_context,
-            )
-            return [event async for event in tool.get().run(arguments, runtime=runtime)]
+            agent = await AgentFactory.create_from_db(row["id"])
+            return agent.resolve_selected_tool_names(None, request_context=run_context)
         finally:
             clear_context()
 
 
-async def test_save_memory_refuses_when_the_run_turned_memory_off(tenant: Tenant) -> None:
-    """Fails when save_memory writes a row in a run whose memory is off while the stored setting is on."""
-    error = tool_error(await tenant.run(save_memory, {"content": "User prefers tea."}, memory_enabled=False))
+async def test_evaluation_run_is_not_offered_the_memory_tools(tenant: Tenant) -> None:
+    """Fails when a run whose memory is off (an evaluation, with the launcher's stored setting on) is offered
+    save_memory, recall_memory or forget_memory, or when a run with memory on loses them."""
+    memory_on = await _main_agent_tool_names(tenant, await _run_context(tenant, is_evaluation=False))
+    memory_off = await _main_agent_tool_names(tenant, await _run_context(tenant, is_evaluation=True))
 
-    assert error_summary(error) == MEMORY_OFF
-    assert await _active_contents(tenant) == []
+    assert memory_on >= MEMORY_TOOL_NAMES
+    assert memory_off == memory_on - MEMORY_TOOL_NAMES
 
 
-async def test_recall_memory_refuses_when_the_run_turned_memory_off(tenant: Tenant) -> None:
-    """Fails when recall_memory returns stored memories in a run whose memory is off."""
+async def _render(tenant: Tenant, names: list[str], *, memory_enabled: bool) -> dict[str, str]:
+    async with tenant_context(tenant.name):
+        set_full_context_fixture(bearer_token=None, tenant_id=tenant.name, user_id=tenant.user_id)
+        try:
+            set_tools(frozenset({"save_memory"}))
+            with memory_policy_scope(MemoryPolicy(), memory_enabled=memory_enabled):
+                return await prompt_block_registry.build_blocks("MainAgent", names=names, raise_on_error=True)
+        finally:
+            clear_context()
+
+
+async def test_memory_guidance_renders_only_when_memory_is_on(tenant: Tenant) -> None:
+    """Fails when the shorthand guidance, which tells the model to call save_memory, renders for a run whose memory
+    is off while save_memory is still bound (a catalog bound before the run filtered it)."""
+    assert "save_memory" in (await _render(tenant, ["memory_guidance"], memory_enabled=True))["memory_guidance"]
+    assert "memory_guidance" not in await _render(tenant, ["memory_guidance"], memory_enabled=False)
+
+
+async def test_user_memory_block_fails_without_a_resolved_policy(tenant: Tenant) -> None:
+    """Fails when the core-memory block injects the user's memories without the run's resolved policy."""
     await tenant.seed_memory("Private codename is BLUEHERON.", kind="core")
 
-    error = tool_error(await tenant.run(recall_memory, {"query": ""}, memory_enabled=False))
+    async with tenant_context(tenant.name):
+        set_full_context_fixture(bearer_token=None, tenant_id=tenant.name, user_id=tenant.user_id)
+        try:
+            with pytest.raises(Exception, match="user_memory requires the run's resolved memory policy"):
+                await prompt_block_registry.build_blocks("MainAgent", names=["user_memory"], raise_on_error=True)
+        finally:
+            clear_context()
 
-    assert error_summary(error) == MEMORY_OFF
-    assert "BLUEHERON" not in repr(error)
-
-
-async def test_forget_memory_refuses_when_the_run_turned_memory_off(tenant: Tenant) -> None:
-    """Fails when forget_memory deletes a row in a run whose memory is off."""
-    memory_id = await tenant.seed_memory("Private codename is BLUEHERON.", kind="core")
-
-    error = tool_error(await tenant.run(forget_memory, {"memory_id": memory_id}, memory_enabled=False))
-
-    assert error_summary(error) == MEMORY_OFF
-    assert await _active_contents(tenant) == ["Private codename is BLUEHERON."]
+    rendered = await _render(tenant, ["user_memory"], memory_enabled=True)
+    assert "BLUEHERON" in rendered["user_memory"]
 
 
-async def test_evaluation_run_cannot_save_recall_or_forget_the_launchers_memories(tenant: Tenant) -> None:
-    """Fails when an evaluation turn, which acts as the launching user with memory on in storage, can read, add to or
-    delete that user's memories through the memory tools."""
-    memory_id = await tenant.seed_memory("Private codename is BLUEHERON.", kind="core")
-    run_context = await _evaluation_run_context(tenant)
+async def _preview_user_memory(tenant: Tenant) -> str:
+    admin = authenticated_principal_fixture(
+        user_id=tenant.user_id, tenant_name=tenant.name, token_scopes=["agentflow:admin"]
+    )
+    async with tenant_context(tenant.name):
+        try:
+            preview = await preview_prompt_block(
+                "user_memory", PromptBlockPreviewRequest(agent_name="MainAgent"), current_user=admin, credentials=None
+            )
+        finally:
+            clear_context()
+    assert preview.status in {"ok", "empty"}, preview
+    return preview.wrapped
 
-    for tool, arguments in (
-        (save_memory, {"content": "Eval-generated fact."}),
-        (recall_memory, {"query": "codename"}),
-        (forget_memory, {"memory_id": memory_id}),
-    ):
-        error = tool_error(await _run(tenant, run_context, tool, arguments))
-        assert error_summary(error) == MEMORY_OFF, tool.get().name
-        assert "BLUEHERON" not in repr(error)
 
-    assert await _active_contents(tenant) == ["Private codename is BLUEHERON."]
+async def test_prompt_block_preview_renders_user_memory_under_the_users_memory_switch(tenant: Tenant) -> None:
+    """Fails when the admin block preview cannot render user_memory (no run policy bound) or renders the previewing
+    user's core memories after that user turned memory off."""
+    await tenant.seed_memory("Private codename is BLUEHERON.", kind="core")
+
+    assert "BLUEHERON" in await _preview_user_memory(tenant)
+
+    async with tenant_context(tenant.name):
+        await SettingsService().update_settings(
+            tenant.user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": False}})
+        )
+    assert "BLUEHERON" not in await _preview_user_memory(tenant)
+
+
+async def _delegated_recall(tenant: Tenant, principal: Any) -> RuntimeContext:
+    child_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED, memory_enabled=True)
+    sub_agent = SimpleNamespace(
+        name="RecallingChild",
+        _db_agent_id=None,
+        config=SimpleNamespace(memory_policy=MemoryPolicy(archival_auto_recall=True, min_score=0.0)),
+    )
+    async with tenant_context(tenant.name):
+        set_full_context_fixture(bearer_token=None, tenant_id=tenant.name, user_id=tenant.user_id)
+        set_auth_principal(principal)
+        try:
+            await _apply_delegated_agent_memory(
+                child_context,
+                sub_agent=sub_agent,
+                query="Northwind renewal",
+                user_id=tenant.user_id,
+                conversation_id=None,
+            )
+        finally:
+            clear_context()
+    return child_context
+
+
+async def test_delegated_agent_is_bounded_by_the_scoped_memory_policy(tenant: Tenant) -> None:
+    """Fails when a delegated agent whose own policy turns archival auto-recall on recalls memories although the
+    scoped runtime session turned archival auto-recall off, as it may not for a direct run."""
+    await tenant.seed_memory("Northwind renewal closes in March.", kind="archival")
+    unscoped = authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)
+    scoped = authenticated_principal_fixture(
+        user_id=tenant.user_id,
+        tenant_name=tenant.name,
+        runtime_provider="external",
+        runtime_scope_path=({"provider": "external", "scopeType": "hq", "scopeId": "hq-1"},),
+        runtime_effective_config={"memoryPolicy": {"archival_auto_recall": False}},
+    )
+
+    recalled = await _delegated_recall(tenant, unscoped)
+    assert [item["content"] for item in recalled.archival_recall_items] == ["Northwind renewal closes in March."]
+
+    tenant.provider.requests.clear()
+    bounded = await _delegated_recall(tenant, scoped)
+    assert bounded.memory_policy is not None
+    assert bounded.memory_policy.archival_auto_recall is False
+    assert bounded.archival_recall_items == []
     assert tenant.provider.requests == []
 
 
@@ -164,7 +233,7 @@ async def test_artifact_tool_action_cannot_use_memory_tools_when_the_users_memor
             ):
                 artifact = await db.get_artifact(artifact_id)
                 assert artifact is not None
-                with pytest.raises(ArtifactToolExecutionError) as refused:
+                with pytest.raises(ArtifactToolUnavailableError, match="unavailable while memory is off"):
                     await execute_artifact_tool(
                         artifact=artifact,
                         action_name="execute",
@@ -173,10 +242,6 @@ async def test_artifact_tool_action_cannot_use_memory_tools_when_the_users_memor
                         tenant_id=tenant.name,
                         user_id=tenant.user_id,
                     )
-                assert (refused.value.error_type, str(refused.value)) == (
-                    "MEMORY_DISABLED",
-                    "Memory is turned off for this conversation.",
-                ), tool_name
         finally:
             clear_context()
 

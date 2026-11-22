@@ -464,7 +464,7 @@ async def test_wiki_storage_failure_and_missing_identity_are_typed(tenant: Tenan
     clear_context()
     async with tenant_context(tenant.name):
         anonymous = ToolRuntimeContext(
-            memory_enabled=True, execution=ToolExecutionContext(call_id="call-anonymous-wiki")
+            memory_policy=None, execution=ToolExecutionContext(call_id="call-anonymous-wiki")
         )
         events = [event async for event in load_wiki.get().run({}, runtime=anonymous)]
     assert error_summary(tool_error(events)) == ("MISSING_CONTEXT", "load_wiki requires an authenticated user.", False)

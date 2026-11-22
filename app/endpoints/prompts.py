@@ -99,7 +99,7 @@ from framework.memory.auto_recall import (
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.kb_retrieval_options import resolve_agent_retrieval_options
-from framework.models.memory_policy import resolve_memory_policy
+from framework.models.memory_policy import effective_memory_policy
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry, wrap_prompt_block
@@ -664,15 +664,17 @@ async def _preview_system_prompt_for_agent(
             client_timezone=request.client_timezone,
             user_settings=user_settings,
         )
-        request.memory_policy = resolve_memory_policy(
-            request.memory_policy,
+        memory_enabled = user_settings["capabilities"]["memoryEnabled"]
+        memory_policy = effective_memory_policy(
             agent.config.memory_policy,
-            memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+            request.memory_policy,
+            current_user,
+            memory_enabled=memory_enabled,
         )
 
         personalization_data = _extract_personalization(user_settings)
         set_personalization(personalization_data if request.invocation_mode is AgentInvocationMode.DIRECT else None)
-        set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
+        set_memory_policy(memory_policy, memory_enabled=memory_enabled)
 
         # Bind agent_id so available_<r>s blocks resolve their junction grants
         # during the gather() below; without it the catalog comes back empty.
@@ -685,7 +687,9 @@ async def _preview_system_prompt_for_agent(
         # artifact selection while building the draft agent.
         if preview_definition is None:
             await agent.bind_runtime_artifact_types(RuntimeContext(artifacts=request.artifacts))
-        set_tools(agent.resolve_selected_tool_names(None))
+        set_tools(
+            agent.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=memory_enabled))
+        )
         agent_db_id = _resolve_agent_db_id(agent, id)
 
         if preview_definition is not None:
@@ -771,7 +775,6 @@ async def _preview_system_prompt_for_agent(
         context_refs_task = asyncio.create_task(_resolve_context_refs())
         kb_results_task = asyncio.create_task(_search_kb())
         # Disabled recall types are not scheduled.
-        memory_policy = request.memory_policy
         archival_recall_task = (
             asyncio.create_task(
                 auto_recall_archival_memory(
@@ -783,7 +786,7 @@ async def _preview_system_prompt_for_agent(
                     label="prompt_preview archival_recall",
                 )
             )
-            if memory_policy is not None and memory_policy.archival_auto_recall
+            if memory_policy.archival_auto_recall
             else None
         )
         conversation_recall_task = (
@@ -797,7 +800,7 @@ async def _preview_system_prompt_for_agent(
                     label="prompt_preview conversation_recall",
                 )
             )
-            if memory_policy is not None and memory_policy.conversation_auto_recall
+            if memory_policy.conversation_auto_recall
             else None
         )
         user_profile_task = asyncio.create_task(_fetch_user_profile())
@@ -903,11 +906,11 @@ async def _preview_system_prompt_for_agent(
             )
             llm_input = packed.llm_input
 
-        if request.memory_policy is not None and conversation_recall is not None and conversation_recall.matches:
+        if conversation_recall is not None and conversation_recall.matches:
             conversation_recall_body = await format_conversation_recall_best_effort(
                 list(conversation_recall.matches),
-                max_total_chars=request.memory_policy.conversation_max_chars,
-                max_matches=request.memory_policy.conversation_limit,
+                max_total_chars=memory_policy.conversation_max_chars,
+                max_matches=memory_policy.conversation_limit,
                 timeout_sec=_PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT,
                 label="prompt_preview format_conversation_recall",
             )
@@ -954,8 +957,7 @@ async def _preview_system_prompt_for_agent(
         )
         request_context.agent_invocation_mode = request.invocation_mode
         request_context.retrieval_mode = retrieval_mode
-        if request.memory_policy:
-            request_context.set_memory_policy(request.memory_policy.model_dump())
+        request_context.set_memory_policy(memory_policy)
         prompt_block_overrides = render_prompt_block_templates(
             registered_prompt_block_overrides(db_prompt_blocks),
             agent_name=agent.name,

@@ -1,13 +1,14 @@
 """Memory guidance block: how to decode, ask about, and remember the user's internal shorthand.
 
-Rendered whenever ``save_memory`` is callable, including for users with no
+Rendered when memory is on for the run and ``save_memory`` is callable, including for users with no
 stored memories (``user_memory`` is omitted for them, so it cannot carry this).
 """
 
 from __future__ import annotations
 
+from framework.context.tool_context import get_memory_enabled
 from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block
-from framework.prompts.catalog_block import make_tool_scope_key, tools_available
+from framework.prompts.catalog_block import tools_available
 
 MEMORY_GUIDANCE = """\
 - `Shorthand:` rows in your memory are the user's own definitions of their acronyms, nicknames, codenames, and \
@@ -23,16 +24,25 @@ memory_id adds a second memory beside the old one.
 - Standard terms and ordinary words are not shorthand: do not look them up or ask what they mean."""
 
 
+def _memory_guidance_available() -> bool:
+    """Memory is on for the run and the agent can call ``save_memory``."""
+    return get_memory_enabled() is True and tools_available("save_memory")
+
+
+def _scope_key() -> str:
+    return "memory_guidance:available" if _memory_guidance_available() else "memory_guidance:unavailable"
+
+
 @prompt_block(
     name="memory_guidance",
     category="capabilities",
     configurable=True,
     ttl=3600,
     agent_cache_scope="shared",
-    scope_key=make_tool_scope_key("save_memory"),
+    scope_key=_scope_key,
     description="How to decode, ask about, and remember the user's internal shorthand when memory tools are available.",
 )
 async def render() -> str:
-    if not tools_available("save_memory"):
-        raise SkipPromptBlockCache("", reason="save_memory unavailable")
+    if not _memory_guidance_available():
+        raise SkipPromptBlockCache("", reason="memory off or save_memory unavailable")
     return MEMORY_GUIDANCE

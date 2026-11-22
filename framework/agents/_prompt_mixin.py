@@ -30,6 +30,7 @@ from framework.models.enums import (
     normalize_role,
 )
 from framework.models.executable import ExecutionContext
+from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import (
     normalize_style,
     normalize_verbosity,
@@ -116,27 +117,24 @@ async def _build_prompt_blocks_for_request(
     eval_environment: str | None,
     is_evaluation: bool = False,
     raise_on_error: bool = False,
-    memory_policy: Mapping[str, Any] | None = None,
+    memory_policy: MemoryPolicy,
+    memory_enabled: bool,
     user_timezone: str | None = None,
 ) -> dict[str, str]:
-    from framework.context.tool_context import get_memory_policy, set_memory_policy
+    from framework.context.tool_context import memory_policy_scope
     from framework.evals.context import eval_environment_prompt_catalog_scope
 
-    with eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation):
-        previous_policy = get_memory_policy()
-        if memory_policy is not None:
-            set_memory_policy(dict(memory_policy))
-        try:
-            return await prompt_block_registry.build_blocks(
-                agent_name,
-                names=names,
-                metadata_overrides=metadata_overrides,
-                user_timezone=user_timezone,
-                raise_on_error=raise_on_error,
-            )
-        finally:
-            if memory_policy is not None:
-                set_memory_policy(previous_policy)
+    with (
+        eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation),
+        memory_policy_scope(memory_policy, memory_enabled=memory_enabled),
+    ):
+        return await prompt_block_registry.build_blocks(
+            agent_name,
+            names=names,
+            metadata_overrides=metadata_overrides,
+            user_timezone=user_timezone,
+            raise_on_error=raise_on_error,
+        )
 
 
 def _has_static_prompt_block_overrides(prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None) -> bool:
@@ -522,7 +520,8 @@ class PromptMixin:
                     eval_environment=request_context.eval_environment,
                     is_evaluation=request_context.origin_type == "experiment",
                     raise_on_error=True,
-                    memory_policy=request_context.memory_policy,
+                    memory_policy=request_context.require_memory_policy(),
+                    memory_enabled=request_context.memory_enabled,
                     user_timezone=request_context.user_timezone,
                 )
         except PromptBlockEmpty:
@@ -741,7 +740,8 @@ class PromptMixin:
                     metadata_overrides=agent_prompt_block_overrides,
                     eval_environment=ctx.eval_environment,
                     is_evaluation=ctx.origin_type == "experiment",
-                    memory_policy=ctx.memory_policy,
+                    memory_policy=ctx.require_memory_policy(),
+                    memory_enabled=ctx.memory_enabled,
                     user_timezone=ctx.user_timezone,
                 )
                 if self.role == ExecutionType.SUB_AGENT:

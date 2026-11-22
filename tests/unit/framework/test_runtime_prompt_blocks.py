@@ -9,6 +9,7 @@ from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
+from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.db_blocks import runtime_db_prompt_blocks
 from framework.prompts.errors import PromptBlockContractError
@@ -625,6 +626,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     sub_agent = SubAgent(name="MainAgent", llm_service=object())
     execution_context = ExecutionContext(call_id="sub_call", parent_call_id="parent", conversation_id="conv")
     request_context = RuntimeContext(
+        memory_policy=MemoryPolicy(),
         db_prompt_block_rows=[
             prompt_block_row(
                 "company_context",
@@ -635,7 +637,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
                 message="user",
                 agents=["MainAgent"],
             )
-        ]
+        ],
     )
 
     prepared = await sub_agent._prepare_request_context(request_context, execution_context)

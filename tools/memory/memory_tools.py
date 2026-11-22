@@ -36,13 +36,9 @@ MAX_FORGOTTEN_CONTENT_CHARS = 300
 # Total memory content one recall returns; at least one memory is always returned.
 MAX_RECALL_CONTENT_CHARS = 8_000
 
-# Memory is off for the run: the user's setting, a scoped runtime session, or an evaluation turned it off.
-MEMORY_OFF_MESSAGE = "Memory is turned off for this conversation."
-
 MemoryErrorType = Literal[
     "MEMORY_NOT_FOUND",
     "MEMORY_CONFLICT",
-    "MEMORY_DISABLED",
     "MEMORY_SEARCH_UNAVAILABLE",
     "VALIDATION_ERROR",
     "MISSING_CONTEXT",
@@ -196,8 +192,6 @@ async def save_memory(
     agent_id = runtime.identity.agent_id if scope == "agent" else None
     if scope == "agent" and not agent_id:
         _raise_memory_error("save_memory", "MISSING_CONTEXT", "save_memory with scope='agent' requires an agent.")
-    if not runtime.memory_enabled:
-        _raise_memory_error("save_memory", "MEMORY_DISABLED", MEMORY_OFF_MESSAGE)
     conversation_id = runtime.conversation.conversation_id
     checked_id = _checked_memory_id(memory_id, tool_name="save_memory") if memory_id is not None else None
     expected_version = None
@@ -283,8 +277,6 @@ async def save_memory(
 )
 async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> str:
     user_id = require_runtime_user_id(runtime, "forget_memory")
-    if not runtime.memory_enabled:
-        _raise_memory_error("forget_memory", "MEMORY_DISABLED", MEMORY_OFF_MESSAGE)
     validated_memory_id = _checked_memory_id(memory_id, tool_name="forget_memory")
     try:
         deleted = await delete_memory(
@@ -342,10 +334,10 @@ async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> 
 )
 async def recall_memory(query: MemoryQuery = "", *, runtime: ToolRuntimeContext) -> str:
     user_id = require_runtime_user_id(runtime, "recall_memory")
-    if not runtime.memory_enabled:
-        _raise_memory_error("recall_memory", "MEMORY_DISABLED", MEMORY_OFF_MESSAGE)
     agent_id = runtime.identity.agent_id
     policy = runtime.memory_policy
+    if policy is None:
+        _raise_memory_error("recall_memory", "MISSING_CONTEXT", "recall_memory requires the run's memory policy.")
     try:
         # A sibling failure cancels the other task, so a storage error stops a paid embedding in flight.
         async with asyncio.TaskGroup() as group:

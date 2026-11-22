@@ -26,6 +26,7 @@ from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
@@ -120,7 +121,7 @@ class _NoopResponseChain:
 
 def _run_state_for_finish_reason() -> _RunState:
     return _RunState(
-        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT),
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()),
         response_chain=_NoopResponseChain(),
         executor=SimpleNamespace(),
         params=LLMCallOverrides(model="openai/gpt-5.4"),
@@ -817,7 +818,7 @@ async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkey
         conversation_id="conv_1",
         message_id="message_1",
     )
-    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy())
     original_messages = [{"role": "system", "content": "old prompt"}]
     refreshed_messages = [{"role": "system", "content": "current prompt"}]
     refresh = AsyncMock(return_value=refreshed_messages)

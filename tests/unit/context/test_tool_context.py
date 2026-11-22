@@ -22,6 +22,7 @@ from framework.context.tool_context import (
     get_effective_user_subject,
     get_is_tenant_admin,
     get_knowledge_bases,
+    get_memory_enabled,
     get_memory_policy,
     get_personalization,
     get_skills,
@@ -45,6 +46,7 @@ from framework.context.tool_context import (
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
+from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -215,7 +217,7 @@ def test_set_full_context_starts_a_fresh_request_scope():
     set_knowledge_bases(["kb-a"])
     set_skills(["skill-a"])
     set_personalization({"voice": "friendly"})
-    set_memory_policy({"include_user_core": True})
+    set_memory_policy(MemoryPolicy(), memory_enabled=True)
 
     set_full_context(
         bearer_token=None,
@@ -228,6 +230,7 @@ def test_set_full_context_starts_a_fresh_request_scope():
     assert get_skills() is None
     assert get_personalization() is None
     assert get_memory_policy() is None
+    assert get_memory_enabled() is None
 
 
 def test_clear_context_resets_database_tenant_context():

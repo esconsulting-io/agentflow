@@ -13,7 +13,7 @@ import asyncpg.connection
 import pytest
 from sqlalchemy import event, text
 
-from framework.context.tool_context import clear_context, set_skills
+from framework.context.tool_context import clear_context, set_memory_policy, set_skills
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import (
     Agent,
@@ -28,6 +28,7 @@ from framework.database.migration_models import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.models.memory_policy import MemoryPolicy
 import framework.prompts  # noqa: F401 - discover the production builders
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -122,6 +123,8 @@ async def preparation_fixture(monkeypatch, count):
     for module in (catalog_block, memory_service, wiki_service, brand_profile_service, tenant_config_service, mentions):
         monkeypatch.setattr(module, "get_database", database)
     set_full_context_fixture(None, os.environ["TENANT"], user_id, agent_id=agent_id)
+    # Chat preparation binds the run's resolved policy before any block renders.
+    set_memory_policy(MemoryPolicy(), memory_enabled=True)
     registry = PromptBlockRegistry()
     for name in NAMES:
         registry._register(replace(prompt_block_registry.get_block(name)))

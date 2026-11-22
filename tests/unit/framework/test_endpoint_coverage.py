@@ -48,7 +48,7 @@ from framework.memory.auto_recall import (
 )
 from framework.memory.recall import ArchivalRecall
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
-from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
+from framework.models.memory_policy import MemoryPolicy, effective_memory_policy
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 from tests.fixtures.prompt_blocks import prompt_block_row
 
@@ -344,14 +344,15 @@ class TestRemovedFieldsRejected:
         assert request.reasoning_summary is None
 
     def test_memory_master_switch_disables_explicit_request_policy(self):
-        policy = resolve_memory_policy(
+        policy = effective_memory_policy(
+            MemoryPolicy(archival_auto_recall=True),
             MemoryPolicy(
                 archival_auto_recall=True,
                 conversation_auto_recall=True,
                 include_user_core=True,
                 include_agent_core=True,
             ),
-            MemoryPolicy(archival_auto_recall=True),
+            None,
             memory_enabled=False,
         )
 

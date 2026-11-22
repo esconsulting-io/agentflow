@@ -96,7 +96,6 @@ class PromptContext:
     user_id: str | None = None
     agent_id: str | None = None
     personalization: dict[str, Any] | None = None
-    memory_policy: dict[str, Any] | None = None
     available_tool_names: frozenset[str] | None = None
     user_timezone: str | None = None
 
@@ -104,7 +103,6 @@ class PromptContext:
     def current(cls, *, agent_name: str, user_timezone: str | None = None) -> PromptContext:
         from framework.context.tool_context import (
             get_agent_id,
-            get_memory_policy,
             get_personalization,
             get_tenant_id,
             get_tools,
@@ -118,7 +116,6 @@ class PromptContext:
             agent_id=get_agent_id(),
             user_timezone=user_timezone,
             personalization=get_personalization(),
-            memory_policy=get_memory_policy(),
             available_tool_names=get_tools(),
         )
 

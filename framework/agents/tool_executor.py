@@ -86,6 +86,7 @@ from framework.models.executable import (
     progress_delta_event,
     reserve_owned_seq_block,
 )
+from framework.models.memory_policy import effective_memory_policy
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     build_llmobs_context_tags,
@@ -189,24 +190,23 @@ class SubAgentSetupPersistenceError(RuntimeError):
 
 
 async def _apply_delegated_agent_memory(
-    child_context: RuntimeContext | None,
+    child_context: RuntimeContext,
     *,
     sub_agent: Any,
     query: str,
     user_id: str,
     conversation_id: str | None,
 ) -> None:
-    if child_context is None:
-        return
-
     # Parent recall belongs to the parent execution. A delegated agent starts
     # from its own policy and query, just as it would in a direct chat.
     child_context.set_archival_recall_items([])
-    if not child_context.memory_enabled:
-        return
-
-    memory_policy = sub_agent.config.memory_policy
-    child_context.set_memory_policy(memory_policy.model_dump())
+    memory_policy = effective_memory_policy(
+        sub_agent.config.memory_policy,
+        None,
+        get_auth_principal(),
+        memory_enabled=child_context.memory_enabled,
+    )
+    child_context.set_memory_policy(memory_policy)
     agent_id = sub_agent._db_agent_id
     archival_task = (
         asyncio.create_task(

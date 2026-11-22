@@ -728,7 +728,7 @@ async def test_process_tool_job_refreshes_processing_lease_while_running(monkeyp
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True),
+            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True, memory_policy=None),
         )
 
     assert refresh_lease.await_count >= 1

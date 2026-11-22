@@ -1641,7 +1641,7 @@ async def test_full_prompt_preview_uses_persisted_memory_defaults(prompt_api_har
     policy = recall_archival.await_args.kwargs["memory_policy"]
     assert policy.archival_auto_recall is True
     assert policy.conversation_auto_recall is False
-    assert prompt_api_harness["primary_agent"].system_message_requests[0].memory_policy == policy.model_dump()
+    assert prompt_api_harness["primary_agent"].system_message_requests[0].memory_policy == policy
 
 
 async def test_full_prompt_preview_loads_configs_before_pre_gather_tasks(prompt_api_harness, monkeypatch):
@@ -2013,7 +2013,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
     assert recall_kwargs["memory_policy"].archival_auto_recall is True
     assert recall_kwargs["memory_policy"].archival_limit == 3
     assert recall_kwargs["memory_policy"].min_score == 0.5
-    assert agent.system_message_requests[0].memory_policy["archival_auto_recall"] is True
+    assert agent.system_message_requests[0].memory_policy.archival_auto_recall is True
 
 
 async def test_full_prompt_preview_skips_conversation_recall_by_default(prompt_api_harness):
@@ -2116,7 +2116,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_past_conversations
     render_kwargs = render_mock.await_args.kwargs
     assert render_kwargs["max_total_chars"] == 1500
     assert render_kwargs["max_matches"] == 2
-    assert agent.system_message_requests[0].memory_policy["conversation_auto_recall"] is True
+    assert agent.system_message_requests[0].memory_policy.conversation_auto_recall is True
 
 
 async def test_full_prompt_preview_injects_both_archival_and_past_conversations(prompt_api_harness, monkeypatch):

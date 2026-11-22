@@ -8,6 +8,7 @@ from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 from framework.context.tool_context import clear_context, get_tools, set_knowledge_base_scope
 from framework.exceptions import ToolError
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -72,7 +73,9 @@ def test_direct_tool_runtime_context_flattens_request_approval_policies():
         tool_approval_policies={"never": {"tool_names": ["create_record"]}},
     )
 
-    context = _direct_tool_runtime_context(request, origin_type="manual", memory_enabled=True)
+    context = _direct_tool_runtime_context(
+        request, origin_type="manual", memory_enabled=True, memory_policy=MemoryPolicy()
+    )
 
     assert context.tool_approval_policies == {"never": ["create_record"]}
 
@@ -89,6 +92,7 @@ def test_direct_tool_runtime_context_carries_kb_authority_without_a_selection_li
             ToolCallRequest(arguments={}, stream=False),
             origin_type="manual",
             memory_enabled=True,
+            memory_policy=MemoryPolicy(),
         )
     finally:
         clear_context()

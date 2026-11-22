@@ -607,6 +607,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
             message_id="message_prompt_ownership",
             stream=False,
             client_timezone="Asia/Tokyo",
+            memory_policy=MemoryPolicy(),
         ),
         current_user=TEST_USER,
         agent=agent,

@@ -28,6 +28,7 @@ from app.endpoints.prompt_blocks import (
     update_prompt_block,
 )
 from framework.database.base import PromptBlockData
+from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.prompt_blocks import prompt_block_row
@@ -74,7 +75,12 @@ class _FakePromptBlockDB:
     async def get_agent_by_name(self, name: str) -> SimpleNamespace | None:
         if name in self.missing_agent_names:
             return None
-        return SimpleNamespace(id=f"agent-{name}", name=name, role="agent" if name == "MainAgent" else "sub_agent")
+        return SimpleNamespace(
+            id=f"agent-{name}",
+            name=name,
+            role="agent" if name == "MainAgent" else "sub_agent",
+            memory_policy=MemoryPolicy(),
+        )
 
     async def create_prompt_block(self, **kwargs: Any) -> PromptBlockData:
         if kwargs["name"] in self.integrity_error_names:
@@ -176,6 +182,7 @@ def fake_db(monkeypatch):
         return None
 
     monkeypatch.setattr(prompt_blocks_endpoint, "_set_request_tool_context", _noop)
+    monkeypatch.setattr(prompt_blocks_endpoint, "load_run_memory_enabled", AsyncMock(return_value=True))
     return db
 
 

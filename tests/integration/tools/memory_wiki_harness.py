@@ -87,6 +87,10 @@ class DeterministicEmbeddingProvider:
         )
 
 
+# The policy an agent with no configured memory policy resolves to.
+_AGENT_DEFAULT_MEMORY_POLICY = MemoryPolicy()
+
+
 @dataclass(frozen=True)
 class Tenant:
     name: str
@@ -103,14 +107,12 @@ class Tenant:
         conversation_id: str = "conv-memory-wiki",
         user_id: str | None = None,
         ambient_user_id: str | None = None,
-        memory_policy: MemoryPolicy | None = None,
-        memory_enabled: bool = True,
+        memory_policy: MemoryPolicy = _AGENT_DEFAULT_MEMORY_POLICY,
         agent_approval_opt_out: bool = False,
         approval: ApprovalStatus | None = None,
     ) -> list[Event]:
         """Run ``tool`` through ``Tool.run`` as ``user_id`` (default: the tenant user).
 
-        ``memory_enabled`` is the run's memory switch, as a scoped session or an evaluation resolves it.
         ``ambient_user_id`` binds a different principal to the request ContextVars, to prove the tool acts for the
         runtime identity only. ``approval`` plays the user deciding an approval-gated call through the process
         ``ApprovalManager`` (the approval endpoint's path); such a call needs a real ``conversation_id`` (see
@@ -128,10 +130,7 @@ class Tenant:
                     user_id=acting_user,
                     agent_id=agent_id,
                     conversation_id=conversation_id,
-                    request_context=RuntimeContext(
-                        memory_enabled=memory_enabled,
-                        memory_policy=memory_policy.model_dump() if memory_policy is not None else None,
-                    ),
+                    request_context=RuntimeContext(memory_policy=memory_policy),
                 )
                 # Store/CAS cases may explicitly exercise the supported per-agent approval opt-out.
                 # Default approval is proved separately through the real agent factory and executor.

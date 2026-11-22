@@ -13,6 +13,7 @@ from framework.database.base import PromptBlockDefinition
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.models.memory_policy import MemoryPolicy
 from framework.vision.slide_context import AutomaticSlideContext
 
 
@@ -39,7 +40,8 @@ class RuntimeContext:
     agent_invocation_mode: AgentInvocationMode | None = None
     runtime_prompt_blocks: dict[str, str] = field(default_factory=dict)
     prompt_configs: dict[str, Any] = field(default_factory=dict)
-    memory_policy: dict[str, Any] | None = None
+    # The run's resolved memory policy; None until the run resolves it (``Agent._prepare_run`` at the latest).
+    memory_policy: MemoryPolicy | None = None
     retrieval_mode: RetrievalMode | None = None
     memory_enabled: bool = True
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
@@ -102,7 +104,7 @@ class RuntimeContext:
         self.agent_invocation_mode = _optional_agent_invocation_mode(self.agent_invocation_mode)
         self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
-        self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
+        self.memory_policy = _optional_memory_policy(self.memory_policy)
         if self.retrieval_mode is not None:
             self.retrieval_mode = validate_retrieval_mode(self.retrieval_mode)
         self.memory_enabled = _bool_or_default(self.memory_enabled, "memory_enabled", default=True)
@@ -180,6 +182,11 @@ class RuntimeContext:
     def copy(self) -> RuntimeContext:
         return RuntimeContext.from_payload(self.to_payload())
 
+    def require_memory_policy(self) -> MemoryPolicy:
+        if self.memory_policy is None:
+            raise ValueError("Runtime context field 'memory_policy' is required for agent prompt assembly")
+        return self.memory_policy
+
     def require_agent_invocation_mode(self) -> AgentInvocationMode:
         if self.agent_invocation_mode is None:
             raise ValueError("Runtime context field 'agent_invocation_mode' is required for agent prompt assembly")
@@ -207,7 +214,6 @@ class RuntimeContext:
         for key in (
             "runtime_prompt_blocks",
             "prompt_configs",
-            "memory_policy",
             "retrieval_mode",
             "archival_recall_items",
             "browser_location",
@@ -246,6 +252,8 @@ class RuntimeContext:
                 by_alias=True,
                 exclude_none=True,
             )
+        if context.memory_policy is not None:
+            payload["memory_policy"] = context.memory_policy.model_dump()
         if not context.memory_enabled:
             payload["memory_enabled"] = False
         if context.automated:
@@ -397,8 +405,10 @@ class RuntimeContext:
     def set_agent_response_preferences(self, preferences: Mapping[str, Any] | None) -> None:
         self.agent_response_preferences = _mapping_copy(preferences, "agent_response_preferences")
 
-    def set_memory_policy(self, memory_policy: Mapping[str, Any] | None) -> None:
-        self.memory_policy = _optional_mapping_copy(memory_policy, "memory_policy")
+    def set_memory_policy(self, memory_policy: MemoryPolicy) -> None:
+        if not isinstance(memory_policy, MemoryPolicy):
+            raise ValueError("Runtime context field 'memory_policy' must be a MemoryPolicy")
+        self.memory_policy = memory_policy
 
     def set_archival_recall_items(self, items: list[dict[str, Any]] | None) -> None:
         self.archival_recall_items = _archival_recall_items(items)
@@ -519,6 +529,15 @@ def _bool_or_default(value: Any, field_name: str, *, default: bool) -> bool:
         return default
     parsed = _optional_bool(value, field_name)
     return default if parsed is None else parsed
+
+
+def _optional_memory_policy(value: Any) -> MemoryPolicy | None:
+    """Keep the typed policy; a serialized async-job payload carries it as a JSON object."""
+    if value is None or isinstance(value, MemoryPolicy):
+        return value
+    if not isinstance(value, Mapping):
+        raise ValueError("Runtime context field 'memory_policy' must be a MemoryPolicy or an object")
+    return MemoryPolicy.model_validate(value)
 
 
 def _optional_goal_autonomy(value: Any) -> GoalAutonomy | None:

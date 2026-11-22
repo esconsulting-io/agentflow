@@ -34,6 +34,7 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.utils.datetime_utils import utc_now_naive
@@ -601,7 +602,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert InputCapturingSubAgent.captured_input == "What should I do about Acme?"
     assert InputCapturingSubAgent.captured_request_context is not None
     assert InputCapturingSubAgent.captured_request_context.agent_invocation_mode is AgentInvocationMode.DIRECT
-    assert InputCapturingSubAgent.captured_request_context.memory_policy["archival_auto_recall"] is True
+    assert InputCapturingSubAgent.captured_request_context.memory_policy.archival_auto_recall is True
     assert InputCapturingSubAgent.captured_request_context.archival_recall_items == [
         {
             "id": "memory-acme",
@@ -2268,7 +2269,7 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
             request.skills,
             request.artifacts,
         )
-        request.memory_policy = None
+        request.memory_policy = MemoryPolicy()
 
     async def _capture_kb_scope(*, requested_kb_ids, **_kwargs):
         captured["knowledge_bases"] = requested_kb_ids

@@ -26,6 +26,7 @@ from framework.identity.principal import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
+from framework.models.memory_policy import MemoryPolicy
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
@@ -50,7 +51,8 @@ current_conversation_metadata: ContextVar[dict[str, Any] | None] = ContextVar(
 current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin", default=False)
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
-current_memory_policy: ContextVar[dict[str, Any] | None] = ContextVar("current_memory_policy", default=None)
+current_memory_policy: ContextVar[MemoryPolicy | None] = ContextVar("current_memory_policy", default=None)
+current_memory_enabled: ContextVar[bool | None] = ContextVar("current_memory_enabled", default=None)
 current_tools: ContextVar[frozenset[str] | None] = ContextVar("current_tools", default=None)
 current_runtime_resources: ContextVar[RuntimeResourceCatalog | None] = ContextVar(
     "current_runtime_resources", default=None
@@ -600,14 +602,40 @@ def get_personalization() -> dict[str, Any] | None:
     return current_personalization.get()
 
 
-def set_memory_policy(data: dict[str, Any] | None) -> None:
-    """Set memory retrieval/injection policy for the current request."""
-    current_memory_policy.set(data)
+def set_memory_policy(policy: MemoryPolicy, *, memory_enabled: bool) -> None:
+    """Bind the run's resolved memory policy and whether memory is on for the run."""
+    if not isinstance(policy, MemoryPolicy):
+        raise TypeError("memory policy must be a MemoryPolicy")
+    if type(memory_enabled) is not bool:
+        raise TypeError("memory_enabled must be a bool")
+    current_memory_policy.set(policy)
+    current_memory_enabled.set(memory_enabled)
 
 
-def get_memory_policy() -> dict[str, Any] | None:
-    """Get memory retrieval/injection policy for the current request."""
+@contextmanager
+def memory_policy_scope(policy: MemoryPolicy, *, memory_enabled: bool) -> Iterator[None]:
+    """Bind the run's memory policy and switch for the block, then restore the enclosing binding."""
+    if not isinstance(policy, MemoryPolicy):
+        raise TypeError("memory policy must be a MemoryPolicy")
+    if type(memory_enabled) is not bool:
+        raise TypeError("memory_enabled must be a bool")
+    policy_token = current_memory_policy.set(policy)
+    enabled_token = current_memory_enabled.set(memory_enabled)
+    try:
+        yield
+    finally:
+        current_memory_enabled.reset(enabled_token)
+        current_memory_policy.reset(policy_token)
+
+
+def get_memory_policy() -> MemoryPolicy | None:
+    """The run's resolved memory policy; None outside a run that resolved one."""
     return current_memory_policy.get()
+
+
+def get_memory_enabled() -> bool | None:
+    """Whether memory is on for the run; None outside a run that resolved it."""
+    return current_memory_enabled.get()
 
 
 def set_tools(tool_names: set[str] | frozenset[str] | list[str] | tuple[str, ...] | None) -> None:
@@ -645,6 +673,7 @@ def _clear_request_scoped_state() -> None:
     current_request_cache.set(None)
     current_personalization.set(None)
     current_memory_policy.set(None)
+    current_memory_enabled.set(None)
     current_tools.set(None)
     current_runtime_resources.set(None)
 

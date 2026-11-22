@@ -165,6 +165,7 @@ from framework.models.executable import (
     adopt_owned_seq_block,
     is_reasoning_content_type,
 )
+from framework.models.memory_policy import MEMORY_TOOL_NAMES, effective_memory_policy
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,
@@ -1701,6 +1702,7 @@ class Agent(PromptMixin, Executable):
 
         eval_environment = request_context.eval_environment if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
+        memory_enabled = request_context is None or request_context.memory_enabled
         automated_run = request_context is not None and request_context.automated
         delegated = (
             request_context is not None and request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
@@ -1775,8 +1777,9 @@ class Agent(PromptMixin, Executable):
             if getattr(tool, "requires_sub_agents", False) and not has_sub_agents:
                 continue
             # A producer whose graph dependencies (artifact types, playbooks)
-            # are unavailable to this run is omitted with them.
-            if tool_name in unavailable_tool_names:
+            # are unavailable to this run is omitted with them, and the memory
+            # tools are omitted when memory is off for the run.
+            if tool_name in unavailable_tool_names or (not memory_enabled and tool_name in MEMORY_TOOL_NAMES):
                 continue
             # Saved, selected and inherited question grants never transfer
             # ownership of the user conversation to a delegated worker.
@@ -4369,6 +4372,17 @@ class Agent(PromptMixin, Executable):
         trace_recorder = TracePhaseRecorder(context)
         if request_context is None:
             request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        # Chat, direct and delegated runs resolve their policy before preparation; every other run
+        # (follow-ups, council debaters) uses this agent's policy under the same rule.
+        if request_context.memory_policy is None:
+            request_context.set_memory_policy(
+                effective_memory_policy(
+                    self.config.memory_policy,
+                    None,
+                    get_auth_principal(),
+                    memory_enabled=request_context.memory_enabled,
+                )
+            )
         # Read before prompt preparation copies the context: request-scoped, root-only.
         recovered_user_seq = request_context.recovered_user_message_seq if context.parent_call_id is None else None
         request_context.retrieval_mode = resolve_retrieval_mode(
