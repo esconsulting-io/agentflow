@@ -15,6 +15,15 @@ from framework.services.agent_tool_assignment_service import get_active_agent_to
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 
 
+def has_agent_adoption_origin(metadata: Mapping[str, Any]) -> bool:
+    return any(
+        isinstance(origin := metadata.get(key), dict)
+        and isinstance(origin.get(identifier), str)
+        and bool(origin[identifier])
+        for key, identifier in (("agent_lab_origin", "session_id"), ("evaluation_origin", "run_id"))
+    )
+
+
 async def list_available_agent_lab_agent_ids(internal_system_names: set[str]) -> set[str]:
     """Apply catalog visibility without constructing agents or reading their tools."""
     parent = aliased(Agent)
@@ -33,6 +42,8 @@ async def list_available_agent_lab_agent_ids(internal_system_names: set[str]) ->
                     Agent.name,
                     Agent.is_system_agent,
                     Agent.extra_metadata["ui_created"].label("ui_created"),
+                    Agent.extra_metadata["agent_lab_origin"].label("agent_lab_origin"),
+                    Agent.extra_metadata["evaluation_origin"].label("evaluation_origin"),
                     active_parent.label("has_parent"),
                 ).where(Agent.is_active.is_(True))
             )
@@ -41,7 +52,15 @@ async def list_available_agent_lab_agent_ids(internal_system_names: set[str]) ->
         row.id
         for row in rows
         if row.has_parent
-        or (row.ui_created is not True and not (row.is_system_agent and row.name in internal_system_names))
+        or (
+            not (row.is_system_agent and row.name in internal_system_names)
+            and (
+                row.ui_created is not True
+                or has_agent_adoption_origin(
+                    {"agent_lab_origin": row.agent_lab_origin, "evaluation_origin": row.evaluation_origin}
+                )
+            )
+        )
     }
 
 
@@ -122,6 +141,8 @@ async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
                     Agent.extra_metadata["label"].label("label"),
                     Agent.extra_metadata["icon_color"].label("icon_color"),
                     Agent.extra_metadata["ui_created"].label("ui_created"),
+                    Agent.extra_metadata["agent_lab_origin"].label("agent_lab_origin"),
+                    Agent.extra_metadata["evaluation_origin"].label("evaluation_origin"),
                     anchor_parent.label("parent_id"),
                 )
                 .where(Agent.is_active.is_(True))
@@ -142,7 +163,11 @@ async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
             enable_reflection=row.enable_reflection,
             label=row.label,
             icon_color=row.icon_color,
-            metadata={"ui_created": row.ui_created},
+            metadata={
+                "ui_created": row.ui_created,
+                "agent_lab_origin": row.agent_lab_origin,
+                "evaluation_origin": row.evaluation_origin,
+            },
         )
         for row in rows
     ]

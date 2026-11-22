@@ -39,8 +39,16 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
     db = await get_database()
     ids = [uuid4().hex for _ in range(count)]
     parent, orphan, inactive, internal, text_flag = [uuid4().hex for _ in range(5)]
+    adopted = {
+        uuid4().hex: {"ui_created": True, "agent_lab_origin": {"session_id": f"conv_{uuid4().hex[:12]}"}},
+        uuid4().hex: {"ui_created": True, "evaluation_origin": {"run_id": f"eval_{uuid4().hex[:24]}"}},
+    }
+    invalid_origins = {
+        uuid4().hex: {"ui_created": True, "agent_lab_origin": {"session_id": ""}},
+        uuid4().hex: {"ui_created": True, "evaluation_origin": {"run_id": True}},
+    }
     tools = [uuid4() for _ in range(3)]
-    lab_rows["agents"] = [*ids, parent, orphan, inactive, internal, text_flag]
+    lab_rows["agents"] = [*ids, parent, orphan, inactive, internal, text_flag, *adopted, *invalid_origins]
     lab_rows["tools"] = tools
     async with db.async_session_factory() as session:
         session.add_all(
@@ -50,6 +58,10 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
                 Agent(id=inactive, name=inactive, is_system_agent=False, is_active=False),
                 Agent(id=internal, name=internal, is_system_agent=True),
                 Agent(id=text_flag, name=text_flag, is_system_agent=False, extra_metadata={"ui_created": "true"}),
+                *[
+                    Agent(id=ident, name=ident, is_system_agent=False, extra_metadata=metadata)
+                    for ident, metadata in {**adopted, **invalid_origins}.items()
+                ],
                 *[
                     Agent(
                         id=ident,
@@ -100,13 +112,19 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
     event.listen(engine, "checkout", checkout)
     try:
         response = await agent_lab._agent_lab_candidates()
+        catalog_io = len(statements), len(leases)
+        statements.clear()
+        leases.clear()
+        available = await list_available_agent_lab_agent_ids({internal})
+        availability_io = len(statements), len(leases)
     finally:
         event.remove(engine, "before_cursor_execute", query)
         event.remove(engine, "checkout", checkout)
-    assert len(statements) == 3
-    assert len(leases) == 1
+    assert catalog_io == (3, 1)
+    assert availability_io == (1, 1)
     by_id = {candidate.id: candidate for candidate in response}
-    assert set(by_id) == {*ids, parent, text_flag}
+    assert set(by_id) == {*ids, parent, text_flag, *adopted}
+    assert [(by_id[ident].kind, by_id[ident].parent_agent_id) for ident in adopted] == [("agent", None)] * 2
     assert [
         (
             by_id[ident].kind,
@@ -117,7 +135,7 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
         )
         for ident in ids
     ] == [("sub_agent", parent, 1, "Lane Agent", 0.2)] * count
-    assert await list_available_agent_lab_agent_ids({internal}) == set(by_id)
+    assert available == set(by_id)
     assert await get_active_agent_tool_counts(db, [*ids, orphan, inactive]) == {
         **dict.fromkeys(ids, 1),
         orphan: 0,
@@ -125,7 +143,7 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
     async with db.async_session_factory() as session:
         await session.execute(update(Agent).where(Agent.id == parent).values(is_active=False))
         await session.commit()
-    assert await list_available_agent_lab_agent_ids({internal}) == {text_flag}
+    assert await list_available_agent_lab_agent_ids({internal}) == {text_flag, *adopted}
 
 
 @pytest.mark.parametrize("lane_count", [1, 4])

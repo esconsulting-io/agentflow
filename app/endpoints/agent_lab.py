@@ -92,6 +92,7 @@ from framework.services.agent_lab_conversations import (
 )
 from framework.services.agent_lab_reads import (
     get_agent_lab_run_states,
+    has_agent_adoption_origin,
     list_available_agent_lab_agent_ids,
     load_agent_lab_candidate_data,
 )
@@ -689,12 +690,7 @@ def _is_hidden_unparented_agent(agent: AgentConfig, internal_system_sub_agent_na
     metadata = agent.metadata or {}
     if isinstance(metadata, dict) and metadata.get("ui_created") is True:
         # Adopted agents are intentional independent roots, not orphaned sub-agents.
-        return not any(
-            isinstance(origin := metadata.get(key), dict)
-            and isinstance(origin.get(identifier), str)
-            and bool(origin[identifier])
-            for key, identifier in (("agent_lab_origin", "session_id"), ("evaluation_origin", "run_id"))
-        )
+        return not has_agent_adoption_origin(metadata)
     return False
 
 
