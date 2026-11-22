@@ -673,6 +673,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         "persist_trace_phases": True,
         "tool_runtime": ToolRuntimeSnapshot.from_request_context(
             RuntimeContext(
+                memory_enabled=True,
                 knowledge_bases=[],
                 skills=["skill_a"],
                 artifacts=[],
@@ -726,7 +727,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         root_call_id="root_1",
         persist_trace_phases=True,
         runtime_snapshot=ToolRuntimeSnapshot.from_request_context(
-            RuntimeContext(knowledge_bases=[], skills=["skill_a"], artifacts=[])
+            RuntimeContext(memory_enabled=True, knowledge_bases=[], skills=["skill_a"], artifacts=[])
         ),
         approval_config_override=None,
         has_approval_config_override=False,
@@ -1035,6 +1036,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "verbosity": "low",
         "persist_trace_phases": True,
         "request_context": RuntimeContext(
+            memory_enabled=True,
             user_timezone="UTC",
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
         ).to_payload(),
@@ -1118,6 +1120,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         user_turn_started_at=None,
         persist_trace_phases=True,
         request_context=RuntimeContext(
+            memory_enabled=True,
             user_timezone="UTC",
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
         ),
@@ -1430,7 +1433,7 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
         "raw_args": "{}",
         "tool_auth": "service",
         "tool_supports_async": True,
-        "tool_runtime": ToolRuntimeSnapshot.from_request_context(RuntimeContext()).to_payload(),
+        "tool_runtime": ToolRuntimeSnapshot.from_request_context(RuntimeContext(memory_enabled=True)).to_payload(),
         "runtime_scope_snapshot": runtime_scope,
     }
     observed: list[tuple[str | None, str | None, str | None, tuple[dict[str, object], ...], dict[str, object]]] = []

@@ -56,7 +56,7 @@ async def test_saved_response_repeats_without_remote_io_and_unmocked_tool_stays_
         raise AssertionError("A saved response must never resolve credentials or an MCP server")
 
     monkeypatch.setattr(tool, "_resolve_server", forbidden)
-    request = RuntimeContext(eval_tool_mocks=[saved(tool, response)])
+    request = RuntimeContext(memory_enabled=True, eval_tool_mocks=[saved(tool, response)])
     # Cross both delegation and queued-tool serialization, as in the real executor.
     restored = ToolRuntimeSnapshot.from_payload(
         ToolRuntimeSnapshot.from_request_context(
@@ -78,7 +78,7 @@ async def test_saved_response_repeats_without_remote_io_and_unmocked_tool_stays_
     assert events[-1].content["result"] == "live:real"
     assert live_calls == ["real"]
     # Normal calls after the eval have no mock policy.
-    assert RuntimeContext().eval_tool_mocks == []
+    assert RuntimeContext(memory_enabled=True).eval_tool_mocks == []
 
 
 async def test_stale_or_invalid_mock_never_falls_back_to_real_implementation():
@@ -90,9 +90,11 @@ async def test_stale_or_invalid_mock_never_falls_back_to_real_implementation():
 
     tool = Tool(name="read_count", description="Read", func=live)
     mock = saved(tool, {"count": 2})
-    stale = await call(tool, RuntimeContext(eval_tool_mocks=[{**mock, "contract_hash": "0" * 64}]), {"value": 1})
+    stale = await call(
+        tool, RuntimeContext(memory_enabled=True, eval_tool_mocks=[{**mock, "contract_hash": "0" * 64}]), {"value": 1}
+    )
     assert any(event.type.value == "error" and event.content["error_type"] == "ValueError" for event in stale)
-    events = await call(tool, RuntimeContext(eval_tool_mocks=[mock]), {"value": "not-an-integer"})
+    events = await call(tool, RuntimeContext(memory_enabled=True, eval_tool_mocks=[mock]), {"value": "not-an-integer"})
     assert any(event.type.value == "error" for event in events)
     assert calls == []
     with pytest.raises(ValidationError):

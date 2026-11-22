@@ -37,6 +37,7 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _direct_context(agent: Agent) -> RuntimeContext:
     return RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         context_snapshots={agent.name: None},
     )

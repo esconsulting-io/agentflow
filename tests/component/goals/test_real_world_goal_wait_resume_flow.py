@@ -96,7 +96,7 @@ def _world_wake_record() -> GoalContinuationRequestRecord:
 
 
 def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(memory_enabled=True)
     add_goal_prompt_blocks(request_context, snapshot=snapshot)
     return GoalFollowUpContext(snapshot=snapshot, request_context=request_context)
 

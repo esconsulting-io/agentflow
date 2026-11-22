@@ -56,7 +56,7 @@ async def test_recall_stops_its_embedding_before_returning_a_failure(
     runtime = build_tool_runtime_context(
         call_id="memory-recall-lifecycle",
         user_id=canonical_test_user_id("memory-recall-lifecycle"),
-        request_context=RuntimeContext(memory_policy=MemoryPolicy()),
+        request_context=RuntimeContext(memory_enabled=True, memory_policy=MemoryPolicy()),
     )
     consumer = asyncio.create_task(memory_tools.recall_memory("BLUEHERON", runtime=runtime))
     try:

@@ -111,6 +111,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
     call_id = f"child_{uuid4().hex}"
     job_id = sub_agent_async_job_id(conv.id, call_id)
     runtime = ToolRuntimeContext(
+        memory_enabled=True,
         memory_policy=None,
         execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
         conversation=ToolConversationContext(conversation_id=conv.id),
@@ -125,7 +126,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
         "tool_name": "Counter",
         "raw_args": json.dumps({"ticket_id": "ticket-6", "blocking": False}),
         "scoped_history": [{"role": "user", "content": "Earlier round: 4"}],
-        "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
+        "request_context": RuntimeContext(memory_enabled=True, background_task_id=job_id).to_payload(),
     }
     successor_id = sub_agent_async_job_id(conv.id, f"continue_{sha256(job_id.encode()).hexdigest()[:32]}")
     second_successor_id = None
@@ -348,6 +349,7 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
         "completion_mode": "automatic",
     }
     runtime = ToolRuntimeContext(
+        memory_enabled=True,
         memory_policy=None,
         execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
         conversation=ToolConversationContext(conversation_id=conv.id),
@@ -370,7 +372,7 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
                     "raw_args": json.dumps(stored_arguments),
                     "model": "openai/gpt-5.4-mini",
                     "scoped_history": [],
-                    "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
+                    "request_context": RuntimeContext(memory_enabled=True, background_task_id=job_id).to_payload(),
                 },
                 tenant_id=tenant,
                 model_policy_overlay=None,
@@ -454,9 +456,10 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
         "tool_name": "Counter",
         "raw_args": json.dumps({"message": "Count", "blocking": False}),
         "scoped_history": [],
-        "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
+        "request_context": RuntimeContext(memory_enabled=True, background_task_id=job_id).to_payload(),
     }
     runtime = ToolRuntimeContext(
+        memory_enabled=True,
         memory_policy=None,
         execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
         conversation=ToolConversationContext(conversation_id=conv.id),
@@ -550,6 +553,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             successor_call_id = f"continue_{sha256(task_id.encode()).hexdigest()[:32]}"
             successor_id = sub_agent_async_job_id(conv.id, successor_call_id)
             runtime = ToolRuntimeContext(
+                memory_enabled=True,
                 memory_policy=None,
                 execution=ToolExecutionContext(call_id="message", parent_call_id=parent, root_call_id=root),
                 conversation=ToolConversationContext(conversation_id=conv.id),
@@ -563,7 +567,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                 "tool_call_id": call_id,
                 "tool_name": "Counter",
                 "scoped_history": [{"role": "user", "content": "PRIVATE RETAINED HISTORY"}],
-                "request_context": RuntimeContext(background_task_id=task_id).to_payload(),
+                "request_context": RuntimeContext(memory_enabled=True, background_task_id=task_id).to_payload(),
             }
             await create_job(
                 task_id,
@@ -688,6 +692,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             with bound_scope_partition("foreign-partition"):
                 await rejected(runtime)
             foreign_tenant = ToolRuntimeContext(
+                memory_enabled=True,
                 memory_policy=None,
                 execution=runtime.execution,
                 conversation=runtime.conversation,
@@ -697,6 +702,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             for caller_parent, caller_root in [("sibling", root), (parent, "foreign-root"), (root, root)]:
                 await rejected(
                     ToolRuntimeContext(
+                        memory_enabled=True,
                         memory_policy=None,
                         execution=ToolExecutionContext(
                             call_id="message", parent_call_id=caller_parent, root_call_id=caller_root

@@ -103,7 +103,7 @@ def test_parent_scoped_default_sub_agent_inherits_only_plain_parent_tools():
     assert scoped.tool_manager.get_effective_execution_timeout("plain_tool") == 45
     assert scoped.resolve_selected_tool_names(
         None,
-        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
+        request_context=RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DELEGATED),
     ) == {"plain_tool"}
     assert parent.resolve_selected_tool_names(None) >= {"plain_tool", "ask_question"}
 

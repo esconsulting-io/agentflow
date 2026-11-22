@@ -199,7 +199,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     def _fake_build_request_context(**_kwargs):
         from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 
-        return RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        return RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
 
     async def _fake_reserve_seq(**_kwargs):
         return 0, None

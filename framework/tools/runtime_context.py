@@ -120,6 +120,8 @@ class ToolRuntimeContext:
     # The run's resolved memory policy (``effective_memory_policy``). None only for a call outside an agent's
     # policy: an artifact tool action, or a queued call whose stored snapshot predates the policy.
     memory_policy: MemoryPolicy | None
+    # Whether memory is on for the run; tools that read the user's memory or past conversations refuse when it is off.
+    memory_enabled: bool
     conversation: ToolConversationContext = field(default_factory=ToolConversationContext)
     identity: ToolPrincipalContext = field(default_factory=ToolPrincipalContext)
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
@@ -262,7 +264,8 @@ def require_runtime_user_id(runtime: ToolRuntimeContext, tool_name: str) -> str:
 def _project_request_context(
     request_context: RuntimeContext | None,
 ) -> tuple[ToolResourceScopes, ToolClientContext, BudgetContext | None, MemoryPolicy | None, bool]:
-    request = request_context.copy() if request_context is not None else RuntimeContext()
+    # A call with no request context belongs to no run, so it carries no memory consent.
+    request = request_context.copy() if request_context is not None else RuntimeContext(memory_enabled=False)
     browser_location = (
         MappingProxyType(copy.deepcopy(request.browser_location)) if request.browser_location is not None else None
     )
@@ -345,7 +348,7 @@ def build_tool_runtime_context(
         raise ValueError("result_model and result_budget_tokens must be supplied together")
     if result_budget_tokens is not None and (type(result_budget_tokens) is not int or result_budget_tokens <= 0):
         raise ValueError("result_budget_tokens must be a positive integer")
-    resources, client, budget_context, memory_policy, _ = _project_request_context(request_context)
+    resources, client, budget_context, memory_policy, memory_enabled = _project_request_context(request_context)
     background_task_id = _optional_exact_id(
         request_context.background_task_id if request_context is not None else None,
         "background_task_id",
@@ -370,6 +373,7 @@ def build_tool_runtime_context(
             ),
         ),
         memory_policy=memory_policy,
+        memory_enabled=memory_enabled,
         conversation=ToolConversationContext(
             conversation_id=conversation_id,
             message_id=message_id,

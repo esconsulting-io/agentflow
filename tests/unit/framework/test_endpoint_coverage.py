@@ -387,10 +387,11 @@ class TestRemovedFieldsRejected:
         from framework.execution.runtime_context import RuntimeContext
 
         request_context = RuntimeContext(
+            memory_enabled=True,
             preparation_timings_ms={
                 "endpoint_preflight": 100.0,
                 "total": 125.0,
-            }
+            },
         )
 
         dispatch_ms = _record_agent_run_dispatch_latency(request_context, request_started_at=1000.0)

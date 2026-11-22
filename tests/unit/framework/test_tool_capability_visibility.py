@@ -37,7 +37,9 @@ def _agent(*, with_sub_agent: bool) -> Agent:
 def _offered(agent: Agent, mode: AgentInvocationMode, *, interactive_client: bool = True) -> set[str]:
     definitions = agent._resolve_selected_tool_definitions(
         None,
-        request_context=RuntimeContext(agent_invocation_mode=mode, interactive_client=interactive_client),
+        request_context=RuntimeContext(
+            memory_enabled=True, agent_invocation_mode=mode, interactive_client=interactive_client
+        ),
     )
     return agent._tool_names_from_definitions(definitions)
 
@@ -57,6 +59,7 @@ def test_delegated_question_grants_cannot_bypass_conversation_ownership(
     """Existing saved/extension grants and explicit selections cannot let a child prompt the user."""
     agent = _agent(with_sub_agent=True)
     context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DELEGATED,
         interactive_client=interactive_client,
     )
@@ -78,7 +81,9 @@ def test_delegated_question_grants_cannot_bypass_conversation_ownership(
 
 def test_a_background_child_runs_without_user_prompting_tools() -> None:
     """The run context shipped to a background sub-agent job marks the child non-interactive."""
-    parent = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, interactive_client=True)
+    parent = RuntimeContext(
+        memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, interactive_client=True
+    )
     child = parent.for_child_agent()
 
     background = RuntimeContext.from_payload(_background_child_context(child, task_id="sub_agent_call_1").to_payload())
@@ -95,7 +100,7 @@ def test_retrieval_mode_filters_actual_assigned_tools_without_widening_selection
         agent.register_tool(tool_registry.get_tool(name))
     agent.config.retrieval_mode = "automatic"
     assert agent.resolve_selected_tool_names(None) == {"ask_question"}
-    context = RuntimeContext(retrieval_mode="tool_calls")
+    context = RuntimeContext(memory_enabled=True, retrieval_mode="tool_calls")
     assert agent.resolve_selected_tool_names(None, request_context=context) == {
         "ask_question",
         "retrieval",

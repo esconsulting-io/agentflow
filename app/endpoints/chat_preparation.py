@@ -1678,7 +1678,11 @@ async def _prepare_agent_chat_run(
                 allowed_kb_ids,
                 agent.resolve_selected_tool_names(
                     request.selected_tools,
-                    request_context=RuntimeContext(retrieval_mode=retrieval_mode, eval_environment=eval_environment),
+                    request_context=RuntimeContext(
+                        retrieval_mode=retrieval_mode,
+                        eval_environment=eval_environment,
+                        memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+                    ),
                 ),
             )
         except ValueError as exc:
@@ -1920,7 +1924,9 @@ async def _prepare_agent_chat_run(
         )
         # Artifact-gated blocks (available_skills, available_artifacts) read this run's
         # artifact types from the context; bind them here, in the task that builds the blocks.
-        await agent.bind_runtime_artifact_types(RuntimeContext(artifacts=request.artifacts))
+        await agent.bind_runtime_artifact_types(
+            RuntimeContext(artifacts=request.artifacts, memory_enabled=user_settings["capabilities"]["memoryEnabled"])
+        )
         return await _build_prompt_block_sources_for_agent(
             agent,
             prompt_configs=loaded_prompt_configs,

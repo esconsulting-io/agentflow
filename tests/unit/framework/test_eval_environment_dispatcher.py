@@ -197,7 +197,7 @@ async def test_approval_gated_leaf_tool_uses_environment_without_waiting_or_runn
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="demo"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
         conversation_id="environment-read",
         input={"action": "read", "path": "projects/launch.md"},
     )
@@ -219,7 +219,7 @@ async def test_tool_absent_from_environment_runs_live_implementation():
     tool = Tool(name="search_records", description="test", func=live_tool, strict_runtime_contract=True)
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="demo"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
         conversation_id="environment-unmocked-tool",
         input={},
     )
@@ -241,7 +241,7 @@ async def test_goal_state_tool_executes_real_implementation_in_environment_eval(
     tool = Tool(name="delay", description="test", func=live_delay, strict_runtime_contract=True)
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="generic"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         conversation_id="environment-goal-delay",
         input={},
     )
@@ -252,7 +252,7 @@ async def test_goal_state_tool_executes_real_implementation_in_environment_eval(
 
 @pytest.mark.asyncio
 async def test_argument_mismatch_and_exhaustion_fail_closed():
-    environment_context = RuntimeContext(eval_environment="demo")
+    environment_context = RuntimeContext(memory_enabled=True, eval_environment="demo")
 
     async def live_load_wiki(
         action: str = "read",
@@ -308,10 +308,12 @@ async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_t
         ({"action": "read", "path": "projects/launch.txt"}, "VALIDATION_ERROR"),
         ({"action": "search", "query": "launch", "limit": 51}, "VALIDATION_ERROR"),
     ):
-        live = await _events(load_wiki, context=RuntimeContext(), conversation_id="wiki-call", input=call)
+        live = await _events(
+            load_wiki, context=RuntimeContext(memory_enabled=True), conversation_id="wiki-call", input=call
+        )
         mocked = await _events(
             load_wiki,
-            context=RuntimeContext(eval_environment="demo"),
+            context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
             conversation_id="wiki-call",
             input=call,
         )
@@ -320,7 +322,7 @@ async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_t
 
     corrected = await _events(
         load_wiki,
-        context=RuntimeContext(eval_environment="demo"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
         conversation_id="wiki-call",
         input={"action": "read", "path": "projects/launch.md", "query": None, "cursor": None},
     )
@@ -773,7 +775,7 @@ async def test_normal_tool_behavior_without_environment_flag():
     tool = Tool(name="normal_live_tool", description="test", func=live_tool, strict_runtime_contract=True)
     events = await _events(
         tool,
-        context=RuntimeContext(),
+        context=RuntimeContext(memory_enabled=True),
         conversation_id="normal",
         input={"value": "yes"},
     )
@@ -781,7 +783,7 @@ async def test_normal_tool_behavior_without_environment_flag():
 
 
 def test_eval_context_survives_runtime_snapshot_for_nested_execution():
-    snapshot = ToolRuntimeSnapshot.from_request_context(RuntimeContext(eval_environment="demo"))
+    snapshot = ToolRuntimeSnapshot.from_request_context(RuntimeContext(memory_enabled=True, eval_environment="demo"))
     child_request_context = snapshot.to_request_context()
     child_runtime = build_tool_runtime_context(call_id="child", request_context=child_request_context)
 

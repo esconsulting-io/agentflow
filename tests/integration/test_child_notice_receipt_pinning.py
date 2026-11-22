@@ -356,6 +356,7 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
                 user_id=state.owner,
                 agent_id=child_agent.id,
                 request_context=RuntimeContext(
+                    memory_enabled=True,
                     agent_invocation_mode=AgentInvocationMode.DELEGATED,
                     background_task_id=sibling_job,
                     interactive_client=False,

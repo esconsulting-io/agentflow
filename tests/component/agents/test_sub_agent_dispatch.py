@@ -344,7 +344,7 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
             tool_calls=tool_calls,
             context=context,
             content="",
-            request_context=RuntimeContext(interactive_client=True),
+            request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
         ):
             events.append(event)
             if event.type is EventType.APPROVAL_REQUIRED:
@@ -409,7 +409,7 @@ async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper():
                 tool_calls=tool_calls,
                 context=context,
                 content="",
-                request_context=RuntimeContext(),
+                request_context=RuntimeContext(memory_enabled=True),
             )
         ]
     finally:
@@ -1231,6 +1231,7 @@ async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_c
             input="who owns the renewal?",
             conversation_history=[],
             request_context=RuntimeContext(
+                memory_enabled=True,
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                 context_snapshots={delegator.name: None},
             ),
@@ -1307,7 +1308,7 @@ async def test_sub_agent_disabled_during_approval_wait_blocks_execution(monkeypa
             tool_calls=tool_calls,
             context=context,
             content="",
-            request_context=RuntimeContext(interactive_client=True),
+            request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
         ):
             events.append(event)
             if event.type is EventType.APPROVAL_REQUIRED:

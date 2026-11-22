@@ -20,7 +20,12 @@ pytestmark = pytest.mark.integration
 
 def _current_user(timezone: str) -> str:
     block = MainAgent()._build_session_context_block(
-        RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, user_name="Ada", user_timezone=timezone)
+        RuntimeContext(
+            memory_enabled=True,
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            user_name="Ada",
+            user_timezone=timezone,
+        )
     )
     assert block is not None
     return block

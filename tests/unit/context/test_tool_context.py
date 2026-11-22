@@ -322,7 +322,7 @@ def test_tool_approval_policies_use_exact_name():
 
 
 def test_tool_approval_policies_bind_from_runtime_context():
-    request_context = RuntimeContext(tool_approval_policies={"never": ["approval_calc"]})
+    request_context = RuntimeContext(memory_enabled=True, tool_approval_policies={"never": ["approval_calc"]})
 
     bind_tool_approval_policies_from_request_context(request_context)
 
@@ -341,7 +341,7 @@ def test_client_capability_bind_respects_machine_principal():
         auth_principal=principal,
     )
 
-    bind_client_capabilities_from_request_context(RuntimeContext())
+    bind_client_capabilities_from_request_context(RuntimeContext(memory_enabled=True))
 
     assert is_interactive_client() is False
 
@@ -361,7 +361,7 @@ def test_client_capability_bind_respects_internal_proxy_principal():
         ),
     )
 
-    bind_client_capabilities_from_request_context(RuntimeContext())
+    bind_client_capabilities_from_request_context(RuntimeContext(memory_enabled=True))
 
     assert is_interactive_client() is False
 
@@ -375,7 +375,7 @@ def test_client_capability_bind_ignores_missing_request_context():
 
 
 def test_resource_scopes_bind_from_runtime_context_preserves_empty_allowlists():
-    request_context = RuntimeContext(knowledge_bases=[], skills=["skill_a"], artifacts=[])
+    request_context = RuntimeContext(memory_enabled=True, knowledge_bases=[], skills=["skill_a"], artifacts=[])
 
     bind_resource_scopes_from_request_context(request_context)
 
@@ -429,7 +429,7 @@ async def test_resource_scope_setters_isolate_parallel_child_tasks():
 
 def test_resource_scopes_bind_ignores_missing_request_context():
     bind_resource_scopes_from_request_context(
-        RuntimeContext(knowledge_bases=["kb_a"], skills=["skill_a"], artifacts=["artifact_a"])
+        RuntimeContext(memory_enabled=True, knowledge_bases=["kb_a"], skills=["skill_a"], artifacts=["artifact_a"])
     )
 
     bind_resource_scopes_from_request_context(None)
@@ -441,10 +441,10 @@ def test_resource_scopes_bind_ignores_missing_request_context():
 
 def test_resource_scopes_bind_from_runtime_context_clears_missing_scopes():
     bind_resource_scopes_from_request_context(
-        RuntimeContext(knowledge_bases=["kb_a"], skills=["skill_a"], artifacts=["artifact_a"])
+        RuntimeContext(memory_enabled=True, knowledge_bases=["kb_a"], skills=["skill_a"], artifacts=["artifact_a"])
     )
 
-    bind_resource_scopes_from_request_context(RuntimeContext())
+    bind_resource_scopes_from_request_context(RuntimeContext(memory_enabled=True))
 
     assert get_knowledge_bases() is None
     assert get_skills() is None
@@ -452,7 +452,7 @@ def test_resource_scopes_bind_from_runtime_context_clears_missing_scopes():
 
 
 def test_runtime_context_payload_preserves_resource_scopes():
-    request_context = RuntimeContext(knowledge_bases=["kb_a"], skills=[], artifacts=["artifact_a"])
+    request_context = RuntimeContext(memory_enabled=True, knowledge_bases=["kb_a"], skills=[], artifacts=["artifact_a"])
 
     payload = request_context.to_payload()
     restored = RuntimeContext.from_payload(payload)

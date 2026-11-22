@@ -7,6 +7,7 @@ from app.endpoints.execution import _error_info, _http_exception_message, _resol
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 from framework.context.tool_context import clear_context, get_tools, set_knowledge_base_scope
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
@@ -112,7 +113,9 @@ def test_request_tool_resolution_binds_catalog_before_prompt_snapshot_build():
     tool_catalog = ToolCatalog()
     clear_context()
     try:
-        result = _resolve_and_validate_tools(tool_catalog, request, current_user=object())
+        result = _resolve_and_validate_tools(
+            tool_catalog, request, current_user=object(), request_context=RuntimeContext(memory_enabled=True)
+        )
 
         assert result is None
         assert get_tools() == frozenset({"load_skill", "search_web"})

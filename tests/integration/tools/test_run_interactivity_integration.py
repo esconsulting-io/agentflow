@@ -98,6 +98,7 @@ def _chat_request_context(*, origin_type: str | None) -> RuntimeContext:
     principal = get_auth_principal()
     assert principal is not None
     return RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         interactive_client=resolve_interactive_client(
             principal_kind=principal.principal_kind,
@@ -256,7 +257,7 @@ async def test_unbound_context_defaults_to_non_interactive() -> None:
     """Fails when a context nobody bound reports an interactive client."""
     assert is_interactive_client() is False
     assert resolve_interactive_client() is False
-    assert RuntimeContext().interactive_client is None
+    assert RuntimeContext(memory_enabled=True).interactive_client is None
     assert build_tool_runtime_context(call_id="call_unbound_default").client.interactive is False
 
 

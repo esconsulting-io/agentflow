@@ -134,6 +134,7 @@ async def test_sub_agent_entrypoint_suppresses_delegated_personalization(monkeyp
             async for event in child.execute_as_tool(
                 message="Child task",
                 request_context=RuntimeContext(
+                    memory_enabled=True,
                     agent_invocation_mode=AgentInvocationMode.DELEGATED,
                     personalization=parent_personalization,
                 ),
@@ -153,7 +154,9 @@ async def test_sub_agent_entrypoint_suppresses_delegated_personalization(monkeyp
                 event
                 async for event in failing_child.execute_as_tool(
                     message="Child task",
-                    request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
+                    request_context=RuntimeContext(
+                        memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DELEGATED
+                    ),
                 )
             ]
         assert get_personalization() == parent_personalization
@@ -2080,6 +2083,7 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
     )
 
     request_context = RuntimeContext(
+        memory_enabled=True,
         archival_recall_items=[
             {
                 "id": "memory-1",
@@ -2095,7 +2099,7 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
                 "scope": "agent",
                 "agent_id": "ParentAgent",
             },
-        ]
+        ],
     )
 
     events = [
@@ -2154,6 +2158,7 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
         agent_name="ParentAgent",
     )
     request_context = RuntimeContext(
+        memory_enabled=True,
         archival_recall_items=[
             {
                 "id": "memory-parent-agent",

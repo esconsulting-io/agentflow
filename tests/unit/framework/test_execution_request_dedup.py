@@ -193,7 +193,7 @@ async def _collect_until_event(event_generator: Any, event_type: str) -> list[di
 
 
 def _empty_request_context(**kwargs):  # noqa: ARG001
-    return RuntimeContext()
+    return RuntimeContext(memory_enabled=True)
 
 
 def _noop_schedule_memory_creation(
@@ -5792,7 +5792,7 @@ def _patch_direct_subagent_execution_deps(
         return prep_mod.ChatRunPreparation(
             agent_input="hi",
             capability_query="hi",
-            request_context=RuntimeContext(),
+            request_context=RuntimeContext(memory_enabled=True),
             conversation_history=[],
             preloaded_last_response=None,
             should_auto_title=False,

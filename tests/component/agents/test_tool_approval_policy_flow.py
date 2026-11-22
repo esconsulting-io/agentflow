@@ -95,6 +95,7 @@ async def test_agent_enforces_structured_tool_approval_when_description_denies_i
             input="Run the restricted lookup",
             conversation_history=[],
             request_context=RuntimeContext(
+                memory_enabled=True,
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                 context_snapshots={agent.name: None},
             ),

@@ -165,7 +165,9 @@ def _goal_runtime(*, call_id: str, conversation_id: str, user_id: str, agent_id:
         conversation_id=conversation_id,
         agent_id=agent_id,
         user_id=user_id,
-        request_context=RuntimeContext(goal_mode_active=True, goal_unattended=True, goal_autonomy="supervised"),
+        request_context=RuntimeContext(
+            memory_enabled=True, goal_mode_active=True, goal_unattended=True, goal_autonomy="supervised"
+        ),
     )
 
 
@@ -215,7 +217,7 @@ async def test_supervised_goal_reply_send_becomes_threaded_review_draft(conversa
 
     configured = await AgentFactory.create_from_db(agent.id)
     await configured.bind_runtime_artifact_types(
-        RuntimeContext(goal_mode_active=True, goal_unattended=True, goal_autonomy="supervised")
+        RuntimeContext(memory_enabled=True, goal_mode_active=True, goal_unattended=True, goal_autonomy="supervised")
     )
     create_for_review = tool_registry.get_tool("create_artifact_for_review")
     assert create_for_review is not None

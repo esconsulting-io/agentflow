@@ -151,7 +151,9 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
         agent_id="MainAgent",
         tenant_id=view_storage,
         user_id="user-a",
-        request_context=RuntimeContext(artifact_viewer_id=str(credential.viewer_id), interactive_client=True),
+        request_context=RuntimeContext(
+            memory_enabled=True, artifact_viewer_id=str(credential.viewer_id), interactive_client=True
+        ),
         result_model="anthropic/claude-sonnet-4-5",
         result_budget_tokens=tool_result_budget_tokens("anthropic/claude-sonnet-4-5"),
     )

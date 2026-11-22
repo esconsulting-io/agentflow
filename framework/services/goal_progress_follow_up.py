@@ -57,6 +57,7 @@ async def run_goal_progress_follow_up(
         conversation_id=current.goal.conversation_id,
         goal_id=current.goal.id,
         fallback_knowledge_base_scope=fallback_knowledge_base_scope,
+        run_user_id=run_user_id,
     )
     if context is None:
         return current

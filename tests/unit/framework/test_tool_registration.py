@@ -865,7 +865,7 @@ class TestGlobalToolRegistry:
         events = []
 
         runtime = build_tool_runtime_context(
-            call_id=context.call_id, request_context=RuntimeContext(interactive_client=True)
+            call_id=context.call_id, request_context=RuntimeContext(memory_enabled=True, interactive_client=True)
         )
 
         async for event in instance._handle_approval_workflow({}, context, runtime):

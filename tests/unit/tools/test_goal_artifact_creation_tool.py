@@ -20,13 +20,13 @@ _RUNTIME = build_tool_runtime_context(
     call_id="call_1",
     conversation_id="conv_1",
     agent_id="agent_1",
-    request_context=RuntimeContext(artifacts=["artifact_catalog_1"], goal_mode_active=True),
+    request_context=RuntimeContext(memory_enabled=True, artifacts=["artifact_catalog_1"], goal_mode_active=True),
 )
 _EMPTY_ARTIFACT_RUNTIME = build_tool_runtime_context(
     call_id="call_2",
     conversation_id="conv_1",
     agent_id="agent_1",
-    request_context=RuntimeContext(artifacts=[], goal_mode_active=True),
+    request_context=RuntimeContext(memory_enabled=True, artifacts=[], goal_mode_active=True),
 )
 
 

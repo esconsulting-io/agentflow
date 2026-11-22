@@ -457,7 +457,10 @@ async def test_kb_runtime_tools_follow_search_mode_and_explicit_scope(lifecycle_
     prepared = await agent.with_runtime_tool_catalog()
     for scope in ([state.kb_id], []):
         names = prepared.resolve_selected_tool_names(
-            None, request_context=RuntimeContext(knowledge_bases=scope, retrieval_mode=mode if use_override else None)
+            None,
+            request_context=RuntimeContext(
+                memory_enabled=True, knowledge_bases=scope, retrieval_mode=mode if use_override else None
+            ),
         )
         expected = set(KB_CAPABILITY_TOOL_NAMES) if scope and mode != "automatic" else set()
         assert set(KB_CAPABILITY_TOOL_NAMES).intersection(names) == expected

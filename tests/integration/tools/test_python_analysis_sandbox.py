@@ -106,6 +106,7 @@ def _cached(datasets, cache_id: str, rows: list[dict], families: dict[str, str])
 def _runtime(tenant: SandboxTenant, *, worker_tenant_id: str | None = None) -> ToolRuntimeContext:
     """A call in the tenant's conversation; ``worker_tenant_id`` names a different sandbox worker owner."""
     return ToolRuntimeContext(
+        memory_enabled=True,
         memory_policy=None,
         execution=ToolExecutionContext(call_id=f"call_{uuid.uuid4().hex[:8]}"),
         conversation=ToolConversationContext(

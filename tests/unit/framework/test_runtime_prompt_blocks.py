@@ -370,7 +370,7 @@ def test_merge_prompt_block_groups_merges_all_placements_by_order():
 
 
 def test_add_prompt_block_groups_to_request_context():
-    request_context = RuntimeContext(runtime_prompt_blocks={"existing": "<existing>x</existing>"})
+    request_context = RuntimeContext(memory_enabled=True, runtime_prompt_blocks={"existing": "<existing>x</existing>"})
 
     added_names = add_prompt_block_groups_to_request_context(
         request_context,
@@ -395,7 +395,7 @@ def test_add_prompt_block_groups_to_request_context():
 
 
 def test_add_prompt_block_groups_to_request_context_merges_groups_by_order():
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(memory_enabled=True)
     runtime_groups = RuntimePromptBlockGroups(
         system_blocks=[(20, "runtime_system", "<runtime_system>runtime</runtime_system>")],
         user_prefix_blocks=[(30, "runtime_prefix", "<runtime_prefix>runtime</runtime_prefix>")],
@@ -425,11 +425,12 @@ def test_add_prompt_block_groups_to_request_context_merges_groups_by_order():
 
 def test_build_user_turn_input_with_runtime_context_persists_only_replay_safe_context():
     request_context = RuntimeContext(
+        memory_enabled=True,
         runtime_prompt_blocks={
             "page": "<page_context>Pipeline</page_context>",
             "selection": "<selection_context>Acme Corp</selection_context>",
             "prompt_block:0": "<stable_system_context>not turn input</stable_system_context>",
-        }
+        },
     )
 
     replay_input = build_user_turn_input_with_runtime_context(
@@ -459,7 +460,7 @@ def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block
             ),
         ]
     )
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(memory_enabled=True)
 
     persisted = chat_preparation._build_persisted_turn_input(
         "What should I do next?",
@@ -478,12 +479,13 @@ def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block
 
 def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
     request_context = RuntimeContext(
+        memory_enabled=True,
         runtime_prompt_blocks={
             "page": "<page_context>Pipeline</page_context>",
             "selection": "<selection_context>Acme Corp</selection_context>",
             "user_memory": "<user_memory>\n- User prefers concise answers.\n</user_memory>",
             "available_wiki": "<available_wiki>\n  <page_count>4</page_count>\n</available_wiki>",
-        }
+        },
     )
     runtime_groups = route_prompt_blocks([])
 
@@ -626,6 +628,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     sub_agent = SubAgent(name="MainAgent", llm_service=object())
     execution_context = ExecutionContext(call_id="sub_call", parent_call_id="parent", conversation_id="conv")
     request_context = RuntimeContext(
+        memory_enabled=True,
         memory_policy=MemoryPolicy(),
         db_prompt_block_rows=[
             prompt_block_row(

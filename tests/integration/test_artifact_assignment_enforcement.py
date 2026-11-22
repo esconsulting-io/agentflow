@@ -86,7 +86,7 @@ async def _bind_runtime(agent_id: str):
     """Bind the run state a real turn binds before prompt blocks and tools run."""
     agent = await AgentFactory.create_from_db(agent_id)
     set_agent_id(agent_id)
-    allowed = await agent.bind_runtime_artifact_types(RuntimeContext())
+    allowed = await agent.bind_runtime_artifact_types(RuntimeContext(memory_enabled=True))
     set_tools(agent.resolve_selected_tool_names(None))
     return agent, allowed
 
@@ -127,7 +127,7 @@ async def test_skill_includes_the_artifact_it_teaches_without_persisting_it(tena
         agent = await AgentFactory.create_from_db(agent_id)
         set_agent_id(agent_id)
         with pytest.raises(ValueError, match="scope excludes"):
-            await agent.bind_runtime_artifact_types(RuntimeContext(artifacts=[]))
+            await agent.bind_runtime_artifact_types(RuntimeContext(memory_enabled=True, artifacts=[]))
     finally:
         await _delete(db, agent_id=agent_id, skill_id=skill_id)
 

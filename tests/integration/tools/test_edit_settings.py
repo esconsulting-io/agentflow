@@ -83,7 +83,7 @@ class Tenant:
             agent_id=self.main_agent_id,
             conversation_id=conversation_id,
             request_context=RuntimeContext(
-                interactive_client=interactive, budget_context=tenant_budget_context(self.name)
+                memory_enabled=True, interactive_client=interactive, budget_context=tenant_budget_context(self.name)
             ),
         )
 

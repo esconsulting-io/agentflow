@@ -426,11 +426,12 @@ async def test_a_kb_the_selected_scope_does_not_bind_is_not_viewable(world: Worl
 
     def scope(bound_kb_ids: frozenset[str]) -> RuntimeContext:
         return RuntimeContext(
+            memory_enabled=True,
             knowledge_base_scope=KnowledgeBaseScopeProjection(
                 authority=KnowledgeBaseScopeAuthority(selected_path=(account,)),
                 effective_kb_ids=bound_kb_ids,
                 exact_projection=True,
-            )
+            ),
         )
 
     arguments = {"source": world.kb_pdf, "pages": [1]}

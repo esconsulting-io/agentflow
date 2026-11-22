@@ -56,7 +56,7 @@ def _snapshot(status: str = "in_progress", version: int = 2) -> GoalSnapshot:
 
 
 def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(memory_enabled=True)
     return GoalFollowUpContext(
         snapshot=snapshot,
         request_context=request_context,
@@ -320,6 +320,7 @@ async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
             ),
         ) as runner_mock,
         patch("framework.artifacts.follow_up.load_goal_follow_up_context", new=AsyncMock(return_value=None)),
+        patch("framework.artifacts.follow_up.load_follow_up_memory_enabled", new=AsyncMock(return_value=False)),
     ):
         await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -337,6 +338,7 @@ async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
     request_context = runner_mock.await_args.kwargs["run_kwargs"]["request_context"]
     assert request_context.agent_invocation_mode is AgentInvocationMode.DIRECT
     assert request_context.knowledge_base_scope == _kb_scope()
+    assert request_context.memory_enabled is False
 
 
 @pytest.mark.asyncio
@@ -406,6 +408,7 @@ async def test_trigger_artifact_action_follow_up_propagates_run_failure():
             "framework.artifacts.follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=None),
         ),
+        patch("framework.artifacts.follow_up.load_follow_up_memory_enabled", new=AsyncMock(return_value=True)),
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",

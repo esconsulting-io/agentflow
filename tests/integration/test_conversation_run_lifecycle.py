@@ -345,6 +345,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                 owned_conversation.id
                             ),
                             base_request_context=RuntimeContext(
+                                memory_enabled=True,
                                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                                 budget_context=principal.runtime_budget_context,
                             ),
@@ -385,6 +386,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                             "root_call_id": slot.root_call_id,
                                             "depth": 1,
                                             "request_context": RuntimeContext(
+                                                memory_enabled=True,
                                                 background_task_id=job_id,
                                                 budget_context=principal.runtime_budget_context,
                                             ).to_payload(),
@@ -736,6 +738,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                     ),
                     parent_call_id="unowned-parent" if outcome == "standalone_unowned_nested" else None,
                     request_context=RuntimeContext(
+                        memory_enabled=True,
                         agent_invocation_mode=AgentInvocationMode.DIRECT,
                         budget_context=principal.runtime_budget_context,
                     ),

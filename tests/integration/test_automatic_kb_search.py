@@ -177,7 +177,7 @@ async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_ind
                 assert checkouts == statements == []
 
         # An omitted caller ceiling lets the child use its own live assignments.
-        child_context = RuntimeContext(knowledge_bases=None).for_child_agent()
+        child_context = RuntimeContext(memory_enabled=True, knowledge_bases=None).for_child_agent()
         set_full_context_fixture(None, get_current_tenant(), user_id, agent_id=child_id)
         bind_resource_scopes_from_request_context(child_context)
         assert get_knowledge_bases() is None

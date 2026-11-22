@@ -93,7 +93,7 @@ async def background_child(
             "parent_call_id": parent_call_id,
             "root_call_id": root_call_id,
             "depth": depth,
-            "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
+            "request_context": RuntimeContext(memory_enabled=True, background_task_id=job_id).to_payload(),
         },
     )
     if follow_up_capable:

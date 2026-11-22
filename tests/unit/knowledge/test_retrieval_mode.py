@@ -10,7 +10,7 @@ from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_
 
 
 def test_run_override_and_child_inheritance_survive_serialization():
-    context = RuntimeContext(retrieval_mode="tool_calls", knowledge_bases=[])
+    context = RuntimeContext(memory_enabled=True, retrieval_mode="tool_calls", knowledge_bases=[])
     restored = RuntimeContext.from_payload(context.to_payload())
     assert restored.retrieval_mode == "tool_calls"
     assert restored.knowledge_bases == []

@@ -123,7 +123,7 @@ class _Run:
 
 
 def _automated(**fields: Any) -> RuntimeContext:
-    return RuntimeContext(automated=True, origin_type="workflow_chat", **fields)
+    return RuntimeContext(automated=True, origin_type="workflow_chat", memory_enabled=True, **fields)
 
 
 async def _pending_request(run: _Run) -> Any:
@@ -248,7 +248,11 @@ async def test_a_required_approval_waits_for_the_owner_under_a_never_policy() ->
 @pytest.mark.asyncio
 async def test_an_attended_chat_keeps_the_tools_own_timeout() -> None:
     executed: list[str] = []
-    run = _Run(_delete_tool(executed, ApprovalConfig(enabled=True)), {"record_id": "opp-5"}, RuntimeContext())
+    run = _Run(
+        _delete_tool(executed, ApprovalConfig(enabled=True)),
+        {"record_id": "opp-5"},
+        RuntimeContext(memory_enabled=True),
+    )
     await run.start()
     required, request = await _pending_request(run)
     assert required.content["timeout"] is None
@@ -534,7 +538,7 @@ async def test_a_saved_never_policy_without_a_grant_cannot_waive_a_tools_own_app
     chat = _Run(
         _delete_tool(attended, ApprovalConfig(enabled=True)),
         {"record_id": "opp-7"},
-        RuntimeContext(tool_approval_policies="never"),
+        RuntimeContext(memory_enabled=True, tool_approval_policies="never"),
     )
     await chat.start()
     await chat.finished(timeout=30)

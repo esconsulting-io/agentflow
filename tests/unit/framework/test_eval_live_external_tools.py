@@ -54,7 +54,7 @@ async def test_generic_eval_environment_stubs_live_external_research_tools():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="generic"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         conversation_id="generic-stubbed-search",
         input={"query": "anthropic news"},
     )
@@ -83,7 +83,7 @@ async def test_environment_without_live_tools_still_uses_live_external_research_
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="demo"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
         conversation_id="demo-live-search",
         input={"query": "anthropic news"},
     )
@@ -109,7 +109,7 @@ async def test_get_cached_result_still_runs_live_during_environment_eval():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="generic"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         conversation_id="generic-cached-result",
         input={"cache_id": "cr_test123"},
     )
@@ -135,7 +135,7 @@ async def test_search_current_conversation_still_runs_live_during_environment_ev
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="generic"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         conversation_id="generic-current-conversation-search",
         input={"query": "Globex"},
     )
@@ -161,7 +161,7 @@ async def test_current_conversation_link_still_runs_live_during_environment_eval
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="generic"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         conversation_id="generic-current-conversation-link",
         input={"label": "Open conversation"},
     )
@@ -193,7 +193,7 @@ async def test_non_live_tool_still_uses_environment_data_when_eval_environment_a
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="demo"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
         conversation_id="environment-read",
         input={"action": "read", "path": "projects/launch.md"},
     )
@@ -220,7 +220,7 @@ async def test_live_external_tool_scope_persists_through_execute_create_task():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="demo"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
         conversation_id="execute-task-scope-conv",
         input={"query": "anthropic"},
     )
@@ -250,7 +250,7 @@ async def test_live_external_tool_scope_survives_drive_with_progress_anext_polli
     runtime = build_tool_runtime_context(
         call_id="call-anext-poll",
         conversation_id="anext-poll-conv",
-        request_context=RuntimeContext(eval_environment="demo"),
+        request_context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
     )
     context = ExecutionContext(
         call_id=runtime.execution.call_id,
@@ -307,7 +307,7 @@ async def test_live_external_tool_scope_persists_through_stream_consumption():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="demo"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
         conversation_id="stream-scope-conv",
         input={"account_id": "acc-nvidia-001"},
     )
@@ -333,7 +333,7 @@ async def test_unmocked_company_news_receives_eval_account_key_unchanged():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="demo"),
+        context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
         conversation_id="company-news-live",
         input={"account_id": "acc-nvidia-001"},
     )

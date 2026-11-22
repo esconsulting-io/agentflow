@@ -652,6 +652,7 @@ async def test_tool_artifact_visibility_follows_the_actual_owner_not_a_nonnull_p
         tenant_id=bootstrapped_tenant,
         user_id=_OWNER,
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DELEGATED if delegated else AgentInvocationMode.DIRECT,
             interactive_client=True,
         ),
@@ -728,7 +729,9 @@ async def test_private_child_snapshot_pages_keep_their_source_but_published_arti
     cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
     assert cache_id is not None
     agent = await (await AgentFactory.create_from_db(main.id)).with_runtime_tool_catalog()
-    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, interactive_client=True)
+    request_context = RuntimeContext(
+        memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, interactive_client=True
+    )
     selected = agent.resolve_selected_tool_names(None, request_context=request_context)
     assert "get_cached_result" in selected
     previous_tools = get_tools()

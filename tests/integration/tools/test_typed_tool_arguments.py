@@ -77,6 +77,7 @@ class Tenant:
             conversation_id=conversation_id,
             cancellation_token=cancellation_token,
             request_context=RuntimeContext(
+                memory_enabled=True,
                 goal_mode_active=goal_mode,
                 budget_context=tenant_budget_context(self.name),
                 interactive_client=True,

@@ -219,36 +219,34 @@ async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_wit
 
 async def test_empty_custom_agent_recovers_conversations_and_memory_off_gates_past_ones(custom_agent):
     db, agent, conversation_id, user_id = custom_agent
-    from framework.services.settings_service import SettingsPatch, SettingsService
-
-    await SettingsService().update_settings(
-        user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": False}})
-    )
+    memory_off = RuntimeContext(memory_enabled=False)
+    memory_on = RuntimeContext(memory_enabled=True)
     await ConversationService.add_user_message_part(
         conversation_id=conversation_id, content="Nebula decision is cobalt.", seq=0
     )
-    result = await dispatch(agent, conversation_id, user_id, "search_current_conversation", {"query": "Nebula"})
+    result = await dispatch(
+        agent, conversation_id, user_id, "search_current_conversation", {"query": "Nebula"}, memory_off
+    )
     assert "cobalt" in result
     previous = await ConversationService.create_conversation(owner_user_id=user_id, agent_id=agent._db_agent_id)
     try:
         await ConversationService.add_user_message_part(
             conversation_id=previous.id, content="Orion decision is emerald.", seq=0
         )
-        # HEAD keeps the memory-off refusal for past conversations (graph owner question a).
+        # A run with memory off is refused past conversations.
         for name, arguments in (
             ("search_past_conversations", {"query": "Orion"}),
             ("read_conversation", {"target_conversation_id": previous.id}),
         ):
-            refused = json.loads(await dispatch(agent, conversation_id, user_id, name, arguments))
+            refused = json.loads(await dispatch(agent, conversation_id, user_id, name, arguments, memory_off))
             assert refused["error_type"] == "MEMORY_DISABLED"
             assert "emerald" not in json.dumps(refused)
-        await SettingsService().update_settings(
-            user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": True}})
+        found = await dispatch(
+            agent, conversation_id, user_id, "search_past_conversations", {"query": "Orion"}, memory_on
         )
-        found = await dispatch(agent, conversation_id, user_id, "search_past_conversations", {"query": "Orion"})
         assert "emerald" in found
         read = await dispatch(
-            agent, conversation_id, user_id, "read_conversation", {"target_conversation_id": previous.id}
+            agent, conversation_id, user_id, "read_conversation", {"target_conversation_id": previous.id}, memory_on
         )
         assert "emerald" in read
         assert "[end_of_conversation]" in read
@@ -352,7 +350,7 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
         )
     )
     prepared = await agent.with_runtime_tool_catalog()
-    context = RuntimeContext(goal_mode_active=True)
+    context = RuntimeContext(memory_enabled=True, goal_mode_active=True)
     names = prepared.resolve_selected_tool_names(None, request_context=context)
     assert "load_skill" in names
     from framework.skills.runtime import list_runtime_skills
@@ -391,7 +389,9 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
     assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
     assert "update_goal_journal" in names
     assert "update_goal_journal" not in agent.list_tools()
-    assert "update_goal_journal" not in prepared.resolve_selected_tool_names(None, request_context=RuntimeContext())
+    assert "update_goal_journal" not in prepared.resolve_selected_tool_names(
+        None, request_context=RuntimeContext(memory_enabled=True)
+    )
     with pytest.raises(ValueError, match="excluded by selected_tools"):
         prepared.resolve_selected_tool_names([], request_context=context)
     result = await dispatch(
@@ -468,7 +468,9 @@ async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(
     assigned = await AgentFactory.create_from_db(agent._db_agent_id)
     prepared = await assigned.with_runtime_tool_catalog()
     with pytest.raises(ValueError, match="excluded by selected_tools"):
-        prepared.resolve_selected_tool_names([], request_context=RuntimeContext(goal_mode_active=True))
+        prepared.resolve_selected_tool_names(
+            [], request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True)
+        )
 
 
 async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choices(custom_agent):
@@ -764,9 +766,9 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
     assert skill_name in {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)}
     assert artifact_name in {output.name for output in await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)}
     if artifact_name == "draft_plan":
-        assert artifact_name not in await configured.bind_runtime_artifact_types(RuntimeContext())
+        assert artifact_name not in await configured.bind_runtime_artifact_types(RuntimeContext(memory_enabled=True))
     else:
-        assert artifact_name in await configured.bind_runtime_artifact_types(RuntimeContext())
+        assert artifact_name in await configured.bind_runtime_artifact_types(RuntimeContext(memory_enabled=True))
         body = await dispatch(configured, conversation_id, user_id, "load_artifact_spec", {"name": artifact_name})
         assert json.loads(body).startswith(
             f"{artifact.body}\n\nWhen read_artifact and update_artifact are available, edit a saved instance"
@@ -953,6 +955,7 @@ async def test_runtime_gates_hide_passive_skills_without_changing_assignments(cu
         await db.assign_skill(agent._db_agent_id, str(skill_id))
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
         context = RuntimeContext(
+            memory_enabled=True,
             retrieval_mode="automatic",
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
             interactive_client=False,
@@ -998,7 +1001,9 @@ async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custo
             input="Test an explicitly incompatible resource scope",
             stream=False,
             selected_tools=["create_html_canvas"],
-            request_context=RuntimeContext(prepared_runtime_prompt_block_names=["already-prepared"]),
+            request_context=RuntimeContext(
+                memory_enabled=True, prepared_runtime_prompt_block_names=["already-prepared"]
+            ),
         )
     ]
     errors = [event.content for event in events if event.type == EventType.ERROR]
@@ -1070,6 +1075,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
                 stream=False,
                 selected_tools=selected_tools,
                 request_context=RuntimeContext(
+                    memory_enabled=True,
                     agent_invocation_mode=AgentInvocationMode.DIRECT,
                     prepared_runtime_prompt_block_names=["already-prepared"],
                 ),

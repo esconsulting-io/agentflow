@@ -118,7 +118,7 @@ def test_request_user_profile_is_exact_and_immutable() -> None:
 
 
 def test_runtime_context_helpers_centralize_private_prompt_state():
-    context = RuntimeContext(runtime_prompt_blocks={"page": "<page>x</page>"})
+    context = RuntimeContext(memory_enabled=True, runtime_prompt_blocks={"page": "<page>x</page>"})
     context.replace_runtime_prompt_blocks(context.runtime_prompt_blocks)
 
     context.add_user_prompt_blocks(prefixes=["<prefix>a</prefix>"], reminders=["<reminder>b</reminder>"])
@@ -165,6 +165,7 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
 
 def test_runtime_context_strips_prepared_prompt_state_for_child_reuse():
     context = RuntimeContext(
+        memory_enabled=True,
         runtime_prompt_blocks={
             "page": "<page>x</page>",
             "company_context": "<company>MainAgent-only</company>",
@@ -192,6 +193,7 @@ def test_runtime_context_strips_prepared_prompt_state_for_child_reuse():
 
 def test_runtime_context_strips_memory_added_by_live_refresh_for_child_reuse():
     context = RuntimeContext(
+        memory_enabled=True,
         runtime_prompt_blocks={"user_memory": "<user_memory>parent-only</user_memory>"},
         context_blocks_injected=["user_memory"],
         user_prompt_prefix_blocks=["<user_memory>parent-only</user_memory>"],
@@ -207,7 +209,7 @@ def test_runtime_context_strips_memory_added_by_live_refresh_for_child_reuse():
 
 
 def test_runtime_context_serializes_tool_approval_policies():
-    context = RuntimeContext(tool_approval_policies={"never": ["send_slack_dm"]})
+    context = RuntimeContext(memory_enabled=True, tool_approval_policies={"never": ["send_slack_dm"]})
 
     payload = context.to_payload()
     restored = RuntimeContext.from_payload(payload)
@@ -218,7 +220,7 @@ def test_runtime_context_serializes_tool_approval_policies():
 
 def test_runtime_context_round_trips_budget_context_for_queued_and_child_work():
     budget_context = tenant_budget_context("tenant-a")
-    context = RuntimeContext(budget_context=budget_context)
+    context = RuntimeContext(memory_enabled=True, budget_context=budget_context)
 
     payload = context.to_payload()
     restored = RuntimeContext.from_payload(payload)
@@ -242,7 +244,7 @@ def test_request_context_inherits_authenticated_budget_context():
 
 
 def test_runtime_context_serializes_automated_origin_metadata():
-    context = RuntimeContext(automated=True, origin_type="workflow_chat")
+    context = RuntimeContext(memory_enabled=True, automated=True, origin_type="workflow_chat")
 
     payload = context.to_payload()
     restored = RuntimeContext.from_payload(payload)
@@ -254,7 +256,7 @@ def test_runtime_context_serializes_automated_origin_metadata():
 
 
 def test_runtime_context_serializes_exact_agent_invocation_mode():
-    context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED)
+    context = RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DELEGATED)
 
     payload = context.to_payload()
     restored = RuntimeContext.from_payload(payload)
@@ -347,31 +349,31 @@ def test_runtime_context_from_payload_rejects_malformed_nested_values():
 
 
 def test_runtime_context_constructor_enforces_same_contract():
-    context = RuntimeContext(runtime_prompt_blocks={"page": "<page>x</page>"})
+    context = RuntimeContext(memory_enabled=True, runtime_prompt_blocks={"page": "<page>x</page>"})
 
     assert context.runtime_prompt_blocks == {"page": "<page>x</page>"}
 
     with pytest.raises(ValueError, match="runtime_prompt_blocks.page.*string"):
-        RuntimeContext(runtime_prompt_blocks={"page": 123})  # type: ignore[arg-type]
+        RuntimeContext(memory_enabled=True, runtime_prompt_blocks={"page": 123})  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="runtime_prompt_blocks.page.*surrounding whitespace"):
-        RuntimeContext(runtime_prompt_blocks={"page": "  <page>x</page>  "})
+        RuntimeContext(memory_enabled=True, runtime_prompt_blocks={"page": "  <page>x</page>  "})
 
     with pytest.raises(ValueError, match="runtime_prompt_blocks.page.*cannot be empty"):
-        RuntimeContext(runtime_prompt_blocks={"page": ""})
+        RuntimeContext(memory_enabled=True, runtime_prompt_blocks={"page": ""})
 
 
 def test_runtime_context_rejects_blank_runtime_prompt_block_names():
     with pytest.raises(ValueError, match="keys must be non-empty"):
-        RuntimeContext(runtime_prompt_blocks={" ": "<context>x</context>"})
+        RuntimeContext(memory_enabled=True, runtime_prompt_blocks={" ": "<context>x</context>"})
 
-    context = RuntimeContext()
+    context = RuntimeContext(memory_enabled=True)
     with pytest.raises(ValueError, match="surrounding whitespace"):
         context.add_runtime_prompt_block(" page", "<page>x</page>")
 
 
 def test_runtime_context_to_payload_revalidates_direct_mutation():
-    context = RuntimeContext()
+    context = RuntimeContext(memory_enabled=True)
     context.user_title = 123  # type: ignore[assignment]
 
     with pytest.raises(ValueError, match="user_title.*string"):
@@ -520,6 +522,7 @@ def test_build_request_context_keeps_authenticated_name_with_extension_profile_f
 
 def test_runtime_context_serializes_identity_fields():
     context = RuntimeContext(
+        memory_enabled=True,
         user_name="Ada Lovelace",
     )
 

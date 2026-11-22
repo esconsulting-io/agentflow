@@ -72,6 +72,7 @@ async def _run_slow_tool(assignment_config: dict[str, object] | None) -> tuple[l
             input="Run the slow lookup",
             conversation_history=[],
             request_context=RuntimeContext(
+                memory_enabled=True,
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                 context_snapshots={agent.name: None},
             ),

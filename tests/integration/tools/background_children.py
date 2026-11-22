@@ -445,6 +445,7 @@ class BackgroundChildren:
         ``skills`` / ``artifacts`` narrow the run's resource scope, as a request's selection does.
         """
         request_context = RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DELEGATED if parent_call_id else AgentInvocationMode.DIRECT,
             interactive_client=background_task_id is None,
             background_task_id=background_task_id,
@@ -514,7 +515,7 @@ class BackgroundChildren:
                     "tool_name": tool_name,
                     "parent_call_id": "orch_test_root",
                     "root_call_id": "orch_test_root",
-                    "request_context": RuntimeContext(background_task_id=task_id).to_payload(),
+                    "request_context": RuntimeContext(memory_enabled=True, background_task_id=task_id).to_payload(),
                 },
                 tenant_id=self.tenant,
             ),

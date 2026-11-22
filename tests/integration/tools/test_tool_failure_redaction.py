@@ -38,6 +38,7 @@ async def test_runtime_tool_failure_reports_its_own_error() -> None:
     runtime = build_tool_runtime_context(
         call_id=f"call_{uuid.uuid4().hex[:16]}",
         request_context=RuntimeContext(
+            memory_enabled=True,
             browser_location={"city": "Austin", "coords": {"lat": 30.27, "lon": -97.74}},
             tool_approval_policies={"always": ["send_email"]},
         ),

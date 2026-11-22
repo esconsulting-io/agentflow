@@ -60,7 +60,7 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
             payloads,
             rendered_overrides={},
             agent_name=agent_id,
-            request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT),
+            request_context=RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT),
         )
         return [payload.body for payload in rendered]
 

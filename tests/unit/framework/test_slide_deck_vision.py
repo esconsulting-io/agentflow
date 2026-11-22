@@ -290,6 +290,7 @@ async def test_first_provider_request_has_relevant_slides_without_a_tool_call(au
         AsyncMock(side_effect=[10_000_000, 10] if recovery == "checkpoint" else [10, 10]),
     )
     runtime = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         slide_context=AutomaticSlideContext(
             query=history[0]["content"],

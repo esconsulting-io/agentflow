@@ -194,7 +194,7 @@ async def test_a_required_approval_asks_the_user_even_when_policy_and_override_w
     events = await _run(
         tool,
         ApprovalStatus.APPROVED,
-        request_context=RuntimeContext(tool_approval_policies="never"),
+        request_context=RuntimeContext(memory_enabled=True, tool_approval_policies="never"),
         approval_config_override=None,
     )
 

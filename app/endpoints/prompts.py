@@ -686,7 +686,9 @@ async def _preview_system_prompt_for_agent(
         # exactly as the live prompt does. A draft preview bound its prospective
         # artifact selection while building the draft agent.
         if preview_definition is None:
-            await agent.bind_runtime_artifact_types(RuntimeContext(artifacts=request.artifacts))
+            await agent.bind_runtime_artifact_types(
+                RuntimeContext(artifacts=request.artifacts, memory_enabled=memory_enabled)
+            )
         set_tools(
             agent.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=memory_enabled))
         )

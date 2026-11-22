@@ -65,7 +65,9 @@ class Tenant:
             user_id=self.user_id,
             agent_id=self.main_agent_id,
             conversation_id=conversation_id,
-            request_context=RuntimeContext(interactive_client=True, budget_context=tenant_budget_context(self.name)),
+            request_context=RuntimeContext(
+                memory_enabled=True, interactive_client=True, budget_context=tenant_budget_context(self.name)
+            ),
         )
 
     async def run(

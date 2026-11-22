@@ -935,7 +935,7 @@ async def test_subagent_run_direct_accepts_regenerate_marker(test_registry, monk
         return chat_preparation_endpoints.ChatRunPreparation(
             agent_input=request.message,
             capability_query=request.message,
-            request_context=RuntimeContext(),
+            request_context=RuntimeContext(memory_enabled=True),
             conversation_history=[],
             preloaded_last_response=None,
             should_auto_title=False,

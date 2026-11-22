@@ -83,7 +83,7 @@ async def _run_ask_question(
         async for event in tool.run(
             runtime=build_tool_runtime_context(
                 call_id="call_question",
-                request_context=RuntimeContext(interactive_client=interactive),
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=interactive),
             ),
             input=json.dumps({"questions": questions or _choice_questions()}),
             stream=True,
@@ -222,7 +222,7 @@ async def test_ask_question_closing_after_question_event_cancels_request(monkeyp
         [_freeform_question()],
         runtime=build_tool_runtime_context(
             call_id="call_question",
-            request_context=RuntimeContext(interactive_client=True),
+            request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
         ),
     )
     interactive_token = current_interactive_client.set(True)

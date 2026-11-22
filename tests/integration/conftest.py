@@ -315,7 +315,7 @@ async def create_completed_sub_agent_source(
             "parent_call_id": parent_call_id,
             "root_call_id": root_call_id,
             "depth": 1,
-            "request_context": RuntimeContext(background_task_id=source_id).to_payload(),
+            "request_context": RuntimeContext(memory_enabled=True, background_task_id=source_id).to_payload(),
         },
         budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
         model_policy_overlay=None,

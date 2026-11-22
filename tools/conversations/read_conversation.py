@@ -11,7 +11,7 @@ sub-agent internals.
 A past conversation is visible only to the agent that ran it (matched on
 ``conversation.agent_id``) and to users with a viewer grant. Every miss returns
 the same opaque ``CONVERSATION_NOT_FOUND`` so existence isn't leaked. Past
-conversations honour the user's Memory switch; the current one stays readable.
+conversations honour the run's memory setting; the current one stays readable.
 A delegated agent may read only its own thread in the current conversation.
 """
 
@@ -29,7 +29,6 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
-from framework.services.settings_service import SettingsService
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
     RECALL_RECORDS_PREFACE,
@@ -114,7 +113,7 @@ def _raise_not_found(reason: str) -> NoReturn:
         "a record longer than one page. To find where something was said, search first with "
         "search_current_conversation (this chat) or search_past_conversations (earlier chats) instead of paging. "
         "Errors: CONVERSATION_NOT_FOUND for ids that are unknown or belong to another agent or user; "
-        "MEMORY_DISABLED for past conversations while the user has Memory turned off."
+        "MEMORY_DISABLED for past conversations while memory is off for this conversation."
     ),
     tags=["memory", "conversations"],
     group="Agent Capabilities",
@@ -164,16 +163,14 @@ async def read_conversation(
             _raise_not_found("agent_mismatch")
         if not await verify_conversation_access(target_conversation_id, user_id, required_access_level="viewer"):
             _raise_not_found("no_grant")
-        if target_conversation_id != runtime.conversation.conversation_id:
-            settings = await SettingsService().get_settings(user_id)
-            if not settings["capabilities"]["memoryEnabled"]:
-                raise ToolError(
-                    "Memory is turned off in the user's settings, so past conversations can't be read. "
-                    "The current conversation is still readable.",
-                    tool_name="read_conversation",
-                    is_retryable=False,
-                    error_type="MEMORY_DISABLED",
-                )
+        if target_conversation_id != runtime.conversation.conversation_id and not runtime.memory_enabled:
+            raise ToolError(
+                "Memory is off for this conversation, so past conversations can't be read. "
+                "The current conversation is still readable.",
+                tool_name="read_conversation",
+                is_retryable=False,
+                error_type="MEMORY_DISABLED",
+            )
 
         # Fetch one extra row to detect "more available" without a second query.
         parts = await ConversationService.get_conversation_parts(

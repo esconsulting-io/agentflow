@@ -37,7 +37,9 @@ def _runtime(context=None):
         call_id="budget-status-call",
         tenant_id="tenant-a",
         user_id=_principal().user_id,
-        request_context=RuntimeContext(budget_context=context or tenant_budget_context("tenant-a")),
+        request_context=RuntimeContext(
+            memory_enabled=True, budget_context=context or tenant_budget_context("tenant-a")
+        ),
     )
 
 

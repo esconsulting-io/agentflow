@@ -179,6 +179,7 @@ async def _run_root_turn(chat: SimpleNamespace, agent: Agent, *, prompt: str) ->
             history_preloaded=True,
             user_id=chat.user_id,
             request_context=RuntimeContext(
+                memory_enabled=True,
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                 interactive_client=True,
                 context_snapshots={agent.name: None},
@@ -211,12 +212,13 @@ async def _process_follow_up_job(chat: SimpleNamespace, request_id: str) -> None
     metadata = rows[0]["metadata"]
     payload = _request_payload_from_job({}, metadata)
     payload["operation"] = metadata["operation"]
-    await process_artifact_goal_follow_up_job(
-        job_id,
-        request_payload=payload,
-        tenant_id=chat.tenant,
-        user_id=rows[0]["created_by_user_id"],
-    )
+    async with tenant_context(chat.tenant):
+        await process_artifact_goal_follow_up_job(
+            job_id,
+            request_payload=payload,
+            tenant_id=chat.tenant,
+            user_id=rows[0]["created_by_user_id"],
+        )
     (job,) = await _sql("SELECT status, error FROM batch_jobs WHERE id = :job_id", job_id=job_id)
     assert (job["status"], job["error"]) == ("completed", None)
 
@@ -398,7 +400,7 @@ async def _ask_directly(chat: SimpleNamespace, *, interactive: bool = True) -> s
         root_call_id="root_call",
         conversation_id=chat.id,
         user_id=chat.user_id,
-        request_context=RuntimeContext(interactive_client=interactive),
+        request_context=RuntimeContext(memory_enabled=True, interactive_client=interactive),
     )
     with tool_runtime_scope(runtime):
         items = [item async for item in ask_question_module.ask_question([_QUESTION], False, runtime=runtime)]
@@ -419,7 +421,7 @@ async def test_blocking_question_still_waits_for_the_live_answer(chat):
         root_call_id="root_call",
         conversation_id=chat.id,
         user_id=chat.user_id,
-        request_context=RuntimeContext(interactive_client=True),
+        request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
     )
     first_event: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
 

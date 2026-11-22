@@ -500,7 +500,8 @@ class SubAgent(Agent):
         run_request_context = (
             request_context.copy()
             if request_context is not None
-            else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED)
+            # A run with no request context has no resolved memory consent, so memory is off.
+            else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED, memory_enabled=False)
         )
         delegated = run_request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
         if delegated:

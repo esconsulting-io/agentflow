@@ -149,7 +149,7 @@ async def test_mcp_oauth_server_always_resolves_current_user_credential(
                 call_id="mcp_missing_oauth",
                 tenant_id="agentflow",
                 user_id="bridge-principal-id",
-                request_context=RuntimeContext(interactive_client=True),
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
             ),
             call_timeout=tool.timeout,
         )
@@ -194,7 +194,7 @@ async def test_mcp_oauth_server_rejects_noninteractive_execution_before_credenti
                 call_id="mcp_scheduled_oauth",
                 tenant_id="agentflow",
                 user_id="bridge-principal-id",
-                request_context=RuntimeContext(interactive_client=False, automated=True),
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=False, automated=True),
             ),
             call_timeout=tool.timeout,
         )
@@ -246,7 +246,7 @@ async def test_disconnected_assigned_tools_offer_one_connection_capability_witho
         selected_definitions=selected,
         visible_names=set(),
         user_id="user",
-        request_context=RuntimeContext(interactive_client=True),
+        request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
     )
     assert len(prompts) == 1
     assert prompts[0]["function"]["name"] == f"connect_mcp_{server.id.replace('-', '')}"
@@ -264,7 +264,7 @@ async def test_disconnected_assigned_tools_offer_one_connection_capability_witho
             selected_definitions=selected,
             visible_names=set(),
             user_id="user",
-            request_context=RuntimeContext(interactive_client=True),
+            request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
         )
         == prompts
     )
@@ -276,7 +276,7 @@ async def test_disconnected_assigned_tools_offer_one_connection_capability_witho
             selected_definitions=selected,
             visible_names=set(),
             user_id="user",
-            request_context=RuntimeContext(interactive_client=True),
+            request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
         )
         == []
     )
@@ -285,7 +285,11 @@ async def test_disconnected_assigned_tools_offer_one_connection_capability_witho
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "request_context",
-    [RuntimeContext(interactive_client=False), RuntimeContext(automated=True), RuntimeContext(goal_unattended=True)],
+    [
+        RuntimeContext(memory_enabled=True, interactive_client=False),
+        RuntimeContext(memory_enabled=True, automated=True),
+        RuntimeContext(memory_enabled=True, goal_unattended=True),
+    ],
 )
 async def test_connection_capability_is_not_offered_to_unattended_clients(monkeypatch, request_context):
     list_servers = AsyncMock()
@@ -315,7 +319,7 @@ async def test_connection_capability_emits_auth_details_and_rechecks_disabled_se
         call_id="connect",
         tenant_id="agentflow",
         user_id="user",
-        request_context=RuntimeContext(interactive_client=True),
+        request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
     )
     with pytest.raises(ToolExecutionError) as error:
         await prompt._execute_with_retry({}, context, runtime=runtime, call_timeout=prompt.timeout)
@@ -367,7 +371,7 @@ async def test_connection_dispatch_rechecks_original_assignment_through_executio
         selected_definitions=manager.get_openai_tools(),
         visible_names=set(),
         user_id="user",
-        request_context=RuntimeContext(interactive_client=True),
+        request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
     )
     prompt_name = prompts[0]["function"]["name"]
     row = SimpleNamespace(
@@ -420,7 +424,7 @@ async def test_connection_dispatch_rechecks_original_assignment_through_executio
             _ = [
                 event
                 async for event in executor.execute(
-                    [call], context, request_context=RuntimeContext(interactive_client=True)
+                    [call], context, request_context=RuntimeContext(memory_enabled=True, interactive_client=True)
                 )
             ]
         assert error.value.tool_names == (provider.name,)
@@ -430,7 +434,7 @@ async def test_connection_dispatch_rechecks_original_assignment_through_executio
         events = [
             event
             async for event in executor.execute(
-                [call], context, request_context=RuntimeContext(interactive_client=True)
+                [call], context, request_context=RuntimeContext(memory_enabled=True, interactive_client=True)
             )
         ]
         auth_errors = [event for event in events if event.type == EventType.ERROR]
@@ -787,7 +791,7 @@ async def test_mcp_tool_uses_eval_environment_before_credentials_or_remote_call(
             runtime=build_tool_runtime_context(
                 call_id="mcp_environment_call",
                 conversation_id="environment-conversation",
-                request_context=RuntimeContext(eval_environment="demo"),
+                request_context=RuntimeContext(memory_enabled=True, eval_environment="demo"),
             ),
             stream=True,
             verbose=True,
@@ -2924,7 +2928,7 @@ async def test_mcp_oauth_pre_call_refresh_for_expiring_credential(monkeypatch: p
                 call_id="mcp_call_oauth",
                 tenant_id="agentflow",
                 user_id="bridge-principal-id",
-                request_context=RuntimeContext(interactive_client=True),
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
             ),
             call_timeout=tool.timeout,
         )
@@ -2975,7 +2979,7 @@ async def test_mcp_oauth_runtime_rejects_tool_outside_current_user_projection(
                     call_id="mcp_user_projection",
                     tenant_id="agentflow",
                     user_id="bridge-user-a",
-                    request_context=RuntimeContext(interactive_client=True),
+                    request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
                 ),
                 call_timeout=tool.timeout,
             )
@@ -3037,7 +3041,7 @@ async def test_mcp_oauth_401_flips_needs_reauth_and_maps_error(monkeypatch: pyte
                     call_id="mcp_call_401",
                     tenant_id="agentflow",
                     user_id="bridge-principal-id",
-                    request_context=RuntimeContext(interactive_client=True),
+                    request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
                 ),
                 call_timeout=tool.timeout,
             )
@@ -3091,7 +3095,7 @@ async def test_mcp_oauth_already_needs_reauth_maps_error_without_remote_call(
                     call_id="mcp_call_dead_grant",
                     tenant_id="agentflow",
                     user_id="bridge-principal-id",
-                    request_context=RuntimeContext(interactive_client=True),
+                    request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
                 ),
                 call_timeout=tool.timeout,
             )
@@ -3151,7 +3155,7 @@ async def test_mcp_oauth_403_does_not_flip_status(monkeypatch: pytest.MonkeyPatc
                     call_id="mcp_call_403",
                     tenant_id="agentflow",
                     user_id="bridge-principal-id",
-                    request_context=RuntimeContext(interactive_client=True),
+                    request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
                 ),
                 call_timeout=tool.timeout,
             )

@@ -236,7 +236,7 @@ def catalog_provider(monkeypatch: pytest.MonkeyPatch):
 
 
 async def _search_events(**arguments: Any) -> list[Any]:
-    return await _run_tool(search_workflow_events.get(), arguments, RuntimeContext())
+    return await _run_tool(search_workflow_events.get(), arguments, RuntimeContext(memory_enabled=True))
 
 
 async def _search(**arguments: Any) -> dict[str, Any]:

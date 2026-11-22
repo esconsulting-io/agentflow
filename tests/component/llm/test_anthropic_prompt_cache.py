@@ -547,6 +547,7 @@ def test_build_system_messages_string_content_with_sidecar_offset():
 
     msg_ada = sub_agent._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             user_email="ada@example.com",
@@ -555,6 +556,7 @@ def test_build_system_messages_string_content_with_sidecar_offset():
     )[0]
     msg_bo = sub_agent._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Bo",
             user_email="bo@example.com",
@@ -589,6 +591,7 @@ def test_build_system_messages_adds_tenant_catalog_breakpoint_before_user_contex
     }
     msg_ada = host._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             runtime_prompt_blocks=shared_blocks,
@@ -596,6 +599,7 @@ def test_build_system_messages_adds_tenant_catalog_breakpoint_before_user_contex
     )[0]
     msg_bo = host._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Bo",
             runtime_prompt_blocks={
@@ -623,6 +627,7 @@ def test_build_system_messages_uses_single_tenant_breakpoint_when_agent_static_e
 
     msg = host._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             system_prompt_override="   ",
@@ -654,6 +659,7 @@ def test_build_system_messages_orders_tenant_catalog_prefix_deterministically():
 
     msg = host._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             runtime_prompt_blocks=blocks,
@@ -662,6 +668,7 @@ def test_build_system_messages_orders_tenant_catalog_prefix_deterministically():
     )[0]
     msg_reversed = host._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             runtime_prompt_blocks=reversed_blocks,
@@ -693,6 +700,7 @@ def _wiki_system_message(wiki: str | None) -> dict:
         blocks["available_wiki"] = wiki
     return _PromptHost()._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             runtime_prompt_blocks=blocks,
@@ -757,6 +765,7 @@ def test_build_system_messages_omits_sidecar_for_single_segment():
 
     msg = sub_agent._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             system_prompt_override="   ",
         )
@@ -797,6 +806,7 @@ def _goal_snapshot(autonomy: str | None = None) -> GoalSnapshot:
 def _goal_mode_system_message(snapshot: GoalSnapshot | None) -> dict:
     """Build the system message for a conversation with (or without) a goal."""
     request_context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_name="Ada",
         runtime_prompt_blocks={
@@ -873,6 +883,7 @@ def test_delegated_sub_agent_keeps_the_goal_mode_guidance_in_its_system_prefix()
     region renders for a delegated invocation as well as a direct one.
     """
     parent = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_name="Ada",
         runtime_prompt_blocks={"company_context": "<company_context>Acme</company_context>"},

@@ -24,6 +24,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.runtime_context import RuntimeContext
 from framework.memory.auto_recall import auto_recall_conversations
 from framework.models.enums import SYSTEM_CHAT_ORIGIN_TYPE
 from framework.models.executable import Event, EventType
@@ -150,6 +151,7 @@ async def _run(
     agent: str | None = None,
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
+    memory_enabled: bool = True,
 ) -> list[Event]:
     async with tenant_context(env.name):
         runtime = build_tool_runtime_context(
@@ -160,6 +162,7 @@ async def _run(
             tenant_id=env.name,
             user_id=user,
             agent_id=agent or env.agent,
+            request_context=RuntimeContext(memory_enabled=memory_enabled),
         )
         return [event async for event in tool.get().run(arguments, runtime=runtime)]
 
@@ -426,26 +429,41 @@ async def test_read_conversation_rejects_a_padded_id_in_the_schema(tenant: Tenan
     )
 
 
-async def test_read_conversation_honours_memory_off_for_past_conversations_only(tenant: Tenant) -> None:
-    """Fails when Memory-off still exposes past conversations by id, or blocks the current one."""
+async def test_read_conversation_honours_the_runs_memory_off_for_past_conversations_only(tenant: Tenant) -> None:
+    """Fails when a run with memory off (an evaluation run as the launching user) reads the user's past
+    conversations because the user's stored settings have Memory on, or when it blocks the current conversation."""
     user = _user_id("read-memory")
     past = await _conversation(tenant, "Past", owner=user)
     current = await _conversation(tenant, "Current", owner=user)
     await _user(tenant, past, 0, "past turn")
     await _user(tenant, current, 0, "current turn")
-    await _set_memory(tenant, user, enabled=False)
+    await _set_memory(tenant, user, enabled=True)
 
     error = _error(
-        await _run(read_conversation, {"target_conversation_id": past}, tenant, user=user, conversation_id=current)
+        await _run(
+            read_conversation,
+            {"target_conversation_id": past},
+            tenant,
+            user=user,
+            conversation_id=current,
+            memory_enabled=False,
+        )
     )
     current_page = _result(
-        await _run(read_conversation, {"target_conversation_id": current}, tenant, user=user, conversation_id=current)
+        await _run(
+            read_conversation,
+            {"target_conversation_id": current},
+            tenant,
+            user=user,
+            conversation_id=current,
+            memory_enabled=False,
+        )
     )
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "MEMORY_DISABLED",
         False,
-        "Memory is turned off in the user's settings, so past conversations can't be read. "
+        "Memory is off for this conversation, so past conversations can't be read. "
         "The current conversation is still readable.",
     )
     assert current_page.endswith("[seq:0 | User | 2026-08-31T23:50Z] current turn\n[end_of_conversation]")
@@ -805,19 +823,20 @@ async def test_search_past_conversations_rejects_invalid_arguments(
     assert (error["error_type"], error["retryable"]) == (error_type, False)
 
 
-async def test_search_past_conversations_refuses_while_memory_is_off(tenant: Tenant) -> None:
-    """Fails when Memory-off still searches past conversations."""
+async def test_search_past_conversations_refuses_while_the_runs_memory_is_off(tenant: Tenant) -> None:
+    """Fails when a run with memory off (an evaluation run as the launching user) searches the user's past
+    conversations because the user's stored settings have Memory on."""
     user = _user_id("past-memory")
     await _acme_conversation(tenant, user)
-    await _set_memory(tenant, user, enabled=False)
+    await _set_memory(tenant, user, enabled=True)
 
-    error = _error(await _search_past(tenant, {"query": "Acme renewal"}, user))
+    error = _error(await _search_past(tenant, {"query": "Acme renewal"}, user, memory_enabled=False))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "MEMORY_DISABLED",
         False,
-        "Memory is turned off in the user's settings, so past conversations can't be searched. "
-        "Tell the user they can turn Memory on in Settings.",
+        "Memory is off for this conversation, so past conversations can't be searched. "
+        "If the user wants them searched, they can turn Memory on in Settings.",
     )
 
 
@@ -955,28 +974,3 @@ async def test_current_search_drill_in_reads_only_the_delegated_thread(tenant: T
     )
     assert "Root private planning" not in whole_thread and "Sibling private planning" not in whole_thread
     assert "Nimbus delegated fact." in whole_thread
-
-
-@pytest.mark.parametrize("reader", ["read", "past"])
-async def test_conversation_readers_return_typed_settings_outages(tenant: Tenant, reader: str) -> None:
-    """A failed prerequisite SQL lookup must not expose SQL text in a generic execution error."""
-    user = _user_id("settings-outage")
-    conversation_id = await _acme_conversation(tenant, user)
-    async with tenant_context(tenant.name):
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.execute(text("ALTER TABLE user_settings RENAME TO unavailable_user_settings"))
-            await session.commit()
-        try:
-            events = (
-                await _run(read_conversation, {"target_conversation_id": conversation_id}, tenant, user=user)
-                if reader == "read"
-                else await _search_past(tenant, {"query": "Acme renewal"}, user)
-            )
-        finally:
-            async with db.async_session_factory() as session:
-                await session.execute(text("ALTER TABLE unavailable_user_settings RENAME TO user_settings"))
-                await session.commit()
-    error = _error(events)
-    assert (error["error_type"], error["retryable"]) == ("CONVERSATION_RECALL_FAILED", True)
-    assert "SELECT" not in str(error) and "unavailable_user_settings" not in str(error)

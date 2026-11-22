@@ -1086,7 +1086,7 @@ class _NullToolExecutor:
 
 def _dispatch_run_state() -> _RunState:
     return _RunState(
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(memory_enabled=True),
         response_chain=SimpleNamespace(),
         executor=_NullToolExecutor(),
         params=LLMCallOverrides(),

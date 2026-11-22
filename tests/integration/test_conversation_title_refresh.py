@@ -117,7 +117,7 @@ async def test_refresh_counts_human_messages_and_retries_a_missed_threshold(chat
     prepared = ChatRunPreparation(
         agent_input="Plan the hiring pipeline",
         capability_query="Plan the hiring pipeline",
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(memory_enabled=True),
         conversation_history=[],
         preloaded_last_response=None,
         should_auto_title=True,

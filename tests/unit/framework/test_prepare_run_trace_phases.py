@@ -89,7 +89,7 @@ async def _prepare_run_trace_events(agent: Agent, *, model: str | None = None):
         reasoning_summary=None,
         enable_reflection=None,
         selected_tools=None,
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(memory_enabled=True),
         history_preloaded=True,
         preloaded_last_response=None,
         last_response_prechecked=True,
@@ -202,7 +202,7 @@ async def test_prepare_run_resolves_the_tool_catalog_once(prepared_agent, monkey
 @pytest.mark.asyncio
 async def test_prepare_request_context_preserves_the_tool_filter_inputs(prepared_agent):
     """The dedup is only safe because the copy keeps what the tool filter reads."""
-    request_context = RuntimeContext(eval_environment="fixtures", goal_mode_active=True)
+    request_context = RuntimeContext(memory_enabled=True, eval_environment="fixtures", goal_mode_active=True)
 
     copied = request_context.copy()
 

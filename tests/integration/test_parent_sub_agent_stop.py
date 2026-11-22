@@ -38,7 +38,7 @@ async def stop(state: CompletionIntent, job_id: str) -> dict:
         agent_id=state.agent_id,
         tenant_id=state.tenant,
         user_id=state.owner,
-        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT),
+        request_context=RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT),
     )
     with bound_scope_partition(state.partition):
         return await background_sub_agents.stop_sub_agent(job_id, runtime=runtime)

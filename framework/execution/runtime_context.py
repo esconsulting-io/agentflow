@@ -43,7 +43,8 @@ class RuntimeContext:
     # The run's resolved memory policy; None until the run resolves it (``Agent._prepare_run`` at the latest).
     memory_policy: MemoryPolicy | None = None
     retrieval_mode: RetrievalMode | None = None
-    memory_enabled: bool = True
+    # Whether memory is on for the run, resolved from the user's settings by the run's entry point.
+    memory_enabled: bool = field(kw_only=True)
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     artifact_viewer_id: str | None = None
     browser_location: dict[str, Any] | None = None
@@ -107,7 +108,7 @@ class RuntimeContext:
         self.memory_policy = _optional_memory_policy(self.memory_policy)
         if self.retrieval_mode is not None:
             self.retrieval_mode = validate_retrieval_mode(self.retrieval_mode)
-        self.memory_enabled = _bool_or_default(self.memory_enabled, "memory_enabled", default=True)
+        self.memory_enabled = _required_bool(self.memory_enabled, "memory_enabled")
         self.set_archival_recall_items(self.archival_recall_items)
         self.artifact_viewer_id = _optional_string(self.artifact_viewer_id, "artifact_viewer_id")
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
@@ -165,10 +166,15 @@ class RuntimeContext:
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any] | None) -> RuntimeContext:
-        """Parse the serialized async-job payload into the runtime contract."""
+        """Parse the serialized async-job payload into the runtime contract.
+
+        A job queued without a request context ran with no resolved memory consent, so it restores with memory off.
+        A payload without ``memory_enabled`` was serialized when the field was written only when false.
+        """
         if payload is None:
-            return cls()
+            return cls(memory_enabled=False)
         raw_payload = dict(payload)
+        raw_payload.setdefault("memory_enabled", True)
         # Async jobs queued before this capability was removed must remain runnable.
         raw_payload.pop("approval_response_channel", None)
         non_string_keys = [key for key in raw_payload if not isinstance(key, str)]
@@ -254,8 +260,7 @@ class RuntimeContext:
             )
         if context.memory_policy is not None:
             payload["memory_policy"] = context.memory_policy.model_dump()
-        if not context.memory_enabled:
-            payload["memory_enabled"] = False
+        payload["memory_enabled"] = context.memory_enabled
         if context.automated:
             payload["automated"] = True
         if context.interactive_client is not None:
@@ -529,6 +534,12 @@ def _bool_or_default(value: Any, field_name: str, *, default: bool) -> bool:
         return default
     parsed = _optional_bool(value, field_name)
     return default if parsed is None else parsed
+
+
+def _required_bool(value: Any, field_name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"Runtime context field '{field_name}' must be a boolean")
+    return value
 
 
 def _optional_memory_policy(value: Any) -> MemoryPolicy | None:

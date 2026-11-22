@@ -88,7 +88,7 @@ async def _run(
     async for _event in executor.execute(
         tool_calls=calls,
         context=context,
-        request_context=RuntimeContext(eval_environment=eval_environment),
+        request_context=RuntimeContext(memory_enabled=True, eval_environment=eval_environment),
     ):
         pass
 

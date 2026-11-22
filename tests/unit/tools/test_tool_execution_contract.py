@@ -865,7 +865,7 @@ async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
         async for event in ask_question_tool.run(
             runtime=build_tool_runtime_context(
                 call_id="test_tool_run_1381",
-                request_context=RuntimeContext(interactive_client=True),
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
             ),
             input=json.dumps(payload),
             stream=True,

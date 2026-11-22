@@ -626,6 +626,7 @@ def prompt_api_harness(monkeypatch):
         session_context: dict[str, Any] | None = None,
     ) -> RuntimeContext:
         request_context = RuntimeContext(
+            memory_enabled=True,
             user_name=current_user.name,
             user_email=current_user.email,
             user_company=current_user.tenant_name,

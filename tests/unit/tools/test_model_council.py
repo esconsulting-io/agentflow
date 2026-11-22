@@ -270,6 +270,7 @@ async def test_run_panel_deliberation_yields_same_turn_shape_for_both_panels():
             parent_call_id=_CALL_ID,
             tenant_id=_TENANT,
             cancellation_token=None,
+            memory_enabled=False,
             update_artifact_fn=_update,
             result_delta_fn=_delta,
             progress_fn=_progress,
@@ -339,13 +340,14 @@ async def test_member_turn_fallback_ignores_reasoning_deltas():
             message_id=None,
             parent_call_id=_CALL_ID,
             cancellation_token=None,
+            memory_enabled=False,
         )
 
     assert error is None
     assert text == "Visible member answer."
 
 
-async def test_member_turn_inherits_kb_selection_and_owner_authority():
+async def test_member_turn_inherits_kb_selection_owner_authority_and_memory_switch():
     from framework.context.tool_context import clear_context, set_knowledge_base_scope, set_knowledge_bases
     from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
     from framework.models.executable import Event, EventType
@@ -377,6 +379,7 @@ async def test_member_turn_inherits_kb_selection_and_owner_authority():
                 message_id=None,
                 parent_call_id=_CALL_ID,
                 cancellation_token=None,
+                memory_enabled=False,
             )
     finally:
         clear_context()
@@ -385,6 +388,7 @@ async def test_member_turn_inherits_kb_selection_and_owner_authority():
     assert text == "Scoped"
     assert captured_contexts[0].knowledge_bases == ["kb-a"]
     assert captured_contexts[0].knowledge_base_scope == projection
+    assert captured_contexts[0].memory_enabled is False
 
 
 async def test_model_council_llm_calls_use_long_tool_request_timeout():

@@ -108,14 +108,18 @@ async def test_never_policy_cannot_skip_mandatory_approval(policy_form: str, dec
     policy = "never" if policy_form == "string" else {"never": [tool.name]}
 
     approved = await _run(
-        tool, request_context=RuntimeContext(tool_approval_policies=policy), decision=ApprovalStatus.APPROVED
+        tool,
+        request_context=RuntimeContext(memory_enabled=True, tool_approval_policies=policy),
+        decision=ApprovalStatus.APPROVED,
     )
 
     assert len(_approval_requests(approved)) == 1
     assert executed == ["rec_1"]
 
     denied = await _run(
-        tool, request_context=RuntimeContext(tool_approval_policies=policy), decision=ApprovalStatus.DENIED
+        tool,
+        request_context=RuntimeContext(memory_enabled=True, tool_approval_policies=policy),
+        decision=ApprovalStatus.DENIED,
     )
 
     assert len(_approval_requests(denied)) == 1
@@ -129,7 +133,9 @@ async def test_never_policy_still_skips_ordinary_approval(policy_form: str) -> N
     tool = _delete_tool(ApprovalConfig(enabled=True), executed)
     policy = "never" if policy_form == "string" else {"never": [tool.name]}
 
-    events = await _run(tool, request_context=RuntimeContext(tool_approval_policies=policy), decision=None)
+    events = await _run(
+        tool, request_context=RuntimeContext(memory_enabled=True, tool_approval_policies=policy), decision=None
+    )
 
     assert _approval_requests(events) == []
     assert executed == ["rec_1"]
@@ -146,7 +152,9 @@ async def test_always_policy_requires_approval(approval_config: ApprovalConfig |
     tool = _delete_tool(approval_config, executed)
 
     events = await _run(
-        tool, request_context=RuntimeContext(tool_approval_policies="always"), decision=ApprovalStatus.APPROVED
+        tool,
+        request_context=RuntimeContext(memory_enabled=True, tool_approval_policies="always"),
+        decision=ApprovalStatus.APPROVED,
     )
 
     assert len(_approval_requests(events)) == 1
@@ -160,6 +168,7 @@ async def test_artifact_reviewed_execution_of_a_mandatory_tool_does_not_prompt_a
     tool = _delete_tool(_MANDATORY, executed)
 
     request_context = RuntimeContext(
+        memory_enabled=True,
         interactive_client=False,
         automated=False,
         origin_type="artifact_action",

@@ -108,6 +108,7 @@ async def test_log_final_metrics_persists_latency_stage_summary(monkeypatch):
         message_id="message_latency",
     )
     request_context = RuntimeContext(
+        memory_enabled=True,
         preparation_timings_ms={
             "endpoint_preflight": 40.0,
             "total": 100.0,
@@ -171,7 +172,7 @@ def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
         return None
 
     return _RunState(
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(memory_enabled=True),
         response_chain=SimpleNamespace(drain_persistence=_drain_persistence),  # type: ignore[arg-type]
         executor=None,
         params=LLMCallOverrides(),

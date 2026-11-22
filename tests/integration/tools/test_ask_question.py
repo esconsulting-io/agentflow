@@ -52,7 +52,7 @@ def _runtime(harness: BackgroundChildren, *, interactive: bool = True) -> Any:
         tenant_id=harness.tenant,
         user_id=harness.user_id,
         request_context=RuntimeContext(
-            agent_invocation_mode=AgentInvocationMode.DIRECT, interactive_client=interactive
+            memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, interactive_client=interactive
         ),
     )
 

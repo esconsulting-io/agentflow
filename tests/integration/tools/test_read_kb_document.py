@@ -457,7 +457,7 @@ async def test_the_run_scope_and_signed_runtime_scope_refuse_kb_documents_before
 
     governed = {"effectiveResourceBindings": [], "governedResourceTypes": ["knowledge_base"], "resourceDecisions": []}
     cases: dict[str, dict[str, object]] = {
-        "empty run allowlist": {"request_context": RuntimeContext(knowledge_bases=[])},
+        "empty run allowlist": {"request_context": RuntimeContext(memory_enabled=True, knowledge_bases=[])},
         "governed empty catalog": {"auth_principal": _athens_reader(world, governed)},
         "disabled by name": {
             "auth_principal": _athens_reader(

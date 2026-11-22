@@ -277,7 +277,9 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
                     conversation_id="conv-123",
                     message_id="msg-456",
                     cancellation_token=cancel_token,
-                    request_context=RuntimeContext(user_name="Test User", user_email="test@example.com"),
+                    request_context=RuntimeContext(
+                        memory_enabled=True, user_name="Test User", user_email="test@example.com"
+                    ),
                 )
             ]
     finally:

@@ -220,6 +220,7 @@ def test_tool_runtime_scope_restores_scoped_values_and_preserves_other_cache_mut
     runtime = build_tool_runtime_context(
         call_id="scope_1",
         request_context=RuntimeContext(
+            memory_enabled=True,
             skills=["inner"],
             interactive_client=False,
             budget_context=tenant_budget_context("tenant-a"),
@@ -251,7 +252,7 @@ def test_tool_runtime_scope_binds_kb_authority_independently_of_selection() -> N
     )
     runtime = build_tool_runtime_context(
         call_id="scope_kb_authority",
-        request_context=RuntimeContext(knowledge_base_scope=projection),
+        request_context=RuntimeContext(memory_enabled=True, knowledge_base_scope=projection),
     )
 
     try:
@@ -284,7 +285,7 @@ async def test_tool_run_keeps_runtime_scope_in_worker_across_cross_task_iteratio
         call_id="cross_task_runtime_scope",
         conversation_id="conv_inner",
         agent_id="agent_inner",
-        request_context=RuntimeContext(skills=["inner"], interactive_client=False),
+        request_context=RuntimeContext(memory_enabled=True, skills=["inner"], interactive_client=False),
     )
     stream = cross_task_runtime_scope_fixture.get().run(
         input="{}",
@@ -406,7 +407,7 @@ def test_tool_cache_mode_is_explicit_and_validated(isolated_service_registry) ->
 @pytest.mark.parametrize(
     ("field_name", "field_value"),
     [
-        ("request_context", RuntimeContext()),
+        ("request_context", RuntimeContext(memory_enabled=True)),
         ("model", "openai/gpt-5.4"),
         ("temperature", 0.2),
     ],

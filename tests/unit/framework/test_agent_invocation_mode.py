@@ -18,6 +18,7 @@ _CHILD_CAPABILITY_MARKER = "<child_delegation>"
 def _content(agent: Agent, mode: AgentInvocationMode) -> str:
     return agent._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=mode,
             system_prompt_override="<base>Neutral saved prompt</base>",
         )
@@ -28,12 +29,13 @@ def test_prompt_assembly_rejects_missing_invocation_mode() -> None:
     agent = Agent(name="InvocationContractAgent")
 
     with pytest.raises(ValueError, match="agent_invocation_mode.*required"):
-        agent._build_system_messages(request_context=RuntimeContext())
+        agent._build_system_messages(request_context=RuntimeContext(memory_enabled=True))
 
 
 def test_current_user_is_direct_only_and_child_context_drops_personalization() -> None:
     agent = Agent(name="DirectProfileAgent")
     direct_context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_name="Ada",
         user_email="ada@example.com",
@@ -79,6 +81,7 @@ def test_current_user_is_direct_only_and_child_context_drops_personalization() -
 
 def test_delegated_child_does_not_render_parent_owned_prompt_override() -> None:
     parent_context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         prompt_block_overrides={
             "communication": prompt_block_row(
@@ -100,6 +103,7 @@ def test_delegated_child_does_not_render_parent_owned_prompt_override() -> None:
 def test_delegated_child_rejects_parent_targeted_shared_prompt_override() -> None:
     parent_targeted = prompt_block_row("parent_notes", body="PARENT_TARGETED_PROMPT_SENTINEL", agents=["ParentAgent"])
     parent_context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         prompt_configs={"child-agent-id": {"block_ids": ["parent_notes"]}},
         prompt_block_overrides={"parent_notes": parent_targeted},
@@ -151,6 +155,7 @@ def test_direct_user_created_agent_uses_its_target_prompt_composition() -> None:
 
     content = agent._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             prompt_configs={"agent-db-id": {"block_ids": ["answer_format"]}},
         )
@@ -194,6 +199,7 @@ def _configured_content(agent: Agent, mode: AgentInvocationMode) -> str:
     agent._db_agent_id = "cfg-db-id"
     return agent._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=mode,
             prompt_configs={"cfg-db-id": {"block_ids": ["answer_format", "communication"]}},
         )
@@ -276,6 +282,7 @@ def test_extension_declared_direct_only_block_is_suppressed_at_delegated_positio
 
         def _ctx(mode: AgentInvocationMode) -> RuntimeContext:
             return RuntimeContext(
+                memory_enabled=True,
                 agent_invocation_mode=mode,
                 prompt_configs={"probe-db-id": {"block_ids": [block_id, "communication"]}},
             )
@@ -294,6 +301,7 @@ def test_all_human_facing_blocks_render_direct_only() -> None:
     agent = SubAgent(name="HumanFacingGateAgent")
     agent._db_agent_id = "human-facing-db-id"
     request_context = lambda mode: RuntimeContext(  # noqa: E731
+        memory_enabled=True,
         agent_invocation_mode=mode,
         prompt_configs={"human-facing-db-id": {"block_ids": [*_HUMAN_FACING_BLOCK_IDS, "communication"]}},
     )

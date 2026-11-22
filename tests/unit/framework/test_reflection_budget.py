@@ -98,7 +98,7 @@ def _scripted_reflect(outcomes: list[tuple[str, str]]):
 async def test_reflection_tool_resolves_internal_tool_without_registering_it(monkeypatch):
     agent = Agent(name="ReflectAgent", enable_reflection=False)
     captured: dict[str, object] = {}
-    request_context = RuntimeContext(knowledge_bases=["kb-1"], skills=["skill-1"])
+    request_context = RuntimeContext(memory_enabled=True, knowledge_bases=["kb-1"], skills=["skill-1"])
     cancellation_token = asyncio.Event()
 
     class _ReflectionTool:

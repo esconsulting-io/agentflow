@@ -115,6 +115,7 @@ async def test_supervised_unattended_send_fails_before_execution_or_approval(
     events = await _run(
         tool,
         RuntimeContext(
+            memory_enabled=True,
             goal_mode_active=True,
             goal_unattended=True,
             goal_autonomy="supervised",
@@ -139,6 +140,7 @@ async def test_supervised_unattended_action_without_review_executor_teaches_ask_
     events = await _run(
         _tool("manage_recording_bot", executed, require_approval=True),
         RuntimeContext(
+            memory_enabled=True,
             goal_mode_active=True,
             goal_unattended=True,
             goal_autonomy="supervised",
@@ -161,6 +163,7 @@ async def test_supervised_unattended_non_registry_tools_execute(tool_name: str) 
     events = await _run(
         _tool(tool_name, executed),
         RuntimeContext(
+            memory_enabled=True,
             goal_mode_active=True,
             goal_unattended=True,
             goal_autonomy="supervised",
@@ -178,6 +181,7 @@ async def test_autonomous_unattended_send_executes_without_live_approval() -> No
     events = await _run(
         tool,
         RuntimeContext(
+            memory_enabled=True,
             goal_mode_active=True,
             goal_unattended=True,
             goal_autonomy="autonomous",
@@ -206,6 +210,7 @@ async def test_supervised_interactive_send_keeps_existing_approval_workflow(
     events = await _run(
         tool,
         RuntimeContext(
+            memory_enabled=True,
             goal_mode_active=True,
             goal_unattended=False,
             goal_autonomy="supervised",
@@ -235,6 +240,7 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
         )
     )
     original = RuntimeContext(
+        memory_enabled=True,
         skills=["report"],
         knowledge_bases=["knowledge"],
         artifacts=["document"],
@@ -314,6 +320,7 @@ def test_goal_overview_exposes_autonomy_and_runtime_snapshot_preserves_gate_fiel
     assert overview.goal.autonomy == "autonomous"
 
     request = RuntimeContext(
+        memory_enabled=True,
         goal_mode_active=True,
         goal_unattended=True,
         goal_autonomy="autonomous",

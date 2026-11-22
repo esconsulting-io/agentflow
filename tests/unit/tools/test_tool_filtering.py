@@ -310,7 +310,9 @@ class TestAgentSelectedToolResolution:
         visible = await self.agent._resolve_user_visible_mcp_tool_names(
             definitions,
             user_id="canonical-user-a",
-            request_context=RuntimeContext(eval_tool_mocks=[mock.model_dump(mode="json")] if mode != "live" else []),
+            request_context=RuntimeContext(
+                memory_enabled=True, eval_tool_mocks=[mock.model_dump(mode="json")] if mode != "live" else []
+            ),
         )
 
         assert visible == ({"mcp_private_records"} if mode != "mocked-hidden" else set())
@@ -406,7 +408,7 @@ class TestAgentSelectedToolResolution:
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(goal_mode_active=True),
+            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True),
         )
 
         assert "wait_until" in self.agent._tool_names_from_definitions(tools)
@@ -417,7 +419,7 @@ class TestAgentSelectedToolResolution:
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(goal_mode_active=goal_mode_active),
+            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=goal_mode_active),
         )
 
         assert "direct_service_tool" not in self.agent._tool_names_from_definitions(tools)
@@ -432,7 +434,7 @@ class TestAgentSelectedToolResolution:
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(eval_environment="generic"),
+            request_context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         )
 
         assert self.agent._tool_names_from_definitions(tools) == {
@@ -448,7 +450,7 @@ class TestAgentSelectedToolResolution:
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(eval_environment="generic"),
+            request_context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         )
 
         assert "RecordsAgent" in self.agent._tool_names_from_definitions(tools)
@@ -459,7 +461,7 @@ class TestAgentSelectedToolResolution:
         hidden = self.agent._resolve_selected_tool_definitions(["wait_until"])
         visible = self.agent._resolve_selected_tool_definitions(
             ["wait_until"],
-            request_context=RuntimeContext(goal_mode_active=True),
+            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True),
         )
 
         assert "wait_until" not in self.agent._tool_names_from_definitions(hidden)
@@ -471,7 +473,7 @@ class TestAgentSelectedToolResolution:
         hidden = self.agent.resolve_selected_tool_names(["wait_until"])
         visible = self.agent.resolve_selected_tool_names(
             ["wait_until"],
-            request_context=RuntimeContext(goal_mode_active=True),
+            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True),
         )
 
         assert hidden == set()
@@ -525,7 +527,7 @@ class TestAgentSelectedToolResolution:
             assert name not in self.agent.resolve_selected_tool_names(None)
             assert name not in self.agent.resolve_selected_tool_names(
                 None,
-                request_context=RuntimeContext(goal_mode_active=True),
+                request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True),
             )
         finally:
             set_auth_principal(None)

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from framework.evals.context import active_eval_environment
 from framework.evals.reference import eval_environment_guidance
+from framework.execution.request_preparation import load_follow_up_memory_enabled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.budget_context import goal_budget_context_from_metadata
 from framework.goals.knowledge_base_context import goal_knowledge_base_scope_from_metadata
@@ -30,6 +31,7 @@ async def load_goal_follow_up_context(
     goal_id: str | None = None,
     fallback_knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
     request_context: RuntimeContext | None = None,
+    run_user_id: str | None = None,
 ) -> GoalFollowUpContext | None:
     """Load a fresh goal snapshot and the runtime context for a hidden turn.
 
@@ -37,6 +39,9 @@ async def load_goal_follow_up_context(
     ``<goal_transition>`` events like every other turn, so this reconciles those
     events against the goal first rather than rendering a live snapshot onto the
     turn -- which would be dropped by the next rebuild of that same turn.
+
+    Without a ``request_context`` the turn resolves memory for the user it runs as: ``run_user_id``, else the
+    goal's creator.
     """
     if goal_id is not None:
         snapshot = await GoalService.get_goal(goal_id)
@@ -53,7 +58,15 @@ async def load_goal_follow_up_context(
     if budget_context is None:
         raise RuntimeError("Unattended goal follow-up is missing its immutable budget context.")
     knowledge_base_scope = goal_knowledge_base_scope_from_metadata(snapshot.goal.extra_metadata)
-    request_context = request_context.copy() if request_context is not None else RuntimeContext()
+    request_context = (
+        request_context.copy()
+        if request_context is not None
+        else RuntimeContext(
+            memory_enabled=await load_follow_up_memory_enabled(
+                conversation_id, snapshot.goal.created_by_user_id if run_user_id is None else run_user_id
+            )
+        )
+    )
     request_context.agent_invocation_mode = AgentInvocationMode.DIRECT
     if eval_environment is not None:
         request_context.eval_environment = eval_environment

@@ -132,6 +132,7 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
         },
     ]
     request_context = RuntimeContext(
+        memory_enabled=True,
         runtime_prompt_blocks={
             "page": "<page_context>Pipeline</page_context>",
             "user_memory": "<user_memory>\n- prefers terse answers\n</user_memory>",
@@ -219,7 +220,7 @@ def _stamped_user_messages_for_one_part(started_at, content="look this up"):
     scoped = build_sub_agent_scoped_history([part])[0]
     live = _MixinHost()._inject_runtime_context_into_messages(
         messages=[{"role": MessageRole.USER, "content": content, USER_TURN_STARTED_AT_KEY: started_at}],
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(memory_enabled=True),
     )[0]
     return root, scoped, live
 

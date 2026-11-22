@@ -1990,7 +1990,8 @@ class Agent(PromptMixin, Executable):
         while keeping tools attached so prior tool-call history remains valid.
         """
         if request_context is None:
-            request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+            # A turn with no request context has no resolved memory consent, so memory is off.
+            request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, memory_enabled=False)
         request_context.retrieval_mode = resolve_retrieval_mode(
             self.config.retrieval_mode, request_context.retrieval_mode
         )
@@ -3995,7 +3996,8 @@ class Agent(PromptMixin, Executable):
             request_context = (
                 request_context.copy()
                 if request_context is not None
-                else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED)
+                # A run with no request context has no resolved memory consent, so memory is off.
+                else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED, memory_enabled=False)
             )
             request_context.add_runtime_prompt_block(
                 "_completion_review",
@@ -4425,9 +4427,11 @@ class Agent(PromptMixin, Executable):
         """
         trace_recorder = TracePhaseRecorder(context)
         if request_context is None:
-            request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+            # A run with no request context has no resolved memory consent, so memory is off.
+            request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, memory_enabled=False)
         # Chat, direct and delegated runs resolve their policy before preparation; every other run
-        # (follow-ups, council debaters) uses this agent's policy under the same rule.
+        # (follow-ups, council debaters) uses this agent's policy under the same rule, with the memory switch its
+        # entry point resolved from the user's settings.
         if request_context.memory_policy is None:
             request_context.set_memory_policy(
                 effective_memory_policy(

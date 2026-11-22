@@ -170,7 +170,7 @@ def _request_context() -> RuntimeContext:
     injector must contribute nothing but the ``<sent_at/>`` stamp, so any
     divergence the matrix reports is attributable to the scenario's mechanism.
     """
-    return RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    return RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
 
 
 # ---------------------------------------------------------------------------
@@ -970,7 +970,7 @@ def _goal_transition_part(
 
 
 def _goal_mode_request_context() -> RuntimeContext:
-    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    request_context = RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
     add_goal_prompt_blocks(request_context, snapshot=GoalSnapshot(goal=_goal("in_progress", None)))
     return request_context
 

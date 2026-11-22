@@ -57,7 +57,7 @@ def test_delegated_agent_inherits_kb_authority_without_root_assignment_selection
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority((ScopeRef(provider="fabrikam", scope_type="hq", scope_id="north"),))
     )
-    root_context = RuntimeContext(knowledge_bases=None, knowledge_base_scope=projection)
+    root_context = RuntimeContext(memory_enabled=True, knowledge_bases=None, knowledge_base_scope=projection)
 
     child_context = root_context.for_child_agent()
 
@@ -89,6 +89,7 @@ async def test_delegated_agent_replaces_parent_recall_with_its_own_policy(
         recall_child_memory,
     )
     child_context = RuntimeContext(
+        memory_enabled=True,
         archival_recall_items=[
             {
                 "id": "parent-memory",
@@ -97,7 +98,7 @@ async def test_delegated_agent_replaces_parent_recall_with_its_own_policy(
                 "scope": "user",
                 "agent_id": None,
             }
-        ]
+        ],
     )
     sub_agent = SimpleNamespace(
         name="child",

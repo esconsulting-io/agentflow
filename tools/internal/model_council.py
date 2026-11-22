@@ -664,6 +664,7 @@ async def _run_member_turn_with_model(
     message_id: str | None,
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
+    memory_enabled: bool,
 ) -> tuple[str, Exception | None]:
     """One attempt at a council member turn with a specific model.
 
@@ -697,6 +698,7 @@ async def _run_member_turn_with_model(
                 agent_invocation_mode=AgentInvocationMode.DELEGATED,
                 knowledge_bases=get_knowledge_bases(),
                 knowledge_base_scope=get_knowledge_base_scope(),
+                memory_enabled=memory_enabled,
             ),
         ):
             delta_text = visible_text_delta(event)
@@ -737,6 +739,7 @@ async def _invoke_member(
     message_id: str | None,
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
+    memory_enabled: bool,
 ) -> tuple[str, bool, str]:
     """Prepend the persona to ``base_message`` and run the model fallback chain.
 
@@ -760,6 +763,7 @@ async def _invoke_member(
             message_id=message_id,
             parent_call_id=parent_call_id,
             cancellation_token=cancellation_token,
+            memory_enabled=memory_enabled,
         )
         if text:
             if attempt_model != member["model"]:
@@ -808,6 +812,7 @@ async def _run_member_turn(
     message_id: str | None,
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
+    memory_enabled: bool,
 ) -> tuple[str, bool, str]:
     """Invoke ModelCouncilAgent for a single council member's debate turn."""
     base_message = build_debater_user_prompt(
@@ -825,6 +830,7 @@ async def _run_member_turn(
         message_id=message_id,
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
+        memory_enabled=memory_enabled,
     )
 
 
@@ -835,6 +841,7 @@ async def _run_independent_member_turn(
     message_id: str | None,
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
+    memory_enabled: bool,
 ) -> tuple[str, bool, str]:
     """Invoke ModelCouncilAgent for a single council member's independent (no cross-talk) analysis."""
     base_message = build_independent_user_prompt(question)
@@ -845,6 +852,7 @@ async def _run_independent_member_turn(
         message_id=message_id,
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
+        memory_enabled=memory_enabled,
     )
 
 
@@ -864,6 +872,7 @@ async def _run_visible_member_turn(
     conversation_id: str,
     parent_call_id: str | None,
     cancellation_token: Any,
+    memory_enabled: bool,
     update_artifact_fn: Any | None = None,
     result_delta_fn: Any | None = None,
     progress_fn: Any | None = None,
@@ -912,6 +921,7 @@ async def _run_visible_member_turn(
         message_id=message_id,
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
+        memory_enabled=memory_enabled,
     )
 
     content["turns"][-1]["argument"] = argument
@@ -982,6 +992,7 @@ async def run_panel_deliberation(
     parent_call_id: str | None,
     tenant_id: str | None,
     cancellation_token: Any,
+    memory_enabled: bool,
     update_artifact_fn: Any,
     result_delta_fn: Any,
     progress_fn: Any,
@@ -1069,6 +1080,7 @@ async def run_panel_deliberation(
                     conversation_id=conversation_id,
                     parent_call_id=parent_call_id,
                     cancellation_token=cancellation_token,
+                    memory_enabled=memory_enabled,
                     update_artifact_fn=update_artifact,
                     result_delta_fn=result_delta,
                     progress_fn=progress,
@@ -1123,6 +1135,7 @@ async def run_panel_deliberation(
                 conversation_id=conversation_id,
                 parent_call_id=parent_call_id,
                 cancellation_token=cancellation_token,
+                memory_enabled=memory_enabled,
                 update_artifact_fn=update_artifact,
                 result_delta_fn=result_delta,
                 progress_fn=progress,
@@ -1167,6 +1180,7 @@ async def run_panel_deliberation(
                 message_id=message_id,
                 parent_call_id=parent_call_id,
                 cancellation_token=cancellation_token,
+                memory_enabled=memory_enabled,
             )
             return index, text, failed, ran_model
 
@@ -1619,6 +1633,7 @@ async def model_council(
     parent_call_id = runtime.execution.call_id
     tenant_id = runtime.identity.tenant_id
     cancellation_token = runtime.cancellation_token
+    memory_enabled = runtime.memory_enabled
 
     if not conversation_id or not message_id:
         raise ValueError("model_council requires conversation_id and message_id to persist the artifact")
@@ -1669,6 +1684,7 @@ async def model_council(
             parent_call_id=parent_call_id,
             tenant_id=tenant_id,
             cancellation_token=cancellation_token,
+            memory_enabled=memory_enabled,
             update_artifact_fn=_update_artifact,
             result_delta_fn=_model_council_result_delta,
             progress_fn=_model_council_progress,

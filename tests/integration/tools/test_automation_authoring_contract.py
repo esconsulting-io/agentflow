@@ -170,10 +170,10 @@ async def test_a_tool_kept_out_of_automated_runs_is_neither_offered_nor_run() ->
         definitions = agent._resolve_selected_tool_definitions(None, request_context=request_context)
         return {definition["function"]["name"] for definition in definitions}
 
-    automated = RuntimeContext(automated=True, origin_type="workflow_chat")
+    automated = RuntimeContext(memory_enabled=True, automated=True, origin_type="workflow_chat")
     assert "create_automation_probe" not in offered(automated)
     assert "get_record_probe" in offered(automated)
-    assert "create_automation_probe" in offered(RuntimeContext())
+    assert "create_automation_probe" in offered(RuntimeContext(memory_enabled=True))
     # Naming it in a run's selected tools does not bring it back.
     assert {
         definition["function"]["name"]
@@ -186,7 +186,7 @@ async def test_a_tool_kept_out_of_automated_runs_is_neither_offered_nor_run() ->
     assert refused["error_type"] == "TOOL_UNAVAILABLE_IN_AUTOMATED_RUN"
     assert executed == []
 
-    assert _final_result(await _run_tool(automation_tool, {"note": "from chat"}, RuntimeContext())) == {
-        "ok": "from chat"
-    }
+    assert _final_result(
+        await _run_tool(automation_tool, {"note": "from chat"}, RuntimeContext(memory_enabled=True))
+    ) == {"ok": "from chat"}
     assert executed == ["from chat"]

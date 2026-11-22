@@ -71,7 +71,7 @@ def _request_for(field: str) -> BaseAgentRequest:
 @pytest.mark.parametrize("field", ["selected_tools", "tool_choice", "tool_approval_policies"])
 def test_goal_tool_preflight_accepts_every_selection_surface_for_active_goal(field: str) -> None:
     request = _request_for(field)
-    request_context = RuntimeContext(goal_mode_active=True)
+    request_context = RuntimeContext(memory_enabled=True, goal_mode_active=True)
     if field == "selected_tools":
         assert _resolve_selected_tools_for_request(
             _GoalAwareToolCatalog(),
@@ -95,7 +95,7 @@ def test_selected_goal_tool_is_filtered_without_active_goal() -> None:
     resolved = _resolve_selected_tools_for_request(
         _GoalAwareToolCatalog(),
         _request_for("selected_tools"),
-        request_context=RuntimeContext(goal_mode_active=False),
+        request_context=RuntimeContext(memory_enabled=True, goal_mode_active=False),
     )
 
     assert resolved == set()
@@ -134,7 +134,7 @@ def test_goal_tool_preflight_rejects_forcing_surfaces_without_active_goal(
             _GoalAwareToolCatalog(),
             _request_for(field),
             _machine_user(),
-            request_context=RuntimeContext(goal_mode_active=False),
+            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=False),
         )
 
     assert exc_info.value.status_code == status_code
@@ -159,7 +159,7 @@ async def test_fresh_origin_forced_goal_failure_precedes_conversation_or_assignm
             _GoalAwareToolCatalog(),
             _request_for("tool_choice"),
             _machine_user(),
-            request_context=RuntimeContext(goal_mode_active=False),
+            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=False),
         )
 
     with pytest.raises(HTTPException, match=GOAL_TOOL):

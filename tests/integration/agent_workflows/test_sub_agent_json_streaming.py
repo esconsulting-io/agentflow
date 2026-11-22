@@ -142,11 +142,12 @@ class TestSubAgentJSONStreaming:
             message="Get the first account",
             context=context,
             request_context=RuntimeContext(
+                memory_enabled=True,
                 runtime_prompt_blocks={
                     "salesforce_defaults": (
                         "<salesforce_defaults>\naccounts.revenueKey: AnnualRevenue\n</salesforce_defaults>"
                     )
-                }
+                },
             ),
         ):
             events.append(event)

@@ -251,7 +251,7 @@ async def test_an_approver_edit_cannot_add_a_caller_only_control_to_a_blocking_d
                 context=context,
                 content="",
                 params=LLMCallOverrides(model=_PARENT_RUN_MODEL),
-                request_context=RuntimeContext(interactive_client=True),
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
             ):
                 events.append(event)
                 if event.type is EventType.APPROVAL_REQUIRED:
@@ -353,6 +353,7 @@ async def test_a_council_member_runs_on_the_model_the_council_assigns_it(
                 message_id=None,
                 parent_call_id=None,
                 cancellation_token=None,
+                memory_enabled=False,
             )
             assert (text, error) == ("A grounded argument.", None)
             assert {call["model"] for call in llm.calls_made} == {member_model}

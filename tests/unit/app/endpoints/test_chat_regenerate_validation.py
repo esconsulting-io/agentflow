@@ -288,7 +288,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         return {}
 
     def _stub_build_request_context(**_kwargs: Any) -> RuntimeContext:
-        return RuntimeContext()
+        return RuntimeContext(memory_enabled=True)
 
     def _stub_schedule_memory_creation(*_args: Any, **_kwargs: Any) -> None:
         return None

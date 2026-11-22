@@ -99,6 +99,7 @@ class TestNestedToolEventStreaming:
             context=context,
             conversation_history=[],
             request_context=RuntimeContext(
+                memory_enabled=True,
                 context_snapshots={"MathSubAgent": {}},
                 system_prompt_override="Use the available math tool to answer.",
             ),

@@ -130,7 +130,7 @@ class Tenant:
                     user_id=acting_user,
                     agent_id=agent_id,
                     conversation_id=conversation_id,
-                    request_context=RuntimeContext(memory_policy=memory_policy),
+                    request_context=RuntimeContext(memory_enabled=True, memory_policy=memory_policy),
                 )
                 # Store/CAS cases may explicitly exercise the supported per-agent approval opt-out.
                 # Default approval is proved separately through the real agent factory and executor.

@@ -606,7 +606,8 @@ class PromptMixin:
         # ToolExecutor scopes delegated contexts before dispatch so it can
         # replace the parent's memory with the child's recall policy. Scoping
         # it again here would discard that child memory.
-        ctx = request_context.copy() if request_context is not None else RuntimeContext()
+        # A prompt built with no request context has no resolved memory consent, so memory is off.
+        ctx = request_context.copy() if request_context is not None else RuntimeContext(memory_enabled=False)
         if (
             ctx.agent_invocation_mode == AgentInvocationMode.DIRECT
             and ctx.interactive_client

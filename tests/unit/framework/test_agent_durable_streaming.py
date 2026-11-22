@@ -121,7 +121,9 @@ class _NoopResponseChain:
 
 def _run_state_for_finish_reason() -> _RunState:
     return _RunState(
-        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()),
+        request_context=RuntimeContext(
+            memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()
+        ),
         response_chain=_NoopResponseChain(),
         executor=SimpleNamespace(),
         params=LLMCallOverrides(model="openai/gpt-5.4"),
@@ -818,7 +820,9 @@ async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkey
         conversation_id="conv_1",
         message_id="message_1",
     )
-    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy())
+    request_context = RuntimeContext(
+        memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()
+    )
     original_messages = [{"role": "system", "content": "old prompt"}]
     refreshed_messages = [{"role": "system", "content": "current prompt"}]
     refresh = AsyncMock(return_value=refreshed_messages)

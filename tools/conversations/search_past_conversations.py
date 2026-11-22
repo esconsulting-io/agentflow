@@ -14,7 +14,6 @@ from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.services.conversation_service import ConversationService
-from framework.services.settings_service import SettingsService
 from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.validation import validate_iso_datetime_tz
 from tools.conversations._render import (
@@ -140,14 +139,10 @@ async def search_past_conversations(
             error_type="VALIDATION_ERROR",
         )
 
-    try:
-        settings = await SettingsService().get_settings(user_id)
-    except SQLAlchemyError as e:
-        raise _recall_failed(e) from e
-    if not settings["capabilities"]["memoryEnabled"]:
+    if not runtime.memory_enabled:
         raise ToolError(
-            "Memory is turned off in the user's settings, so past conversations can't be searched. "
-            "Tell the user they can turn Memory on in Settings.",
+            "Memory is off for this conversation, so past conversations can't be searched. "
+            "If the user wants them searched, they can turn Memory on in Settings.",
             tool_name=_TOOL_NAME,
             is_retryable=False,
             error_type="MEMORY_DISABLED",

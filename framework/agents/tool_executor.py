@@ -3110,7 +3110,8 @@ class ToolExecutor:
             ),
         )
         delegated_query_seq, child_initial_seq, child_seq_block_end = seq_block
-        child_context = (batch.request_context or RuntimeContext()).for_child_agent()
+        # A batch with no request context has no resolved memory consent, so the child runs with memory off.
+        child_context = (batch.request_context or RuntimeContext(memory_enabled=False)).for_child_agent()
         await _apply_delegated_agent_memory(
             child_context,
             sub_agent=sub_agent,

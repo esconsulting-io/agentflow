@@ -145,7 +145,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
             result_model="openai/gpt-5.4-mini",
             result_budget_tokens=tool_result_budget_tokens("openai/gpt-5.4-mini"),
             request_context=RuntimeContext(
-                agent_invocation_mode=AgentInvocationMode.DELEGATED, background_task_id=sibling_job
+                memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DELEGATED, background_task_id=sibling_job
             ),
         )
         tool = tool_registry.get_tool("get_cached_result")

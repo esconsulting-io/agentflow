@@ -469,7 +469,7 @@ async def _run(
                 conversation_id=conversation.id,
                 user_id=user_id,
                 agent_id=agent_id,
-                request_context=RuntimeContext(knowledge_bases=knowledge_base_scope)
+                request_context=RuntimeContext(memory_enabled=True, knowledge_bases=knowledge_base_scope)
                 if knowledge_base_scope is not None
                 else None,
             )
@@ -1093,7 +1093,9 @@ async def test_delegated_automatic_search_uses_the_delegated_agents_retrieval_se
         try:
             injected = []
             for limit in (1, 3):
-                context = RuntimeContext(retrieval_mode="automatic", knowledge_bases=[seeded.kb_ledger.id])
+                context = RuntimeContext(
+                    memory_enabled=True, retrieval_mode="automatic", knowledge_bases=[seeded.kb_ledger.id]
+                )
                 await prepare_delegated_knowledge(
                     seeded.agent_ledger, KBRetrievalOptions(limit=limit, search_type="keyword"), "calibration", context
                 )
@@ -1133,7 +1135,9 @@ async def test_delegated_search_warns_when_an_authorized_kb_cannot_be_loaded(
         try:
             for timeout_seconds in (10.0, 0.0):
                 monkeypatch.setattr(delegated_retrieval, "_DELEGATED_SEARCH_TIMEOUT_SECONDS", timeout_seconds)
-                context = RuntimeContext(retrieval_mode="automatic", knowledge_bases=[seeded.kb_a.id, str(broken.id)])
+                context = RuntimeContext(
+                    memory_enabled=True, retrieval_mode="automatic", knowledge_bases=[seeded.kb_a.id, str(broken.id)]
+                )
                 await delegated_retrieval.prepare_delegated_knowledge(
                     seeded.agent_x, KBRetrievalOptions(), _WARRANTY_QUERY, context
                 )
@@ -1152,11 +1156,13 @@ async def test_delegated_resolution_uses_child_assignments_and_preserves_explici
         # The ambient parent has no KB assignments. The child owns A, while B is readable but unassigned.
         set_full_context_fixture(None, seeded.tenant, _U1, agent_id=seeded.agent_w)
         try:
-            context = RuntimeContext(retrieval_mode="tool_calls", knowledge_bases=[seeded.kb_a.id, seeded.kb_b.id])
+            context = RuntimeContext(
+                memory_enabled=True, retrieval_mode="tool_calls", knowledge_bases=[seeded.kb_a.id, seeded.kb_b.id]
+            )
             await prepare_delegated_knowledge(seeded.agent_x, KBRetrievalOptions(), _WARRANTY_QUERY, context)
             assert context.knowledge_bases == [seeded.kb_a.id]
             assert context.user_prompt_prefix_blocks == []
-            empty = RuntimeContext(retrieval_mode="both", knowledge_bases=[])
+            empty = RuntimeContext(memory_enabled=True, retrieval_mode="both", knowledge_bases=[])
             await prepare_delegated_knowledge(seeded.agent_x, KBRetrievalOptions(), _WARRANTY_QUERY, empty)
             assert empty.knowledge_bases == []
             assert empty.user_prompt_prefix_blocks == []

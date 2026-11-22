@@ -108,7 +108,9 @@ class _NoopResponseChain:
 
 def _run_state(*, max_turns: int, response_format: dict | None = None) -> _RunState:
     return _RunState(
-        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()),
+        request_context=RuntimeContext(
+            memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()
+        ),
         response_chain=_NoopResponseChain(),  # type: ignore[arg-type]
         executor=SimpleNamespace(),
         params=LLMCallOverrides(response_format=response_format),
@@ -2430,7 +2432,9 @@ async def test_forced_final_steering_text_matches_invocation_mode(
     agent = Agent(name="SteeringAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
-    run_state.request_context = RuntimeContext(agent_invocation_mode=invocation_mode, memory_policy=MemoryPolicy())
+    run_state.request_context = RuntimeContext(
+        memory_enabled=True, agent_invocation_mode=invocation_mode, memory_policy=MemoryPolicy()
+    )
     steering_contents: list[str] = []
 
     async def _final_turn(self, context, *, params=None, **_kwargs):  # noqa: ANN001, ARG001

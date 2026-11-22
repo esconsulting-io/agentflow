@@ -114,7 +114,7 @@ def _empty_runtime_kwargs(request, **kwargs):  # noqa: ANN001, ARG001
 
 
 def _empty_request_context(**kwargs):  # noqa: ARG001
-    return RuntimeContext()
+    return RuntimeContext(memory_enabled=True)
 
 
 def _noop_schedule_memory_creation(
@@ -610,6 +610,7 @@ async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkp
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     prompt_context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         prompt_configs={"agent-db-id": {"block_ids": ["role"]}},
     )

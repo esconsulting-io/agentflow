@@ -63,6 +63,7 @@ def test_prompt_template_values_expose_raw_runtime_scalars_for_single_render_esc
 
     monkeypatch.setattr(user_templates, "get_user_id", lambda: 'user-<admin>&"')
     request_context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_company="<Contoso>",
         user_timezone='America/New_York"',
@@ -91,6 +92,7 @@ def test_prompt_template_values_hide_user_context_for_delegated_invocations(monk
     values = prompt_template_values(
         agent_name="ChildAgent",
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
             user_company="Contoso",
             user_timezone="America/New_York",
@@ -152,6 +154,7 @@ def test_render_runtime_prompt_block_bodies_renders_raw_templates_once_per_agent
     from framework.prompts.user_templates import render_runtime_prompt_block_bodies
 
     request_context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_company="Contoso",
         user_timezone="UTC",

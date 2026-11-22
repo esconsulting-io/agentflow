@@ -524,6 +524,7 @@ async def model_election(
             parent_call_id=parent_call_id,
             tenant_id=tenant_id,
             cancellation_token=cancellation_token,
+            memory_enabled=runtime.memory_enabled,
             update_artifact_fn=_update_artifact,
             result_delta_fn=_model_election_result_delta,
             progress_fn=_model_election_progress,

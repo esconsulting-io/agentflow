@@ -94,7 +94,7 @@ async def running_child(state: CompletionIntent) -> tuple[str, job_store.BatchJo
                         "parent_call_id": root,
                         "root_call_id": root,
                         "depth": 1,
-                        "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
+                        "request_context": RuntimeContext(memory_enabled=True, background_task_id=job_id).to_payload(),
                     },
                     budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
                     model_policy_overlay=None,
@@ -127,6 +127,7 @@ async def ask_parent(
         tenant_id=state.tenant,
         user_id=state.owner,
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
             interactive_client=False,
             background_task_id=job_store.sub_agent_async_job_id(state.cid, child_call_id),

@@ -576,7 +576,7 @@ def _resolve_and_validate_tools(
     request: BaseAgentRequest,
     current_user: AuthenticatedPrincipal,
     *,
-    request_context: RuntimeContext | None = None,
+    request_context: RuntimeContext,
 ) -> str | dict[str, list[str]] | None:
     """Resolve and bind the turn's tool catalog, then run every tool-gate check.
 
@@ -589,8 +589,6 @@ def _resolve_and_validate_tools(
     Validation and approval-policy work still short-circuit when none of those
     fields are present.
     """
-    if request_context is None:
-        request_context = RuntimeContext()
     request_context.retrieval_mode = request.retrieval_mode
     selected_tool_names = _resolve_selected_tools_for_request(
         tool_catalog,
@@ -2950,6 +2948,9 @@ async def _build_prewarm_request_context(
     request_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         budget_context=budget_context,
+        # The warm reads no user settings, so it warms the prefix (memory tools included) of a memory-on turn;
+        # nothing it builds is executed.
+        memory_enabled=True,
     )
     prompt_configs = await _load_prompt_configs(user_id)
     if prompt_configs:

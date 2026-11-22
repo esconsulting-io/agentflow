@@ -264,9 +264,9 @@ def test_scope_key_isolates_goal_catalog_from_ordinary_turns() -> None:
     from framework.execution.runtime_context import RuntimeContext
 
     set_tools(["load_skill"])
-    bind_resource_scopes_from_request_context(RuntimeContext())
+    bind_resource_scopes_from_request_context(RuntimeContext(memory_enabled=True))
     ordinary = available_skills_prompt._skills_scope_key()
-    bind_resource_scopes_from_request_context(RuntimeContext(goal_mode_active=True))
+    bind_resource_scopes_from_request_context(RuntimeContext(memory_enabled=True, goal_mode_active=True))
     assert available_skills_prompt._skills_scope_key() != ordinary
-    bind_resource_scopes_from_request_context(RuntimeContext())
+    bind_resource_scopes_from_request_context(RuntimeContext(memory_enabled=True))
     assert available_skills_prompt._skills_scope_key() == ordinary

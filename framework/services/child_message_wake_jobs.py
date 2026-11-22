@@ -364,6 +364,7 @@ async def wake_parent_with_child_message(
     from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
     from framework.batch.job_store import is_terminal_async_job_status
     from framework.batch.wake_throttle import interim_wake_slot
+    from framework.execution.request_preparation import load_follow_up_memory_enabled
     from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
     from framework.prompts.system_context import named_context_block
     from framework.services.conversation_service import ConversationService
@@ -419,13 +420,15 @@ async def wake_parent_with_child_message(
     async def prepare_run_kwargs() -> dict[str, Any]:
         # An active goal's context carries the child's KB authority as its fallback.
         goal_context = await load_goal_follow_up_context(
-            conversation_id=conversation_id, fallback_knowledge_base_scope=knowledge_base_scope
+            conversation_id=conversation_id, fallback_knowledge_base_scope=knowledge_base_scope, run_user_id=user_id
         )
         request_context = (
             goal_context.request_context
             if goal_context is not None
             else RuntimeContext(
-                agent_invocation_mode=AgentInvocationMode.DIRECT, knowledge_base_scope=knowledge_base_scope
+                agent_invocation_mode=AgentInvocationMode.DIRECT,
+                knowledge_base_scope=knowledge_base_scope,
+                memory_enabled=await load_follow_up_memory_enabled(conversation_id, user_id),
             )
         )
         request_context.add_user_prompt_blocks(

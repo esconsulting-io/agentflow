@@ -72,7 +72,7 @@ def test_root_agent_renders_its_own_response_defaults():
     )
 
     content = agent._build_system_messages(
-        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        request_context=RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
     )[0]["content"]
 
     assert "Voice: Candid - Plainspoken, direct, and honest." in content
@@ -89,7 +89,7 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
     )
 
     content = sub_agent._build_system_messages(
-        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        request_context=RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
     )[0]["content"]
 
     assert "Voice: Friendly - Warm, approachable, and encouraging." in content
@@ -98,6 +98,7 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
 
     overridden = sub_agent._build_system_messages(
         request_context=RuntimeContext(
+            memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             agent_response_preferences={"voice": "candid", "style": "step-by-step", "verbosity": "high"},
         )

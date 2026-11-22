@@ -64,10 +64,12 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     host = _PrefixHost()
 
     warm_context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         system_prompt_override="<AGENT_STATIC_BASE_PROMPT>",
     )
     real_context = RuntimeContext(
+        memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         system_prompt_override="<AGENT_STATIC_BASE_PROMPT>",
         user_name="Ada Lovelace",

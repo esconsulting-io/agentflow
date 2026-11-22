@@ -69,7 +69,7 @@ def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
             call_id="tool_call_1",
             conversation_id="conv_1",
             user_id="auth0|user_1",
-            request_context=RuntimeContext(budget_context=tenant_budget_context("tenant_1")),
+            request_context=RuntimeContext(memory_enabled=True, budget_context=tenant_budget_context("tenant_1")),
         )
     }
 

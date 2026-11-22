@@ -108,7 +108,9 @@ async def test_active_goal_turn_adds_no_state_block_and_reads_no_goal_state(
     events and attaches the static guidance. When no re-anchor is due, the
     reconcile is a plain state check with no re-anchor argument.
     """
-    request_context = RuntimeContext(runtime_prompt_blocks={"page": "<page_context>Account</page_context>"})
+    request_context = RuntimeContext(
+        memory_enabled=True, runtime_prompt_blocks={"page": "<page_context>Account</page_context>"}
+    )
     snapshot = _snapshot()
     get_active_goal = AsyncMock(return_value=snapshot)
     list_continuations = AsyncMock(return_value=[_continuation()])
@@ -156,7 +158,7 @@ async def test_due_reanchor_is_persisted_as_a_goal_transition_event(monkeypatch:
     prefix broke on the very next request -- the exact defeater the goal
     redesign removed everywhere else.
     """
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(memory_enabled=True)
     snapshot = _snapshot()
     list_continuations = AsyncMock(return_value=[_continuation()])
     get_marker = AsyncMock(return_value=_marker())
@@ -187,7 +189,7 @@ async def test_due_reanchor_is_persisted_as_a_goal_transition_event(monkeypatch:
 async def test_active_goal_runtime_context_skips_without_active_goal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(memory_enabled=True)
     get_active_goal = AsyncMock(return_value=None)
     list_continuations = AsyncMock()
     get_marker = AsyncMock()
@@ -221,7 +223,7 @@ async def test_refreshing_after_the_goal_ends_removes_the_guidance_from_the_syst
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Goal end is an edge: the session region drops the guidance exactly once."""
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(memory_enabled=True)
     monkeypatch.setattr(prep_mod.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(prep_mod.GoalService, "try_mark_goal_reminder_injected", AsyncMock(return_value=False))
     monkeypatch.setattr(prep_mod.GoalService, "reconcile_goal_state_event", AsyncMock())

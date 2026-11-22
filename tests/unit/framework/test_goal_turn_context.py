@@ -121,7 +121,9 @@ def test_goal_mode_adds_no_runtime_state_block_to_the_request() -> None:
     guidance it does add is a session-region system block, which is excluded
     from the user-turn context keys by construction.
     """
-    request_context = RuntimeContext(runtime_prompt_blocks={"page": "<page_context>Account</page_context>"})
+    request_context = RuntimeContext(
+        memory_enabled=True, runtime_prompt_blocks={"page": "<page_context>Account</page_context>"}
+    )
 
     add_goal_prompt_blocks(request_context, snapshot=_snapshot())
 
@@ -140,7 +142,7 @@ def test_add_goal_prompt_blocks_puts_guidance_in_the_system_prefix_and_nothing_o
     disagree -- the periodic re-anchor is a persisted ``goal_transition`` event
     for exactly that reason. Repeating the call must not duplicate the block.
     """
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(memory_enabled=True)
 
     add_goal_prompt_blocks(request_context, snapshot=_snapshot())
     add_goal_prompt_blocks(request_context, snapshot=_snapshot())
@@ -161,7 +163,7 @@ def test_goal_mode_guidance_interpolates_nothing_per_request() -> None:
     # Goal identity, version, status and criteria are state, not guidance: none
     # of them may reach the block, or it would change mid-goal.
     snapshot = _snapshot()
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(memory_enabled=True)
     add_goal_prompt_blocks(request_context, snapshot=snapshot)
     guidance = request_context.runtime_prompt_blocks[GOAL_MODE_PROMPT_BLOCK_NAME]
     for volatile in (snapshot.goal.id, snapshot.goal.objective, snapshot.goal.status, str(snapshot.goal.version)):

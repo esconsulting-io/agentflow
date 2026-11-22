@@ -197,7 +197,9 @@ async def test_tool_skips_approval_when_current_run_policy_is_never():
                 verbose=False,
                 runtime=build_tool_runtime_context(
                     call_id=str(uuid.uuid4()),
-                    request_context=RuntimeContext(tool_approval_policies={"never": ["approval_calc"]}),
+                    request_context=RuntimeContext(
+                        memory_enabled=True, tool_approval_policies={"never": ["approval_calc"]}
+                    ),
                 ),
             )
         ]
@@ -222,7 +224,9 @@ async def test_tool_requires_approval_when_current_run_policy_is_always():
             verbose=False,
             runtime=build_tool_runtime_context(
                 call_id=str(uuid.uuid4()),
-                request_context=RuntimeContext(tool_approval_policies={"always": ["approval_optional"]}),
+                request_context=RuntimeContext(
+                    memory_enabled=True, tool_approval_policies={"always": ["approval_optional"]}
+                ),
             ),
         )
         approval_event = None

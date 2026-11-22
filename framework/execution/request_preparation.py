@@ -5,6 +5,9 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.context.tool_context import get_auth_principal
+from framework.database.base import EXPERIMENT_ORIGIN_TYPE
+from framework.evals.context import active_eval_environment
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
 from framework.extensions.request_profiles import (
@@ -13,6 +16,7 @@ from framework.extensions.request_profiles import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
+from framework.services.conversation_service import ConversationService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
 
@@ -53,6 +57,22 @@ async def load_run_memory_enabled(user_id: str, principal: Any) -> bool:
     """
     user_settings = merge_runtime_effective_settings(await _load_user_settings(user_id), principal)
     return user_settings["capabilities"]["memoryEnabled"]
+
+
+async def load_follow_up_memory_enabled(conversation_id: str, user_id: str | None) -> bool:
+    """Whether memory is on for a turn a conversation runs without a chat request (a follow-up or a wake).
+
+    An evaluation conversation runs with memory off, as its chat turns do; any other conversation uses the
+    user's settings under the bound principal (``load_run_memory_enabled``).
+    """
+    if not user_id:
+        raise ValueError("A follow-up turn requires the user it runs as to resolve memory")
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if conversation is None:
+        raise ValueError(f"Conversation '{conversation_id}' does not exist")
+    if conversation.origin_type == EXPERIMENT_ORIGIN_TYPE or active_eval_environment() is not None:
+        return False
+    return await load_run_memory_enabled(user_id, get_auth_principal())
 
 
 def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:

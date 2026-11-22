@@ -50,7 +50,7 @@ def _run_state(
     response_format: dict | None = None,
 ) -> _RunState:
     return _RunState(
-        request_context=RuntimeContext(origin_type=origin_type),
+        request_context=RuntimeContext(memory_enabled=True, origin_type=origin_type),
         response_chain=MagicMock(),
         executor=MagicMock(),
         params=LLMCallOverrides(

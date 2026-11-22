@@ -290,7 +290,8 @@ async def test_tool_enters_execution_guard_after_approval(monkeypatch: pytest.Mo
         event
         async for event in tool.run(
             runtime=build_tool_runtime_context(
-                call_id="approved_leased_call", request_context=RuntimeContext(interactive_client=True)
+                call_id="approved_leased_call",
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
             ),
             input="{}",
             call_id="approved_leased_call",
@@ -347,7 +348,8 @@ async def test_unmocked_eval_tool_keeps_live_approval_and_execution_guards(monke
         event
         async for event in tool.run(
             runtime=_runtime(
-                RuntimeContext(eval_environment="demo", interactive_client=True), call_id="live_eval_call"
+                RuntimeContext(memory_enabled=True, eval_environment="demo", interactive_client=True),
+                call_id="live_eval_call",
             ),
             input="{}",
             call_id="live_eval_call",
@@ -375,7 +377,7 @@ async def test_automated_workflow_rejects_user_prompt_tools():
             input="{}",
             call_id="prompt_call",
             runtime=_runtime(
-                RuntimeContext(automated=True, origin_type="workflow_chat"),
+                RuntimeContext(memory_enabled=True, automated=True, origin_type="workflow_chat"),
                 call_id="prompt_call",
             ),
         ):
@@ -402,7 +404,7 @@ async def test_automated_workflow_rejects_approval_prompt_tools_before_approval_
             input="{}",
             call_id="prompt_call",
             runtime=_runtime(
-                RuntimeContext(automated=True, origin_type="workflow_chat"),
+                RuntimeContext(memory_enabled=True, automated=True, origin_type="workflow_chat"),
                 call_id="prompt_call",
             ),
         ):

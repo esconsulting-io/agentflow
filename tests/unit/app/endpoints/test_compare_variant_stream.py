@@ -359,7 +359,7 @@ def test_building_variant_kwargs_does_not_mutate_the_shared_base():
 
 
 def test_variant_context_is_isolated_from_the_prepared_context():
-    prepared = RuntimeContext(user_name="Ada", agent_response_preferences={"voice": "warm"})
+    prepared = RuntimeContext(memory_enabled=True, user_name="Ada", agent_response_preferences={"voice": "warm"})
 
     clone = _clone_runtime_context_for_variant(prepared)
     clone.agent_response_preferences["voice"] = "terse"

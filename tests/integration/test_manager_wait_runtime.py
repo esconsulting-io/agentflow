@@ -145,7 +145,9 @@ async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
                             "raw_args": json.dumps({"message": query, "blocking": False}),
                             "persist_trace_phases": False,
                             "request_context": _background_child_context(
-                                RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT).for_child_agent(),
+                                RuntimeContext(
+                                    memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT
+                                ).for_child_agent(),
                                 task_id=job_id,
                             ).to_payload(),
                             "scoped_history": [],

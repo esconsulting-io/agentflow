@@ -66,6 +66,7 @@ async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: 
             conversation_id="conv_1",
             user_id="auth0|user_1",
             request_context=RuntimeContext(
+                memory_enabled=True,
                 budget_context=tenant_budget_context("contoso"),
                 knowledge_base_scope=_kb_scope(),
             ),
@@ -115,7 +116,7 @@ async def test_start_goal_tool_records_operating_boundaries(monkeypatch: pytest.
             call_id="call_1",
             conversation_id="conv_1",
             user_id="auth0|user_1",
-            request_context=RuntimeContext(budget_context=tenant_budget_context("contoso")),
+            request_context=RuntimeContext(memory_enabled=True, budget_context=tenant_budget_context("contoso")),
         ),
     )
 
@@ -157,7 +158,7 @@ async def test_start_goal_tool_rejects_noncanonical_operating_boundaries(
                 call_id="call_1",
                 conversation_id="conv_1",
                 user_id="auth0|user_1",
-                request_context=RuntimeContext(budget_context=tenant_budget_context("contoso")),
+                request_context=RuntimeContext(memory_enabled=True, budget_context=tenant_budget_context("contoso")),
             ),
         )
 
