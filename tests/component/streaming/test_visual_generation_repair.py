@@ -74,13 +74,13 @@ async def test_chart_repair_receives_spec_and_presents_only_corrected_chart(
 
 
 @pytest.mark.asyncio
-async def test_exhausted_missing_source_repair_does_not_claim_search_data_unavailable(monkeypatch, persisted, store):
-    llm, events, terminal = await run_chart(monkeypatch, [MISSING_SOURCE, RETIRED_SHAPE, MISSING_SOURCE])
+@pytest.mark.parametrize("invalid", [MISSING_SOURCE, RETIRED_SHAPE])
+async def test_exhausted_repair_reports_validation_failure_without_guessing_cause(
+    monkeypatch, persisted, store, invalid
+):
+    llm, events, terminal = await run_chart(monkeypatch, [invalid, invalid, invalid])
 
-    expected = (
-        "I couldn't draw the line chart because the chart's data input was missing or invalid. "
-        "I can summarize the data in words or try a different view instead."
-    )
+    expected = "I couldn't draw the line chart because its settings or data failed validation."
     assert llm.call_count == 3
     assert terminal.type == EventType.END
     assert terminal.content["result"] == expected

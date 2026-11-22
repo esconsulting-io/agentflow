@@ -109,14 +109,14 @@ class DatasetNotDeclaredError(DatasetUnavailableError):
 class DatasetSourceMismatchError(DatasetUnavailableError):
     """The stored output does not satisfy the tool's current dataset declaration.
 
-    Every dataset is validated against its declaration before it is cached, so a stored output that fails
-    validation predates that declaration (for example, a result persisted as a client-bounded preview
-    before full rows were retained). The rows cannot be recovered; the tool must be run again.
+    A changed declaration or an older stored representation can cause this mismatch.
+    The check establishes schema incompatibility, not when or why the result became invalid.
+    Re-running the tool supplies a result validated against its current declaration.
     """
 
     def __init__(self, cache_id: str, tool_name: str, reason: str) -> None:
         super().__init__(
-            f"{cache_id} came from {tool_name} before its rows were stored as a bindable dataset ({reason}). "
+            f"{cache_id} from {tool_name} does not match its current dataset schema ({reason}). "
             f"Re-run {tool_name} and bind the cache_id it returns.",
             tool_name=tool_name,
         )

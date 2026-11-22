@@ -3213,7 +3213,7 @@ async def get_conversation_dataset(
     try:
         resolved = await resolve_dataset(conversation_id, cache_id)
     except DatasetUnavailableError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=redact_text(str(exc))) from exc
     if resolved is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
     return ConversationDatasetResponse(

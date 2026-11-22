@@ -1214,6 +1214,9 @@ class TestStreamingArtifacts:
 
         assert "".join(emitted) + await middleware.flush() == ""
         assert f"exceeded {MAX_UNBUFFERED_TAG_CHARS} characters" in middleware.generation_feedback
+        assert middleware.generation_failure_explanation == (
+            "I couldn't draw the table because its settings or data failed validation."
+        )
 
     @pytest.mark.asyncio
     async def test_emit_streaming_artifact_marker_skips_when_active_id_exists(

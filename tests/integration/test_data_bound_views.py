@@ -1808,9 +1808,7 @@ async def test_view_repairs_running_out_stream_and_persist_an_explanation_not_an
     assert "This is your last attempt" in json.dumps(harness.llm.requests[-1])
     assert not [event for event in events if event.get("type") == "error"]
     streamed = "".join(str(event["content"]) for event in events if event.get("type") == "delta")
-    explanation = (
-        "I couldn't draw the bubble chart because the same column was used for more than one part of the chart."
-    )
+    explanation = "I couldn't draw the bubble chart because its settings or data failed validation."
     assert explanation in streamed
     assert "size_key" not in streamed and "revenue" not in streamed
 
@@ -3021,7 +3019,7 @@ async def test_exhausted_view_repairs_explain_in_plain_words_without_field_names
         event["content"] for event in events if event.get("type") == "delta" and isinstance(event["content"], str)
     )
     persisted = await agent_text(conversation_id)
-    expected = "I couldn't draw the line chart because one of the column names couldn't be referenced."
+    expected = "I couldn't draw the line chart because its settings or data failed validation."
     for text in (streamed, persisted):
         assert expected in text
         assert not any(token in text for token in ("OBrien", "revenue", "period", "[", "]", "{", "'O", "dataset"))

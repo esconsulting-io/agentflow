@@ -107,32 +107,11 @@ _GENERATED_ARTIFACT_ERRORS = (
 UNASSIGNED_ARTIFACT_NOTE = "\n\n*A {label} was left out because it is not enabled for this agent.*\n\n"
 ARTIFACT_REVISION_UNAVAILABLE = "The artifact revision ID is not available for this conversation and artifact type."
 
-# The user-facing fallback names only the kind of problem; the validator text stays in agent feedback and logs.
-_VIEW_FAILURE_CAUSES: tuple[tuple[tuple[str, ...], str], ...] = (
-    (
-        ("Unknown field", "is missing series", "is missing label_key", "is missing value_key"),
-        "one of the column names couldn't be referenced",
-    ),
-    (("cannot contain more than", "exceeded"), "the data has more rows or groups than this view can show"),
-    (("annotation",), "one of the requested markers didn't fit the data"),
-    (("JSON", "self-closing", "quote", "requires attributes"), "the chart's settings were incomplete"),
-    (
-        ("must differ", "distinct", "unique", "different columns"),
-        "the same column was used for more than one part of the chart",
-    ),
-    (("cached result", "dataset", "data source"), "the chart's data input was missing or invalid"),
-)
 
-
-def _view_failure_explanation(tag_name: str, issue: str) -> str:
-    cause = next(
-        (text for markers, text in _VIEW_FAILURE_CAUSES if any(marker in issue for marker in markers)),
-        "some values don't fit this kind of chart",
-    )
-    return (
-        f"I couldn't draw the {tag_name.replace('_', ' ')} because {cause}. "
-        "I can summarize the data in words or try a different view instead."
-    )
+def _view_failure_explanation(tag_name: str) -> str:
+    # Validator text belongs in repair feedback. Its wording cannot reliably
+    # distinguish a bad chart specification from missing source data.
+    return f"I couldn't draw the {tag_name.replace('_', ' ')} because its settings or data failed validation."
 
 
 # Memo namespace for dataset lookups: every view tag over one cr_… shares one fetch.
@@ -1004,7 +983,7 @@ class ArtifactMiddleware:
                 "reason": redact_text(issue, max_chars=4096),
             },
         )
-        self.generation_failure_explanation = _view_failure_explanation(tag_name, issue)
+        self.generation_failure_explanation = _view_failure_explanation(tag_name)
         self.generation_feedback = (
             f"The <{tag_name}> tag could not be rendered and was not shown to the user.\n"
             f"Validation issue:\n{redact_text(issue, max_chars=4096)}\n"
@@ -2065,7 +2044,7 @@ class ArtifactMiddleware:
         )
         issues = exc.feedback if isinstance(exc, ArtifactContentValidationError) else str(exc)
         if self.tag_type in INLINE_VISUAL_ARTIFACT_TYPES:
-            self.generation_failure_explanation = _view_failure_explanation(self.tag_type, issues)
+            self.generation_failure_explanation = _view_failure_explanation(self.tag_type)
         self.generation_feedback = (
             f"The generated {self.tag_type} artifact failed validation and could not be finalized.\n"
             f"Validation issues:\n{redact_text(issues, max_chars=4096)}\n"
