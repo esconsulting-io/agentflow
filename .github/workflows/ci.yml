@@ -607,12 +607,37 @@ jobs:
       matrix:
         # The mutation shard count is the length of this list; the run step
         # reads it back through strategy.job-total.
-        shard_number: [1, 2, 3]
+        shard_number: [1, 2, 3, 4, 5, 6]
     permissions:
       contents: read
     env:
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
+    # Database mutations run against the same disposable server the
+    # database-security shards use; each suite run creates, migrates and drops
+    # its own database (tests/fixtures/session_database.py).
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentflow
+          POSTGRES_PASSWORD: agentflow
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v6
         with:
@@ -654,7 +679,12 @@ jobs:
           echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
 
       - name: Run mutation gate
-        run: uv run python scripts/mutation_gate.py --shard "${{ matrix.shard_number }}/${{ strategy.job-total }}"
+        env:
+          DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
+          REDIS_URL: redis://localhost:6379/0
+          BUDGET_TEST_REDIS_URL: redis://localhost:6379/1
+          DEV_AUTH_BYPASS: "true"
+        run: uv run python scripts/mutation_gate.py --require-database --shard "${{ matrix.shard_number }}/${{ strategy.job-total }}"
 
   test:
     needs: [test-unit, test-serial, mutation-gate]

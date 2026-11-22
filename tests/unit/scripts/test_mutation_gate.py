@@ -28,6 +28,6 @@ def test_run_suite_distinguishes_caught_mutations_from_invalid_runs(
         lambda *args, **_kwargs: CompletedProcess(args=args, returncode=returncode, stdout=stdout, stderr=""),
     )
 
-    outcome, _summary = mutation_gate._run_suite(("tests/unit/example.py",))
+    outcome, _summary = mutation_gate._run_suite(("tests/unit/example.py",), database=False)
 
     assert outcome is expected

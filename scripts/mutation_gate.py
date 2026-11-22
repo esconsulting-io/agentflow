@@ -14,7 +14,8 @@ Usage:
     uv run python scripts/mutation_gate.py                 # run every mutation
     uv run python scripts/mutation_gate.py --id M4 M8      # run a subset
     uv run python scripts/mutation_gate.py --list          # show the catalog
-    uv run python scripts/mutation_gate.py --shard 2/3     # run every third mutation, starting at the second
+    uv run python scripts/mutation_gate.py --shard 2/3     # run every third mutation of each kind, from the second
+    uv run python scripts/mutation_gate.py --require-database  # fail instead of skipping database mutations
 
 Exit code is the number of *unaccounted* survivors, so CI can gate on it.
 An entry that no longer applies is reported as a survivor, because a stale
@@ -78,7 +79,8 @@ class Mutation:
     # cannot be checked by asserting on the query text. Those entries are
     # skipped, loudly, when DATABASE_URL is unset, so a machine without a
     # database still runs the rest of the catalog instead of aborting on a
-    # baseline it was never able to satisfy.
+    # baseline it was never able to satisfy. ``--require-database`` (CI) turns
+    # that skip into a failure.
     requires_database: bool = False
 
 
@@ -867,11 +869,16 @@ class SuiteOutcome(Enum):
     INVALID = "invalid"
 
 
-def _run_suite(tests: tuple[str, ...]) -> tuple[SuiteOutcome, str]:
+def _run_suite(tests: tuple[str, ...], *, database: bool) -> tuple[SuiteOutcome, str]:
+    # A suite run with DATABASE_URL set creates, migrates and catalog-syncs its
+    # own session database, so only database mutations receive it.
+    env = {**os.environ, "CI_FAIL_ON_SKIP": os.environ.get("CI_FAIL_ON_SKIP", "1"), "CI_TEST_SHARD": "all"}
+    if not database:
+        env.pop("DATABASE_URL", None)
     proc = subprocess.run(
         (*_SUITE_PREFIX, *tests),
         cwd=PROJECT_ROOT,
-        env={**os.environ, "CI_FAIL_ON_SKIP": os.environ.get("CI_FAIL_ON_SKIP", "1"), "CI_TEST_SHARD": "all"},
+        env=env,
         capture_output=True,
         text=True,
         timeout=3600,
@@ -895,12 +902,20 @@ def _run_suite(tests: tuple[str, ...]) -> tuple[SuiteOutcome, str]:
 
 def _baseline(mutations: list[Mutation]) -> None:
     """A suite that is already red makes every mutation look 'caught'."""
-    tests = tuple(dict.fromkeys(test for mutation in mutations for test in mutation.tests))
-    outcome, summary = _run_suite(tests)
-    if outcome is not SuiteOutcome.GREEN:
-        print(f"ABORT: suite is red before any mutation — fix that first.\n  {summary}")
-        sys.exit(255)
-    print(f"baseline green | {summary}\n")
+    for database in (False, True):
+        tests = tuple(
+            dict.fromkeys(
+                test for mutation in mutations if mutation.requires_database is database for test in mutation.tests
+            )
+        )
+        if not tests:
+            continue
+        outcome, summary = _run_suite(tests, database=database)
+        if outcome is not SuiteOutcome.GREEN:
+            print(f"ABORT: suite is red before any mutation — fix that first.\n  {summary}")
+            sys.exit(255)
+        print(f"baseline green{' (database)' if database else ''} | {summary}")
+    print()
 
 
 def _shard(value: str) -> tuple[int, int]:
@@ -922,16 +937,29 @@ def main() -> None:
         default=(1, 1),
         help="Run only shard INDEX of TOTAL (1-based); every selected mutation lands in exactly one shard",
     )
+    parser.add_argument(
+        "--require-database",
+        action="store_true",
+        help="Exit with an error when DATABASE_URL is unset instead of skipping database mutations",
+    )
     args = parser.parse_args()
 
     selected = [m for m in MUTATIONS if not args.id or m.id in set(args.id)]
     if not os.environ.get("DATABASE_URL"):
+        if args.require_database:
+            parser.error("--require-database needs DATABASE_URL to locate a PostgreSQL server")
         deferred = [m for m in selected if m.requires_database]
         selected = [m for m in selected if not m.requires_database]
         for mutation in deferred:
             print(f"{mutation.id}: SKIPPED — needs DATABASE_URL (a real-database contract)")
+    # Database mutations cost several times more per suite run, so each kind is
+    # dealt across the shards separately.
     shard_index, shard_total = args.shard
-    selected = selected[shard_index - 1 :: shard_total]
+    selected = [
+        mutation
+        for database in (False, True)
+        for mutation in [m for m in selected if m.requires_database is database][shard_index - 1 :: shard_total]
+    ]
 
     if args.list:
         for mutation in selected:
@@ -958,7 +986,7 @@ def main() -> None:
         shutil.copy2(path, backup)
         try:
             path.write_bytes(original.replace(old, mutation.new.encode(), 1))
-            outcome, summary = _run_suite(mutation.tests)
+            outcome, summary = _run_suite(mutation.tests, database=mutation.requires_database)
             if outcome is not SuiteOutcome.CAUGHT:
                 survivors.append(mutation)
             print(f"{mutation.id}: {outcome.value.upper()} | {summary}", flush=True)
