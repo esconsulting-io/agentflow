@@ -2432,6 +2432,10 @@ class KBDocumentModel(Base):
             sa.Computed("to_tsvector('english', content)", persisted=True),
         )
     )
+    # Field vectors, one fixed column per ``KB_VECTOR_FIELDS`` entry.
+    title_embedding = deferred(Column(VECTOR(1536), nullable=True))
+    description_embedding = deferred(Column(VECTOR(1536), nullable=True))
+    context_embedding = deferred(Column(VECTOR(1536), nullable=True))
 
     # File tracking for incremental updates
     source_file = Column(String(500), nullable=False)

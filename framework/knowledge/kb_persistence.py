@@ -201,6 +201,17 @@ def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any
 
 def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
     """Build a stable fingerprint for fields that affect indexed chunks."""
+    return kb_cache_fingerprint_of(kb_cache_fingerprint_payload(kb))
+
+
+def kb_cache_fingerprint_of(payload: dict[str, Any]) -> str:
+    """Hash a ``kb_cache_fingerprint_payload`` into the stored fingerprint."""
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def kb_cache_fingerprint_payload(kb: "KnowledgeBase") -> dict[str, Any]:
+    """The settings that shape a KB's indexed chunks, as hashed into its cache fingerprint."""
     embedder = getattr(kb, "embedder", None)
     prepared_embedding_model = getattr(kb, "_prepared_embedding_model", None)
     payload = {
@@ -238,8 +249,7 @@ def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
         payload["semantic_chunking"] = semantic_chunking_fingerprint()
     elif chunking_strategy is ChunkingStrategy.TOKEN:
         payload["token_chunking"] = chonkie_token_chunking_fingerprint()
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return payload
 
 
 def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:

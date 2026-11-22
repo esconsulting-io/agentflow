@@ -49,8 +49,8 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
-def test_additional_vector_fields_reject_non_sql_identifiers():
-    with pytest.raises(ValueError, match="additional_vector_field"):
+def test_additional_vector_fields_reject_names_outside_the_fixed_set():
+    with pytest.raises(ValueError, match="Unknown vector fields"):
         PGVectorDB(
             dsn="postgresql://example.invalid/db",
             table_name="kb_documents",
@@ -101,7 +101,7 @@ async def test_body_only_similarity_equals_raw_cosine():
 
         # Non-zero title/field alphas even though NO title/field column exists:
         # renormalization over emitted terms must cancel them out.
-        results = await db._semantic_search(q, top_k=1, title_alpha=0.3, field_alphas={"summary": 0.2})
+        results = await db._semantic_search(q, top_k=1, title_alpha=0.3, field_alphas={"description": 0.2})
         assert len(results) == 1
         expected = _cosine(q, doc_emb)
         actual = float(results[0][1])

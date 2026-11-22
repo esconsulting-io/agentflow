@@ -62,17 +62,17 @@ def _make_kb_with_source(
             yield Document(
                 id="doc_0",
                 content="chunk zero",
-                metadata={"source_file": str(source_path), "document_title": "Title A", "summary": "Summary A"},
+                metadata={"source_file": str(source_path), "document_title": "Title A", "description": "Description A"},
             )
             yield Document(
                 id="doc_1",
                 content="chunk one",
-                metadata={"source_file": str(source_path), "document_title": "", "summary": None},
+                metadata={"source_file": str(source_path), "document_title": "", "description": None},
             )
             yield Document(
                 id="doc_2",
                 content="chunk two",
-                metadata={"source_file": str(source_path), "document_title": "Title C", "summary": "  "},
+                metadata={"source_file": str(source_path), "document_title": "Title C", "description": "  "},
             )
 
     fake_vector_db = MagicMock()
@@ -103,12 +103,12 @@ async def test_build_embeds_contents_and_multi_vector_fields_in_one_call(
 ) -> None:
     """One logical build => exactly one embed_documents call (one capacity reservation)."""
     embedder = VocabEmbedder()
-    kb, _ = _make_kb_with_source(monkeypatch, tmp_path, embedder, multi_vector_fields=["title", "summary"])
+    kb, _ = _make_kb_with_source(monkeypatch, tmp_path, embedder, multi_vector_fields=["title", "description"])
 
     await kb.build_or_load()
 
     assert len(embedder.calls) == 1
-    assert embedder.calls[0] == ["chunk zero", "chunk one", "chunk two", "Title A", "Title C", "Summary A"]
+    assert embedder.calls[0] == ["chunk zero", "chunk one", "chunk two", "Title A", "Title C", "Description A"]
 
 
 @pytest.mark.asyncio
@@ -132,7 +132,9 @@ async def test_multi_vector_result_shape_preserves_none_gaps(monkeypatch: pytest
     the pre-consolidation contract. This test passes on both the fan-out baseline
     and the single-call implementation."""
     embedder = VocabEmbedder()
-    kb, fake_vector_db = _make_kb_with_source(monkeypatch, tmp_path, embedder, multi_vector_fields=["title", "summary"])
+    kb, fake_vector_db = _make_kb_with_source(
+        monkeypatch, tmp_path, embedder, multi_vector_fields=["title", "description"]
+    )
 
     await kb.build_or_load()
 
@@ -143,7 +145,7 @@ async def test_multi_vector_result_shape_preserves_none_gaps(monkeypatch: pytest
         embedder.vector_for("chunk two"),
     ]
     assert kwargs["title_embeddings"] == [embedder.vector_for("Title A"), None, embedder.vector_for("Title C")]
-    assert kwargs["additional_field_embeddings"] == {"summary": [embedder.vector_for("Summary A"), None, None]}
+    assert kwargs["additional_field_embeddings"] == {"description": [embedder.vector_for("Description A"), None, None]}
 
 
 @pytest.mark.asyncio

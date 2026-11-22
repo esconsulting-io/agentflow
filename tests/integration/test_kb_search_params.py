@@ -63,9 +63,9 @@ async def test_multi_kb_search_gives_every_kb_its_own_weights(processing_tenant,
         processing_tenant,
         f"weighted-{uuid.uuid4().hex[:8]}",
         "The quantum flux ledger records calibration events.",
-        multi_vector_fields=["summary"],
+        multi_vector_fields=["description"],
         default_title_alpha=0.9,
-        default_field_alphas={"summary": 0.8},
+        default_field_alphas={"description": 0.8},
     )
     plain_id = await _kb_with_chunk(
         processing_tenant,
@@ -91,14 +91,14 @@ async def test_multi_kb_search_gives_every_kb_its_own_weights(processing_tenant,
         response = await search_multiple_kbs(knowledge_bases=[weighted, plain], params=params)
 
         assert response["total_results"] == 2
-        assert sent_weights == {weighted_id: (0.9, {"summary": 0.8}), plain_id: (0.2, {})}
+        assert sent_weights == {weighted_id: (0.9, {"description": 0.8}), plain_id: (0.2, {})}
 
         sent_weights.clear()
         caller_params = SearchParams(search_type="keyword", top_k=5)
         await weighted.search("quantum flux", params=caller_params)
         await plain.search("quantum flux", params=caller_params)
 
-        assert sent_weights == {weighted_id: (0.9, {"summary": 0.8}), plain_id: (0.2, {})}
+        assert sent_weights == {weighted_id: (0.9, {"description": 0.8}), plain_id: (0.2, {})}
         assert (caller_params.query, caller_params.title_alpha, caller_params.field_alphas) == ("", None, None)
         with pytest.raises(FrozenInstanceError):
             caller_params.title_alpha = 0.5  # type: ignore[misc]

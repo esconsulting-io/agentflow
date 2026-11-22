@@ -34,6 +34,7 @@ from framework.knowledge.chunking import (
     resolve_chunking_config,
 )
 from framework.knowledge.exceptions import IndexingError
+from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
@@ -120,20 +121,14 @@ async def _materialize_uploads(files: list[UploadFile]) -> tuple[list[dict[str, 
 
 def _base_preview_suggestions(
     metadata_keys: set[str],
-    field_candidates: set[str],
     *,
     enable_llm_enrichment: bool,
     include_extended_fields: bool = True,
 ) -> dict[str, Any]:
-    multi_vector_fields = [
-        field for field in ("title", "section_title", "summary", "description") if field in field_candidates
-    ]
-    if not multi_vector_fields:
-        multi_vector_fields = ["title", "summary"]
-
     suggestions = {
         "kb_metadata_keys": sorted(metadata_keys)[:20],
-        "multi_vector_fields": multi_vector_fields,
+        # ``context`` is not offered: it is added for every KB with a contextual model.
+        "multi_vector_fields": [field for field in KB_VECTOR_FIELDS if field != "context"],
         "llm_enrichment_recommended": enable_llm_enrichment
         or any(key in metadata_keys for key in ("keywords", "llm_summary")),
     }
@@ -203,7 +198,6 @@ async def preview_knowledge_base(
         # Process each file individually using the appropriate source and config
         results: list[dict[str, Any]] = []
         metadata_keys = set()
-        field_candidates = {"title", "section_title", "summary", "description"}  # defaults
         supported_strategies = get_supported_chunking_strategies()
         strategy_override = _parse_strategy_or_400(chunking_strategy)
         warnings: list[str] = []
@@ -245,18 +239,8 @@ async def preview_knowledge_base(
                 gen = src.load()
                 count = 0
                 async for doc in gen:  # type: ignore
-                    # Collect metadata keys for suggestions
-                    try:
-                        if isinstance(doc.metadata, dict):
-                            for k, v in doc.metadata.items():
-                                metadata_keys.add(k)
-                                if isinstance(v, (str, int, float)) and v not in (
-                                    None,
-                                    "",
-                                ):
-                                    field_candidates.add(k)
-                    except (AttributeError, TypeError):
-                        pass
+                    if isinstance(doc.metadata, dict):
+                        metadata_keys.update(doc.metadata)
 
                     qm = (doc.metadata or {}).get("chunk_quality") or {}
                     token_count = qm.get("token_count") or (doc.metadata or {}).get("token_count") or 0
@@ -331,7 +315,6 @@ async def preview_knowledge_base(
 
                     suggestions = _base_preview_suggestions(
                         metadata_keys,
-                        field_candidates,
                         enable_llm_enrichment=enable_llm_enrichment,
                         include_extended_fields=False,
                     )
@@ -373,7 +356,6 @@ async def preview_knowledge_base(
 
         suggestions = _base_preview_suggestions(
             metadata_keys,
-            field_candidates,
             enable_llm_enrichment=enable_llm_enrichment,
         )
 
@@ -488,7 +470,6 @@ async def preview_website_knowledge_base(
 
     page_map: OrderedDict[str, dict[str, Any]] = OrderedDict()
     metadata_keys: set[str] = set()
-    field_candidates = {"title", "description", "section_title", "summary"}
 
     try:
         async for doc in source.load():  # type: ignore
@@ -514,10 +495,7 @@ async def preview_website_knowledge_base(
             if len(chunks) >= max_chunks_per_page:
                 continue
 
-            for key, value in metadata.items():
-                metadata_keys.add(str(key))
-                if isinstance(value, (str, int, float)) and value not in (None, ""):
-                    field_candidates.add(str(key))
+            metadata_keys.update(str(key) for key in metadata)
 
             quality = {
                 "token_count": metadata.get("token_count") or 0,
@@ -578,7 +556,6 @@ async def preview_website_knowledge_base(
         },
         "suggestions": _base_preview_suggestions(
             metadata_keys,
-            field_candidates,
             enable_llm_enrichment=enable_llm_enrichment,
         ),
     }

@@ -10,11 +10,13 @@ import math
 import re
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 
+from app.api_errors import ApiError
 from app.endpoints.knowledge_bases.authorization import knowledge_base_name_exists
 from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
 from framework.knowledge.icon_contract import validate_kb_icon
+from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
 from framework.models.enums import AnimationType
 from framework.plugins.contracts import ScopeRef
@@ -283,6 +285,17 @@ def parse_kb_metadata_field(field_value: str | None) -> dict[str, Any] | None:
     return parsed
 
 
+def _reject_unknown_vector_fields(request_field: str, names: list[str]) -> None:
+    unknown = sorted(set(names) - set(KB_VECTOR_FIELDS))
+    if unknown:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "knowledge_base_vector_field_invalid",
+            f"{request_field} may only name the vector fields {', '.join(KB_VECTOR_FIELDS)}.",
+            {"field": request_field, "unknown": list(unknown), "allowed": list(KB_VECTOR_FIELDS)},
+        )
+
+
 def parse_multi_vector_fields(multi_vector_fields: str | None) -> list[str] | None:
     """
     Parse and validate multi_vector_fields JSON array.
@@ -295,6 +308,7 @@ def parse_multi_vector_fields(multi_vector_fields: str | None) -> list[str] | No
 
     Raises:
         HTTPException: If invalid format
+        ApiError: 422 when a name is outside ``KB_VECTOR_FIELDS``
     """
     if not multi_vector_fields or not multi_vector_fields.strip():
         return None
@@ -307,12 +321,13 @@ def parse_multi_vector_fields(multi_vector_fields: str | None) -> list[str] | No
     # Strict validation
     if not isinstance(parsed, list):
         raise HTTPException(
-            status_code=400, detail='multi_vector_fields must be a JSON array (e.g., ["title","summary"])'
+            status_code=400, detail='multi_vector_fields must be a JSON array (e.g., ["title","description"])'
         )
 
     if not all(isinstance(x, str) for x in parsed):
         raise HTTPException(status_code=400, detail="multi_vector_fields must be an array of strings")
 
+    _reject_unknown_vector_fields("multi_vector_fields", parsed)
     return parsed
 
 
@@ -328,6 +343,7 @@ def parse_field_alphas(default_field_alphas: str | None) -> dict[str, float] | N
 
     Raises:
         HTTPException: If invalid format or values out of range
+        ApiError: 422 when a key is outside ``KB_VECTOR_FIELDS``
     """
     if not default_field_alphas or not default_field_alphas.strip():
         return None
@@ -341,6 +357,7 @@ def parse_field_alphas(default_field_alphas: str | None) -> dict[str, float] | N
         raise HTTPException(
             status_code=400, detail="default_field_alphas must be a JSON object mapping field -> number"
         )
+    _reject_unknown_vector_fields("default_field_alphas", list(parsed))
 
     # Validate each value is a number between 0 and 1
     result = {}

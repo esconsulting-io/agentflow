@@ -60,7 +60,7 @@ def test_parse_url_patterns_allows_exact_pattern_limit() -> None:
 
 def test_parse_field_alphas_rejects_non_finite_numbers() -> None:
     with pytest.raises(HTTPException) as exc:
-        parse_field_alphas('{"summary": NaN}')
+        parse_field_alphas('{"description": NaN}')
 
     assert exc.value.status_code == 400
     assert "must be a number between 0 and 1" in exc.value.detail

@@ -10,6 +10,12 @@ from typing import Any
 
 REMOVED_SOURCE_TYPES = frozenset({"url"})
 
+# The vector fields a knowledge base can index beside the chunk body, each in its fixed
+# ``kb_documents.<field>_embedding`` column. ``title`` embeds the document title (the section
+# heading when the document has none); ``context`` holds contextual-retrieval text and is added
+# for every KB with a contextual model.
+KB_VECTOR_FIELDS: tuple[str, ...] = ("title", "description", "context")
+
 
 class RemovedKnowledgeSourceTypeError(ValueError):
     """A stored knowledge base uses a source type that AgentFlow no longer supports.
@@ -110,14 +116,19 @@ class KBConfig:
         if self.collection_name is None:
             self.collection_name = self.name
 
+        unknown_fields = sorted(set(self.multi_vector_fields) - set(KB_VECTOR_FIELDS))
+        if unknown_fields:
+            raise ValueError(
+                f"Knowledge base '{self.name}' names unknown vector fields {unknown_fields}; "
+                f"allowed fields are {list(KB_VECTOR_FIELDS)}"
+            )
+
         # Set multi-vector defaults
         if self.default_title_alpha is None:
             self.default_title_alpha = 0.1
         if self.default_field_alphas is None:
             # Only enable default field weighting for fields that are actually configured.
-            self.default_field_alphas = {
-                field: 0.05 for field in ("summary", "description") if field in self.multi_vector_fields
-            }
+            self.default_field_alphas = {field: 0.05 for field in ("description",) if field in self.multi_vector_fields}
         else:
             # Keep only valid numeric alphas for configured multi-vector fields.
             self.default_field_alphas = {

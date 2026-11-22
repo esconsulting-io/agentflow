@@ -27,6 +27,7 @@ from framework.database.connection import _build_tenant_database_url, get_curren
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.file_access import managed_file_read_predicate
+from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.metadata_filters import compile_metadata_filters
 from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
@@ -66,8 +67,6 @@ class DocumentChunkBatch:
 class _PreparedDocumentChunkBatch:
     document_id: str
     records: list[tuple]
-    title_updates: list[tuple[str, str]]
-    additional_updates: dict[str, list[tuple[str, str]]]
     native_dimension: int
     source_version: SourceVersion | None
     source_file: str
@@ -209,12 +208,9 @@ class PGVectorDB:
                 "(letters, digits, underscore; cannot start with a digit)"
             )
         resolved_fields = list(additional_vector_fields or [])
-        for field in resolved_fields:
-            if not isinstance(field, str) or not _VALID_SQL_IDENTIFIER_RE.fullmatch(field):
-                raise ValueError(
-                    f"Invalid additional_vector_field {field!r}: must be a valid SQL "
-                    "identifier (letters, digits, underscore; cannot start with a digit)"
-                )
+        unknown_fields = sorted(set(resolved_fields) - set(KB_VECTOR_FIELDS))
+        if unknown_fields:
+            raise ValueError(f"Unknown vector fields {unknown_fields}; allowed fields are {list(KB_VECTOR_FIELDS)}")
         self._pool: asyncpg.Pool | None = None
         self.table_name = table_name
         self.kb_id = kb_id
@@ -297,66 +293,58 @@ class PGVectorDB:
         return md
 
     async def _bootstrap(self):
-        """Create what Alembic does not own: an eval table and the configured field-vector columns.
+        """Create what Alembic does not own: an eval table.
 
-        Alembic owns the tenant ``kb_documents`` table and every index on it, so
-        a KB without field vectors runs no DDL here. Field-vector columns are
-        still added on first use until the fixed field set owns them in Alembic.
+        Alembic owns the tenant ``kb_documents`` table, its field-vector columns and every index on it, so a
+        ``kb_documents`` store runs no DDL here.
         """
         await self._ensure_pool()
-        if self.table_name == "kb_documents" and not self.additional_vector_fields:
+        if self.table_name == "kb_documents":
             return
         vector_type = f"VECTOR({EMBEDDING_STORAGE_DIMENSION})"
         async with self._pool.acquire() as conn:
-            if self.table_name != "kb_documents":
-                await conn.execute(
-                    f"""
-                    CREATE TABLE IF NOT EXISTS {self.table_name} (
-                        id TEXT PRIMARY KEY,
-                        kb_id TEXT NOT NULL,
-                        document_id TEXT NOT NULL,
-                        chunk_index INTEGER NOT NULL,
-                        source_file TEXT NOT NULL,
-                        s3_key TEXT,
-                        file_hash TEXT,
-                        content TEXT NOT NULL,
-                        chunk_metadata JSONB,
-                        embedding {vector_type},
-                        created_at TIMESTAMPTZ DEFAULT NOW(),
-                        updated_at TIMESTAMPTZ DEFAULT NOW(),
-                        content_tsvector TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', content)) STORED
-                    );
-                    """
-                )
-                await conn.execute(
-                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
-                    f"ON {self.table_name}(kb_id, document_id, chunk_index);"
-                )
-                await conn.execute(
-                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx "
-                    f"ON {self.table_name}(kb_id, source_file, chunk_index);"
-                )
-                await conn.execute(
-                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta "
-                    f"ON {self.table_name} USING GIN (chunk_metadata);"
-                )
-                await conn.execute(
-                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts "
-                    f"ON {self.table_name} USING GIN (content_tsvector);"
-                )
-                await conn.execute(
-                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_emb_hnsw ON {self.table_name} "
-                    "USING hnsw (embedding vector_cosine_ops) WITH (m = 24, ef_construction = 200);"
-                )
-
-            for field in set(self.additional_vector_fields):
-                col = f"{field}_embedding"
-                await conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS {col} {vector_type};")
-                await conn.execute(
-                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_{field}_hnsw "
-                    f"ON {self.table_name} USING hnsw ({col} vector_cosine_ops) "
-                    f"WITH (m = 24, ef_construction = 200);"
-                )
+            await conn.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS {self.table_name} (
+                    id TEXT PRIMARY KEY,
+                    kb_id TEXT NOT NULL,
+                    document_id TEXT NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    source_file TEXT NOT NULL,
+                    s3_key TEXT,
+                    file_hash TEXT,
+                    content TEXT NOT NULL,
+                    chunk_metadata JSONB,
+                    embedding {vector_type},
+                    title_embedding {vector_type},
+                    description_embedding {vector_type},
+                    context_embedding {vector_type},
+                    created_at TIMESTAMPTZ DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ DEFAULT NOW(),
+                    content_tsvector TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', content)) STORED
+                );
+                """
+            )
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
+                f"ON {self.table_name}(kb_id, document_id, chunk_index);"
+            )
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx "
+                f"ON {self.table_name}(kb_id, source_file, chunk_index);"
+            )
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta "
+                f"ON {self.table_name} USING GIN (chunk_metadata);"
+            )
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts "
+                f"ON {self.table_name} USING GIN (content_tsvector);"
+            )
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_emb_hnsw ON {self.table_name} "
+                "USING hnsw (embedding vector_cosine_ops) WITH (m = 24, ef_construction = 200);"
+            )
 
     def managed_file_read_predicate(self, denied_param: str) -> str:
         """Apply exact file identities before ranking, counting or pagination."""
@@ -513,9 +501,23 @@ class PGVectorDB:
             document_id=batch.document_id,
             chunks=batch.chunks,
         )
+        field_vectors: dict[str, list[list[float] | None]] = {}
+        if batch.title_embeddings is not None and "title" in self.additional_vector_fields:
+            field_vectors["title"] = batch.title_embeddings
+        for field, vectors in (batch.additional_field_embeddings or {}).items():
+            if field in self.additional_vector_fields:
+                field_vectors[field] = vectors
+        for field, vectors in field_vectors.items():
+            if len(vectors) != len(batch.chunks):
+                raise ValueError(
+                    f"{field} vectors ({len(vectors)}) and chunks ({len(batch.chunks)}) count mismatch "
+                    f"for document {batch.document_id!r}"
+                )
+        field_literals = {
+            field: [None if vector is None else storage_literal(vector) for vector in vectors]
+            for field, vectors in field_vectors.items()
+        }
         records: list[tuple] = []
-        title_updates: list[tuple[str, str]] = []
-        additional_updates: dict[str, list[tuple[str, str]]] = {}
 
         for index, (chunk, embedding) in enumerate(zip(batch.chunks, batch.embeddings, strict=True)):
             md = chunk.metadata or {}
@@ -539,19 +541,9 @@ class PGVectorDB:
                     batch.s3_key,
                     batch.file_hash,
                     storage_literal(embedding),
+                    *(field_literals[field][index] if field in field_literals else None for field in KB_VECTOR_FIELDS),
                 )
             )
-
-            if batch.title_embeddings is not None and index < len(batch.title_embeddings):
-                title_embedding = batch.title_embeddings[index]
-                if title_embedding is not None:
-                    title_updates.append((canonical_id, storage_literal(title_embedding)))
-
-            if batch.additional_field_embeddings:
-                for field, embeddings in batch.additional_field_embeddings.items():
-                    if index >= len(embeddings) or embeddings[index] is None:
-                        continue
-                    additional_updates.setdefault(field, []).append((canonical_id, storage_literal(embeddings[index])))
 
         seen_ids: set[str] = set()
         unique_records: list[tuple] = []
@@ -566,8 +558,6 @@ class PGVectorDB:
         return _PreparedDocumentChunkBatch(
             document_id=batch.document_id,
             records=unique_records,
-            title_updates=title_updates,
-            additional_updates=additional_updates,
             native_dimension=native_dimension,
             source_version=batch.source_version,
             source_file=batch.source_file,
@@ -589,35 +579,12 @@ class PGVectorDB:
                 f"""
             INSERT INTO {self.table_name}
             (id, kb_id, document_id, chunk_index, content, chunk_metadata,
-             source_file, s3_key, file_hash, embedding, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector, COALESCE($11, NOW()))
+             source_file, s3_key, file_hash, embedding,
+             title_embedding, description_embedding, context_embedding, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector,
+                    $11::vector, $12::vector, $13::vector, COALESCE($14, NOW()))
             """,
                 records_with_timestamp,
-            )
-
-        title_updates = [update for batch in batches for update in batch.title_updates]
-        if title_updates:
-            title_column = (
-                "title_embedding"
-                if "title" in self.additional_vector_fields
-                else ("section_title_embedding" if "section_title" in self.additional_vector_fields else None)
-            )
-            if title_column:
-                await conn.executemany(
-                    f"UPDATE {self.table_name} SET {title_column} = $2::vector WHERE id = $1;",
-                    title_updates,
-                )
-
-        additional_updates: dict[str, list[tuple[str, str]]] = {}
-        for batch in batches:
-            for field, updates in batch.additional_updates.items():
-                additional_updates.setdefault(field, []).extend(updates)
-        for field, updates in additional_updates.items():
-            if field not in self.additional_vector_fields or not updates:
-                continue
-            await conn.executemany(
-                f"UPDATE {self.table_name} SET {field}_embedding = $2::vector WHERE id = $1;",
-                updates,
             )
 
     async def _lock_source_batches(
@@ -984,8 +951,6 @@ class PGVectorDB:
                     _PreparedDocumentChunkBatch(
                         document_id=document_id,
                         records=[],
-                        title_updates=[],
-                        additional_updates={},
                         native_dimension=0,
                         source_version=None,
                         source_file="",
@@ -1299,14 +1264,7 @@ class PGVectorDB:
         local_field_alphas = {
             f: max(0.0, float(a)) for f, a in (field_alphas or {}).items() if f in self.additional_vector_fields
         }
-        has_title = local_title_alpha > 0.0 and (
-            "title" in self.additional_vector_fields or "section_title" in self.additional_vector_fields
-        )
-
-        def _field_col(field: str) -> str:
-            if field in ("title", "section_title"):
-                return "title_embedding" if field == "title" else "section_title_embedding"
-            return f"{field}_embedding"
+        has_title = local_title_alpha > 0.0 and "title" in self.additional_vector_fields
 
         # Renormalize the blend weights over exactly the EMITTED terms so they
         # sum to 1.0. The body weight is the clamped residual after the
@@ -1354,7 +1312,7 @@ class PGVectorDB:
         probes: list[tuple[str, str]] = []
 
         if has_title:
-            title_col = "title_embedding" if "title" in self.additional_vector_fields else "section_title_embedding"
+            title_col = "title_embedding"
             title_ph = _bind_vec(query_embedding)
             blend_terms.append(
                 f"COALESCE((1 - (t.{title_col} <=> {title_ph})), 0) * {_bind_weight(norm_weights['title'])}"
@@ -1363,7 +1321,7 @@ class PGVectorDB:
                 probes.append((title_col, title_ph))
 
         for field in local_field_alphas:
-            col = _field_col(field)
+            col = f"{field}_embedding"
             field_ph = _bind_vec(query_embedding)
             w_name = f"field:{field}"
             blend_terms.append(f"COALESCE((1 - (t.{col} <=> {field_ph})), 0) * {_bind_weight(norm_weights[w_name])}")

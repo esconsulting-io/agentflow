@@ -64,21 +64,19 @@ async def test_materialized_preview_uploads_return_cleanup_handles(
 def test_base_preview_suggestions_keeps_sse_payload_compatible() -> None:
     suggestions = preview._base_preview_suggestions(
         {"title", "keywords"},
-        {"title", "summary"},
         enable_llm_enrichment=False,
         include_extended_fields=False,
     )
 
     assert suggestions == {
         "kb_metadata_keys": ["keywords", "title"],
-        "multi_vector_fields": ["title", "summary"],
+        "multi_vector_fields": ["title", "description"],
         "llm_enrichment_recommended": True,
     }
 
 
 def test_base_preview_suggestions_includes_extended_fields_for_json_preview() -> None:
     suggestions = preview._base_preview_suggestions(
-        {"title"},
         {"title"},
         enable_llm_enrichment=False,
     )

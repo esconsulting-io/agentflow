@@ -1507,12 +1507,12 @@ class KnowledgeBase:
 
         if self.multi_vector_fields:
             requested_fields = set(self.multi_vector_fields)
-            if requested_fields & {"title", "section_title"}:
+            if "title" in requested_fields:
                 titles = [d.metadata.get("document_title") or d.metadata.get("section_title") or "" for d in documents]
                 _queue_optional_values("title", titles)
 
             for field in self.multi_vector_fields:
-                if field in ("title", "section_title"):
+                if field == "title":
                     continue
                 _queue_optional_values(field, [d.metadata.get(field, "") for d in documents])
 

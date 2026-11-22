@@ -174,7 +174,7 @@ def _cleanup_archive_temps(temp_paths: list[str], temp_dirs: list[str]) -> None:
     "",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=KnowledgeBaseCreateJobResponse,
-    responses=api_error_responses(400, 503),
+    responses=api_error_responses(400, 422, 503),
 )
 async def create_kb_from_files(
     request: Request,

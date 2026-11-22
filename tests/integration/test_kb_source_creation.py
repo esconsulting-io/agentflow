@@ -349,8 +349,8 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
         name=f"mixed-creation-{uuid4()}",
         description="Mixed creation",
         tenant=processing_tenant,
-        kb_metadata={"department": "Procurement"},
-        multi_vector_fields=["department"],
+        kb_metadata={"description": "Procurement"},
+        multi_vector_fields=["description"],
     )
     sources = _stage(
         kb,
@@ -391,7 +391,7 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
     async with kb.vector_db._pool.acquire() as conn:
         chunks = await conn.fetch(
             "SELECT document_id, source_file, s3_key, file_hash, chunk_metadata, "
-            "department_embedding IS NOT NULL AS optional_vector FROM kb_documents WHERE kb_id=$1 "
+            "description_embedding IS NOT NULL AS optional_vector FROM kb_documents WHERE kb_id=$1 "
             "ORDER BY document_id",
             kb.id,
         )

@@ -36,7 +36,7 @@ from framework.services.catalog_scope_policy import catalog_owner_path
     "/from-url",
     status_code=202,
     response_model=KnowledgeBaseCreateJobResponse,
-    responses=api_error_responses(400, 503),
+    responses=api_error_responses(400, 422, 503),
 )
 async def create_kb_from_url(
     request: Request,
