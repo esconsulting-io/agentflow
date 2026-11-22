@@ -10,8 +10,8 @@ import pytest
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
 from framework.knowledge import refresh
-from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -83,13 +83,13 @@ async def test_reindex_job_cannot_change_another_knowledge_bases_status(monkeypa
 
 @pytest.mark.asyncio
 async def test_reindex_failure_terminalizes_job_when_status_persistence_also_fails(monkeypatch):
-    kb = KnowledgeBase(name="Reindex failure", description="", tenant="tenant-a")
+    kb = make_knowledge_base(name="Reindex failure", description="", tenant="tenant-a")
     ownership = make_batch_job_ownership(str(uuid4()))
     job = _job(ownership.job_id, kb_id=kb.id, status="processing")
     job["metadata"]["config"]["source_versions"] = [{"document_id": "source.txt", "generation": str(uuid4())}]
     monkeypatch.setattr(refresh, "get_status", AsyncMock(return_value=job))
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
-    monkeypatch.setattr(kb, "_prepare_embedding_model", AsyncMock())
+    monkeypatch.setattr(kb, "adopt_tenant_embedding_model", AsyncMock())
     monkeypatch.setattr(
         refresh, "begin_source_processing", AsyncMock(side_effect=ValueError("Original is unavailable"))
     )

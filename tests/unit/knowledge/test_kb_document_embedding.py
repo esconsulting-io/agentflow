@@ -18,6 +18,7 @@ import pytest
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
 from framework.llm.retry_manager import RetryManager
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
 class VocabEmbedder:
@@ -48,7 +49,7 @@ def _make_kb_with_source(
 ) -> tuple[KnowledgeBase, MagicMock]:
     source_path = tmp_path / "dummy.txt"
     source_path.write_text("hello")
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="kb",
         description="test",
         source_paths=[str(source_path)],

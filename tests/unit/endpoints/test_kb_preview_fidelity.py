@@ -7,7 +7,7 @@ from fastapi import UploadFile
 import pytest
 
 from app.endpoints.knowledge_bases import preview
-from framework.knowledge.knowledge_base import KnowledgeBase
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -51,7 +51,7 @@ async def test_preview_and_ingestion_chunk_md_with_same_strategy(tmp_path: Path)
         chunk["metadata"]["chunking_strategy"] for file_result in preview_files for chunk in file_result["chunks"]
     }
 
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="preview-fidelity",
         description="",
         source_paths=[str(md_path)],
@@ -91,7 +91,7 @@ async def test_preview_and_ingestion_resolve_same_yaml_size_under_auto(
 
     md_path = tmp_path / "guide.md"
     md_path.write_text(MARKDOWN_TEXT)
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="preview-fidelity-auto",
         description="",
         source_paths=[str(md_path)],

@@ -6,6 +6,15 @@ import asyncpg
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.knowledge.kb_persistence import ConfigPath
+
+NEEDS_REINDEX_PATH: ConfigPath = ("source_config", "needs_reindex")
+
+
+def reindex_required_change() -> dict[ConfigPath, object]:
+    """The config change that flags one KB for reindex, for a writer's targeted row update."""
+    return {NEEDS_REINDEX_PATH: True}
+
 
 async def publish_rebuilt_index_state(
     conn: asyncpg.Connection,

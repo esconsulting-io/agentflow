@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run a real-provider KB enrichment and metadata-filter diagnostic.
 
-Prerequisites: OPENAI_API_KEY and network access to OpenAI. The probe uses a
-temporary FAISS knowledge base and removes all local fixtures on exit.
+Prerequisites: OPENAI_API_KEY, TENANT and network access to OpenAI. The probe uses a
+temporary knowledge base and removes all local fixtures on exit.
 """
 
 from __future__ import annotations
@@ -12,8 +12,10 @@ import os
 from pathlib import Path
 import tempfile
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import tenant_asyncpg_connection
 from framework.knowledge import KnowledgeBase, kb_registry
+from framework.knowledge.kb_config import KnowledgeBaseSettings
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
 from framework.llm.litellm_service import LiteLLMService
 from framework.services import ServiceRegistry
@@ -43,36 +45,41 @@ async def main() -> None:
                 encoding="utf-8",
             )
 
+            settings = KnowledgeBaseSettings.model_validate(
+                {
+                    "source_paths": [str(support_path), str(sales_path)],
+                    "embedding_model": DEFAULT_EMBEDDING_MODEL,
+                    "enrichment_schema": {
+                        "fields": [
+                            {
+                                "name": "category",
+                                "type": "category",
+                                "categories": _CATEGORIES,
+                                "category_mode": "single",
+                                "required": True,
+                            },
+                            {
+                                "name": "urgency",
+                                "type": "category",
+                                "categories": _URGENCIES,
+                                "category_mode": "single",
+                                "required": True,
+                            },
+                            {"name": "sentiment", "type": "sentiment", "required": True},
+                            {
+                                "name": "has_deadline",
+                                "type": "boolean",
+                                "prompt": "Does this document mention a deadline?",
+                            },
+                        ]
+                    },
+                }
+            )
             kb = KnowledgeBase(
-                name="manual_kb_enrichment",
-                description="Disposable real-provider enrichment diagnostic",
-                source_paths=[str(support_path), str(sales_path)],
-                source_type="file",
-                vector_db_type="faiss",
-                enrichment_schema={
-                    "fields": [
-                        {
-                            "name": "category",
-                            "type": "category",
-                            "categories": _CATEGORIES,
-                            "category_mode": "single",
-                            "required": True,
-                        },
-                        {
-                            "name": "urgency",
-                            "type": "category",
-                            "categories": _URGENCIES,
-                            "category_mode": "single",
-                            "required": True,
-                        },
-                        {"name": "sentiment", "type": "sentiment", "required": True},
-                        {
-                            "name": "has_deadline",
-                            "type": "boolean",
-                            "prompt": "Does this document mention a deadline?",
-                        },
-                    ]
-                },
+                "manual_kb_enrichment",
+                "Disposable real-provider enrichment diagnostic",
+                tenant=os.environ["TENANT"],
+                settings=settings,
             )
             await kb.save_to_database()
             await kb.initialize()

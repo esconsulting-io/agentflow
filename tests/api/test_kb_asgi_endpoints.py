@@ -49,6 +49,7 @@ from framework.services.scoped_config_effective_service import ScopedConfigEffec
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 from tests.fixtures.knowledge_base_detail import knowledge_base_detail_fixture
+from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock
 from tests.fixtures.settings import user_settings_fixture
@@ -72,7 +73,7 @@ class FakeKnowledgeBaseRecord:
     source_index_empty: bool = False
     available: bool = True
     description: str = "Test KB"
-    config: dict[str, Any] = field(default_factory=lambda: {"source_type": "file", "vector_db_type": "pgvector"})
+    config: dict[str, Any] = field(default_factory=stored_config)
     created_by_user_id: str = canonical_test_user_id("auth0|kb-test-user")
     created_at: datetime = field(default_factory=lambda: datetime(2025, 1, 1, tzinfo=timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime(2025, 1, 2, tzinfo=timezone.utc))
@@ -358,12 +359,11 @@ def _build_test_kb(
     vector_db: Any,
     search_documents: list[KBDocument] | None = None,
 ) -> KnowledgeBase:
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=name,
         description=description,
         source_paths=source_paths,
         source_type="file",
-        vector_db_type=vector_db_type,
         is_public=is_public,
         created_by_user_id=canonical_test_user_id("auth0|kb-test-user"),
         tenant="test-tenant",
@@ -1669,6 +1669,11 @@ async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, admin_us
         return None
 
     monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
+    monkeypatch.setattr(
+        create_from_files_endpoints,
+        "resolve_kb_embedding_model",
+        AsyncMock(return_value="openai/text-embedding-3-small"),
+    )
 
     try:
         _set_dependency_override(get_current_user, admin_user)
@@ -1696,6 +1701,11 @@ async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, admin_us
         return None
 
     monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
+    monkeypatch.setattr(
+        create_from_files_endpoints,
+        "resolve_kb_embedding_model",
+        AsyncMock(return_value="openai/text-embedding-3-small"),
+    )
 
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w") as zip_file:
@@ -1771,6 +1781,5 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
 
     assert response.status_code == 200, response.text
     assert kb.chunk_size is None
-    assert kb.source_config["needs_reindex"] is True
     assert written == [{("chunk_size",): None, ("source_config", "needs_reindex"): True}]
     detail.assert_awaited_once()

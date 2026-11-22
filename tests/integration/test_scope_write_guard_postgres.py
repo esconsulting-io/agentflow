@@ -46,6 +46,7 @@ from framework.services.scoped_resource_binding_service import (
 )
 from framework.services.tenant_mapping_service import TenantMappingService
 from tests.fixtures.catalog_ownership import drain_receipt
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _REFERENCE_WRITERS = (
@@ -252,7 +253,7 @@ class _Store:
                 agentflow_tenant="scope_guard",
             )
         elif kind == "kb-save":
-            kb = knowledge_base.KnowledgeBase(
+            kb = make_knowledge_base(
                 name=f"guard-{self.scope.scope_id}",
                 description="Owned KB",
                 tenant="scope_guard",
@@ -844,7 +845,7 @@ async def test_archived_owner_cannot_update_a_saved_kb(store: _Store) -> None:
             sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.owner_provider == store.provider)
         )
         await session.execute(store.state.update().values(archived=True))
-    kb = knowledge_base.KnowledgeBase(
+    kb = make_knowledge_base(
         name=f"guard-{store.scope.scope_id}",
         description="Forbidden replacement",
         tenant="scope_guard",
@@ -872,7 +873,7 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
     ids = []
     try:
         for index in range(2):
-            kb = knowledge_base.KnowledgeBase(
+            kb = make_knowledge_base(
                 name=f"legacy-{store.scope.scope_id}-{index}", description="Legacy KB", tenant="scope_guard"
             )
             try:

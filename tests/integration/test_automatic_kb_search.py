@@ -13,6 +13,7 @@ from framework.database.migration_models import Agent as AgentModel, AgentKnowle
 from framework.models.agent_models import AgentConfig
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.services.subagent_service import SubAgentService
+from tests.fixtures.knowledge_bases import stored_config
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -51,7 +52,7 @@ async def test_agent_update_round_trips_without_replacing_kb_assignments(process
     assert created.retrieval_mode == "both"
     kb_id = uuid4()
     async with db.async_session_factory() as session:
-        session.add(KnowledgeBaseModel(id=kb_id, name="Policies", config={}, is_public=True))
+        session.add(KnowledgeBaseModel(id=kb_id, name="Policies", config=stored_config(), is_public=True))
         await session.flush()
         session.add(AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=kb_id))
         await session.commit()
@@ -99,12 +100,13 @@ async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_ind
     parent_id, child_id, child_kb_id = str(uuid4()), str(uuid4()), uuid4()
     user_id = canonical_test_user_id("default-kb-scope-reader")
     public_kbs = [
-        KnowledgeBaseModel(id=uuid4(), name=f"Readable knowledge {i}", config={}, is_public=True) for i in range(50)
+        KnowledgeBaseModel(id=uuid4(), name=f"Readable knowledge {i}", config=stored_config(), is_public=True)
+        for i in range(50)
     ]
     private_kb = KnowledgeBaseModel(
         id=uuid4(),
         name="Another user's private knowledge",
-        config={},
+        config=stored_config(),
         is_public=False,
         created_by_user_id=canonical_test_user_id("another-kb-scope-reader"),
     )
@@ -113,7 +115,9 @@ async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_ind
             [
                 AgentModel(id=parent_id, name=f"ScopeParent{parent_id}", is_system_agent=False),
                 AgentModel(id=child_id, name=f"ScopeChild{child_id}", is_system_agent=False),
-                KnowledgeBaseModel(id=child_kb_id, name=f"Child knowledge {child_kb_id}", config={}, is_public=True),
+                KnowledgeBaseModel(
+                    id=child_kb_id, name=f"Child knowledge {child_kb_id}", config=stored_config(), is_public=True
+                ),
                 private_kb,
                 *public_kbs,
             ]

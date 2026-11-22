@@ -11,6 +11,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_s
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import ProcessedQuery, SearchParams, SearchResponse, SearchResult
 from framework.knowledge.search_orchestrator import ResultProcessor
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
 class FakeVectorDB:
@@ -31,7 +32,7 @@ class FakeVectorDB:
 
 
 def _kb_with_fake_vector(documents: list[dict] | None = None) -> KnowledgeBase:
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
     kb._vector_db = FakeVectorDB(documents)
     kb._db_backed = True
     kb._write_source_paths = AsyncMock(return_value=kb.id)  # type: ignore[method-assign]
@@ -65,7 +66,6 @@ async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(mo
     retry, leaving ``needs_reindex`` set forever.
     """
     from types import SimpleNamespace
-    from unittest.mock import MagicMock
 
     empty_file = tmp_path / "scan.txt"
     empty_file.write_text("")
@@ -73,8 +73,7 @@ async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(mo
     document_id = _document_id_for_source_identity(s3_key)
     kb = _kb_with_fake_vector([{"document_id": document_id, "content": "obsolete searchable content"}])
     kb._initialized = True
-    # knowledge_base.py binds these at module import, so patch the consuming module.
-    monkeypatch.setattr("framework.knowledge.knowledge_base.get_current_tenant", MagicMock(return_value="tenant-a"))
+    # knowledge_base.py binds this at module import, so patch the consuming module.
     monkeypatch.setattr(
         "framework.knowledge.knowledge_base.get_s3_service",
         lambda _tenant: SimpleNamespace(download_kb_file=AsyncMock(return_value=str(empty_file))),
@@ -93,7 +92,7 @@ async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(mo
 
 @pytest.mark.asyncio
 async def test_kb_search_applies_top_level_timeout(monkeypatch):
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
 
     async def slow_search(*_args, **_kwargs):
         await asyncio.sleep(0.05)
@@ -177,7 +176,7 @@ async def test_kb_search_closes_retrieval_span_without_marking_cancellation(monk
 
 @pytest.mark.asyncio
 async def test_explicit_rerank_fails_before_initialization_without_a_reranker():
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
 
     with pytest.raises(SearchError, match="rerank=True requested"):
         await kb.search("rerank", params=SearchParams(search_type="keyword", rerank=True))
@@ -212,7 +211,9 @@ async def test_multi_kb_timeout_includes_initialization(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rerank_false_overrides_configured_reranker():
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], reranker_model="reranker", tenant="tenant-a")
+    kb = make_knowledge_base(
+        name="kb", description="test", source_paths=[], reranker_model="reranker", tenant="tenant-a"
+    )
     fake_reranker = AsyncMock()
     fake_reranker.rerank = AsyncMock(return_value=[])
     kb._reranker = fake_reranker
@@ -245,7 +246,9 @@ async def test_reranking_honors_top_k_above_reranker_top_n():
             self.top_n = top_n
             return documents[:top_n] if top_n is not None else documents
 
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], reranker_model="reranker", tenant="tenant-a")
+    kb = make_knowledge_base(
+        name="kb", description="test", source_paths=[], reranker_model="reranker", tenant="tenant-a"
+    )
     assert kb.reranker_top_n == 10  # KB default — the floor we must exceed
     reranker = _CapturingReranker()
     kb._reranker = reranker
@@ -286,7 +289,9 @@ async def test_reranking_floor_holds_when_top_k_below_reranker_top_n():
             self.top_n = top_n
             return documents[:top_n] if top_n is not None else documents
 
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], reranker_model="reranker", tenant="tenant-a")
+    kb = make_knowledge_base(
+        name="kb", description="test", source_paths=[], reranker_model="reranker", tenant="tenant-a"
+    )
     assert kb.reranker_top_n == 10  # KB default — the floor, larger than top_k below
     reranker = _CapturingReranker()
     kb._reranker = reranker
@@ -316,7 +321,7 @@ async def test_reranking_floor_holds_when_top_k_below_reranker_top_n():
 
 @pytest.mark.asyncio
 async def test_keyword_search_with_default_mmr_does_not_embed_for_mmr(monkeypatch):
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
     kb._embedder = AsyncMock()
     kb._embedder.embed_query = AsyncMock(side_effect=AssertionError("keyword search should not embed for MMR"))
 
@@ -339,7 +344,7 @@ async def test_keyword_search_with_default_mmr_does_not_embed_for_mmr(monkeypatc
 
 @pytest.mark.asyncio
 async def test_kb_search_filters_managed_files_before_returning_chat_evidence(monkeypatch):
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
     blocked = Document(
         id="chunk-blocked",
         content="blocked content",
@@ -374,7 +379,7 @@ async def test_kb_search_filters_managed_files_before_returning_chat_evidence(mo
 
 @pytest.mark.asyncio
 async def test_kb_search_pushes_canonical_managed_file_denial_before_top_k(monkeypatch):
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
     kb._id = "kb-1"
     captured_filters = None
     captured_denials = None
@@ -419,7 +424,7 @@ async def test_kb_search_pushes_canonical_managed_file_denial_before_top_k(monke
 
 @pytest.mark.asyncio
 async def test_kb_search_pushes_legacy_file_alias_denial_before_top_k(monkeypatch):
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
     captured_filters = None
     captured_denials = None
 
@@ -461,7 +466,7 @@ async def test_kb_search_pushes_legacy_file_alias_denial_before_top_k(monkeypatc
 
 @pytest.mark.asyncio
 async def test_hybrid_search_does_not_reorder_branch_fused_results_with_mmr(monkeypatch):
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
     kb._embedder = AsyncMock()
     kb._attach_stored_embeddings = AsyncMock(  # type: ignore[method-assign]
         side_effect=AssertionError("hybrid search must not attach embeddings for MMR")
@@ -504,7 +509,7 @@ def test_kb_reranker_uses_configured_model(monkeypatch):
 
     monkeypatch.setattr("framework.knowledge.rerankers.litellm_reranker.LiteLLMReranker", _FakeReranker)
 
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="kb",
         description="test",
         source_paths=[],
@@ -518,14 +523,14 @@ def test_kb_reranker_uses_configured_model(monkeypatch):
 
 
 def test_kb_cache_fingerprint_changes_when_kb_metadata_changes():
-    base_kb = KnowledgeBase(
+    base_kb = make_knowledge_base(
         name="kb",
         description="test",
         source_paths=["s3://bucket/doc.pdf"],
         tenant="tenant-a",
         kb_metadata={"audience": "sales"},
     )
-    updated_kb = KnowledgeBase(
+    updated_kb = make_knowledge_base(
         name="kb",
         description="test",
         source_paths=["s3://bucket/doc.pdf"],
@@ -544,15 +549,3 @@ def test_metadata_filters_reject_unknown_operator():
 def test_metadata_filters_bound_list_length():
     with pytest.raises(ValueError, match="lists cannot exceed"):
         SearchParams(metadata_filters={"$or": [{"category": "finance"}] * 101})
-
-
-@pytest.mark.asyncio
-async def test_process_file_incrementally_raises_without_tenant_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A missing tenant context is a caller-contract violation, not a domain
-    outcome — it must raise instead of returning a status dict callers may
-    forget to inspect."""
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: None)
-
-    with pytest.raises(RuntimeError, match="Tenant context required"):
-        await kb.process_file_incrementally("knowledge_bases/kb/file.pdf")

@@ -703,13 +703,14 @@ async def test_system_catalog_preserves_empty_recovery_until_the_spec_is_removed
         config = await session.scalar(sa.text("SELECT config FROM knowledge_bases WHERE id=:id"), {"id": UUID(kb.id)})
         await session.commit()
     db = await get_database()
-    spec = SystemKBSpec(id=kb.id, name=kb.name, description=kb.description, agents=(), config=config)
-    result = await sync_system_kb_catalog(db, specs=[spec])
+    spec_config = {key: value for key, value in config.items() if key not in {"cache_fingerprint", "embedding_model"}}
+    spec = SystemKBSpec(id=kb.id, name=kb.name, description=kb.description, agents=(), config=spec_config)
+    result = await sync_system_kb_catalog(db, specs=[spec], tenant=kb._tenant)
     assert result["kbs_upserted"] == 1
     managed = await load_knowledge_base_without_initialization(kb.id, include_empty=True)
     assert managed is not None and await _source_index_empty(managed.id) is True and managed.available is False
     assert await load_knowledge_base_for_runtime(kb.id, include_unavailable=True) is None
-    assert (await sync_system_kb_catalog(db, specs=[]))["kbs_deactivated"] == 1
+    assert (await sync_system_kb_catalog(db, specs=[], tenant=kb._tenant))["kbs_deactivated"] == 1
     assert await load_knowledge_base_without_initialization(kb.id, include_empty=True) is None
     assert [(row.document_id, row.state) for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources] == [
         ("empty", "empty")

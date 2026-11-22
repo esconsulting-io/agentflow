@@ -31,6 +31,7 @@ from framework.knowledge.source_files import (
     register_source_files_in_session,
 )
 from framework.knowledge.source_jobs import submit_failed_source_retry_job, submit_uploaded_source_job
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -58,12 +59,12 @@ def _source(kb_id: str, document_id: str) -> SourceFileInput:
 @pytest.fixture
 async def field_vector_kb(processing_tenant, monkeypatch, tmp_path):
     """A KB with a title vector and the default chunk-context ``context`` vector, plus provider stubs."""
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=f"field-vectors-{uuid4()}",
         description="Field vector parity",
         tenant=processing_tenant,
         multi_vector_fields=["title"],
-        chunk_context_model="openai/gpt-5.4-mini",
+        contextual_model="openai/gpt-5.4-mini",
     )
     await kb.save_to_database()
     embed_calls: list[list[str]] = []

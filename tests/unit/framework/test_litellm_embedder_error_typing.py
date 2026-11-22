@@ -33,9 +33,9 @@ def _patch_resolve_tenant_model():
         return SimpleNamespace(model=model)
 
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+        "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
         new_callable=AsyncMock,
-        side_effect=_identity,
+        return_value=None,
     ):
         yield
 

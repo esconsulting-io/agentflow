@@ -9,12 +9,12 @@ import uuid
 import asyncpg
 import pytest
 
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.search_orchestrator import SearchExecutor
 from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
 
@@ -155,7 +155,7 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
 
         monkeypatch.setattr(pgvector_db, "tenant_asyncpg_connection", acquire)
         db = PGVectorDB(kb_id=kb_id)
-        kb = KnowledgeBase(name="Metadata sample", description="Public fixture")
+        kb = make_knowledge_base(name="Metadata sample", description="Public fixture")
         kb._id = kb_id
         kb._initialized = True
         kb._vector_db = db

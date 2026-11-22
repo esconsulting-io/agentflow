@@ -25,7 +25,7 @@ from framework.database.migration_models import (
 )
 from framework.decorators import agent
 from framework.knowledge.kb_persistence import build_kb_config_dict
-from framework.knowledge.knowledge_base import KnowledgeBase
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -57,7 +57,9 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
     columns = {"skill": "skill_id", "artifact_type": "artifact_id", "knowledge_base": "knowledge_base_id"}
     tables = {"skill": "skills", "artifact_type": "artifacts", "knowledge_base": "knowledge_bases"}
     paths = {"skill": "skills", "artifact_type": "artifact-types", "knowledge_base": "knowledge-bases"}
-    kb_config = build_kb_config_dict(KnowledgeBase(name=prefix, description="Owned fixture", tenant=processing_tenant))
+    kb_config = build_kb_config_dict(
+        make_knowledge_base(name=prefix, description="Owned fixture", tenant=processing_tenant)
+    )
 
     @agent(name=f"{prefix}-protected-fixture", admin_only=True, icon="cpu_chip")
     class ProtectedCatalogAgent(RuntimeAgent):

@@ -31,6 +31,7 @@ from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.memory_policy import MemoryPolicy
 import framework.prompts  # noqa: F401 - discover the production builders
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
+from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
@@ -149,7 +150,7 @@ async def preparation_fixture(monkeypatch, count):
                             id=ident,
                             name=name,
                             description="KB fixture",
-                            config={},
+                            config=stored_config(),
                             is_public=True,
                             is_active=True,
                             available=True,

@@ -4,10 +4,10 @@ from uuid import uuid4
 import pytest
 
 from app.endpoints.knowledge_bases.list_get import _catalog_fields
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
 from framework.knowledge.processing_status import get_processing_status
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 @pytest.mark.parametrize("status", [None, "ready", "processing", "failed"])
 def test_catalog_reports_only_recorded_status(source_type, status):
     source_config = {"processing_status": status}
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="Recorded status",
         description="",
         tenant="status-test",
@@ -28,7 +28,7 @@ def test_catalog_reports_only_recorded_status(source_type, status):
         "id": str(uuid4()),
         "name": kb.name,
         "description": "",
-        "config": {"source_type": source_type, "source_config": source_config},
+        "config": build_kb_config_dict(kb),
         "is_public": True,
         "created_by_user_id": None,
         "created_at": now,
@@ -51,7 +51,7 @@ def test_catalog_reports_only_recorded_status(source_type, status):
 
 
 def test_processing_transitions_do_not_invalidate_the_index():
-    kb = KnowledgeBase(name="Status fingerprint", description="", tenant="status-test", source_config={})
+    kb = make_knowledge_base(name="Status fingerprint", description="", tenant="status-test", source_config={})
     fingerprint = build_kb_cache_fingerprint(kb)
     for status in (None, "queued", "processing", "ready", "failed"):
         kb.source_config["processing_status"] = status

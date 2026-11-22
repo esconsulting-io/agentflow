@@ -1,6 +1,7 @@
 """Bulk metadata discovery preserves access boundaries and bounded cold reads."""
 
 from contextlib import asynccontextmanager
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -15,6 +16,7 @@ from app.asgi import app
 from app.endpoints.knowledge_bases import filter as metadata_routes, list_get
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
 from framework.knowledge.knowledge_base import KnowledgeBase
+from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database, pytest.mark.asyncio]
@@ -29,9 +31,10 @@ async def catalog(monkeypatch):
     owner = authenticated_principal_fixture(user_id="auth0|metadata-owner", tenant_name="test-tenant")
     async with engine.connect() as connection, connection.begin():
         await connection.execute(
-            text("""
+            text(f"""
                 CREATE TEMP TABLE knowledge_bases (
-                    id uuid PRIMARY KEY, name text, description text DEFAULT '', config jsonb DEFAULT '{}',
+                    id uuid PRIMARY KEY, name text, description text DEFAULT '',
+                    config jsonb DEFAULT '{json.dumps(stored_config())}',
                     is_public boolean DEFAULT true, created_by_user_id text, is_active boolean DEFAULT true,
                     available boolean DEFAULT true, source_index_empty boolean DEFAULT false,
                     owner_provider text, owner_scope_type text, owner_scope_id text,

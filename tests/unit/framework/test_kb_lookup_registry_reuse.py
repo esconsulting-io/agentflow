@@ -21,9 +21,11 @@ import pytest
 from framework.context.tool_context import clear_context
 from framework.knowledge import kb_lookup, kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.knowledge.kb_persistence import build_kb_config_dict
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = pytest.mark.unit
@@ -105,32 +107,9 @@ def _record(kb_id: str, name: str, updated_at: datetime) -> SimpleNamespace:
 
 
 def _db_config() -> dict:
-    return {
-        "source_paths": [],
-        "source_type": "file",
-        "tenant": "tenant-a",
-        "tags": [],
-        "group": "Knowledge Bases",
-        "icon": "circle_stack",
-        "icon_variant": "outline",
-        "icon_color": "blue",
-        "animation_type": "none",
-        "chunk_size": 1000,
-        "overlap_percentage": 0.15,
-        "chunking_strategy": None,
-        "vector_db_type": "pgvector",
-        "contextual_model": None,
-        "enrichment_schema": None,
-        "reranker_model": None,
-        "multi_vector_fields": None,
-        "contextual_batch_size": 10,
-        "context_max_chars": 2500,
-        "default_title_alpha": None,
-        "default_field_alphas": None,
-        "reranker_top_n": 5,
-        "query_processor_config": None,
-        "source_config": {},
-    }
+    return build_kb_config_dict(
+        make_knowledge_base(chunk_size=1000, context_max_chars=2500, reranker_top_n=5, icon="circle_stack")
+    )
 
 
 def _real_kb(
@@ -146,7 +125,7 @@ def _real_kb(
     open a real vector-db connection — the embedder, its query LRU, and the
     registry caching under test are all genuine.
     """
-    kb = KnowledgeBase(name=name, description="d", source_paths=source_paths or [], tenant="tenant-a")
+    kb = make_knowledge_base(name=name, description="d", source_paths=source_paths or [], tenant="tenant-a")
     kb._id = kb_id
     kb._db_backed = True
     kb.updated_at = updated_at
@@ -184,8 +163,8 @@ def _mock_embedding_io(admitted_budget_context):
             side_effect=_noop_capacity,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-small")),
+            "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.LiteLLMEmbedder._require_embedding_pricing",
@@ -276,6 +255,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         owner_scope_id="downtown",
     )
     monkeypatch.setattr("framework.knowledge.knowledge_base.get_database", AsyncMock(return_value=_Db([record])))
+    monkeypatch.setattr("framework.knowledge.knowledge_base.resolved_tenant_name", lambda: "tenant-a")
 
     kb = await KnowledgeBase.load_from_database(str(record.id))
 
@@ -407,7 +387,7 @@ async def test_concurrent_stale_runtime_loads_single_flight(monkeypatch):
 @pytest.mark.parametrize("source_paths", [["https://example.com/docs"], []])
 async def test_registration_connects_persisted_kbs_without_loading_sources(source_paths: list[str]) -> None:
     """Registration opens PGVector without crawling or downloading sources."""
-    kb = KnowledgeBase(name="KB One", description="d", source_paths=source_paths, tenant="tenant-a")
+    kb = make_knowledge_base(name="KB One", description="d", source_paths=source_paths, tenant="tenant-a")
     kb._id = "kb-1"
     kb._db_backed = True
     kb._embedder = SimpleNamespace(initialize=AsyncMock())
@@ -585,8 +565,8 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             capacity,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-small")),
+            "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.LiteLLMEmbedder._require_embedding_pricing",

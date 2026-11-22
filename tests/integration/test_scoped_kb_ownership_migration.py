@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 import sys
@@ -23,6 +24,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge import system_kbs as system_kbs_module
 from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
 from framework.services import knowledge_base_scope_service
+from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
@@ -113,13 +115,18 @@ async def test_system_kb_catalog_sync_serializes_the_entire_transaction(monkeypa
             "sync_agent_tool_requirements",
             pause_before_commit,
         )
+        monkeypatch.setattr(
+            system_kbs_module,
+            "resolve_tenant_model",
+            AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-small")),
+        )
         contender: asyncio.Task[dict[str, int]] | None = None
         try:
-            contender = asyncio.create_task(sync_system_kb_catalog(database, specs=[spec]))
+            contender = asyncio.create_task(sync_system_kb_catalog(database, specs=[spec], tenant="kb-owner-migration"))
             await asyncio.wait_for(reached_transaction_tail.wait(), timeout=10)
 
             monkeypatch.setattr(system_kbs_module, "_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS", 0.1)
-            skipped = await sync_system_kb_catalog(database, specs=[skipped_spec])
+            skipped = await sync_system_kb_catalog(database, specs=[skipped_spec], tenant="kb-owner-migration")
             assert skipped["skipped_locked"] == 1
 
             async with session_factory() as observer:
@@ -165,13 +172,21 @@ async def test_omitted_scope_catalog_and_assignments_exclude_owned_knowledge_bas
                     sa.text("""
                         INSERT INTO knowledge_bases (id, name, config, is_public, available,
                             owner_provider, owner_scope_type, owner_scope_id)
-                        VALUES (CAST(:id AS uuid), :name, '{}'::jsonb, true, true,
+                        VALUES (CAST(:id AS uuid), :name, CAST(:config AS jsonb), true, true,
                             :provider, :scope_type, :scope_id)
                     """),
                     [
-                        {"id": legacy_id, "name": "Legacy", "provider": None, "scope_type": None, "scope_id": None},
+                        {
+                            "id": legacy_id,
+                            "name": "Legacy",
+                            "config": json.dumps(stored_config()),
+                            "provider": None,
+                            "scope_type": None,
+                            "scope_id": None,
+                        },
                         {
                             "id": scoped_id,
+                            "config": json.dumps(stored_config()),
                             "name": "Scoped secret",
                             "provider": "fabrikam",
                             "scope_type": "account",

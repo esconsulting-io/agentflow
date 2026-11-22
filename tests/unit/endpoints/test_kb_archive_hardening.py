@@ -16,6 +16,13 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.unit]
 
 
+@pytest.fixture(autouse=True)
+def _tenant_default_embedding_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        create_from_files, "resolve_kb_embedding_model", AsyncMock(return_value="openai/text-embedding-3-small")
+    )
+
+
 def _empty_request() -> Request:
     return Request({"type": "http", "headers": []})
 
@@ -164,9 +171,6 @@ async def _call_create_kb_from_files(**overrides):
 
 
 class _QueuedKb(SimpleNamespace):
-    async def _prepare_embedding_model(self) -> None:
-        return None
-
     async def close(self) -> None:
         return None
 
@@ -230,12 +234,13 @@ async def test_create_from_files_forwards_explicit_embedding_model(
     async def _validate_config(**_kwargs) -> None:
         validation_order.append("config")
 
-    async def _validate_embedding_model(model: str | None, tenant_id: str | None) -> None:
+    async def _validate_embedding_model(model: str | None, tenant_id: str | None) -> str:
         validation_order.append("embedding")
         validated.append((model, tenant_id))
+        return model or "openai/text-embedding-3-small"
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", _validate_embedding_model)
+    monkeypatch.setattr(create_from_files, "resolve_kb_embedding_model", _validate_embedding_model)
     created = _patch_inline_creation_success(monkeypatch, tmp_path)
     monkeypatch.setattr(create_from_files, "validate_kb_config", _validate_config)
 
@@ -448,7 +453,7 @@ async def test_unavailable_image_default_rejects_before_staging_or_creation(monk
     save = AsyncMock()
     construct = AsyncMock()
     monkeypatch.setattr(create_from_files, "validate_kb_config", AsyncMock())
-    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", AsyncMock())
+    monkeypatch.setattr(create_from_files, "resolve_kb_embedding_model", AsyncMock())
     monkeypatch.setattr(create_from_files, "default_file_image_text_config", select)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", save)
     monkeypatch.setattr(create_from_files, "create_kb_instance", construct)

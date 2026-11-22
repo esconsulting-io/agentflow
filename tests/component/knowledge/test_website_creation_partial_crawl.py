@@ -15,6 +15,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.refresh import _refresh_website
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.knowledge.sources.website import WebsiteIngestionError
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.component, pytest.mark.asyncio]
 
@@ -24,7 +25,7 @@ CHILD = "https://example.test/missing"
 
 @pytest.fixture
 def website_kb(monkeypatch):
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="test website",
         description="Course policies",
         tenant="tenant-partial-crawl",
@@ -35,8 +36,6 @@ def website_kb(monkeypatch):
     )
     kb._db_backed = True
     kb._initialized = True
-    kb._prepared_embedding_model = "test-embedding"
-    monkeypatch.setattr(kb, "_prepare_embedding_model", AsyncMock())
     monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
     embedder = SimpleNamespace(
         model="test-embedding",

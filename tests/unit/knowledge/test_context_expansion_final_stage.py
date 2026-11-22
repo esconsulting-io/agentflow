@@ -17,6 +17,7 @@ from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.unit]
 
@@ -77,12 +78,15 @@ def _hit(document_id: str, score: float) -> tuple[Document, float]:
 
 
 def _make_kb(hits: list[tuple[Document, float]]) -> tuple[KnowledgeBase, _FakeNeighborVectorDB]:
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
     kb._initialized = True
     vector_db = _FakeNeighborVectorDB(hits)
     kb._vector_db = vector_db  # type: ignore[assignment]
 
     class _FakeEmbedder:
+        async def prepare_model(self, tenant_id: str) -> str:
+            return kb.embedding_model
+
         async def embed_queries(self, queries: list[str]) -> list[list[float]]:
             return [[1.0, 0.0] for _ in queries]
 

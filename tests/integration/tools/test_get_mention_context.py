@@ -29,11 +29,11 @@ from framework.database.connection import close_database, get_database, tenant_c
 from framework.database.migration_models import Agent, Attachment, KnowledgeBaseModel
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge.kb_persistence import build_kb_config_dict
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.serialization import safe_json_serialize
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -83,7 +83,7 @@ def _kb_row(tenant: str, name: str, *, owner: str) -> KnowledgeBaseModel:
         id=uuid.uuid4(),
         name=name,
         description=description,
-        config=build_kb_config_dict(KnowledgeBase(name=name, description=description, tenant=tenant)),
+        config=build_kb_config_dict(make_knowledge_base(name=name, description=description, tenant=tenant)),
         is_public=False,
         created_by_user_id=owner,
     )
@@ -350,7 +350,7 @@ async def test_assigned_knowledge_base_that_fails_to_load_is_a_retryable_provide
     """Fails when an assigned KB whose search runtime cannot load resolves as success with ``searchable_by_you:
     false`` and "not assigned to you", or the load error text reaches the model."""
     broken = _kb_row(seeded.tenant, "Heronfield Broken Index", owner=_U1)
-    broken.config = {key: value for key, value in broken.config.items() if key != "vector_db_type"}
+    broken.config = {key: value for key, value in broken.config.items() if key != "embedding_model"}
     async with tenant_context(seeded.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:

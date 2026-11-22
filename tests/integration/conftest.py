@@ -25,6 +25,7 @@ from framework.database.connection import (
 )
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.tenant_discovery import build_tenant_database_url
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.session_database import clone_migrated_tenant
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
@@ -45,9 +46,8 @@ async def processing_tool_catalog(processing_tenant):
 async def source_kb(processing_tenant):
     """A real KB and vector store shared by custody and ingestion regression tests."""
     from framework.database.connection import get_async_session
-    from framework.knowledge.knowledge_base import KnowledgeBase
 
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=f"source-custody-{uuid.uuid4()}", description="Owned custody fixture", tenant=processing_tenant
     )
     await kb.save_to_database()

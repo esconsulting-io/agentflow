@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from framework.knowledge.knowledge_base import KnowledgeBase
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -34,6 +35,9 @@ class _FakeVectorDB:
         return before - len(self._documents)
 
 
+_KB_ID = "00000000-0000-4000-8000-000000000123"
+
+
 class _FakeS3Service:
     def __init__(self):
         self.delete_calls: list[dict[str, Any]] = []
@@ -49,16 +53,15 @@ def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB, s3_servi
     the real KB indexes plain files."""
     import os as _os
 
-    kb = KnowledgeBase.__new__(KnowledgeBase)
-    kb._id = "kb-123"
-    kb.vector_db_type = "pgvector"
+    kb = make_knowledge_base(
+        tenant="acme",
+        kb_id=_KB_ID,
+        source_paths=["/uploads/keep.pdf", "/uploads/drop_one.pdf", "/uploads/drop_two.pdf"],
+    )
     kb._vector_db = vector_db
-    kb.source_paths = ["/uploads/keep.pdf", "/uploads/drop_one.pdf", "/uploads/drop_two.pdf"]
-    kb._source = None
     # Default tests use non-DB-backed mode so source-path persistence is skipped;
     # tests that pin the persist contract flip _db_backed and patch
     # _write_source_paths to a recording AsyncMock.
-    kb._db_backed = False
 
     async def _fake_build_or_load(*, force_rebuild: bool = False) -> set[str]:  # noqa: ARG001
         # Mirror knowledge_base.build_or_load's plain-file document_id derivation:
@@ -68,11 +71,7 @@ def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB, s3_servi
     monkeypatch.setattr(kb, "build_or_load", _fake_build_or_load)
     monkeypatch.setattr(kb, "_create_source", lambda: None)
 
-    # Tenant context resolves to a fixed tenant; s3 service factory returns our stub.
-    monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.get_current_tenant",
-        lambda: "acme",
-    )
+    # The s3 service factory returns our stub.
     monkeypatch.setattr(
         "framework.knowledge.knowledge_base.get_s3_service",
         lambda _tenant: s3_service,
@@ -92,7 +91,7 @@ async def test_replace_files_persists_source_paths_for_db_backed_kb(monkeypatch:
 
     vector_db = _FakeVectorDB(
         documents=[
-            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": "knowledge_bases/kb-123/keep.pdf"},
+            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": f"knowledge_bases/{_KB_ID}/keep.pdf"},
         ]
     )
     s3 = _FakeS3Service()
@@ -135,7 +134,7 @@ async def test_replace_files_preserves_published_documents_when_rebuild_is_empty
         {
             "document_id": "published",
             "source_file": "/uploads/published.pdf",
-            "s3_key": "knowledge_bases/kb-123/published.pdf",
+            "s3_key": f"knowledge_bases/{_KB_ID}/published.pdf",
         }
     ]
     vector_db = _FakeVectorDB(documents=original_documents)
@@ -186,16 +185,16 @@ async def test_replace_files_restores_previous_source_state_when_rebuild_raises(
 async def test_replace_files_drops_orphan_chunks_and_s3_objects(monkeypatch: pytest.MonkeyPatch) -> None:
     vector_db = _FakeVectorDB(
         documents=[
-            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": "knowledge_bases/kb-123/keep.pdf"},
+            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": f"knowledge_bases/{_KB_ID}/keep.pdf"},
             {
                 "document_id": "drop_one",
                 "source_file": "/uploads/drop_one.pdf",
-                "s3_key": "knowledge_bases/kb-123/drop_one.pdf",
+                "s3_key": f"knowledge_bases/{_KB_ID}/drop_one.pdf",
             },
             {
                 "document_id": "drop_two",
                 "source_file": "/uploads/drop_two.pdf",
-                "s3_key": "knowledge_bases/kb-123/drop_two.pdf",
+                "s3_key": f"knowledge_bases/{_KB_ID}/drop_two.pdf",
             },
         ]
     )
@@ -209,10 +208,10 @@ async def test_replace_files_drops_orphan_chunks_and_s3_objects(monkeypatch: pyt
     assert sorted(vector_db.deleted_document_ids) == ["drop_one", "drop_two"]
     assert len(s3.delete_calls) == 1
     call = s3.delete_calls[0]
-    assert call["kb_id"] == "kb-123"
+    assert call["kb_id"] == _KB_ID
     assert sorted(call["s3_keys"]) == [
-        "knowledge_bases/kb-123/drop_one.pdf",
-        "knowledge_bases/kb-123/drop_two.pdf",
+        f"knowledge_bases/{_KB_ID}/drop_one.pdf",
+        f"knowledge_bases/{_KB_ID}/drop_two.pdf",
     ]
 
 
@@ -220,7 +219,7 @@ async def test_replace_files_drops_orphan_chunks_and_s3_objects(monkeypatch: pyt
 async def test_replace_files_preserves_s3_object_reused_by_reindexed_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    shared_s3_key = "knowledge_bases/kb-123/playbook.md"
+    shared_s3_key = f"knowledge_bases/{_KB_ID}/playbook.md"
     vector_db = _FakeVectorDB(
         documents=[
             {"document_id": "old-checkout-id", "source_file": "/old/playbook.md", "s3_key": shared_s3_key},
@@ -248,7 +247,7 @@ async def test_replace_files_no_op_when_no_orphans(monkeypatch: pytest.MonkeyPat
     """When the new paths cover every existing doc, nothing should be cleaned up."""
     vector_db = _FakeVectorDB(
         documents=[
-            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": "knowledge_bases/kb-123/keep.pdf"},
+            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": f"knowledge_bases/{_KB_ID}/keep.pdf"},
         ]
     )
     s3 = _FakeS3Service()
@@ -274,7 +273,7 @@ async def test_replace_files_swallows_botocore_client_error(monkeypatch: pytest.
 
     vector_db = _FakeVectorDB(
         documents=[
-            {"document_id": "drop", "source_file": "/uploads/drop.pdf", "s3_key": "knowledge_bases/kb-123/drop.pdf"},
+            {"document_id": "drop", "source_file": "/uploads/drop.pdf", "s3_key": f"knowledge_bases/{_KB_ID}/drop.pdf"},
         ]
     )
 
@@ -295,21 +294,6 @@ async def test_replace_files_swallows_botocore_client_error(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
-async def test_replace_files_skips_cleanup_for_non_pgvector_kb(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Non-PGVector backends don't expose ``list_documents``; orphan snapshot
-    must short-circuit cleanly so the rebuild still runs."""
-    vector_db = _FakeVectorDB(documents=[])
-    s3 = _FakeS3Service()
-    kb = _make_kb(monkeypatch, vector_db, s3)
-    kb.vector_db_type = "other"
-
-    await kb.replace_files(["/uploads/keep.pdf"])
-
-    assert vector_db.deleted_document_ids == []
-    assert s3.delete_calls == []
-
-
-@pytest.mark.asyncio
 async def test_replace_files_preserves_zip_extracted_documents(monkeypatch: pytest.MonkeyPatch) -> None:
     """A kept zip path must NOT cause its extracted documents to be flagged
     as orphans.
@@ -322,13 +306,17 @@ async def test_replace_files_preserves_zip_extracted_documents(monkeypatch: pyte
     vector_db = _FakeVectorDB(
         documents=[
             # Pre-rebuild: zip's extracted contents already indexed.
-            {"document_id": "report", "source_file": "report.pdf", "s3_key": "knowledge_bases/kb-123/report.pdf"},
-            {"document_id": "appendix", "source_file": "appendix.pdf", "s3_key": "knowledge_bases/kb-123/appendix.pdf"},
+            {"document_id": "report", "source_file": "report.pdf", "s3_key": f"knowledge_bases/{_KB_ID}/report.pdf"},
+            {
+                "document_id": "appendix",
+                "source_file": "appendix.pdf",
+                "s3_key": f"knowledge_bases/{_KB_ID}/appendix.pdf",
+            },
             # An unrelated doc that should be cleaned up.
             {
                 "document_id": "stale",
                 "source_file": "/uploads/stale.pdf",
-                "s3_key": "knowledge_bases/kb-123/stale.pdf",
+                "s3_key": f"knowledge_bases/{_KB_ID}/stale.pdf",
             },
         ]
     )
@@ -358,4 +346,4 @@ async def test_replace_files_preserves_zip_extracted_documents(monkeypatch: pyte
 
     # Only the unrelated stale doc should be cleaned up — extracted docs survive.
     assert vector_db.deleted_document_ids == ["stale"]
-    assert s3.delete_calls == [{"kb_id": "kb-123", "s3_keys": ["knowledge_bases/kb-123/stale.pdf"]}]
+    assert s3.delete_calls == [{"kb_id": _KB_ID, "s3_keys": [f"knowledge_bases/{_KB_ID}/stale.pdf"]}]

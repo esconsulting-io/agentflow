@@ -23,9 +23,9 @@ from framework.database.connection import get_database
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import VectorDBError
 from framework.knowledge.index_state import publish_rebuilt_index_state
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
 from framework.llm.embedding_dimensions import EmbeddingDimensionError
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.vector_store import tenant_asyncpg_dsn
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge, pytest.mark.asyncio]
@@ -42,7 +42,7 @@ def _unit(seed: int, dim: int) -> list[float]:
 
 
 async def _new_kb(tenant: str) -> str:
-    kb = KnowledgeBase(name=f"write-path-{uuid.uuid4()}", description="Write path fixture", tenant=tenant)
+    kb = make_knowledge_base(name=f"write-path-{uuid.uuid4()}", description="Write path fixture", tenant=tenant)
     await kb.save_to_database()
     return kb.id
 

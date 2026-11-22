@@ -29,7 +29,6 @@ from framework.knowledge import refresh
 from framework.knowledge.base import Document
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion, read_source_file_page
-from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.test_kb_source_ingestion import _failed_sources, _publish, _register, _source
@@ -246,19 +245,10 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
     kb, database = source_kb
     budget_context, _fence, _authority = funded_processing_tenant
     if outcome == "cold_worker_model":
-        # Creation resolved the tenant model; a fresh worker starts with the
-        # configured default until it prepares that same tenant policy.
-        monkeypatch.setattr("framework.knowledge.knowledge_base._shared_embedders", {})
+        # The KB stores a model other than the platform default; a fresh worker process with no prepared embedder
+        # pins and checks the same fingerprint, because the fingerprint names the stored model.
+        kb.embedding_model = "openai/text-embedding-3-large"
         kb._embedder = None
-
-        async def resolve_model(_self, _tenant):
-            return ResolvedTenantModel(
-                model="openai/text-embedding-3-large",
-                policy=TenantModelPolicy(mode="platform", configured_providers=frozenset(), allowed_models=frozenset()),
-            )
-
-        monkeypatch.setattr(LiteLLMEmbedder, "_resolve_model", resolve_model)
-        await kb._prepare_embedding_model()
         await write_kb_row(kb)
         monkeypatch.setattr("framework.knowledge.knowledge_base._shared_embedders", {})
     contents = {

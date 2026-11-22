@@ -17,6 +17,7 @@ from framework.budget.context import BudgetContext
 from framework.database.connection import get_async_session, get_current_tenant
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.creation_publication import CREATION_JOB_CONFIG_KEY
+from framework.knowledge.kb_config import KnowledgeBaseSettings
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import SourceFileInput, admit_initial_source_files_in_session
@@ -87,8 +88,11 @@ async def generate_and_persist_kb_description(
 
 
 def create_kb_instance(
+    *,
     name: str,
     description: str,
+    tenant: str,
+    embedding_model: str,
     source_paths: list[str],
     source_type: str,
     tags_list: list[str],
@@ -99,56 +103,65 @@ def create_kb_instance(
     chunk_size: int | None,
     overlap_percentage: float,
     chunking_strategy: str | None,
-    vector_db_type: str,
     kb_meta: dict[str, Any] | None,
     chunk_context_model: str | None,
-    enrichment_schema: Any | None,
+    enrichment_schema: dict[str, Any] | None,
     multi_vector_fields: list[str] | None,
     reranker_model: str | None,
     default_title_alpha: float | None,
     default_field_alphas_map: dict[str, float] | None,
-    is_public: bool = False,
-    created_by_user_id: str | None = None,
-    tenant: str | None = None,
-    embedding_model: str | None = None,
-    kb_id: str | None = None,
-    **kwargs: Any,
+    is_public: bool,
+    created_by_user_id: str,
+    owner_scope: ScopeRef | None,
+    kb_id: str,
+    source_config: dict[str, Any],
 ) -> KnowledgeBase:
-    """Build an unpersisted knowledge base from validated creation settings."""
-    kb = KnowledgeBase(
+    """Build an unpersisted knowledge base from validated creation settings.
+
+    A contextual model indexes the ``context`` field, which is added when the request did not name it. Field
+    weights apply to indexed fields only; a weight for a field the request does not index is not stored.
+    Each title weight and field weight defaults to the settings default when the request sends none.
+    """
+    fields = list(multi_vector_fields or [])
+    if chunk_context_model and "context" not in fields:
+        fields.append("context")
+    settings: dict[str, Any] = {
+        "source_type": source_type,
+        "source_paths": source_paths,
+        "chunk_size": chunk_size,
+        "overlap_percentage": overlap_percentage,
+        "chunking_strategy": chunking_strategy,
+        "embedding_model": embedding_model,
+        "tags": tags_list,
+        "group": group,
+        "icon": icon or "database",
+        "icon_color": icon_color or "blue",
+        "animation_type": animation_type or "none",
+        "enrichment_schema": enrichment_schema,
+        "contextual_model": chunk_context_model,
+        "multi_vector_fields": fields,
+        "reranker_model": reranker_model,
+        "source_config": source_config,
+    }
+    if default_title_alpha is not None:
+        settings["default_title_alpha"] = default_title_alpha
+    if default_field_alphas_map is not None:
+        settings["default_field_alphas"] = {
+            field: alpha for field, alpha in default_field_alphas_map.items() if field in fields
+        }
+    elif "description" in fields:
+        settings["default_field_alphas"] = {"description": 0.05}
+    return KnowledgeBase(
         name=name,
         description=description,
-        source_paths=source_paths,
+        tenant=tenant,
+        settings=KnowledgeBaseSettings.model_validate(settings),
         is_public=is_public,
         created_by_user_id=created_by_user_id,
-        tenant=tenant,
-        tags=tags_list,
-        group=group,
-        icon=icon or "database",
-        icon_color=icon_color or "blue",
-        icon_variant="outline",
-        animation_type=animation_type or "none",
-        source_type=source_type,
-        chunk_size=chunk_size,
-        overlap_percentage=overlap_percentage,
-        chunking_strategy=chunking_strategy,
-        embedding_model=embedding_model,
-        vector_db_type=vector_db_type or "pgvector",
+        owner_scope=owner_scope,
         kb_metadata=kb_meta,
-        chunk_context_model=chunk_context_model,
-        enrichment_schema=enrichment_schema,
-        multi_vector_fields=multi_vector_fields,
-        default_title_alpha=default_title_alpha,
-        default_field_alphas=default_field_alphas_map,
-        reranker_model=reranker_model,
-        **kwargs,
+        kb_id=kb_id,
     )
-    if kb_id is not None:
-        canonical_kb_id = str(uuid.UUID(kb_id))
-        if canonical_kb_id != kb_id:
-            raise ValueError("Knowledge-base ID must be a canonical UUID")
-        kb._id = canonical_kb_id
-    return kb
 
 
 def prepare_creation_source(

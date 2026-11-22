@@ -4,6 +4,7 @@ import pytest
 
 from framework.knowledge.kb_config import RemovedKnowledgeSourceTypeError
 from framework.knowledge.knowledge_base import KnowledgeBase
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.unit]
 
@@ -14,7 +15,7 @@ _MESSAGE = (
 
 
 def _legacy_url_kb(source_paths: list[str] | None = None) -> KnowledgeBase:
-    return KnowledgeBase(
+    return make_knowledge_base(
         name="Legacy URL KB",
         description="stored before the url source type was removed",
         source_type="url",

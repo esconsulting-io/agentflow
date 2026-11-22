@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
+from tests.fixtures.knowledge_bases import stored_config
 
 
 def _pg_available() -> bool:
@@ -46,7 +47,7 @@ async def seeded_kb_document():
                 id=kb_uuid,
                 name=f"test_kb_lookup_{kb_uuid.hex[:8]}",
                 description="kb_document_lookup unit fixture",
-                config={"vector_db": {"type": "pgvector"}},
+                config=stored_config(),
             )
         )
         session.add(

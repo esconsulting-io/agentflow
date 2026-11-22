@@ -1526,9 +1526,9 @@ class TestEmbedderErrorPropagation:
                 side_effect=RuntimeError("No key for provider 'openai'"),
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
-                side_effect=_pass_through_resolved_model,
+                return_value=None,
             ),
             pytest.raises(RuntimeError, match="No key for provider"),
         ):
@@ -1551,9 +1551,9 @@ class TestEmbedderErrorPropagation:
                 side_effect=RuntimeError("No key for provider 'openai'"),
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
-                side_effect=_pass_through_resolved_model,
+                return_value=None,
             ),
             pytest.raises(RuntimeError, match="No key for provider"),
         ):
@@ -1577,9 +1577,9 @@ class TestEmbedderErrorPropagation:
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
-                side_effect=_pass_through_resolved_model,
+                return_value=None,
             ),
             patch("litellm.aembedding", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
             pytest.raises(RuntimeError, match="Failed to generate embeddings"),
@@ -1604,9 +1604,9 @@ class TestEmbedderErrorPropagation:
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
-                side_effect=_pass_through_resolved_model,
+                return_value=None,
             ),
             patch("litellm.aembedding", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
             pytest.raises(RuntimeError, match="Failed to embed query"),
@@ -1745,9 +1745,9 @@ class TestBudgetGating:
                 side_effect=_identity,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
-                side_effect=_identity,
+                return_value=None,
             ),
         ):
             yield
@@ -1772,9 +1772,9 @@ class TestBudgetGating:
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
-                side_effect=_pass_through_resolved_model,
+                return_value=None,
             ),
             patch(
                 "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
@@ -1805,9 +1805,9 @@ class TestBudgetGating:
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
-                side_effect=_pass_through_resolved_model,
+                return_value=None,
             ),
             patch(
                 "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",

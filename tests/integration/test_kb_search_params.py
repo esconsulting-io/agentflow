@@ -16,16 +16,18 @@ import sqlalchemy as sa
 
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_async_session
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
 
 async def _kb_with_chunk(tenant: str, name: str, content: str, **settings) -> str:
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=name, description="search weight isolation", tenant=tenant, source_paths=["notes.txt"], **settings
     )
     await kb.save_to_database()
@@ -45,7 +47,9 @@ async def _kb_with_chunk(tenant: str, name: str, content: str, **settings) -> st
                 "kb_id": kb.id,
                 "document_id": document_id,
                 "content": content,
-                "metadata": json.dumps({"chunk_index": 0, "file_name": "notes.txt"}),
+                "metadata": json.dumps(
+                    {"chunk_index": 0, "file_name": "notes.txt", "kb_cache_fingerprint": build_kb_cache_fingerprint(kb)}
+                ),
                 "source_file": "notes.txt",
                 "s3_key": f"knowledge_bases/{kb.id}/notes.txt",
             },

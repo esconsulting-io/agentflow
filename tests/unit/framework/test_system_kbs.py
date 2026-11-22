@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -62,6 +63,17 @@ class _Session:
         self.rollbacks += 1
 
 
+@pytest.fixture(autouse=True)
+def _tenant_default_embedding_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    import framework.knowledge.system_kbs as system_kbs_module
+
+    monkeypatch.setattr(
+        system_kbs_module,
+        "resolve_tenant_model",
+        AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-small")),
+    )
+
+
 class _DB:
     def __init__(self) -> None:
         self.session = _Session()
@@ -118,7 +130,7 @@ async def test_sync_system_kbs_uses_insert_only_assignment_defaults():
         config={},
     )
 
-    await sync_system_kb_catalog(db, specs=[spec])
+    await sync_system_kb_catalog(db, specs=[spec], tenant="contoso")
 
     assignment_statements = [
         statement
@@ -172,7 +184,7 @@ async def test_sync_system_kbs_deactivates_removed_managed_kbs():
         config={},
     )
 
-    stats = await sync_system_kb_catalog(db, specs=[spec])
+    stats = await sync_system_kb_catalog(db, specs=[spec], tenant="contoso")
 
     stale_kb_statements = [
         statement
@@ -188,7 +200,7 @@ async def test_sync_system_kbs_deactivates_removed_managed_kbs():
 async def test_sync_system_kbs_empty_catalog_deactivates_all_managed_rows_and_assignments():
     db = _DB()
 
-    stats = await sync_system_kb_catalog(db, specs=[])
+    stats = await sync_system_kb_catalog(db, specs=[], tenant="contoso")
 
     statements = [statement for statement, _params in db.session.executed]
     assert not any("INSERT INTO knowledge_bases" in statement for statement in statements)
@@ -233,7 +245,7 @@ async def test_sync_system_kbs_with_sources_stays_catalog_only(monkeypatch: pyte
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(fail_load_from_database))
 
-    stats = await sync_system_kb_catalog(db, specs=[spec])
+    stats = await sync_system_kb_catalog(db, specs=[spec], tenant="contoso")
 
     assert stats["kbs_upserted"] == 1
     assert not any("kb_documents" in statement for statement, _params in db.session.executed)
@@ -258,13 +270,16 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
     )
     calls: list[str] = []
 
-    async def sync_catalog(_db: Any, *, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
+    async def sync_catalog(_db: Any, *, specs: list[SystemKBSpec] | None = None, tenant: str) -> dict[str, int]:
         calls.append(f"catalog:{len(specs or [])}")
         return {"kbs_upserted": len(specs or []), "kbs_deactivated": 0}
 
     class _FakeKB:
         _initialized = False
         _last_build_chunk_count: int | None = None
+
+        async def adopt_tenant_embedding_model(self) -> None:
+            return None
 
         async def initialize(self) -> None:
             calls.append("initialize")
@@ -285,7 +300,7 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(load_from_database))
     monkeypatch.setattr(system_kbs_module, "sync_system_kb_catalog", sync_catalog)
 
-    stats = await reindex_system_kb_sources(db, specs=[spec])
+    stats = await reindex_system_kb_sources(db, specs=[spec], tenant="contoso")
 
     assert stats["source_kbs_total"] == 1
     assert stats["source_kbs_indexed"] == 1
@@ -310,7 +325,7 @@ async def test_reindex_system_kb_sources_aborts_when_catalog_sync_is_locked(
     )
 
     with pytest.raises(RuntimeError, match="already running"):
-        await reindex_system_kb_sources(_DB(), specs=[])
+        await reindex_system_kb_sources(_DB(), specs=[], tenant="contoso")
 
 
 @pytest.mark.asyncio
@@ -332,6 +347,9 @@ async def test_reindex_system_website_does_not_count_preserved_old_index_as_succ
         _initialized = False
         _last_build_chunk_count: int | None = None
 
+        async def adopt_tenant_embedding_model(self) -> None:
+            return None
+
         async def initialize(self) -> None:
             self._initialized = True
 
@@ -349,7 +367,7 @@ async def test_reindex_system_website_does_not_count_preserved_old_index_as_succ
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(load_from_database))
     monkeypatch.setattr(system_kbs_module, "sync_system_kb_catalog", AsyncMock(return_value={}))
 
-    stats = await reindex_system_kb_sources(db, specs=[spec], force_rebuild=True)
+    stats = await reindex_system_kb_sources(db, specs=[spec], tenant="contoso", force_rebuild=True)
 
     assert stats["source_kbs_indexed"] == 0
     assert stats["source_kbs_failed"] == 1

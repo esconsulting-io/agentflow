@@ -9,11 +9,11 @@ from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
     parse_field_alphas,
     parse_url_patterns,
+    resolve_kb_embedding_model,
     resolve_overlap_percentage,
     validate_chunking_parameters,
     validate_chunking_strategy,
     validate_kb_config,
-    validate_kb_embedding_model,
     validate_website_crawl_config,
 )
 from framework.services.tenant_llm_service import TenantModelPolicyError
@@ -105,7 +105,7 @@ async def test_embedding_model_validation_rejects_whitespace_without_policy_look
     )
 
     with pytest.raises(HTTPException) as exc:
-        await validate_kb_embedding_model(" openai/text-embedding-3-large", "tenant-a")
+        await resolve_kb_embedding_model(" openai/text-embedding-3-large", "tenant-a")
 
     assert exc.value.status_code == 422
     assert "non-empty model id" in exc.value.detail
@@ -124,7 +124,7 @@ async def test_embedding_model_validation_maps_tenant_policy_errors() -> None:
         ),
         pytest.raises(HTTPException) as exc,
     ):
-        await validate_kb_embedding_model("openai/text-embedding-3-large", "tenant-a")
+        await resolve_kb_embedding_model("openai/text-embedding-3-large", "tenant-a")
 
     assert exc.value.status_code == 422
     assert exc.value.detail == "model unavailable"
@@ -233,7 +233,7 @@ async def test_embedding_model_validation_rejects_model_whose_vectors_cannot_be_
         )
 
         with pytest.raises(HTTPException) as exc:
-            await validate_kb_embedding_model(model_id, None)
+            await resolve_kb_embedding_model(model_id, None)
     finally:
         extension_contribution_registry.restore(snapshot)
 
@@ -248,4 +248,4 @@ async def test_embedding_model_validation_accepts_every_supported_catalog_model(
     from framework.llm.model_registry import get_supported_embedding_model_ids
 
     for model_id in get_supported_embedding_model_ids():
-        await validate_kb_embedding_model(model_id, None)
+        await resolve_kb_embedding_model(model_id, None)

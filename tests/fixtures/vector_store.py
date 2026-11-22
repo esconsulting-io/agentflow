@@ -6,13 +6,13 @@ import uuid
 
 from framework.database.connection import _build_tenant_database_url, resolved_tenant_name, tenant_asyncpg_connection
 from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.reads import chunk_metadata
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
 async def new_knowledge_base_id(tenant: str, *, name: str = "vector-store") -> str:
     """Persist an empty KB row in ``tenant`` so chunks can reference it."""
-    kb = KnowledgeBase(name=f"{name}-{uuid.uuid4()}", description="Vector store fixture", tenant=tenant)
+    kb = make_knowledge_base(name=f"{name}-{uuid.uuid4()}", description="Vector store fixture", tenant=tenant)
     await kb.save_to_database()
     return kb.id
 

@@ -42,7 +42,6 @@ from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
 from framework.knowledge.citation_locator import build_kb_document_locator
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.knowledge.sources import slide_deck
 from framework.plugins.contracts import ScopeRef
@@ -50,6 +49,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.vision import file_views
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import (
@@ -176,7 +176,7 @@ async def _kb_sources(tenant: str, directory: Path, agent_id: str) -> tuple[str,
     kb_dir.mkdir()
     (kb_dir / "kb_deck.pptx").write_bytes(_deck("KB intro slide", "KB timeline slide", "KB closing slide"))
     (kb_dir / "kb_report.pdf").write_bytes(build_pdf([Page([Text((72, 72), "KB report page")])]))
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="View File Sources",
         description="deck and report",
         source_paths=[str(kb_dir / "kb_deck.pptx"), str(kb_dir / "kb_report.pdf")],

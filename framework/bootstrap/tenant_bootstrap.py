@@ -759,7 +759,7 @@ async def _register_code_definitions() -> None:
 
 
 async def _sync_knowledge_bases(db: PostgreSQLDatabase, tenant: str) -> dict[str, int]:
-    return await sync_system_kb_catalog(db, specs=await load_tenant_system_kb_specs(tenant))
+    return await sync_system_kb_catalog(db, specs=await load_tenant_system_kb_specs(tenant), tenant=tenant)
 
 
 async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:

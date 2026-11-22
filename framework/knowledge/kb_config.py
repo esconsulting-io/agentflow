@@ -1,20 +1,35 @@
-"""
-KBConfig - Configuration dataclass for KnowledgeBase.
+"""The exact settings a knowledge base stores in ``knowledge_bases.config``.
 
-This module extracts the configuration parameters from KnowledgeBase
-into an immutable dataclass for better organization and type safety.
+``KnowledgeBaseSettings`` is the one model for those settings. A ``KnowledgeBase`` is constructed with it, its
+setting attributes read and write it, and its row config is the model's JSON dump plus the processing
+``cache_fingerprint``. A stored config is parsed exactly by ``parse_stored_config``: an unknown key, a missing key or
+a malformed value is an error, never a default.
 """
 
-from dataclasses import dataclass, field
-from typing import Any
+from __future__ import annotations
+
+import re
+from typing import Any, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
+
+from framework.knowledge.chunking import ChunkingStrategy
+from framework.knowledge.constants import DEFAULT_CONTEXT_MAX_CHARS
+from framework.knowledge.enrichment.models import EnrichmentSchema
 
 REMOVED_SOURCE_TYPES = frozenset({"url"})
 
 # The vector fields a knowledge base can index beside the chunk body, each in its fixed
 # ``kb_documents.<field>_embedding`` column. ``title`` embeds the document title (the section
-# heading when the document has none); ``context`` holds contextual-retrieval text and is added
-# for every KB with a contextual model.
+# heading when the document has none); ``context`` holds contextual-retrieval text and is
+# indexed by every KB with a contextual model.
 KB_VECTOR_FIELDS: tuple[str, ...] = ("title", "description", "context")
+
+VectorField = Literal["title", "description", "context"]
+KnowledgeBaseSourceType = Literal["file", "pdf", "docx", "powerpoint", "excel", "website", "url"]
+
+CACHE_FINGERPRINT_KEY = "cache_fingerprint"
+_FINGERPRINT_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 
 class RemovedKnowledgeSourceTypeError(ValueError):
@@ -33,126 +48,80 @@ class RemovedKnowledgeSourceTypeError(ValueError):
         )
 
 
-@dataclass
-class KBConfig:
-    """
-    Immutable configuration for a KnowledgeBase.
+class KnowledgeBaseSettings(BaseModel):
+    """A knowledge base's stored settings.
 
-    This dataclass contains all the configuration parameters for creating
-    a KnowledgeBase. By using a config object instead of 40+ parameters,
-    we get:
-    - Better IDE support and type checking
-    - Easier serialization/deserialization
-    - Clear separation of config vs runtime state
-    - Simpler KnowledgeBase.__init__
-
-    Example: KBConfig is built internally by ``KnowledgeBase.__init__``;
-    callers normally construct a ``KnowledgeBase`` with the same keyword
-    arguments and don't touch this dataclass directly.
+    Defaults apply only when code constructs new settings; ``parse_stored_config`` requires every field.
+    ``embedding_model`` has no default: it is the model the KB's chunks are embedded with, resolved for the tenant
+    when the KB is created and changed only by a rebuild (``KnowledgeBase.adopt_tenant_embedding_model``).
     """
 
-    # Required fields
-    name: str
-    description: str
+    model_config = ConfigDict(extra="forbid", strict=True, validate_assignment=True)
 
-    # Source configuration
-    source_paths: list[str] = field(default_factory=list)
-    source_type: str = "file"
+    source_type: KnowledgeBaseSourceType = "file"
+    source_paths: list[StrictStr] = Field(default_factory=list)
+    # Configured paths the last completed build produced no chunks for (empty extraction, vanished staging file).
+    chunkless_source_paths: list[StrictStr] = Field(default_factory=list)
+    # ``None`` means "auto": each file's per-document-type default size applies; an int overrides uniformly.
+    chunk_size: int | None = Field(default=None, gt=0)
+    overlap_percentage: float = Field(default=0.15, ge=0.0, lt=1.0, allow_inf_nan=False)
+    # ``None`` means each document type's default strategy.
+    chunking_strategy: ChunkingStrategy | None = Field(default=None, strict=False)
+    embedding_model: StrictStr = Field(min_length=1)
+    tags: list[StrictStr] = Field(default_factory=list)
+    group: StrictStr = "Knowledge Bases"
+    icon: StrictStr = "database"
+    icon_variant: StrictStr = "outline"
+    icon_color: StrictStr = "blue"
+    animation_type: StrictStr = "none"
+    enrichment_schema: EnrichmentSchema | None = Field(default=None, strict=False)
+    contextual_model: StrictStr | None = None
+    contextual_batch_size: int = Field(default=10, gt=0)
+    context_max_chars: int = Field(default=DEFAULT_CONTEXT_MAX_CHARS, gt=0)
+    multi_vector_fields: list[VectorField] = Field(default_factory=list)
+    default_title_alpha: float = Field(default=0.1, allow_inf_nan=False)
+    default_field_alphas: dict[VectorField, float] = Field(default_factory=dict)
+    reranker_model: StrictStr | None = None
+    reranker_top_n: int = Field(default=10, gt=0)
+    # Per-processor overrides for MultiQueryProcessor / HyDEProcessor, keyed "multi_query" / "hyde".
+    query_processor_config: dict[StrictStr, Any] = Field(default_factory=dict)
+    # Source-specific settings keyed by source kind (``website`` crawl knobs, the ``file`` image-text policy)
+    # plus the processing status and refresh/reindex flags their writers own.
+    source_config: dict[StrictStr, Any] = Field(default_factory=dict)
 
-    # Ownership / Tenant
-    is_public: bool = False
-    created_by_user_id: str | None = None  # Auth0 user ID
-    tenant: str | None = None  # Tenant name for S3 bucket scoping
+    @model_validator(mode="after")
+    def _vector_fields_are_consistent(self) -> Self:
+        if len(set(self.multi_vector_fields)) != len(self.multi_vector_fields):
+            raise ValueError(f"multi_vector_fields names a field twice: {self.multi_vector_fields}")
+        if self.contextual_model is not None and "context" not in self.multi_vector_fields:
+            raise ValueError("A knowledge base with a contextual model indexes the 'context' vector field")
+        unconfigured = sorted(set(self.default_field_alphas) - set(self.multi_vector_fields))
+        if unconfigured:
+            raise ValueError(f"default_field_alphas weights fields that are not indexed: {unconfigured}")
+        return self
 
-    # UI metadata
-    tags: list[str] = field(default_factory=list)
-    group: str = "Knowledge Bases"
-    icon: str = "database"
-    icon_variant: str = "outline"
-    icon_color: str = "blue"
-    animation_type: str = "none"
+    def config_dump(self) -> dict[str, Any]:
+        """The settings as stored in the row config, without the cache fingerprint."""
+        return self.model_dump(mode="json")
 
-    # Chunking configuration. ``chunk_size=None`` means "auto": each file's
-    # per-document-type YAML default size applies; an int is a uniform override.
-    chunk_size: int | None = None
-    overlap_percentage: float = 0.15
-    chunking_strategy: str | None = None
-    embedding_model: str | None = None
 
-    # Vector database configuration
-    vector_db_type: str = "pgvector"
-    collection_name: str | None = None
-    kb_metadata: dict[str, Any] = field(default_factory=dict)
+def parse_stored_config(config: object) -> tuple[KnowledgeBaseSettings, str]:
+    """Parse a stored row config exactly into its settings and its processing fingerprint.
 
-    # Advanced features
-    chunk_context_model: str | None = None
-    enrichment_schema: Any | None = None
-    reranker_model: str | None = None
-    multi_vector_fields: list[str] = field(default_factory=list)
-
-    # Contextual retrieval config
-    contextual_batch_size: int = 10
-    context_max_chars: int = 320
-
-    # Multi-vector config
-    default_title_alpha: float | None = None
-    default_field_alphas: dict[str, float] | None = None
-
-    # Reranking config
-    reranker_top_n: int = 10
-
-    # Query processing — per-processor config overrides for
-    # MultiQueryProcessor / HyDEProcessor. Keys: "multi_query", "hyde".
-    query_processor_config: dict[str, Any] = field(default_factory=dict)
-
-    # Source-specific config bag — keyed by source_type. Only ever populated
-    # for sources that have their own knobs (e.g. ``"website": {max_depth, ...}``).
-    # File-backed KBs use the "file" entry for their pinned image transcription policy.
-    source_config: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self):
-        """Validate and normalize config after initialization."""
-        # Set collection_name default
-        if self.collection_name is None:
-            self.collection_name = self.name
-
-        unknown_fields = sorted(set(self.multi_vector_fields) - set(KB_VECTOR_FIELDS))
-        if unknown_fields:
-            raise ValueError(
-                f"Knowledge base '{self.name}' names unknown vector fields {unknown_fields}; "
-                f"allowed fields are {list(KB_VECTOR_FIELDS)}"
-            )
-
-        # Set multi-vector defaults
-        if self.default_title_alpha is None:
-            self.default_title_alpha = 0.1
-        if self.default_field_alphas is None:
-            # Only enable default field weighting for fields that are actually configured.
-            self.default_field_alphas = {field: 0.05 for field in ("description",) if field in self.multi_vector_fields}
-        else:
-            # Keep only valid numeric alphas for configured multi-vector fields.
-            self.default_field_alphas = {
-                str(field): float(alpha)
-                for field, alpha in self.default_field_alphas.items()
-                if field in self.multi_vector_fields and isinstance(alpha, int | float)
-            }
-
-        # Fall back to current request tenant if not explicitly set
-        if self.tenant is None:
-            from framework.database.connection import get_current_tenant
-
-            self.tenant = get_current_tenant()
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "KBConfig":
-        """Create KBConfig from a dictionary."""
-        # Filter to only valid fields
-        valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
-        filtered_data = {k: v for k, v in data.items() if k in valid_fields}
-        return cls(**filtered_data)
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for serialization."""
-        from dataclasses import asdict
-
-        return asdict(self)
+    Raises ``ValueError`` (a pydantic ``ValidationError`` for a malformed value) when a key is unknown or missing,
+    a value is malformed, the fingerprint is not 64 lowercase hex characters, or a chunkless path is not configured.
+    """
+    if not isinstance(config, dict):
+        raise ValueError("Knowledge-base config must be an object")
+    settings_data = dict(config)
+    fingerprint = settings_data.pop(CACHE_FINGERPRINT_KEY, None)
+    if not isinstance(fingerprint, str) or _FINGERPRINT_PATTERN.fullmatch(fingerprint) is None:
+        raise ValueError("Knowledge-base config needs an exact cache_fingerprint")
+    missing = sorted(set(KnowledgeBaseSettings.model_fields) - set(settings_data))
+    if missing:
+        raise ValueError(f"Knowledge-base config is missing {missing}")
+    settings = KnowledgeBaseSettings.model_validate(settings_data)
+    unconfigured = sorted(set(settings.chunkless_source_paths) - set(settings.source_paths))
+    if unconfigured:
+        raise ValueError(f"Knowledge-base config lists chunkless paths that are not configured: {unconfigured}")
+    return settings, fingerprint

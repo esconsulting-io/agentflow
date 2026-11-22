@@ -36,6 +36,7 @@ from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
 from framework.tools.result_serialization import READ_PAGE_CHARS
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import (
@@ -122,7 +123,7 @@ async def _create_kb(
         path = kb_dir / file_name
         path.write_text(text)
         paths.append(str(path))
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=name,
         description=f"{name} test knowledge base",
         source_paths=paths,
@@ -192,7 +193,7 @@ async def world(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
                     structured_dir.mkdir()
                     for name in _STRUCTURED_SENTINELS:
                         (structured_dir / name).write_bytes(_structured_source(name))
-                    kb_s = KnowledgeBase(
+                    kb_s = make_knowledge_base(
                         name="Kestrel Structured Sources",
                         description="structured sources",
                         source_paths=[str(structured_dir / name) for name in _STRUCTURED_SENTINELS],

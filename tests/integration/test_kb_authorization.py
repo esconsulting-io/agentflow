@@ -20,6 +20,7 @@ from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
+from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.integration.test_kb_source_custody import _register, _source
@@ -52,7 +53,7 @@ async def _agent_with_kbs(kbs: list[KnowledgeBaseModel], *, assigned: list[Knowl
 
 
 def _kb(name: str, **columns) -> KnowledgeBaseModel:
-    return KnowledgeBaseModel(id=uuid4(), name=name, config={}, **{"is_public": True, **columns})
+    return KnowledgeBaseModel(id=uuid4(), name=name, config=stored_config(), **{"is_public": True, **columns})
 
 
 async def _authorize(agent_id: str, kb_ids: list[str], principal):

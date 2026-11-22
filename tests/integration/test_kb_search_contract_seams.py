@@ -13,6 +13,7 @@ Requires a disposable tenant database:
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 
@@ -22,6 +23,8 @@ import sqlalchemy as sa
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_async_session, set_current_tenant
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -51,7 +54,6 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
     field fusion emits that the contract does not declare fails here as a 500."""
     from app.asgi import app
     from app.middleware.auth0_middleware import get_current_user
-    from framework.knowledge.knowledge_base import KnowledgeBase
 
     marker = uuid.uuid4().hex[:8]
     contents = {
@@ -59,6 +61,7 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
         f"seam-search-b-{marker}": "Quantum flux readings are recorded in the maintenance ledger.",
     }
     kb_ids: list[str] = []
+    fingerprints: list[str] = []
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|integration-seams"),
         email="seams@example.com",
@@ -72,20 +75,20 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
     app.dependency_overrides[get_current_user] = _current_user
     try:
         for name, _content in contents.items():
-            kb = KnowledgeBase(
+            kb = make_knowledge_base(
                 name=name,
                 description="integration seam KB",
                 tenant=TENANT,
-                vector_db_type="pgvector",
                 source_paths=["notes.txt"],
                 is_public=True,
                 created_by_user_id="integration-seams",
             )
             await kb.save_to_database()
             kb_ids.append(str(kb.id))
+            fingerprints.append(build_kb_cache_fingerprint(kb))
 
         async with get_async_session() as session:
-            for kb_id, content in zip(kb_ids, contents.values(), strict=True):
+            for kb_id, content, fingerprint in zip(kb_ids, contents.values(), fingerprints, strict=True):
                 document_id = uuid.uuid4().hex
                 await session.execute(
                     sa.text(
@@ -101,7 +104,9 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
                         "kb_id": kb_id,
                         "document_id": document_id,
                         "content": content,
-                        "metadata": '{"chunk_index": 0, "file_name": "notes.txt"}',
+                        "metadata": json.dumps(
+                            {"chunk_index": 0, "file_name": "notes.txt", "kb_cache_fingerprint": fingerprint}
+                        ),
                         "source_file": "notes.txt",
                         "s3_key": f"knowledge_bases/{kb_id}/notes.txt",
                     },
@@ -136,7 +141,6 @@ async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_
     dropped instead of failing the whole request with 404, or when a non-UUID or repeated KB id is accepted."""
     from app.asgi import app
     from app.middleware.auth0_middleware import get_current_user
-    from framework.knowledge.knowledge_base import KnowledgeBase
 
     marker = uuid.uuid4().hex[:8]
     principal = authenticated_principal_fixture(
@@ -153,11 +157,10 @@ async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_
     app.dependency_overrides[get_current_user] = _current_user
     try:
         for name, is_public in ((f"seam-readable-{marker}", True), (f"seam-private-{marker}", False)):
-            kb = KnowledgeBase(
+            kb = make_knowledge_base(
                 name=name,
                 description="integration seam KB",
                 tenant=TENANT,
-                vector_db_type="pgvector",
                 source_paths=["notes.txt"],
                 is_public=is_public,
                 created_by_user_id=canonical_test_user_id("auth0|integration-seams-owner"),

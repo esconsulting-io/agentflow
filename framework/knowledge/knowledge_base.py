@@ -1,4 +1,3 @@
-# pyright: reportCallIssue=false, reportOptionalMemberAccess=false
 """
 KnowledgeBase - PostgreSQL vector storage + S3 file management.
 
@@ -23,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Mapping
 import contextlib
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -33,15 +32,16 @@ import inspect
 import os
 from pathlib import Path
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast, overload
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.context.tool_context import get_auth_principal, get_tenant_id
-from framework.database.connection import get_current_tenant, get_database
+from framework.context.tool_context import get_auth_principal
+from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
@@ -51,25 +51,28 @@ from framework.execution.scoped_runtime import (
 
 # Import knowledge base components
 from framework.knowledge.base import (
-    BaseEmbedder,
     BaseKnowledgeSource,
     Document as BaseDocument,
     SourceDocumentUnavailableError,
 )
-from framework.knowledge.chunking import parse_chunking_strategy, resolve_chunking_config
-
-# Import constants
-from framework.knowledge.constants import DEFAULT_CONTEXT_MAX_CHARS
+from framework.knowledge.chunking import ChunkingStrategy, resolve_chunking_config
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.enrichment import EnrichmentSchema
+from framework.knowledge.enrichment.models import EnrichmentSchema
 from framework.knowledge.exceptions import IndexingError, SearchError, SearchTimeoutError
 from framework.knowledge.index_state import publish_rebuilt_index_state
-from framework.knowledge.kb_config import REMOVED_SOURCE_TYPES, KBConfig, RemovedKnowledgeSourceTypeError
-
-# Import VDB types
+from framework.knowledge.kb_config import (
+    REMOVED_SOURCE_TYPES,
+    KnowledgeBaseSettings,
+    KnowledgeBaseSourceType,
+    RemovedKnowledgeSourceTypeError,
+    VectorField,
+    parse_stored_config,
+)
 from framework.knowledge.kb_persistence import (
+    ConfigPath,
     build_kb_cache_fingerprint,
     build_kb_config_dict,
+    kb_cache_fingerprint,
     mark_enrichment_completed,
     source_kb_metadata,
     update_knowledge_base_row,
@@ -97,7 +100,7 @@ from framework.knowledge.sources.file import FileKnowledgeSource
 
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
-from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, DocumentChunkBatch, PGVectorDB
+from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION, pad_to_storage_dimension
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
@@ -113,6 +116,11 @@ from framework.observability.tracing import start_span
 from framework.plugins.contracts import ScopeRef
 from framework.security.redaction import redact_value
 from framework.services import ServiceRegistry
+from framework.services.tenant_llm_service import (
+    TenantModelPolicyError,
+    resolve_tenant_model,
+    validate_tenant_embedding_model,
+)
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
@@ -120,7 +128,9 @@ from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_n
 
 logger = get_logger()
 
-_shared_embedders: dict[tuple[str, str, int | None, bool], LiteLLMEmbedder] = {}
+_T = TypeVar("_T")
+
+_shared_embedders: dict[tuple[str, str, int], LiteLLMEmbedder] = {}
 
 # Use the Document class from the base module
 Document = BaseDocument
@@ -155,203 +165,105 @@ class _ChunkVectors:
     field_embeddings: dict[str, list[list[float] | None]]
 
 
+class _Setting(Generic[_T]):
+    """A ``KnowledgeBase`` attribute that reads and writes one field of its ``settings``."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._field = name
+
+    @overload
+    def __get__(self, instance: None, owner: type) -> _Setting[_T]: ...
+
+    @overload
+    def __get__(self, instance: KnowledgeBase, owner: type) -> _T: ...
+
+    def __get__(self, instance: KnowledgeBase | None, owner: type) -> _T | _Setting[_T]:
+        if instance is None:
+            return self
+        return cast(_T, getattr(instance.settings, self._field))
+
+    def __set__(self, instance: KnowledgeBase, value: _T) -> None:
+        setattr(instance.settings, self._field, value)
+
+
 class KnowledgeBase:
     """Universal knowledge base — document storage + retrieval + search.
 
-    Construct with keyword arguments matching ``KBConfig`` fields. The config
-    object is built internally; callers don't construct it themselves.
+    Constructed with its exact ``KnowledgeBaseSettings`` and the tenant whose database holds it. Each setting
+    attribute below reads and writes that settings model, which validates every assignment.
     """
+
+    source_type = _Setting[KnowledgeBaseSourceType]()
+    source_paths = _Setting[list[str]]()
+    chunk_size = _Setting[int | None]()
+    overlap_percentage = _Setting[float]()
+    chunking_strategy = _Setting[ChunkingStrategy | None]()
+    embedding_model = _Setting[str]()
+    tags = _Setting[list[str]]()
+    group = _Setting[str]()
+    icon = _Setting[str]()
+    icon_variant = _Setting[str]()
+    icon_color = _Setting[str]()
+    animation_type = _Setting[str]()
+    enrichment_schema = _Setting[EnrichmentSchema | None]()
+    contextual_model = _Setting[str | None]()
+    contextual_batch_size = _Setting[int]()
+    context_max_chars = _Setting[int]()
+    multi_vector_fields = _Setting[list[VectorField]]()
+    default_title_alpha = _Setting[float]()
+    default_field_alphas = _Setting[dict[VectorField, float]]()
+    reranker_model = _Setting[str | None]()
+    reranker_top_n = _Setting[int]()
+    query_processor_config = _Setting[dict[str, Any]]()
+    source_config = _Setting[dict[str, Any]]()
 
     def __init__(
         self,
         name: str,
         description: str,
-        source_paths: list[str] | None = None,
-        source_type: str = "file",
-        # Ownership / Tenant
+        *,
+        tenant: str,
+        settings: KnowledgeBaseSettings,
         is_public: bool = False,
         created_by_user_id: str | None = None,
-        tenant: str | None = None,
         owner_scope: ScopeRef | None = None,
-        # Basic configuration
-        tags: list[str] | None = None,
-        group: str = "Knowledge Bases",
-        icon: str = "database",
-        icon_variant: str = "outline",
-        icon_color: str = "blue",
-        animation_type: str = "none",
-        # Chunking configuration. ``chunk_size=None`` means "auto": each file's
-        # per-document-type YAML default size applies; an int overrides uniformly.
-        chunk_size: int | None = None,
-        overlap_percentage: float = 0.15,
-        chunking_strategy: str | None = None,
-        embedding_model: str | None = None,
-        # Vector database configuration
-        vector_db_type: str = "pgvector",
-        collection_name: str | None = None,
         kb_metadata: dict[str, Any] | None = None,
-        # Advanced features (implicit enable via model/schema)
-        chunk_context_model: str | None = None,
-        enrichment_schema: Any | None = None,
-        reranker_model: str | None = None,
-        multi_vector_fields: list[str] | None = None,
-        # Contextual retrieval config
-        contextual_batch_size: int = 10,
-        context_max_chars: int = DEFAULT_CONTEXT_MAX_CHARS,
-        # Multi-vector config
-        default_title_alpha: float | None = None,
-        default_field_alphas: dict[str, float] | None = None,
-        # Reranking config
-        reranker_top_n: int = 10,
-        # Query processing
-        query_processor_config: dict[str, Any] | None = None,
-        # Source-specific config (e.g. {"website": {max_depth, max_pages, ...}}).
-        # Only populate the entry matching ``source_type``.
-        source_config: dict[str, Any] | None = None,
+        kb_id: str | None = None,
     ):
         """Initialize the knowledge base.
 
-        See KBConfig for parameter documentation. ``KBConfig`` is built
-        internally from the kwargs you pass; you don't construct it yourself.
+        ``tenant`` is the tenant whose database stores this KB; it scopes source objects and model policy.
+        ``kb_metadata`` is the row's ``extra_metadata``. ``kb_id`` is the canonical UUID of a KB that already has
+        one (a loaded row or a creation job's reserved id); a new id is generated otherwise.
         """
-        # KBConfig list/dict fields use ``field(default_factory=...)``; only
-        # forward optional collection kwargs when caller supplied a value so
-        # ``None`` doesn't override the dataclass default.
-        optional_collections: dict[str, Any] = {}
-        if source_paths is not None:
-            optional_collections["source_paths"] = source_paths
-        if tags is not None:
-            optional_collections["tags"] = tags
-        if kb_metadata is not None:
-            optional_collections["kb_metadata"] = kb_metadata
-        if multi_vector_fields is not None:
-            optional_collections["multi_vector_fields"] = multi_vector_fields
-        if query_processor_config is not None:
-            optional_collections["query_processor_config"] = query_processor_config
-        if source_config is not None:
-            optional_collections["source_config"] = source_config
-
-        cfg = KBConfig(
-            name=name,
-            description=description,
-            source_type=source_type,
-            is_public=is_public,
-            created_by_user_id=created_by_user_id,
-            tenant=tenant,
-            group=group,
-            icon=icon,
-            icon_variant=icon_variant,
-            icon_color=icon_color,
-            animation_type=animation_type,
-            chunk_size=chunk_size,
-            overlap_percentage=overlap_percentage,
-            chunking_strategy=chunking_strategy,
-            embedding_model=embedding_model,
-            vector_db_type=vector_db_type,
-            collection_name=collection_name,
-            chunk_context_model=chunk_context_model,
-            enrichment_schema=enrichment_schema,
-            reranker_model=reranker_model,
-            contextual_batch_size=contextual_batch_size,
-            context_max_chars=context_max_chars,
-            default_title_alpha=default_title_alpha,
-            default_field_alphas=default_field_alphas,
-            reranker_top_n=reranker_top_n,
-            **optional_collections,
-        )
-
-        self._init_from_config(cfg)
+        if not tenant:
+            raise ValueError(f"Knowledge base '{name}' requires the tenant that stores it")
+        if kb_id is not None and str(uuid.UUID(kb_id)) != kb_id:
+            raise ValueError("Knowledge-base ID must be a canonical UUID")
+        self._id = kb_id if kb_id is not None else str(uuid.uuid4())
+        self.name = name
+        self.description = description
+        self.available = True
+        self.settings = settings
         self.owner_scope = owner_scope
 
-    def _init_from_config(self, cfg: KBConfig) -> None:
-        """Initialize KB properties from a KBConfig object."""
-
-        # Basic properties
-        self._id = str(uuid.uuid4())
-        self.name = cfg.name
-        self.description = cfg.description
-        self.available = True
-
         # Ownership / Tenant properties
-        self._is_public = cfg.is_public
-        self._created_by_user_id = cfg.created_by_user_id
-        self._tenant = cfg.tenant
-        self.tags = list(cfg.tags) if cfg.tags else []
-        self.group = cfg.group
-        self.icon = cfg.icon
-        self.icon_variant = cfg.icon_variant
-        self.icon_color = cfg.icon_color
-        self.animation_type = cfg.animation_type
-
-        # Source configuration
-        self.source_type = cfg.source_type
-        self.source_paths = list(cfg.source_paths) if cfg.source_paths else []
-        self.chunk_size = cfg.chunk_size
-        self.overlap_percentage = cfg.overlap_percentage
-        self.chunking_strategy: str | None = cfg.chunking_strategy
-        self.embedding_model = cfg.embedding_model
-
-        # Vector database configuration
-        self.vector_db_type = cfg.vector_db_type
-        self.collection_name = cfg.collection_name or cfg.name
-        self.kb_metadata = dict(cfg.kb_metadata) if cfg.kb_metadata else {}
-
-        # Enrichment configuration
-        if isinstance(cfg.enrichment_schema, dict):
-            self.enrichment_schema = EnrichmentSchema.from_dict(cfg.enrichment_schema)
-        else:
-            self.enrichment_schema = cfg.enrichment_schema
-
-        # Contextual retrieval configuration
-        self.contextual_model = cfg.chunk_context_model
-        self.contextual_batch_size = cfg.contextual_batch_size
-        self.context_max_chars = cfg.context_max_chars
-
-        # Multi-vector configuration
-        self.multi_vector_fields: list[str] = list(cfg.multi_vector_fields) if cfg.multi_vector_fields else []
-        self.default_title_alpha: float = cfg.default_title_alpha if cfg.default_title_alpha is not None else 0.1
-        self.default_field_alphas: dict[str, float] = dict(cfg.default_field_alphas) if cfg.default_field_alphas else {}
-
-        # Contextual retrieval stores its text in the ``context`` field, so that field gets a vector.
-        # Do this BEFORE filtering alphas so a user-supplied `context` alpha survives.
-        if self.contextual_model and "context" not in self.multi_vector_fields:
-            self.multi_vector_fields.append("context")
-
-        if self.default_field_alphas:
-            self.default_field_alphas = {
-                field: float(alpha)
-                for field, alpha in self.default_field_alphas.items()
-                if field in self.multi_vector_fields and isinstance(alpha, int | float)
-            }
-
-        # Reranking configuration
-        self.reranker_model = cfg.reranker_model
-        self.reranker_top_n = cfg.reranker_top_n
-
-        # Query processing configuration — per-processor config overrides
-        # for MultiQueryProcessor / HyDEProcessor. Keys: "multi_query", "hyde".
-        self.query_processor_config = dict(cfg.query_processor_config) if cfg.query_processor_config else {}
-
-        # Source-specific config (e.g. website crawling knobs under ["website"]).
-        self.source_config = dict(cfg.source_config) if cfg.source_config else {}
+        self._is_public = is_public
+        self._created_by_user_id = created_by_user_id
+        self._tenant = tenant
+        self.kb_metadata = dict(kb_metadata or {})
 
         # Runtime state
         self._source = None
         self._embedder = None
-        self._embedding_model_mismatch: str | None = None
-        self._prepared_embedding_model: str | None = None
-        self._indexed_embedding_model: str | None = None
+        # The stored index does not match the current settings or sources; searches fail until it is rebuilt.
+        self._index_stale = False
         self._vector_db = None
         self._reranker = None
         self._query_rewriter = None
         self._contextual_processor = None
         self._initialized = False
         self._force_rebuild_after_failure = False
-        # Configured paths the last completed build produced no chunks for
-        # (empty extraction, vanished staging file). Excluded from the cache
-        # completeness expectation so one such path cannot force a rebuild on
-        # every subsequent ``build_or_load``.
-        self._chunkless_source_paths: set[str] = set()
         self._last_rebuild_deleted_chunks = 0
         self._last_build_chunk_count: int | None = None
         self._init_lock = asyncio.Lock()
@@ -366,16 +278,18 @@ class KnowledgeBase:
         self.updated_at = datetime.now(timezone.utc)
         self.enrichment_completed_at: datetime | None = None
 
-    def _resolved_chunking_strategy(self) -> Any:
-        """Return the configured chunking strategy, falling back for stale persisted values."""
-        if not self.chunking_strategy:
-            return None
+    @property
+    def _chunkless_source_paths(self) -> set[str]:
+        """Configured paths the last completed build produced no chunks for.
 
-        try:
-            return parse_chunking_strategy(self.chunking_strategy)
-        except ValueError as e:
-            logger.warning(f"Invalid chunking strategy for KB '{self.name}': {e}; using each document type's default")
-            return None
+        Excluded from the cache completeness expectation so one such path cannot force a rebuild on every
+        subsequent ``build_or_load``.
+        """
+        return set(self.settings.chunkless_source_paths)
+
+    @_chunkless_source_paths.setter
+    def _chunkless_source_paths(self, paths: set[str]) -> None:
+        self.settings.chunkless_source_paths = sorted(paths)
 
     def _enrichment_source_kwargs(self) -> dict[str, Any]:
         """Common ``enrichment_schema`` + ``kb_metadata`` kwargs for source loaders.
@@ -390,19 +304,12 @@ class KnowledgeBase:
             "kb_metadata": source_kb_metadata(self.kb_metadata),
         }
 
-    def _storage_tenant(self) -> str:
-        """Resolve the tenant required for persisted KB source objects."""
-        tenant = self._tenant or get_tenant_id()
-        if not tenant:
-            raise RuntimeError(f"KnowledgeBase '{self.id}' requires a tenant for S3 source storage")
-        return tenant
-
     async def _upload_local_source_object(self, file_path: Path) -> str | None:
         """Upload a persisted local source and return the authoritative S3 key."""
         if not self._db_backed:
             return None
 
-        s3_key = await get_s3_service(self._storage_tenant()).upload_kb_file(
+        s3_key = await get_s3_service(self._tenant).upload_kb_file(
             kb_id=self.id,
             local_file_path=str(file_path),
         )
@@ -418,7 +325,7 @@ class KnowledgeBase:
         if not self._db_backed:
             return None
 
-        s3_key = await get_s3_service(self._storage_tenant()).upload_bytes(
+        s3_key = await get_s3_service(self._tenant).upload_bytes(
             content.encode("utf-8"),
             "knowledge_bases",
             self.id,
@@ -466,33 +373,61 @@ class KnowledgeBase:
         return ChunkingOverrides(
             chunk_size=self.chunk_size,
             overlap=self.overlap_percentage,
-            strategy=self._resolved_chunking_strategy(),
+            strategy=self.chunking_strategy,
         )
 
     def _create_chunking_config(self) -> Any:
         """Apply KB overrides to the source type's canonical chunking defaults."""
         return resolve_chunking_config(self.source_type, self._chunking_overrides())
 
-    async def _prepare_embedding_model(self) -> None:
-        prepare_model = getattr(self.embedder, "prepare_model", None)
-        if not callable(prepare_model):
-            return
-        effective_model = await cast(Callable[[str | None], Awaitable[str]], prepare_model)(
-            self._tenant or get_tenant_id()
-        )
-        if self._indexed_embedding_model is not None:
-            self._embedding_model_mismatch = (
-                effective_model if effective_model != self._indexed_embedding_model else None
-            )
-        self._prepared_embedding_model = effective_model
+    async def _require_allowed_embedding_model(self) -> None:
+        """Fail a search when the tenant's model policy no longer allows the KB's stored embedding model.
 
-    def _current_embedding_model(self) -> str:
-        embedder = self.embedder
-        return (
-            self._prepared_embedding_model
-            or getattr(embedder, "effective_model", None)
-            or getattr(embedder, "model", DEFAULT_EMBEDDING_MODEL)
+        The stored model is never replaced at read time: the index stays as embedded, and a rebuild adopts an
+        allowed model (``adopt_tenant_embedding_model``).
+        """
+        try:
+            await self.embedder.prepare_model(self._tenant)
+        except TenantModelPolicyError as exc:
+            raise SearchError(
+                message=(
+                    f"Knowledge base embedding model '{self.embedding_model}' is no longer allowed for this tenant. "
+                    "Reindex this knowledge base before searching."
+                ),
+                kb_name=self.name,
+                retryable=False,
+            ) from exc
+
+    async def adopt_tenant_embedding_model(self) -> None:
+        """Before a rebuild, keep the stored embedding model while the tenant allows it, else store its default.
+
+        A model the tenant's knowledge-base embedding policy rejects is replaced by the model the tenant waterfall
+        resolves for the platform default, written as the KB's ``embedding_model`` with the processing fingerprint
+        of the row's current settings, so the rebuild embeds and stamps its chunks with that model.
+        """
+        try:
+            await validate_tenant_embedding_model(self._tenant, self.embedding_model)
+            return
+        except TenantModelPolicyError:
+            resolved = (await resolve_tenant_model(self._tenant, DEFAULT_EMBEDDING_MODEL, allow_fallback=True)).model
+        kb_metadata = self.kb_metadata
+
+        def adopt(current: Mapping[str, Any]) -> dict[ConfigPath, object]:
+            settings, _ = parse_stored_config(dict(current))
+            settings.embedding_model = resolved
+            return {("embedding_model",): resolved, ("cache_fingerprint",): kb_cache_fingerprint(settings, kb_metadata)}
+
+        written = await update_knowledge_base_row(self._id, adopt, expected_updated_at=None)
+        if written is None:
+            raise ValueError(f"Knowledge base '{self._id}' was deleted before its embedding model was adopted")
+        logger.info(
+            f"KB '{self.name}' adopted embedding model '{resolved}' for its rebuild",
+            event="knowledge_base_embedding_model_adopted",
+            data={"kb_id": self._id, "previous_model": self.embedding_model, "embedding_model": resolved},
         )
+        self.embedding_model = resolved
+        self._embedder = None
+        self.persisted_cache_fingerprint = written.config["cache_fingerprint"]
 
     async def _is_cache_valid(self) -> bool:
         """Check if KB already has data (no need to rebuild)."""
@@ -500,37 +435,18 @@ class KnowledgeBase:
         if count <= 0:
             return False
 
-        if self._db_backed:
-            await self._prepare_embedding_model()
-
         fingerprints = await self.vector_db.cache_fingerprints()
         expected = build_kb_cache_fingerprint(self)
         if fingerprints != {expected}:
-            # Legacy chunks predate fingerprint tracking. Stamp them in
-            # place rather than re-embedding what we'd produce
-            # identically — a real config change would have left a
-            # different fingerprint, not no fingerprint at all.
-            effective_model = self._current_embedding_model()
-            configured_model = getattr(self.embedder, "model", None)
-            if fingerprints == {MISSING_CACHE_FINGERPRINT} and effective_model != configured_model:
-                return False
-            if fingerprints == {MISSING_CACHE_FINGERPRINT}:
-                stamped = await self.vector_db.backfill_cache_fingerprint(expected)
-                logger.info(
-                    f"KB '{self.name}' backfilled cache fingerprint on legacy chunks",
-                    data={"kb_id": self.id, "fingerprint": expected, "rows_updated": stamped},
-                )
-            else:
-                logger.info(
-                    f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
-                    data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
-                )
-                return False
+            logger.info(
+                f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
+                data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
+            )
+            return False
 
         cache_is_complete = await self._cache_covers_source_paths()
         if cache_is_complete:
-            self._indexed_embedding_model = self._current_embedding_model()
-            self._embedding_model_mismatch = None
+            self._index_stale = False
         return cache_is_complete
 
     async def _cache_covers_source_paths(self) -> bool:
@@ -597,7 +513,7 @@ class KnowledgeBase:
         if document.local_path is not None:
             return
         reference = await persist_source_text(
-            tenant_id=self._storage_tenant(),
+            tenant_id=self._tenant,
             kb_id=self.id,
             document_id=document_id,
             original_key=validate_kb_source_object_key(original_key, kb_id=self.id),
@@ -609,11 +525,8 @@ class KnowledgeBase:
             chunk.metadata["kb_source_text"] = reference.model_dump()
 
     def _create_vector_db(self) -> PGVectorDB:
-        """Factory method to create the appropriate vector DB."""
-        if self.vector_db_type != "pgvector":
-            raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}. Only 'pgvector' is supported.")
-
-        return PGVectorDB(kb_id=self._id, additional_vector_fields=self.multi_vector_fields)
+        """The pgvector store of this KB's chunks."""
+        return PGVectorDB(kb_id=self._id, additional_vector_fields=list[str](self.multi_vector_fields))
 
     def _file_extraction_kwargs(self) -> dict[str, Any]:
         from framework.knowledge.sources.image_text import file_image_text_config
@@ -621,7 +534,7 @@ class KnowledgeBase:
         config = file_image_text_config(self.source_config)
         return {
             "image_text": config,
-            "tenant_id": self._storage_tenant() if config is not None else self._tenant or get_tenant_id(),
+            "tenant_id": self._tenant,
             "image_text_kb_id": self.id if config is not None else None,
         }
 
@@ -659,21 +572,13 @@ class KnowledgeBase:
         )
 
     @property
-    def embedder(self) -> BaseEmbedder:
+    def embedder(self) -> LiteLLMEmbedder:
         """Get the embedder, creating if needed."""
         if self._embedder is None:
-            model = self.embedding_model or DEFAULT_EMBEDDING_MODEL
-            dimensions = EMBEDDING_STORAGE_DIMENSION
-            tenant_key = self._tenant or get_tenant_id() or "_default"
-            resolve_tenant_model_policy = self.embedding_model is None
-            key = (tenant_key, model, dimensions, resolve_tenant_model_policy)
+            key = (self._tenant, self.embedding_model, EMBEDDING_STORAGE_DIMENSION)
             embedder = _shared_embedders.get(key)
             if embedder is None:
-                embedder = LiteLLMEmbedder(
-                    model=model,
-                    dimensions=dimensions,
-                    resolve_tenant_model_policy=resolve_tenant_model_policy,
-                )
+                embedder = LiteLLMEmbedder(model=self.embedding_model, dimensions=EMBEDDING_STORAGE_DIMENSION)
                 _shared_embedders[key] = embedder
             self._embedder = embedder
 
@@ -761,16 +666,13 @@ class KnowledgeBase:
                 raise RuntimeError(f"KnowledgeBase '{self.name}' must be persisted before it is initialized")
 
             await self.embedder.initialize()  # type: ignore[attr-defined]
-            await self._prepare_embedding_model()
 
-            if self.vector_db_type == "pgvector":
-                # The vector DB connection lets the active embedding model be
-                # compared with stored chunks.
-                self._vector_db = self._create_vector_db()
-                count = await self.vector_db.document_count()
-                if count > 0 and not await self._is_cache_valid():
-                    # A stale index cannot be served; searches fail closed until reindex.
-                    self._embedding_model_mismatch = self._current_embedding_model()
+            # The stored chunks' fingerprints are compared with the current settings.
+            self._vector_db = self._create_vector_db()
+            count = await self.vector_db.document_count()
+            if count > 0 and not await self._is_cache_valid():
+                # A stale index cannot be served; searches fail closed until reindex.
+                self._index_stale = True
 
             self._initialized = True
 
@@ -824,8 +726,6 @@ class KnowledgeBase:
 
         try:
             self._last_build_chunk_count = None
-            if force_rebuild and self._db_backed:
-                await self._prepare_embedding_model()
             source_records: dict[str, SourceFileRecord] = {}
             source_hashes: dict[str, str] = {}
             if managed_sources is not None:
@@ -1117,11 +1017,10 @@ class KnowledgeBase:
                 if self._db_backed:
                     try:
                         await mark_enrichment_completed(self._id, self.enrichment_completed_at)
-                    except (sa.exc.SQLAlchemyError, RuntimeError) as e:
+                    except (SQLAlchemyError, RuntimeError) as e:
                         logger.warning(f"Failed to persist enrichment completion timestamp for KB '{self._id}': {e}")
             self._force_rebuild_after_failure = False
-            self._indexed_embedding_model = self._current_embedding_model()
-            self._embedding_model_mismatch = None
+            self._index_stale = False
             if self.source_type == "website" and indexed_document_ids:
                 self.source_config["website_crawl"] = {
                     "warning_count": crawl_error_count,
@@ -1184,8 +1083,6 @@ class KnowledgeBase:
         path→document_id derivation can't — e.g. zip-extracted docs whose
         ``document_id`` is the extracted filename, not the zip basename.
         """
-        if self.vector_db_type != "pgvector":
-            return []
         try:
             return list(await self.vector_db.list_documents())
         except Exception as e:  # noqa: BLE001 — list_documents may hit a fresh KB before bootstrap
@@ -1198,7 +1095,7 @@ class KnowledgeBase:
         indexed_doc_ids: set[str],
     ) -> None:
         """Drop pre-rebuild docs that ``build_or_load`` did not re-index."""
-        if not pre_existing or self.vector_db_type != "pgvector":
+        if not pre_existing:
             return
         orphans = [doc for doc in pre_existing if doc.get("document_id") and doc["document_id"] not in indexed_doc_ids]
         await self._cleanup_orphan_documents(orphans)
@@ -1233,14 +1130,8 @@ class KnowledgeBase:
         if not orphan_s3_keys:
             return
 
-        tenant = get_current_tenant()
-        if not tenant:
-            logger.warning(
-                f"Tenant context missing while cleaning {len(orphan_s3_keys)} orphan S3 keys for KB '{self.id}'"
-            )
-            return
         try:
-            deleted = await get_s3_service(tenant).delete_kb_files(kb_id=self.id, s3_keys=orphan_s3_keys)
+            deleted = await get_s3_service(self._tenant).delete_kb_files(kb_id=self.id, s3_keys=orphan_s3_keys)
             logger.info(f"Deleted {deleted}/{len(orphan_s3_keys)} orphan S3 objects for KB '{self.id}'")
         except Exception as e:  # noqa: BLE001 — best-effort cleanup; matches chunk-deletion block above. Catches botocore ClientError/BotoCoreError (access denied, invalid bucket) without crashing replace_files after a successful vector DB rebuild.
             logger.warning(f"Failed to delete orphan S3 objects for KB '{self.id}': {e}")
@@ -1255,9 +1146,6 @@ class KnowledgeBase:
         job_ownership: BatchJobOwnership | None = None,
     ) -> dict[str, Any]:
         """Process a single file incrementally with change detection."""
-        tenant = get_current_tenant()
-        if not tenant:
-            raise RuntimeError(f"Tenant context required to process S3 file '{s3_key}' for KB '{self.id}'")
         if source_record is not None:
             if (
                 str(source_record.kb_id) != self.id
@@ -1277,7 +1165,7 @@ class KnowledgeBase:
                 raise SourceGenerationConflict("Source must be claimed before it can be processed")
             if source_file is not None and source_file != source_record.source_file:
                 raise SourceGenerationConflict("Source identity differs from the admitted file")
-        s3_service = get_s3_service(tenant)
+        s3_service = get_s3_service(self._tenant)
         document_id = source_record.document_id if source_record else _document_id_for_source_identity(s3_key)
         indexed_source_file = source_record.source_file if source_record else (source_file or s3_key)
         source_version = (
@@ -1424,9 +1312,9 @@ class KnowledgeBase:
         result = await self.process_file_incrementally(s3_key=s3_key, force_reprocess=force_reprocess)
         if result.get("status") != "error":
             if result["status"] == "skipped_empty":
-                self._chunkless_source_paths.add(s3_key)
+                self._chunkless_source_paths = self._chunkless_source_paths | {s3_key}
             else:
-                self._chunkless_source_paths.discard(s3_key)
+                self._chunkless_source_paths = self._chunkless_source_paths - {s3_key}
             await self._remember_source_path(s3_key)
         return result
 
@@ -1594,8 +1482,8 @@ class KnowledgeBase:
             results = await kb.search("my query")
         """
         if self._initialized:
-            await self._prepare_embedding_model()
-        if self._embedding_model_mismatch:
+            await self._require_allowed_embedding_model()
+        if self._index_stale:
             raise SearchError(
                 message=(
                     "Knowledge base index is out of date or incomplete. Update this knowledge base before searching."
@@ -1822,8 +1710,8 @@ class KnowledgeBase:
         if processing_status is not None:
             config["source_config"] = with_processing_status(config["source_config"], processing_status)
 
-        if not self._tenant:
-            raise ValueError("KnowledgeBase requires tenant for S3 bucket")
+        if self._tenant != resolved_tenant_name():
+            raise ValueError(f"Knowledge base '{self.name}' belongs to another tenant's database")
         s3_bucket = get_tenant_s3_bucket_name(self._tenant)
         s3_prefix = f"knowledge_bases/{self._id}/"
 
@@ -1897,8 +1785,12 @@ class KnowledgeBase:
 
         Runtime lookup excludes inactive indices. Management may include an
         explicitly published empty index; lifecycle recovery may include a
-        provisional row without making it discoverable to either caller.
+        provisional row without making it discoverable to either caller. The loaded KB's tenant is the tenant
+        whose database the row was read from.
         """
+        tenant = resolved_tenant_name()
+        if tenant is None:
+            raise RuntimeError("Loading a knowledge base requires a bound tenant database")
         db = await get_database()
         async with db.async_session_factory() as session:
             query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
@@ -1915,58 +1807,24 @@ class KnowledgeBase:
             if not record:
                 return None
 
-            config = cast(dict[str, Any] | None, record.config)
-            if not config:
-                raise ValueError(f"KB {kb_id} has no config in database - corrupted record")
-
+            settings, cache_fingerprint = parse_stored_config(record.config)
             kb = cls(
-                name=record.name,
-                description=record.description or "",
-                source_paths=config.get("source_paths") or [],
-                source_type=config["source_type"],
-                is_public=record.is_public,
-                created_by_user_id=record.created_by_user_id,
-                tenant=config.get("tenant"),
+                name=cast(str, record.name),
+                description=cast(str | None, record.description) or "",
+                tenant=tenant,
+                settings=settings,
+                is_public=cast(bool, record.is_public),
+                created_by_user_id=cast(str | None, record.created_by_user_id),
                 owner_scope=owner_scope_from_columns(
-                    getattr(record, "owner_provider", None),
-                    getattr(record, "owner_scope_type", None),
-                    getattr(record, "owner_scope_id", None),
+                    cast(str | None, record.owner_provider),
+                    cast(str | None, record.owner_scope_type),
+                    cast(str | None, record.owner_scope_id),
                 ),
-                # Configuration fields
-                tags=config["tags"],
-                group=config["group"],
-                icon=config["icon"],
-                icon_variant=config["icon_variant"],
-                icon_color=config["icon_color"],
-                animation_type=config["animation_type"],
-                chunk_size=config["chunk_size"],
-                overlap_percentage=config["overlap_percentage"],
-                chunking_strategy=config.get("chunking_strategy"),
-                embedding_model=config.get("embedding_model"),
-                vector_db_type=config["vector_db_type"],
-                kb_metadata=record.extra_metadata or {},
-                chunk_context_model=config.get("contextual_model"),
-                enrichment_schema=config.get("enrichment_schema"),
-                reranker_model=config.get("reranker_model"),
-                multi_vector_fields=config.get("multi_vector_fields"),
-                contextual_batch_size=config["contextual_batch_size"],
-                context_max_chars=config["context_max_chars"],
-                default_title_alpha=config.get("default_title_alpha"),
-                default_field_alphas=config.get("default_field_alphas"),
-                reranker_top_n=config["reranker_top_n"],
-                query_processor_config=config.get("query_processor_config"),
-                source_config=config.get("source_config") or {},
+                kb_metadata=cast(dict[str, Any] | None, record.extra_metadata),
+                kb_id=str(record.id),
             )
-
-            kb._id = str(record.id)
-            chunkless_source_paths = config.get("chunkless_source_paths", [])
-            if not isinstance(chunkless_source_paths, list) or any(
-                not isinstance(path, str) or path not in kb.source_paths for path in chunkless_source_paths
-            ):
-                raise ValueError(f"KB {kb_id} has invalid chunkless source paths in database")
-            kb._chunkless_source_paths = set(chunkless_source_paths)
             kb._db_backed = True
-            kb.persisted_cache_fingerprint = config.get("cache_fingerprint")
+            kb.persisted_cache_fingerprint = cache_fingerprint
             kb.available = bool(record.available)
             created_at = cast(datetime | None, record.created_at)
             updated_at = cast(datetime | None, record.updated_at)
@@ -1974,7 +1832,7 @@ class KnowledgeBase:
                 kb.created_at = created_at
             if updated_at is not None:
                 kb.updated_at = updated_at
-            kb.enrichment_completed_at = getattr(record, "enrichment_completed_at", None)
+            kb.enrichment_completed_at = cast(datetime | None, record.enrichment_completed_at)
 
             return kb
 

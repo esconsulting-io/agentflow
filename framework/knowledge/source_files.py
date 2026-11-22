@@ -227,22 +227,14 @@ async def admit_initial_source_files_in_session(
         raise ValueError("Initial sources must be non-empty and refer to unique documents")
     if re.fullmatch(r"[0-9a-f]{64}", processing_fingerprint) is None:
         raise ValueError("Initial processing fingerprint must be exact")
-    await lock_kb_source_custody_in_session(session, kb_id=kb_id)
+    if await lock_kb_source_custody_in_session(session, kb_id=kb_id) != processing_fingerprint:
+        raise SourceGenerationConflict("Initial sources must be admitted with the knowledge base's processing settings")
     if await session.scalar(
         sa.text("SELECT (is_active OR source_index_empty) FROM knowledge_bases WHERE id = :kb_id"), {"kb_id": kb_id}
     ):
         raise SourceGenerationConflict("Initial sources cannot be admitted to a published knowledge base")
     if await session.scalar(sa.select(sa.exists().where(KBSourceFileModel.kb_id == kb_id))):
         raise SourceGenerationConflict("Initial sources were already admitted to this knowledge base")
-    # Model preparation can select a tenant-specific embedding model. Pin only
-    # its fingerprint while this unpublished row is locked.
-    await session.execute(
-        sa.text(
-            "UPDATE knowledge_bases SET config=jsonb_set(config, '{cache_fingerprint}', "
-            "to_jsonb(CAST(:fingerprint AS text))) WHERE id=:kb_id"
-        ),
-        {"kb_id": kb_id, "fingerprint": processing_fingerprint},
-    )
     return await register_source_files_in_session(session, kb_id=kb_id, sources=sources, state="queued")
 
 

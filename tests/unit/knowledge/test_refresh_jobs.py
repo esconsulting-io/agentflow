@@ -9,8 +9,10 @@ import pytest
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.budget.providers import tenant_budget_context
 from framework.knowledge import refresh
+from framework.knowledge.kb_config import KnowledgeBaseSettings
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -43,23 +45,16 @@ class _FakeVectorDB:
 class _FakeWebsiteKB:
     def __init__(self, *, document_count: int = 2, build_error: Exception | None = None) -> None:
         self.id = str(uuid4())
-        self.source_type = "website"
-        self.source_paths = ["https://example.com"]
-        self.chunk_size = 500
-        self.overlap_percentage = 0.15
-        self.chunking_strategy = "recursive"
-        self.vector_db_type = "pgvector"
-        self.embedder = None
-        self.enrichment_schema = None
-        self.contextual_model = None
-        self.contextual_batch_size = None
-        self.context_max_chars = None
-        self.multi_vector_fields = None
-        self.default_title_alpha = None
-        self.default_field_alphas = None
-        self.query_processor_config = None
+        self.settings = KnowledgeBaseSettings(
+            source_type="website",
+            source_paths=["https://example.com"],
+            chunk_size=500,
+            overlap_percentage=0.15,
+            chunking_strategy="recursive",
+            embedding_model=DEFAULT_EMBEDDING_MODEL,
+            source_config={"website": {"needs_refresh": False}},
+        )
         self.kb_metadata = {}
-        self.source_config = {"website": {"needs_refresh": False}}
         self.persisted_cache_fingerprint: str | None = None
         self._initialized = True
         self._last_build_chunk_count: int | None = document_count
@@ -68,17 +63,24 @@ class _FakeWebsiteKB:
         self.build_error = build_error
         self.last_force_rebuild: bool | None = None
 
-    def _create_chunking_config(self):
-        from framework.knowledge.chunking import ChunkingOverrides, parse_chunking_strategy, resolve_chunking_config
+    @property
+    def source_type(self) -> str:
+        return self.settings.source_type
 
-        return resolve_chunking_config(
-            self.source_type,
-            ChunkingOverrides(
-                chunk_size=self.chunk_size,
-                overlap=self.overlap_percentage,
-                strategy=parse_chunking_strategy(self.chunking_strategy),
-            ),
-        )
+    @property
+    def source_paths(self) -> list[str]:
+        return self.settings.source_paths
+
+    @property
+    def source_config(self) -> dict:
+        return self.settings.source_config
+
+    @source_config.setter
+    def source_config(self, value: dict) -> None:
+        self.settings.source_config = value
+
+    async def adopt_tenant_embedding_model(self) -> None:
+        return None
 
     async def initialize(self) -> None:
         self._initialized = True

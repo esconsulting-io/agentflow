@@ -12,6 +12,7 @@ from framework.database.connection import get_async_session, get_database
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
 from framework.services.s3_service import S3Service
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_source_custody import _register, _source, _write
 from tests.integration.test_kb_source_inventory import _set_access, _with_denials
@@ -236,7 +237,9 @@ async def test_catalog_filters_signed_kb_decisions_before_pagination_and_preserv
     """A denied newest KB cannot empty a page; an explicit ID decision still wins over a name decision."""
     kb, _database = source_kb
     await _set_access(kb, owner, scope_id="athens")
-    denied = KnowledgeBase(name=f"hidden-{uuid4()}", description="Hidden catalog fixture", tenant=processing_tenant)
+    denied = make_knowledge_base(
+        name=f"hidden-{uuid4()}", description="Hidden catalog fixture", tenant=processing_tenant
+    )
     await denied.save_to_database()
     try:
         await _set_access(denied, owner, scope_id="athens")
@@ -336,7 +339,7 @@ async def test_catalog_search_matches_literal_text_and_applies_offset(source_kb,
     """Search punctuation cannot match a different KB, and the database must apply the requested page offset."""
     kb, _database = source_kb
     needle = f"Supplier{literal}renewal"
-    decoy = KnowledgeBase(
+    decoy = make_knowledge_base(
         name=f"SupplierXrenewal-{uuid4()}", description="Catalog search fixture", tenant=processing_tenant
     )
     await decoy.save_to_database()

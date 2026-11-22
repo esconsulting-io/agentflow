@@ -28,6 +28,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.load.cycles import SEED_UNIQUE, load_cycles, render  # noqa: E402
 
 TITLE_PREFIX = "Load test conversation "
@@ -90,7 +91,6 @@ async def seed_source_inventory() -> str:
     import sqlalchemy as sa
 
     from framework.database.connection import get_async_session
-    from framework.knowledge.knowledge_base import KnowledgeBase
     from framework.knowledge.source_files import SourceFileInput, register_source_files_in_session
 
     name = "Load test source inventory"
@@ -98,7 +98,7 @@ async def seed_source_inventory() -> str:
         existing = await session.scalar(sa.text("SELECT id FROM knowledge_bases WHERE name=:name"), {"name": name})
     if existing is not None:
         return str(existing)
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=name,
         description="Database-only load fixture; no object-storage proof",
         tenant=os.environ["TENANT"],

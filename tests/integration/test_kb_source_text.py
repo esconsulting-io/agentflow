@@ -30,6 +30,7 @@ from framework.knowledge.source_files import (
 from framework.knowledge.source_text import SourceTextReference
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.knowledge_base_rows import write_kb_row
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.test_kb_source_creation import _stage, create_from_staged, pipeline as pipeline
 from tests.unit.knowledge.test_pdf_image_ingestion import IMAGE_TEXT, _model, _pdf
@@ -45,7 +46,7 @@ async def owned_source_kb(requires_database, monkeypatch):
     Each test creates the KB through ``_ingest``, which then assigns it to the reader agent.
     """
     tenant = get_current_tenant()
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=f"extracted-source-test-{uuid4()}",
         description="Owned full-source read regression",
         tenant=tenant,

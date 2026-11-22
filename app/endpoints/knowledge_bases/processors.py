@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from fastapi import HTTPException, status
+from pydantic import ValidationError
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases.authorization import knowledge_base_name_exists
@@ -168,19 +169,36 @@ async def validate_kb_config(
         raise HTTPException(status_code=400, detail=f"Only 'pgvector' is supported. Got: '{vector_db_type}'")
 
 
-async def validate_kb_embedding_model(model: str | None, tenant_id: str | None) -> None:
-    """Validate an optional per-KB embedding override before side effects."""
-    if model is None:
-        return
-    if not model or model != model.strip():
+async def resolve_kb_embedding_model(model: str | None, tenant_id: str) -> str:
+    """The embedding model a new KB stores: the requested model, else the tenant's default embedding model.
+
+    A requested model is validated as a KB-pinned model (422 when the tenant cannot index with it); it is never
+    replaced. Without a request the tenant model waterfall resolves the platform default embedding model.
+    """
+    from config.settings import DEFAULT_EMBEDDING_MODEL
+    from framework.services.tenant_llm_service import (
+        TenantModelPolicyError,
+        resolve_tenant_model,
+        validate_tenant_embedding_model,
+    )
+
+    if model is not None and (not model or model != model.strip()):
         raise HTTPException(status_code=422, detail="embedding_model must be a non-empty model id.")
-
-    from framework.services.tenant_llm_service import TenantModelPolicyError, validate_tenant_embedding_model
-
     try:
-        await validate_tenant_embedding_model(tenant_id, model)
+        if model is not None:
+            await validate_tenant_embedding_model(tenant_id, model)
+            return model
+        return (await resolve_tenant_model(tenant_id, DEFAULT_EMBEDDING_MODEL, allow_fallback=True)).model
     except TenantModelPolicyError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+
+
+def knowledge_base_settings_error(exc: ValidationError) -> HTTPException:
+    """A 422 naming each creation setting the knowledge-base settings model rejected."""
+    problems = "; ".join(
+        f"{'.'.join(str(part) for part in error['loc']) or 'settings'}: {error['msg']}" for error in exc.errors()
+    )
+    return HTTPException(status_code=422, detail=f"Invalid knowledge base settings: {problems}")
 
 
 def resolve_overlap_percentage(

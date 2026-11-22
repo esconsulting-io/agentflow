@@ -41,6 +41,7 @@ from framework.knowledge.source_files import (
 )
 from framework.services.s3_service import build_s3_key
 from tests.fixtures.knowledge_base_rows import write_kb_row
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 
@@ -349,7 +350,7 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
     processing_tenant, tmp_path, pipeline
 ):
     """Duplicate display names and malformed/empty files survive a successful mixed creation job."""
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=f"mixed-creation-{uuid4()}",
         description="Mixed creation",
         tenant=processing_tenant,
@@ -429,7 +430,7 @@ async def test_initial_admission_keeps_round_trips_bounded_and_admits_once(sourc
                 session, kb_id=UUID(kb.id), sources=list(sources.values()), processing_fingerprint=fingerprint
             )
             await session.commit()
-        assert len(statements) == 6
+        assert len(statements) == 5
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
     assert [version.document_id for version in admitted] == [source.document_id for source in sources.values()]

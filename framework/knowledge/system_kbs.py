@@ -30,46 +30,31 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json as _json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.content_layout import validate_agent_names
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.exceptions import KnowledgeBaseError
+from framework.knowledge.kb_config import KnowledgeBaseSettings
+from framework.knowledge.kb_persistence import kb_cache_fingerprint
 from framework.knowledge.kb_templates import load_system_kb_template_kwargs
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
 from framework.llm.litellm_errors import litellm_exception_types
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
+from framework.services.tenant_llm_service import resolve_tenant_model
 
 logger = get_logger()
 
-_DEFAULT_CONFIG: dict[str, Any] = {
-    "source_type": "file",
-    "chunk_size": DEFAULT_CHUNK_SIZE,
-    "overlap_percentage": 0.15,
-    "chunking_strategy": None,
-    "vector_db_type": "pgvector",
-    "group": "Knowledge Bases",
-    "icon_variant": "outline",
-    "animation_type": "none",
-    "contextual_model": None,
-    "contextual_batch_size": 10,
-    "context_max_chars": 320,
-    "enrichment_schema": None,
-    "reranker_model": None,
-    "reranker_top_n": 10,
-    "multi_vector_fields": None,
-    "default_title_alpha": None,
-    "default_field_alphas": None,
-    "query_processor_config": None,
-    # Source-specific knobs (e.g. {"website": {"max_crawl_depth": 3, ...}}).
-    # Empty by default — file-source system KBs don't need anything here.
-    "source_config": {},
-}
+_SYSTEM_KB_METADATA = {"managed_by": "system_kb"}
+
+# Settings a system KB uses where they differ from the ``KnowledgeBaseSettings`` defaults.
+_DEFAULT_CONFIG: dict[str, Any] = {"chunk_size": DEFAULT_CHUNK_SIZE}
 
 
 @dataclass(frozen=True)
@@ -121,7 +106,8 @@ def system_kb(
         tags: Categorization tags (merged into config).
         icon: Icon identifier for UI display.
         icon_color: Icon color for UI display.
-        **config_overrides: Override any key from ``_DEFAULT_CONFIG``.
+        **config_overrides: Any other ``KnowledgeBaseSettings`` field except ``embedding_model``, which
+            catalog sync resolves for the tenant.
     """
     _add_spec(
         SYSTEM_KB_SPECS,
@@ -235,7 +221,34 @@ class SystemKBCatalogBusy(RuntimeError):
     """Raised when catalog convergence cannot safely run yet."""
 
 
-async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec]) -> dict[str, int]:
+async def _system_kb_rows(session: Any, specs: list[SystemKBSpec]) -> dict[str, tuple[str, dict[str, Any]]]:
+    """The stored embedding model and ``extra_metadata`` of each spec's existing row, in one query."""
+    rows = await session.execute(
+        text(
+            "SELECT id::text AS id, config->>'embedding_model' AS embedding_model, extra_metadata "
+            "FROM knowledge_bases WHERE id = ANY(CAST(:ids AS uuid[]))"
+        ),
+        {"ids": [spec.id for spec in specs]},
+    )
+    return {row.id: (row.embedding_model, row.extra_metadata or {}) for row in rows.all()}
+
+
+def _system_kb_config(spec: SystemKBSpec, *, embedding_model: str, extra_metadata: dict[str, Any]) -> dict[str, Any]:
+    """The exact row config a spec converges to: its settings, the KB's embedding model and their fingerprint."""
+    spec_settings = dict(spec.config)
+    # Persist source_paths in the row config for website seeds so load_from_database() rehydrates the URL.
+    if spec.source_path and spec_settings.get("source_type") == "website":
+        spec_settings["source_paths"] = [spec.source_path]
+    settings = KnowledgeBaseSettings.model_validate({**spec_settings, "embedding_model": embedding_model})
+    config = settings.config_dump()
+    config["source_config"] = with_processing_status(
+        config["source_config"], get_processing_status(config["source_config"])
+    )
+    config["cache_fingerprint"] = kb_cache_fingerprint(settings, extra_metadata)
+    return config
+
+
+async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: str) -> dict[str, int]:
     """Sync system KB specs into ``knowledge_bases`` and ``agent_knowledge_bases``.
 
     Catalog metadata converges to code specs. ``agents`` supplies initial
@@ -246,6 +259,9 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec]) -> dict[str
     a system KB missing from it is deactivated. This catalog operation is deploy-safe:
     it performs database metadata/assignment writes only and never constructs a
     KnowledgeBase, crawler, embedder, or vector index.
+
+    A KB keeps the embedding model its row stores. A new KB stores the embedding model the ``tenant`` model
+    waterfall resolves for the platform default, so every system KB row names the model its chunks use.
 
     ``skipped_locked`` is one when another converger held the transaction lock
     for the bounded acquisition window. Callers must treat that result as
@@ -285,6 +301,8 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec]) -> dict[str
                 "kb_assignments_pruned": 0,
                 "skipped_locked": 1,
             }
+        existing_rows = await _system_kb_rows(session, specs)
+        default_embedding_model: str | None = None
         for spec in specs:
             collision = await session.execute(
                 text("""
@@ -304,21 +322,23 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec]) -> dict[str
                 )
                 continue
 
-            upsert_config = dict(spec.config)
-            source_config = upsert_config.get("source_config") or {}
-            upsert_config["source_config"] = with_processing_status(source_config, get_processing_status(source_config))
-            # Persist source_paths in the row config for website seeds so
-            # load_from_database() rehydrates the URL — system KBs have no
-            # tenant and can't fall back to save_to_database() for this.
-            if spec.source_path and spec.config.get("source_type") == "website":
-                upsert_config["source_paths"] = [spec.source_path]
+            stored_model, stored_metadata = existing_rows.get(spec.id, (None, {}))
+            if stored_model is None and default_embedding_model is None:
+                default_embedding_model = (
+                    await resolve_tenant_model(tenant, DEFAULT_EMBEDDING_MODEL, allow_fallback=True)
+                ).model
+            upsert_config = _system_kb_config(
+                spec,
+                embedding_model=stored_model or cast(str, default_embedding_model),
+                extra_metadata={**stored_metadata, **_SYSTEM_KB_METADATA},
+            )
             params = {
                 "id": spec.id,
                 "name": spec.name,
                 "description": spec.description,
                 "is_public": spec.is_public,
                 "config": _json.dumps(upsert_config),
-                "metadata": _json.dumps({"managed_by": "system_kb"}),
+                "metadata": _json.dumps(_SYSTEM_KB_METADATA),
             }
 
             result = await session.execute(
@@ -455,6 +475,7 @@ async def reindex_system_kb_sources(
     db: Any,
     specs: list[SystemKBSpec],
     *,
+    tenant: str,
     force_rebuild: bool = False,
 ) -> dict[str, int]:
     """Index source-backed system KBs.
@@ -463,7 +484,7 @@ async def reindex_system_kb_sources(
     cache-fingerprint rebuilds, embeddings, and vector writes. Deploy migration
     and bootstrap paths must use ``sync_system_kb_catalog`` instead.
     """
-    catalog_stats = await sync_system_kb_catalog(db, specs=specs)
+    catalog_stats = await sync_system_kb_catalog(db, specs=specs, tenant=tenant)
     if catalog_stats.get("skipped_locked"):
         raise SystemKBCatalogBusy("System KB catalog sync is already running; retry reindexing after it completes")
 
@@ -504,6 +525,7 @@ async def reindex_system_kb_sources(
                     stats["source_kbs_missing"] += 1
                     logger.warning(f"System KB '{spec.name}' is missing from the catalog; run catalog sync first")
                     continue
+                await kb.adopt_tenant_embedding_model()
                 if doc_counts.get(spec.id, 0) > 0:
                     await kb.initialize()
                     if not force_rebuild and await kb._is_cache_valid():

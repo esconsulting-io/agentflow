@@ -3,6 +3,7 @@
 from app.endpoints.knowledge_bases.list_get import _catalog_fields
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+from tests.fixtures.knowledge_bases import stored_config
 
 
 def knowledge_base_detail_fixture(knowledge_base_id: str, *, available: bool = True) -> KnowledgeBaseDetail:
@@ -10,7 +11,7 @@ def knowledge_base_detail_fixture(knowledge_base_id: str, *, available: bool = T
         "id": knowledge_base_id,
         "name": "PublicKB",
         "description": None,
-        "config": {},
+        "config": stored_config(),
         "is_public": True,
         "created_by_user_id": None,
         "created_at": None,

@@ -4,7 +4,8 @@ Each test owns a migrated tenant database and steps it back to 0365, where the r
 configured field. It seeds knowledge bases the way that runtime stored them (``section_title`` and ``summary``
 fields, a custom field, a stale index) as raw rows, then runs the real Alembic upgrade. The KB that indexed its
 titles under ``section_title`` keeps them and is found by its title through ``title_embedding``; every rewritten KB
-loads with a cache fingerprint that matches its stored chunks, so nothing rebuilds; the retired columns are gone.
+carries the 0366-era fingerprint of its rewritten settings on its stored chunks, so nothing rebuilds (and, after
+0367, the current runtime fingerprint); the retired columns are gone.
 The create routes reject the retired fields with a 422 ``ApiErrorBody``.
 """
 
@@ -27,12 +28,10 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_async_session
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.knowledge.kb_persistence import (
-    build_kb_cache_fingerprint,
-    kb_cache_fingerprint_of,
-    kb_cache_fingerprint_payload,
-)
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
+from migrations import kb_cache_fingerprint_v1
+from tests.fixtures.legacy_kb_rows import DEFAULT_EMBEDDING_MODEL, insert_legacy_kb, legacy_config, legacy_fingerprint
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge]
@@ -110,33 +109,18 @@ async def _stored_kb(
 ) -> tuple[str, str]:
     """A KB row stored with ``fields``/``alphas`` and the fingerprint the runtime computed while it loaded them as
     ``loaded_fields``/``loaded_alphas``. Returns the KB id and that fingerprint."""
-    kb = KnowledgeBase(
-        name=f"vector-fields-{uuid.uuid4().hex[:8]}",
-        description="Vector field migration fixture",
-        tenant=tenant,
-        default_title_alpha=0.3,
-    )
-    await kb.save_to_database()
-    loaded = await KnowledgeBase.load_from_database(kb.id)
-    assert loaded is not None
-    await loaded._prepare_embedding_model()
-    stored_fingerprint = fingerprint or kb_cache_fingerprint_of(
+    base = legacy_config(tenant=tenant, default_title_alpha=0.3)
+    stored_fingerprint = fingerprint or kb_cache_fingerprint_v1.fingerprint_of(
         {
-            **kb_cache_fingerprint_payload(loaded),
+            **kb_cache_fingerprint_v1.payload(base, {}, DEFAULT_EMBEDDING_MODEL),
             "multi_vector_fields": loaded_fields,
             "default_field_alphas": loaded_alphas,
         }
     )
-    await _sql(
-        "UPDATE knowledge_bases SET config = config || CAST(:changes AS jsonb) WHERE id = :id",
-        {
-            "id": kb.id,
-            "changes": json.dumps(
-                {"multi_vector_fields": fields, "default_field_alphas": alphas, "cache_fingerprint": stored_fingerprint}
-            ),
-        },
+    kb_id = await insert_legacy_kb(
+        {**base, "multi_vector_fields": fields, "default_field_alphas": alphas, "cache_fingerprint": stored_fingerprint}
     )
-    return kb.id, stored_fingerprint
+    return kb_id, stored_fingerprint
 
 
 async def _chunk(
@@ -190,11 +174,14 @@ async def _stored_fingerprints(kb_id: str) -> set[str]:
 
 
 async def _loaded_fingerprint(kb_id: str) -> str:
-    kb = await KnowledgeBase.load_from_database(kb_id)
-    assert kb is not None
-    await kb._prepare_embedding_model()
-    expected = build_kb_cache_fingerprint(kb)
-    assert await kb.vector_db.cache_fingerprints() == {expected}
+    """The fingerprint the 0366-era runtime computes for the KB's stored config; its chunks must carry it."""
+    rows = await _sql("SELECT config, extra_metadata FROM knowledge_bases WHERE id = :id", {"id": kb_id})
+    expected = legacy_fingerprint(rows[0].config, DEFAULT_EMBEDDING_MODEL, rows[0].extra_metadata)
+    chunk_fingerprints = await _sql(
+        "SELECT DISTINCT chunk_metadata->>'kb_cache_fingerprint' AS f FROM kb_documents WHERE kb_id = :id",
+        {"id": kb_id},
+    )
+    assert {row.f for row in chunk_fingerprints} == {expected}
     return expected
 
 
@@ -289,8 +276,11 @@ async def test_upgrade_folds_section_title_into_title_and_keeps_every_index_curr
     )
     assert {row.kb_id: row.n for row in titles} == {sectioned: 2, both: 1, clean: 1}
 
+    await _migrate(processing_tenant, "upgrade", "head")
+
     kb = await KnowledgeBase.load_from_database(sectioned)
     assert kb is not None
+    assert await kb.vector_db.cache_fingerprints() == {build_kb_cache_fingerprint(kb)}
     results = await kb.vector_db.search(
         query_embedding=_unit(100),
         top_k=2,
@@ -303,8 +293,6 @@ async def test_upgrade_folds_section_title_into_title_and_keeps_every_index_curr
     assert [document.id for document, _ in results][0] == title_hit
     # Body 0.5, the title channel 0.3 and the title field weight 0.2, both on title_embedding.
     assert float(results[0][1]) == pytest.approx(0.5 * _cosine(_unit(100), _unit(1)) + 0.5, abs=1e-5)
-
-    await _migrate(processing_tenant, "upgrade", "head")
 
 
 @pytest.fixture

@@ -7,110 +7,83 @@ import pytest
 
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
+from framework.services.tenant_llm_service import TenantModelPolicyError
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = pytest.mark.unit
 
 
-def _kb_with_effective_embedding_model(model: str) -> KnowledgeBase:
-    kb = KnowledgeBase(
-        name="embedding-model-selection",
-        description="",
-        source_paths=[],
-        tenant="tenant-a",
-    )
-    kb._embedder = SimpleNamespace(
-        model="openai/text-embedding-3-small",
-        effective_model=model,
-        dimensions=1536,
-    )
-    return kb
-
-
-def test_kb_cache_fingerprint_changes_with_effective_embedding_model() -> None:
-    small = _kb_with_effective_embedding_model("openai/text-embedding-3-small")
-    large = _kb_with_effective_embedding_model("bedrock/amazon.titan-embed-text-v2:0")
+def test_kb_cache_fingerprint_names_the_stored_embedding_model_not_the_process_embedder() -> None:
+    small = make_knowledge_base(embedding_model="openai/text-embedding-3-small")
+    large = make_knowledge_base(embedding_model="openai/text-embedding-3-large")
+    warm = make_knowledge_base(embedding_model="openai/text-embedding-3-small")
+    warm._embedder = SimpleNamespace(model="openai/text-embedding-3-large", effective_model="bedrock/other")
 
     assert build_kb_cache_fingerprint(small) != build_kb_cache_fingerprint(large)
+    assert build_kb_cache_fingerprint(warm) == build_kb_cache_fingerprint(small)
 
 
-def test_kb_cache_fingerprint_uses_its_prepared_model_snapshot() -> None:
-    expected = _kb_with_effective_embedding_model("openai/text-embedding-3-small")
-    concurrent = _kb_with_effective_embedding_model("openai/text-embedding-3-large")
-    concurrent._prepared_embedding_model = "openai/text-embedding-3-small"
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("default_title_alpha", 0.7),
+        ("default_field_alphas", {"description": 0.4}),
+        ("query_processor_config", {"hyde": {"num_hypotheses": 2}}),
+        ("contextual_batch_size", 3),
+        ("reranker_model", "cohere/rerank-v3.5"),
+        ("reranker_top_n", 4),
+    ],
+)
+def test_search_time_settings_do_not_change_the_kb_cache_fingerprint(setting: str, value: object) -> None:
+    kb = make_knowledge_base(multi_vector_fields=["description"])
+    before = build_kb_cache_fingerprint(kb)
 
-    assert build_kb_cache_fingerprint(concurrent) == build_kb_cache_fingerprint(expected)
+    setattr(kb, setting, value)
+
+    assert build_kb_cache_fingerprint(kb) == before
 
 
-def test_explicit_embedding_model_is_persisted_and_pinned() -> None:
-    kb = KnowledgeBase(
-        name="embedding-model-selection",
-        description="",
-        source_paths=[],
-        tenant="tenant-a",
-        embedding_model="openai/text-embedding-3-large",
-    )
+def test_explicit_embedding_model_is_persisted_and_enforced() -> None:
+    kb = make_knowledge_base(embedding_model="openai/text-embedding-3-large")
 
-    assert kb.embedding_model == "openai/text-embedding-3-large"
     assert build_kb_config_dict(kb)["embedding_model"] == "openai/text-embedding-3-large"
     assert kb.embedder.model == "openai/text-embedding-3-large"
     assert kb.embedder.dimensions == EMBEDDING_STORAGE_DIMENSION
-    assert kb.embedder.resolve_tenant_model_policy is False
+    assert kb.embedder.enforce_tenant_model_policy is True
 
 
 @pytest.mark.asyncio
-async def test_search_fails_closed_after_the_selected_embedding_model_changes() -> None:
-    selected_model = ["openai/text-embedding-3-small"]
-    kb = KnowledgeBase(
-        name="embedding-model-selection",
-        description="",
-        source_paths=[],
-        tenant="tenant-a",
-    )
+async def test_search_fails_closed_while_the_tenant_disallows_the_stored_embedding_model() -> None:
+    allowed = [False]
+    kb = make_knowledge_base(embedding_model="openai/text-embedding-3-large")
 
-    async def prepare_model(_tenant_id: str | None) -> str:
-        kb._embedder.effective_model = selected_model[0]
-        return selected_model[0]
+    async def prepare_model(_tenant_id: str) -> str:
+        if not allowed[0]:
+            raise TenantModelPolicyError("Model 'openai/text-embedding-3-large' is disabled in tenant 'tenant-a'.")
+        return "openai/text-embedding-3-large"
 
-    kb._embedder = SimpleNamespace(
-        model="openai/text-embedding-3-small",
-        effective_model=selected_model[0],
-        prepare_model=prepare_model,
-    )
+    kb._embedder = SimpleNamespace(model="openai/text-embedding-3-large", prepare_model=prepare_model)
     kb._initialized = True
-    await kb._prepare_embedding_model()
-    kb._indexed_embedding_model = kb._prepared_embedding_model
-    selected_model[0] = "openai/text-embedding-3-large"
 
-    with pytest.raises(SearchError, match="index is out of date or incomplete"):
+    with pytest.raises(SearchError, match="no longer allowed for this tenant. Reindex"):
         await kb.search("what changed?")
 
-    with pytest.raises(SearchError, match="index is out of date or incomplete"):
-        await kb.search("what changed again?")
-
     kb._search_impl = AsyncMock(return_value=[])
-    selected_model[0] = "openai/text-embedding-3-small"
+    allowed[0] = True
 
     assert await kb.search("what changed back?") == []
-    assert kb._embedding_model_mismatch is None
+    assert kb.embedding_model == "openai/text-embedding-3-large"
 
 
 @pytest.mark.asyncio
-async def test_runtime_only_search_fails_closed_when_default_model_cache_is_stale() -> None:
-    kb = KnowledgeBase(
-        name="embedding-model-selection",
-        description="",
-        source_paths=[],
-        tenant="tenant-a",
-    )
+async def test_search_fails_closed_when_the_stored_index_is_stale() -> None:
+    kb = make_knowledge_base()
     kb._db_backed = True
-    kb.vector_db_type = "pgvector"
     kb._embedder = SimpleNamespace(
-        model="openai/text-embedding-3-small",
-        effective_model="openai/text-embedding-3-small",
+        model=kb.embedding_model,
         initialize=AsyncMock(),
-        prepare_model=AsyncMock(return_value="openai/text-embedding-3-small"),
+        prepare_model=AsyncMock(return_value=kb.embedding_model),
     )
     vector_db = SimpleNamespace(document_count=AsyncMock(return_value=1))
     kb._create_vector_db = lambda: vector_db  # type: ignore[method-assign]
@@ -118,4 +91,5 @@ async def test_runtime_only_search_fails_closed_when_default_model_cache_is_stal
 
     await kb.initialize()
 
-    assert kb._embedding_model_mismatch == "openai/text-embedding-3-small"
+    with pytest.raises(SearchError, match="index is out of date or incomplete"):
+        await kb.search("anything")

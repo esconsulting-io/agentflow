@@ -5,22 +5,26 @@ Focused endpoint for creating knowledge bases from website URLs.
 Crawls websites and extracts content for indexing.
 """
 
+import uuid
+
 from fastapi import Depends, Form, HTTPException, Request, status
+from pydantic import ValidationError
 
 from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_errors
 from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
 from app.endpoints.knowledge_bases.processors import (
+    knowledge_base_settings_error,
     parse_field_alphas,
     parse_json_field,
     parse_kb_metadata_field,
     parse_multi_vector_fields,
     parse_url_patterns,
+    resolve_kb_embedding_model,
     resolve_overlap_percentage,
     validate_kb_animation_type_request,
     validate_kb_config,
-    validate_kb_embedding_model,
     validate_kb_icon_request,
     validate_website_crawl_config,
 )
@@ -143,51 +147,48 @@ async def create_kb_from_url(
         chunking_strategy=chunking_strategy,
         owner_scope=owner_scope,
     )
-    await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
+    resolved_embedding_model = await resolve_kb_embedding_model(embedding_model, current_user.tenant_name)
 
-    # Create KB instance
-    kb = create_kb_instance(
-        name=name,
-        description=description,
-        source_paths=[website_url],
-        source_type="website",
-        # Chunk context
-        chunk_context_model=chunk_context_model,
-        # Basic config
-        tags_list=tags_list,
-        group=group,
-        icon=icon,
-        icon_color=icon_color,
-        animation_type=animation_type,
-        chunk_size=chunk_size,
-        overlap_percentage=overlap_percentage,
-        chunking_strategy=chunking_strategy,
-        embedding_model=embedding_model,
-        vector_db_type=vector_db_type,
-        kb_meta=kb_meta,
-        # Enrichment
-        enrichment_schema=parsed_enrichment_schema,
-        # Multi-vector
-        multi_vector_fields=fields_list,
-        default_title_alpha=default_title_alpha,
-        default_field_alphas_map=default_field_alphas_map,
-        # Reranking
-        reranker_model=reranker_model,
-        is_public=True,
-        created_by_user_id=current_user.user_id,
-        tenant=current_user.tenant_name,
-        # Source-specific knobs live under source_config[<source_type>].
-        source_config={
-            "website": {
-                "max_crawl_depth": max_crawl_depth,
-                "max_crawl_pages": max_crawl_pages,
-                "crawl_delay": crawl_delay,
-                "exclude_patterns": exclude_list,
-                "include_patterns": include_list,
-            }
-        },
-        owner_scope=owner_scope,
-    )
+    try:
+        kb = create_kb_instance(
+            name=name,
+            description=description,
+            tenant=current_user.tenant_name,
+            embedding_model=resolved_embedding_model,
+            source_paths=[website_url],
+            source_type="website",
+            tags_list=tags_list,
+            group=group,
+            icon=icon,
+            icon_color=icon_color,
+            animation_type=animation_type,
+            chunk_size=chunk_size,
+            overlap_percentage=overlap_percentage,
+            chunking_strategy=chunking_strategy,
+            kb_meta=kb_meta,
+            chunk_context_model=chunk_context_model,
+            enrichment_schema=parsed_enrichment_schema,
+            multi_vector_fields=fields_list,
+            reranker_model=reranker_model,
+            default_title_alpha=default_title_alpha,
+            default_field_alphas_map=default_field_alphas_map,
+            is_public=True,
+            created_by_user_id=current_user.user_id,
+            owner_scope=owner_scope,
+            kb_id=str(uuid.uuid4()),
+            # Source-specific knobs live under source_config[<source_type>].
+            source_config={
+                "website": {
+                    "max_crawl_depth": max_crawl_depth,
+                    "max_crawl_pages": max_crawl_pages,
+                    "crawl_delay": crawl_delay,
+                    "exclude_patterns": exclude_list,
+                    "include_patterns": include_list,
+                }
+            },
+        )
+    except ValidationError as exc:
+        raise knowledge_base_settings_error(exc) from exc
 
     with knowledge_base_scope_write_errors():
         job_id = await submit_website_creation_job(

@@ -34,6 +34,7 @@ from framework.database.migration_models import (
     SkillModel,
 )
 from framework.services.agent_catalog_service import agent_metadata_read_session
+from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -123,7 +124,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         )
         session.add_all(
             [
-                KnowledgeBaseModel(id=id, name=f"settings-kb-{ids[0][:8]}-{i}", config={}, is_public=True)
+                KnowledgeBaseModel(id=id, name=f"settings-kb-{ids[0][:8]}-{i}", config=stored_config(), is_public=True)
                 for i, id in enumerate(resource_ids)
             ]
         )

@@ -537,6 +537,7 @@ async def process_kb_refresh_job(
             logger.info("Recovered durable KB refresh finalization", data={"job_id": job_id, "kb_id": kb_id})
             return
 
+        await kb.adopt_tenant_embedding_model()
         await kb.initialize()
         had_existing_index = (await kb.vector_db.document_count()) > 0
         await _persist_website_status(kb, status="processing")
@@ -720,9 +721,8 @@ async def process_kb_reindex_job(
             raise ValueError("Durable reindex supports file-based knowledge bases only")
         owns_kb_status = True
         await _write_owned_reindex_status(ownership, kb_id, "processing")
-        # Resolve the tenant model for the fingerprint without initializing
-        # the index: cache repair must wait until ownership is validated.
-        await kb._prepare_embedding_model()
+        # A rebuild embeds with a model the tenant allows; the fingerprint it pins names that model.
+        await kb.adopt_tenant_embedding_model()
         records = await begin_source_processing(
             kb_id=UUID(kb_id),
             versions=versions,

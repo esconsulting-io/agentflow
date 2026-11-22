@@ -58,7 +58,7 @@ async def upload_kb_documents(
             "Budget context is unavailable for document ingestion.",
         )
 
-    if kb.source_type not in FILE_SOURCE_TYPES or kb.vector_db_type != "pgvector":
+    if kb.source_type not in FILE_SOURCE_TYPES:
         raise ApiError(
             status.HTTP_400_BAD_REQUEST,
             "knowledge_base_not_file_backed",

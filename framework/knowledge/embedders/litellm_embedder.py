@@ -63,7 +63,7 @@ from framework.services.tenant_llm_service import (
     ResolvedTenantModel,
     TenantModelPolicy,
     resolve_tenant_litellm_credentials,
-    resolve_tenant_model,
+    validate_tenant_embedding_model,
 )
 from framework.utils.async_tasks import await_cancellation_safe
 
@@ -179,7 +179,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         model: str = "openai/text-embedding-3-small",
         dimensions: int | None = None,
         encoding_format: str = "float",
-        resolve_tenant_model_policy: bool = True,
+        enforce_tenant_model_policy: bool = True,
         request_timeout_seconds: float | None = None,
     ):
         """
@@ -189,9 +189,12 @@ class LiteLLMEmbedder(BaseEmbedder):
             model: LiteLLM model identifier (e.g., "openai/text-embedding-3-small")
             dimensions: Optional output dimensions (for models that support it)
             encoding_format: Encoding format ("float" or "base64")
-            resolve_tenant_model_policy: Whether to remap the model through the
-                tenant KB embedding selection. Memory embeddings keep this off
-                because their vector column is pinned to the default model.
+            enforce_tenant_model_policy: Whether every call checks ``model``
+                against the tenant's knowledge-base embedding policy
+                (``validate_tenant_embedding_model``); a model it does not
+                allow raises ``TenantModelPolicyError`` and is never replaced.
+                Memory embeddings keep this off because their vector column is
+                pinned to the default model.
             request_timeout_seconds: Per-request provider timeout. When set,
                 LiteLLM retries are disabled and the OpenAI SDK and HTTP adapters
                 dispatch once, so a slow or failing provider fails within this bound;
@@ -202,7 +205,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         self.effective_model = model
         self.dimensions = dimensions
         self.encoding_format = encoding_format
-        self.resolve_tenant_model_policy = resolve_tenant_model_policy
+        self.enforce_tenant_model_policy = enforce_tenant_model_policy
         if request_timeout_seconds is not None and request_timeout_seconds <= 0:
             raise ValueError("request_timeout_seconds must be positive")
         self.request_timeout_seconds = request_timeout_seconds
@@ -221,7 +224,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         logger.debug(f"LiteLLMEmbedder initialized with model: {model}")
 
     async def prepare_model(self, tenant_id: str | None) -> str:
-        """Resolve the tenant-selected model before KB cache validation."""
+        """Check the model against the tenant policy before a KB search or rebuild."""
         resolved_model = await self._resolve_model(tenant_id)
         self.effective_model = resolved_model.model
         self._embedding_dim = self._dimension_for_model(self.effective_model)
@@ -233,13 +236,13 @@ class LiteLLMEmbedder(BaseEmbedder):
         return embedding_model_dimension(model)
 
     async def _resolve_model(self, tenant_id: str | None) -> ResolvedTenantModel:
-        if not self.resolve_tenant_model_policy:
-            self.effective_model = self.model
-            return ResolvedTenantModel(
-                model=self.model,
-                policy=TenantModelPolicy(mode="platform", configured_providers=frozenset(), allowed_models=frozenset()),
-            )
-        return await resolve_tenant_model(tenant_id, self.model)
+        if self.enforce_tenant_model_policy:
+            await validate_tenant_embedding_model(tenant_id, self.model)
+        self.effective_model = self.model
+        return ResolvedTenantModel(
+            model=self.model,
+            policy=TenantModelPolicy(mode="platform", configured_providers=frozenset(), allowed_models=frozenset()),
+        )
 
     def _emit_cache_metric(self, *, hit: bool) -> None:
         """Emit a hit/miss counter for the per-embedder query LRU cache.

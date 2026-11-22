@@ -112,9 +112,10 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[source_spec]))
     monkeypatch.setattr(tenant_bootstrap, "get_current_tenant", lambda: "contoso")
 
-    async def sync_catalog(received_db: object, *, specs: list[SystemKBSpec]) -> dict[str, int]:
+    async def sync_catalog(received_db: object, *, specs: list[SystemKBSpec], tenant: str) -> dict[str, int]:
         observed["db"] = received_db
         observed["specs"] = specs
+        observed["tenant"] = tenant
         return {
             "kbs_upserted": 1,
             "kbs_deactivated": 0,
@@ -132,7 +133,7 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     result = await bootstrap_tenant(db)
 
     assert result.kbs_synced == 1
-    assert observed == {"db": db, "specs": [source_spec]}
+    assert observed == {"db": db, "specs": [source_spec], "tenant": "contoso"}
 
 
 @pytest.mark.asyncio

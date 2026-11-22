@@ -11,6 +11,7 @@ import app.endpoints.knowledge_bases.list_get as endpoint
 from framework.database.base import DatabaseConfig
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.database.postgresql import PostgreSQLDatabase
+from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -41,7 +42,7 @@ async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
                     KnowledgeBaseModel(
                         id=id_,
                         name=f"{prefix}-{index:02}",
-                        config={},
+                        config=stored_config(),
                         is_public=index != 30,
                         available=index != 31,
                         is_active=index != 32,
@@ -141,7 +142,11 @@ async def test_kb_pages_with_tied_created_at_are_stable_and_disjoint(
             for index, id_ in enumerate(ids):
                 session.add(
                     KnowledgeBaseModel(
-                        id=id_, name=f"{prefix}-{index:02}", config={}, is_public=True, created_at=created_at
+                        id=id_,
+                        name=f"{prefix}-{index:02}",
+                        config=stored_config(),
+                        is_public=True,
+                        created_at=created_at,
                     )
                 )
                 await session.flush()

@@ -11,6 +11,7 @@ from framework.knowledge.chunking import (
     resolve_chunking_config,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = pytest.mark.unit
 
@@ -18,7 +19,7 @@ MARKDOWN_TEXT = "# Guide\n\nIntro paragraph about the rollout.\n\n## Setup\n\nIn
 
 
 def _file_kb(paths: list[str], **kwargs) -> KnowledgeBase:
-    return KnowledgeBase(
+    return make_knowledge_base(
         name="per-file-resolution",
         description="",
         source_paths=paths,

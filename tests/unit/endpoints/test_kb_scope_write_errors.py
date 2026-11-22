@@ -59,11 +59,10 @@ async def test_scope_write_errors_have_safe_http_responses(
         updated_at=None,
         to_dict=Mock(),
         close=AsyncMock(),
-        _prepare_embedding_model=AsyncMock(),
     )
     for module in (create_from_files, create_from_url):
         monkeypatch.setattr(module, "validate_kb_config", AsyncMock())
-        monkeypatch.setattr(module, "validate_kb_embedding_model", AsyncMock())
+        monkeypatch.setattr(module, "resolve_kb_embedding_model", AsyncMock())
     monkeypatch.setattr(create_from_url, "assert_url_fetch_allowed", AsyncMock(return_value="https://example.test"))
     monkeypatch.setattr(create_from_url, "create_kb_instance", Mock(return_value=kb))
     monkeypatch.setattr(create_from_files, "create_kb_instance", Mock(return_value=kb))

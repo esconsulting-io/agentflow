@@ -12,7 +12,9 @@ from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import list_get as list_get_endpoint, update as update_endpoint
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.knowledge.kb_persistence import apply_config_changes, build_kb_config_dict
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 KB_ID = UUID("00000000-0000-4000-8000-0000000000b1")
@@ -124,6 +126,7 @@ async def _run_update(
 
     async def write_row(kb_id: str, changes, *, expected_updated_at, description=None) -> object:  # noqa: ANN001
         assert (kb_id, expected_updated_at) == (kb.id, kb.updated_at)
+        kb.source_config = apply_config_changes(kb.config(), changes(kb.config()))["source_config"]
         kb.saved = True
         kb.saved_description = kb.description
         return object()
@@ -348,10 +351,13 @@ def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:
         "id": "kb-id",
         "name": "Website KB",
         "description": "Website knowledge base",
-        "config": {
-            "source_type": "website",
-            "source_config": {"needs_reindex": True, "website": {}},
-        },
+        "config": build_kb_config_dict(
+            make_knowledge_base(
+                source_type="website",
+                source_paths=["https://example.test"],
+                source_config={"needs_reindex": True, "website": {}},
+            )
+        ),
         "chunk_count": 0,
         "document_count": 0,
         "file_count": 0,

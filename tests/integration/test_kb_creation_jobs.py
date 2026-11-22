@@ -28,6 +28,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
 from framework.knowledge.sources import website
 from framework.plugins.contracts import ScopeRef
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_kb_source_creation import pipeline as pipeline, run_creation_job
 
@@ -299,7 +300,6 @@ async def test_scoped_creation_binds_the_knowledge_base_to_its_creation_scope(pr
         chunk_size=None,
         overlap_percentage=0.125,
         chunking_strategy="html",
-        vector_db_type="pgvector",
         kb_meta=None,
         chunk_context_model=None,
         enrichment_schema=None,
@@ -308,6 +308,10 @@ async def test_scoped_creation_binds_the_knowledge_base_to_its_creation_scope(pr
         default_title_alpha=None,
         default_field_alphas_map=None,
         tenant=processing_tenant,
+        embedding_model="openai/text-embedding-3-small",
+        is_public=True,
+        created_by_user_id=canonical_test_user_id("auth0|kb-creator"),
+        kb_id=str(uuid4()),
         source_config={"website": {"max_crawl_depth": 0, "crawl_delay": 0}},
         owner_scope=scope if owned else None,
     )
@@ -415,7 +419,7 @@ async def test_migration_finishes_inflight_web_process_creations(source_kb, proc
     ids = {}
     try:
         for name, (source_type, status, protocol, chunks) in cases.items():
-            kb = KnowledgeBase(
+            kb = make_knowledge_base(
                 name=f"inflight-{name}-{uuid4()}",
                 description="In flight",
                 tenant=processing_tenant,
@@ -520,7 +524,6 @@ async def test_process_death_before_the_job_commits_leaves_no_row(processing_ten
         chunk_size=None,
         overlap_percentage=0.125,
         chunking_strategy="html",
-        vector_db_type="pgvector",
         kb_meta=None,
         chunk_context_model=None,
         enrichment_schema=None,
@@ -529,6 +532,11 @@ async def test_process_death_before_the_job_commits_leaves_no_row(processing_ten
         default_title_alpha=None,
         default_field_alphas_map=None,
         tenant=processing_tenant,
+        embedding_model="openai/text-embedding-3-small",
+        is_public=True,
+        created_by_user_id=canonical_test_user_id("auth0|kb-creator"),
+        owner_scope=None,
+        kb_id=str(uuid4()),
         source_config={"website": {"max_crawl_depth": 0, "crawl_delay": 0}},
     )
     with pytest.raises(_WorkerDied):

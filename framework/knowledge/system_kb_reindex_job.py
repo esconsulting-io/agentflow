@@ -137,7 +137,7 @@ async def _run_reindex(*, tenant_id: str, force_rebuild: bool) -> dict[str, int]
     if db is None:
         raise RuntimeError(f"Tenant database unavailable for system KB reindex: {tenant_id}")
     tenant_specs = await load_tenant_system_kb_specs(tenant_id)
-    stats = await reindex_system_kb_sources(db, specs=tenant_specs, force_rebuild=force_rebuild)
+    stats = await reindex_system_kb_sources(db, specs=tenant_specs, tenant=tenant_id, force_rebuild=force_rebuild)
     if stats["source_kbs_failed"]:
         raise RuntimeError(
             f"System KB reindex failed for {stats['source_kbs_failed']} of {stats['source_kbs_total']} "

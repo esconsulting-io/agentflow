@@ -11,6 +11,7 @@ from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_curre
 from framework.database.connection import get_async_session, get_database
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.vector_store import document_chunks
 from tests.integration.test_kb_source_custody import _register, _source, _write
@@ -330,7 +331,9 @@ async def test_source_api_never_projects_another_kbs_originals(source_kb, source
     kb, _database = source_kb
     await _set_access(kb, source_owner)
     await _register(kb.id, [_source(kb.id, "owned")])
-    foreign = KnowledgeBase(name=f"private-{uuid4()}", description="Private source fixture", tenant=processing_tenant)
+    foreign = make_knowledge_base(
+        name=f"private-{uuid4()}", description="Private source fixture", tenant=processing_tenant
+    )
     await foreign.save_to_database()
     try:
         await _register(foreign.id, [_source(foreign.id, "foreign", filename="Private contract.pdf")])

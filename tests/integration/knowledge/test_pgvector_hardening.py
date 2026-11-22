@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import os
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 import uuid
 
 import pytest
 
+from framework.database.connection import resolved_tenant_name
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.vector_store import document_chunks
 
 pytestmark = pytest.mark.usefixtures("requires_database")
@@ -56,13 +59,12 @@ class _DeterministicEmbedder:
 
 
 def _knowledge_base_with_local_embedder(*, name: str, description: str):
-    from framework.knowledge.knowledge_base import KnowledgeBase
 
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=name,
         description=description,
+        tenant=cast(str, resolved_tenant_name()),
         source_paths=[],
-        vector_db_type="pgvector",
     )
     kb._embedder = _DeterministicEmbedder()
     return kb

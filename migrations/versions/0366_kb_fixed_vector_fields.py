@@ -104,46 +104,6 @@ def _stored_effective_settings(
     return effective_fields, {name: value for name, value in effective_alphas.items() if name in effective_fields}
 
 
-def _knowledge_base(row: Any, config: dict[str, Any]) -> Any:
-    """Construct the KB the loader would build from this row and config, without its owner scope."""
-    from framework.knowledge.knowledge_base import KnowledgeBase
-
-    kb = KnowledgeBase(
-        name=row.name,
-        description=row.description or "",
-        source_paths=config.get("source_paths") or [],
-        source_type=config["source_type"],
-        is_public=row.is_public,
-        created_by_user_id=row.created_by_user_id,
-        tenant=config.get("tenant"),
-        tags=config["tags"],
-        group=config["group"],
-        icon=config["icon"],
-        icon_variant=config["icon_variant"],
-        icon_color=config["icon_color"],
-        animation_type=config["animation_type"],
-        chunk_size=config["chunk_size"],
-        overlap_percentage=config["overlap_percentage"],
-        chunking_strategy=config.get("chunking_strategy"),
-        embedding_model=config.get("embedding_model"),
-        vector_db_type=config["vector_db_type"],
-        kb_metadata=row.extra_metadata or {},
-        chunk_context_model=config.get("contextual_model"),
-        enrichment_schema=config.get("enrichment_schema"),
-        reranker_model=config.get("reranker_model"),
-        multi_vector_fields=config.get("multi_vector_fields"),
-        contextual_batch_size=config["contextual_batch_size"],
-        context_max_chars=config["context_max_chars"],
-        default_title_alpha=config.get("default_title_alpha"),
-        default_field_alphas=config.get("default_field_alphas"),
-        reranker_top_n=config["reranker_top_n"],
-        query_processor_config=config.get("query_processor_config"),
-        source_config=config.get("source_config") or {},
-    )
-    kb._id = str(row.id)
-    return kb
-
-
 def _fingerprint_replacements(
     row: Any,
     stored_config: dict[str, Any],
@@ -152,9 +112,8 @@ def _fingerprint_replacements(
     candidate_models: list[str],
 ) -> dict[str, str]:
     """Map each stored fingerprint reproduced from the stored settings to its value under the rewritten ones."""
-    from framework.knowledge.kb_persistence import kb_cache_fingerprint_of, kb_cache_fingerprint_payload
+    from migrations import kb_cache_fingerprint_v1
 
-    kb = _knowledge_base(row, rewritten_config)
     stored_fields, stored_alphas = _stored_effective_settings(
         stored_config.get("multi_vector_fields") or [],
         stored_config.get("default_field_alphas"),
@@ -162,13 +121,12 @@ def _fingerprint_replacements(
     )
     replacements: dict[str, str] = {}
     for model in candidate_models:
-        kb._prepared_embedding_model = model
-        payload = kb_cache_fingerprint_payload(kb)
-        stored = kb_cache_fingerprint_of(
+        payload = kb_cache_fingerprint_v1.payload(rewritten_config, row.extra_metadata, model)
+        stored = kb_cache_fingerprint_v1.fingerprint_of(
             {**payload, "multi_vector_fields": stored_fields, "default_field_alphas": stored_alphas}
         )
         if stored in stored_fingerprints:
-            replacements[stored] = kb_cache_fingerprint_of(payload)
+            replacements[stored] = kb_cache_fingerprint_v1.fingerprint_of(payload)
     return replacements
 
 
@@ -185,7 +143,7 @@ def _candidate_embedding_models(bind: sa.engine.Connection, config: dict[str, An
 def _rewrite_knowledge_bases(bind: sa.engine.Connection) -> None:
     rows = bind.execute(
         sa.text(
-            "SELECT id, name, description, is_public, created_by_user_id, extra_metadata, config "
+            "SELECT id, extra_metadata, config "
             "FROM knowledge_bases "
             "WHERE jsonb_typeof(config->'multi_vector_fields') = 'array' "
             "OR jsonb_typeof(config->'default_field_alphas') = 'object' "

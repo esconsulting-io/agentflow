@@ -9,6 +9,7 @@ from framework.knowledge.chunking import ChunkingOverrides, ChunkingStrategy, re
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.sources import file as file_source
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = pytest.mark.unit
 
@@ -16,7 +17,7 @@ MARKDOWN_TEXT = "# Guide\n\nIntro paragraph about the rollout.\n\n## Setup\n\nIn
 
 
 def _kb(paths: list[str], **kwargs) -> KnowledgeBase:
-    return KnowledgeBase(
+    return make_knowledge_base(
         name="auto-chunk-size",
         description="",
         source_paths=paths,

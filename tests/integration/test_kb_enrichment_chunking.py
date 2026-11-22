@@ -12,6 +12,7 @@ import re
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError
 import pytest
 from reportlab.pdfgen import canvas
 import sqlalchemy as sa
@@ -23,7 +24,6 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session
 from framework.knowledge import kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor
 from framework.knowledge.source_files import (
@@ -32,6 +32,7 @@ from framework.knowledge.source_files import (
     read_source_file_page,
     register_source_files_in_session,
 )
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -70,7 +71,7 @@ async def make_kb(processing_tenant, monkeypatch):
     created: list[KnowledgeBase] = []
 
     async def make(**settings) -> KnowledgeBase:
-        kb = KnowledgeBase(
+        kb = make_knowledge_base(
             name=f"enrichment-chunking-{uuid4()}", description="Chunking fixture", tenant=processing_tenant, **settings
         )
         await kb.save_to_database()
@@ -189,7 +190,7 @@ async def test_invalid_json_fails_only_that_file_with_a_retryable_error(
 
 async def test_one_failed_chunk_context_fails_the_whole_file(make_kb, processing_tenant, monkeypatch, tmp_path):
     """Contextual retrieval is configured, so a file is indexed only with context on every chunk."""
-    kb = await make_kb(chunk_context_model="openai/gpt-4o-mini", chunk_size=100)
+    kb = await make_kb(contextual_model="openai/gpt-4o-mini", chunk_size=100)
     content = " ".join(f"Supplier incident evidence item {index} covers recovery." for index in range(120)).encode()
     source = _source(kb.id, "contextual", content, ".txt", "text/plain")
     calls = 0
@@ -224,7 +225,7 @@ async def test_chunk_context_is_generated_from_the_extracted_document(
     """Fails when the context model sees anything but the file's extracted text (for example the chunks joined back
     together, which repeats every overlap region), or when the context is written into the chunk text instead of the
     chunk's ``context`` field."""
-    kb = await make_kb(chunk_context_model="openai/gpt-4o-mini", chunk_size=100)
+    kb = await make_kb(contextual_model="openai/gpt-4o-mini", chunk_size=100)
     text = " ".join(f"Clause {index} assigns supplier recovery duty {index}." for index in range(60))
     content = text.encode()
     source = _source(kb.id, "contextual-source", content, ".txt", "text/plain")
@@ -251,10 +252,10 @@ async def test_chunk_context_is_generated_from_the_extracted_document(
         await _delete_jobs([job_id])
 
 
-async def test_stored_config_with_retired_contextual_mode_still_loads(make_kb):
-    """Fails when a KB row saved with the retired ``contextual_mode`` key no longer loads, loads without the
-    ``context`` field vector, or gets a different indexing fingerprint (which would mark its index stale)."""
-    kb = await make_kb(chunk_context_model="openai/gpt-4o-mini")
+async def test_stored_config_with_an_unknown_key_does_not_load(make_kb):
+    """Fails when a KB row holding a key outside the exact settings model (the retired ``contextual_mode``) loads
+    instead of failing loudly; migration 0367 removes such keys from every stored row."""
+    kb = await make_kb(contextual_model="openai/gpt-4o-mini")
     async with get_async_session() as session:
         await session.execute(
             sa.text("UPDATE knowledge_bases SET config = config || CAST(:retired AS jsonb) WHERE id = :id"),
@@ -262,11 +263,8 @@ async def test_stored_config_with_retired_contextual_mode_still_loads(make_kb):
         )
         await session.commit()
 
-    loaded = await KnowledgeBase.load_from_database(kb.id, include_empty=True)
-
-    assert loaded is not None
-    assert loaded.multi_vector_fields == ["context"]
-    assert build_kb_cache_fingerprint(loaded) == build_kb_cache_fingerprint(kb)
+    with pytest.raises(ValidationError, match="contextual_mode"):
+        await KnowledgeBase.load_from_database(kb.id, include_empty=True)
 
 
 async def test_failed_metadata_enrichment_fails_that_file_and_indexes_the_rest(

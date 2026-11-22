@@ -16,11 +16,15 @@ from typing import TYPE_CHECKING, Any, Final, cast
 import sqlalchemy as sa
 
 from framework.knowledge.chunking import (
+    ChunkingOverrides,
     ChunkingStrategy,
     chonkie_token_chunking_fingerprint,
+    resolve_chunking_config,
     semantic_chunking_fingerprint,
 )
+from framework.knowledge.kb_config import CACHE_FINGERPRINT_KEY, KnowledgeBaseSettings
 from framework.knowledge.processing_status import get_processing_status, with_processing_status
+from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -200,102 +204,65 @@ def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any
 
 
 def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
-    """Build a stable fingerprint for fields that affect indexed chunks."""
-    return kb_cache_fingerprint_of(kb_cache_fingerprint_payload(kb))
+    """The processing fingerprint of a KB's current settings (see ``kb_cache_fingerprint``)."""
+    return kb_cache_fingerprint(kb.settings, kb.kb_metadata)
 
 
-def kb_cache_fingerprint_of(payload: dict[str, Any]) -> str:
-    """Hash a ``kb_cache_fingerprint_payload`` into the stored fingerprint."""
+def kb_cache_fingerprint(settings: KnowledgeBaseSettings, kb_metadata: Mapping[str, Any] | None) -> str:
+    """Hash the inputs that shape a KB's indexed chunks.
+
+    Two KBs with equal fingerprints produce the same chunks and vectors from the same sources. Search-time settings
+    (ranking weights, query processing, reranking, contextual batch size) are not inputs, so changing them never
+    invalidates an index. The fingerprint is a pure function of the stored settings and the row's metadata.
+    """
+    config = settings.config_dump()
+    source_type = config["source_type"]
+    payload: dict[str, Any] = {
+        "source_type": source_type,
+        # File membership does not change how an existing document is processed.
+        # Source completeness is checked separately against indexed identities.
+        "source_paths": config["source_paths"] if source_type in {"website", "url"} else [],
+        "chunk_size": config["chunk_size"],
+        "overlap_percentage": config["overlap_percentage"],
+        "chunking_strategy": config["chunking_strategy"],
+        "embedding_model": config["embedding_model"],
+        "embedding_dimensions": EMBEDDING_STORAGE_DIMENSION,
+        "enrichment_schema": config["enrichment_schema"],
+        "contextual_model": config["contextual_model"],
+        "context_max_chars": config["context_max_chars"],
+        "multi_vector_fields": config["multi_vector_fields"],
+        "source_config": _stable_source_config(config["source_config"]),
+        "chunk_metadata": source_kb_metadata(dict(kb_metadata or {})),
+    }
+    # Chonkie implementation identity shapes chunks for semantic and token KBs;
+    # key it conditionally so unrelated KBs stay stable across upgrades.
+    strategy = resolve_chunking_config(
+        source_type,
+        ChunkingOverrides(
+            chunk_size=settings.chunk_size,
+            overlap=settings.overlap_percentage,
+            strategy=settings.chunking_strategy,
+        ),
+    ).strategy
+    if strategy is ChunkingStrategy.SEMANTIC:
+        payload["semantic_chunking"] = semantic_chunking_fingerprint()
+    elif strategy is ChunkingStrategy.TOKEN:
+        payload["token_chunking"] = chonkie_token_chunking_fingerprint()
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def kb_cache_fingerprint_payload(kb: "KnowledgeBase") -> dict[str, Any]:
-    """The settings that shape a KB's indexed chunks, as hashed into its cache fingerprint."""
-    embedder = getattr(kb, "embedder", None)
-    prepared_embedding_model = getattr(kb, "_prepared_embedding_model", None)
-    payload = {
-        "source_type": kb.source_type,
-        # File membership does not change how an existing document is processed.
-        # Source completeness is checked separately against indexed identities.
-        "source_paths": list(kb.source_paths or []) if kb.source_type in {"website", "url"} else [],
-        "chunk_size": kb.chunk_size,
-        "overlap_percentage": kb.overlap_percentage,
-        "chunking_strategy": kb.chunking_strategy,
-        "vector_db_type": kb.vector_db_type,
-        "embedder_model": prepared_embedding_model
-        or getattr(embedder, "effective_model", getattr(embedder, "model", None)),
-        "embedder_dimensions": getattr(embedder, "dimensions", None),
-        "enrichment_schema": kb.enrichment_schema.model_dump() if kb.enrichment_schema else None,
-        "contextual_model": kb.contextual_model,
-        # Contextual retrieval always writes the chunk's ``context`` field; the fingerprint names that output.
-        "contextual_mode": "field",
-        "contextual_batch_size": kb.contextual_batch_size,
-        "context_max_chars": kb.context_max_chars,
-        "multi_vector_fields": kb.multi_vector_fields,
-        "default_title_alpha": kb.default_title_alpha,
-        "default_field_alphas": kb.default_field_alphas,
-        "query_processor_config": kb.query_processor_config,
-        "source_config": _stable_source_config(kb.source_config),
-        # Keep the historical raw-metadata input for cache compatibility.
-        # Code-managed KBs have long persisted ``managed_by`` here, so
-        # filtering it would invalidate every existing system-KB index.
-        "kb_metadata": kb.kb_metadata,
-    }
-    # Chonkie implementation identity shapes chunks for semantic and token KBs;
-    # key it conditionally so unrelated KBs stay stable across upgrades.
-    chunking_strategy = kb._create_chunking_config().strategy
-    if chunking_strategy is ChunkingStrategy.SEMANTIC:
-        payload["semantic_chunking"] = semantic_chunking_fingerprint()
-    elif chunking_strategy is ChunkingStrategy.TOKEN:
-        payload["token_chunking"] = chonkie_token_chunking_fingerprint()
-    return payload
-
-
 def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
+    """The row config of a KB: its settings and their processing fingerprint.
+
+    ``KnowledgeBase.save_to_database()`` inserts it as a new row's config; the settings PATCH diffs two of these to
+    find the keys it changed.
     """
-    Build the configuration dictionary for database storage.
-
-    ``KnowledgeBase.save_to_database()`` inserts it as a new row's config;
-    the settings PATCH diffs two of these to find the keys it changed.
-
-    Args:
-        kb: The KnowledgeBase instance to serialize
-
-    Returns:
-        Dictionary of configuration values
-    """
-    config = {
-        "tenant": kb._tenant,
-        "source_type": kb.source_type,
-        "source_paths": list(kb.source_paths or []),
-        "chunkless_source_paths": sorted(kb._chunkless_source_paths),
-        "chunk_size": kb.chunk_size,
-        "overlap_percentage": kb.overlap_percentage,
-        "chunking_strategy": kb.chunking_strategy,
-        "embedding_model": kb.embedding_model,
-        "vector_db_type": kb.vector_db_type,
-        "tags": kb.tags,
-        "group": kb.group,
-        "icon": kb.icon,
-        "icon_variant": kb.icon_variant,
-        "icon_color": kb.icon_color,
-        "animation_type": kb.animation_type,
-        "enrichment_schema": kb.enrichment_schema.model_dump() if kb.enrichment_schema else None,
-        "contextual_model": kb.contextual_model,
-        "contextual_batch_size": kb.contextual_batch_size,
-        "context_max_chars": kb.context_max_chars,
-        "multi_vector_fields": kb.multi_vector_fields,
-        "default_title_alpha": kb.default_title_alpha,
-        "default_field_alphas": kb.default_field_alphas,
-        "reranker_model": kb.reranker_model,
-        "reranker_top_n": kb.reranker_top_n,
-        "query_processor_config": kb.query_processor_config,
-        "source_config": with_processing_status(kb.source_config, get_processing_status(kb.source_config)),
-        "cache_fingerprint": build_kb_cache_fingerprint(kb),
-    }
-    if kb.source_type in {"url", "website"} and kb.source_paths:
-        config["source_paths"] = kb.source_paths
+    config = kb.settings.config_dump()
+    config["source_config"] = with_processing_status(
+        config["source_config"], get_processing_status(config["source_config"])
+    )
+    config[CACHE_FINGERPRINT_KEY] = build_kb_cache_fingerprint(kb)
     return config
 
 

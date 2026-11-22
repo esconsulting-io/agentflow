@@ -4,9 +4,11 @@ import pytest
 
 from app.endpoints.knowledge_bases.list_get import _catalog_fields
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
+from framework.knowledge.kb_persistence import build_kb_config_dict
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_agent_associations import AgentRef
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = pytest.mark.unit
 
@@ -18,7 +20,7 @@ def _row(**overrides: object) -> dict[str, object]:
         "id": "kb-1",
         "name": "Policy",
         "description": None,
-        "config": {},
+        "config": build_kb_config_dict(make_knowledge_base()),
         "is_public": True,
         "created_by_user_id": None,
         "created_at": NOW,
@@ -68,7 +70,7 @@ def test_catalog_row_exposes_tenant_wide_availability_and_standard_fields():
     assert summary.source == "custom"
     assert summary.default_for_new_agent is False
     assert [agent.model_dump() for agent in summary.agents] == [{"id": "agent-1", "name": "Support Agent"}]
-    assert _summary(_row()).embedding_model is None
+    assert _summary(_row()).embedding_model == "openai/text-embedding-3-small"
 
 
 def test_only_system_kb_rows_are_system_sourced():

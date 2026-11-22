@@ -30,9 +30,9 @@ def _patch_resolve_tenant_model():
         return SimpleNamespace(model=model)
 
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+        "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
         new_callable=AsyncMock,
-        side_effect=_identity,
+        return_value=None,
     ):
         yield
 
@@ -123,11 +123,11 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
     assert payload["credential_version_reference"] == "credential-version-test"
 
 
-async def test_embed_documents_sends_the_tenant_selected_embedding_model():
+async def test_embed_documents_sends_its_own_model_after_the_tenant_policy_check():
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
-    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=1536)
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-large", dimensions=1536)
     response = SimpleNamespace(
         model="text-embedding-3-large-2026-08-01",
         data=[{"embedding": [0.1, 0.2, 0.3]}],
@@ -136,10 +136,10 @@ async def test_embed_documents_sends_the_tenant_selected_embedding_model():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+            "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
             new_callable=AsyncMock,
-            return_value=SimpleNamespace(model="openai/text-embedding-3-large"),
-        ) as resolve_model,
+            return_value=None,
+        ) as validate_model,
         patch(
             "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
@@ -152,12 +152,12 @@ async def test_embed_documents_sends_the_tenant_selected_embedding_model():
     ):
         await embedder.embed_documents(["hello"])
 
-    resolve_model.assert_awaited_once_with("usage-tenant", "openai/text-embedding-3-small")
+    validate_model.assert_awaited_once_with("usage-tenant", "openai/text-embedding-3-large")
     assert embedding_call.await_args.kwargs["model"] == "openai/text-embedding-3-large"
     assert embedding_call.await_args.kwargs["dimensions"] == 1536
     payload = usage_event.await_args.kwargs
     assert payload["model"] == "openai/text-embedding-3-large"
-    assert payload["requested_model_name"] == "openai/text-embedding-3-small"
+    assert payload["requested_model_name"] == "openai/text-embedding-3-large"
     assert payload["resolved_model_name"] == "openai/text-embedding-3-large"
 
 
@@ -196,18 +196,13 @@ async def test_embed_documents_omits_dimensions_for_ada_embedding_model():
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
-    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=1536)
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-ada-002", dimensions=1536)
     response = SimpleNamespace(
         data=[{"embedding": [0.1, 0.2, 0.3]}],
         usage=SimpleNamespace(prompt_tokens=25, total_tokens=25),
     )
 
     with (
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(model="openai/text-embedding-ada-002"),
-        ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
@@ -705,15 +700,11 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
-    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-large")
     arm_dispatch = AsyncMock(return_value=None)
     dispatches = []
 
     with (
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-large")),
-        ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
@@ -734,13 +725,13 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
     payload = settlement.await_args.kwargs
     assert payload["operation"] == "embedding"
     assert payload["billing_provider"] == "openai"
-    assert payload["requested_model_name"] == "openai/text-embedding-3-small"
+    assert payload["requested_model_name"] == "openai/text-embedding-3-large"
     assert payload["resolved_model_name"] == "openai/text-embedding-3-large"
     assert payload["served_model_name"] == "openai/text-embedding-3-large"
     assert "total_cost_usd" not in payload
     assert "input_tokens" not in payload
     dispatch_evidence = arm_dispatch.await_args.kwargs
-    assert dispatch_evidence["requested_model_name"] == "openai/text-embedding-3-small"
+    assert dispatch_evidence["requested_model_name"] == "openai/text-embedding-3-large"
     assert dispatch_evidence["resolved_model_name"] == "openai/text-embedding-3-large"
     assert dispatches == [None]
 

@@ -13,6 +13,7 @@ from framework.database.connection import get_async_session, get_current_tenant,
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
+from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_management_catalog import _assert_retained_source_counts
 from tests.integration.test_kb_source_inventory import _with_denials
@@ -33,7 +34,7 @@ def _card(summary: dict) -> dict:
 async def owned_count_kb(requires_database):
     """Own only test rows in the existing migrated database; never provision infrastructure."""
     tenant = get_current_tenant()
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=f"source-count-{uuid4()}",
         description="Owned count consistency regression",
         tenant=tenant,
@@ -118,7 +119,8 @@ async def test_attached_counts_use_one_bulk_read_after_assignment_and_kb_denials
     agent_id = f"kb-count-reader-{uuid4()}"
     ids = [uuid4() for _ in range(kb_count + 2)]
     rows = [
-        KnowledgeBaseModel(id=key, name=f"count-{index:02}", config={}, is_public=True) for index, key in enumerate(ids)
+        KnowledgeBaseModel(id=key, name=f"count-{index:02}", config=stored_config(), is_public=True)
+        for index, key in enumerate(ids)
     ]
     try:
         async with get_async_session() as session:
@@ -198,7 +200,9 @@ async def test_paused_assigned_kb_metadata_is_admin_only_and_still_obeys_signed_
     try:
         async with get_async_session() as session:
             session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
-            session.add(KnowledgeBaseModel(id=kb_id, name=kb_name, config={}, available=False, is_public=True))
+            session.add(
+                KnowledgeBaseModel(id=kb_id, name=kb_name, config=stored_config(), available=False, is_public=True)
+            )
             await session.flush()
             session.add(AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=kb_id))
             await session.commit()

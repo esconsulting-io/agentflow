@@ -17,10 +17,10 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.context.tool_context import current_auth_principal
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.vector_store import new_knowledge_base_id
 
@@ -49,6 +49,9 @@ _EMBEDDING_DIM = 16
 class _DeterministicEmbedder:
     def __init__(self, query_embedding: list[float]) -> None:
         self.query_embedding = query_embedding
+
+    async def prepare_model(self, _tenant_id: str) -> str:
+        return "openai/text-embedding-3-small"
 
     async def embed_queries(self, queries: list[str]) -> list[list[float]]:
         return [list(self.query_embedding) for _query in queries]
@@ -194,7 +197,7 @@ async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k(
                 [query_embedding],
                 document_id="denied",
             )
-        kb = KnowledgeBase(name="live-mmr", description="test", source_paths=[], tenant="tenant-a")
+        kb = make_knowledge_base(name="live-mmr", description="test", source_paths=[], tenant="tenant-a")
         kb._id = database.kb_id
         kb._vector_db = database
         kb._embedder = _DeterministicEmbedder(query_embedding)
@@ -224,7 +227,7 @@ async def test_live_reranker_receives_the_full_candidate_pool(processing_tenant)
         [f"retrieval candidate {index}" for index in range(9)],
         [[1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))] for _index in range(9)],
     )
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="live-reranker",
         description="test",
         source_paths=[],
@@ -256,7 +259,7 @@ async def test_live_reranker_preserves_candidates_for_semantic_mmr(processing_te
         [f"semantic candidate {index}" for index in range(15)],
         [query_embedding for _index in range(15)],
     )
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="live-reranker-mmr",
         description="test",
         source_paths=[],
@@ -304,10 +307,10 @@ async def test_live_multi_kb_neighbors_remain_with_each_distinct_source(processi
         contents=["target shared answer from B", "neighbor only in B"],
     )
 
-    kb_a = KnowledgeBase(name="kb-a", description="test", source_paths=[], tenant="tenant-a")
+    kb_a = make_knowledge_base(name="kb-a", description="test", source_paths=[], tenant="tenant-a")
     kb_a._vector_db = database_a
     kb_a._initialized = True
-    kb_b = KnowledgeBase(name="kb-b", description="test", source_paths=[], tenant="tenant-a")
+    kb_b = make_knowledge_base(name="kb-b", description="test", source_paths=[], tenant="tenant-a")
     kb_b._vector_db = database_b
     kb_b._initialized = True
 
@@ -350,7 +353,7 @@ async def test_live_multi_query_rrf_uses_the_request_rrf_k(processing_tenant) ->
         document_uuid="beta-document-uuid",
         contents=["beta result"],
     )
-    kb = KnowledgeBase(name="live-multi-query", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="live-multi-query", description="test", source_paths=[], tenant="tenant-a")
     kb._vector_db = database
     kb._embedder = _DeterministicEmbedder(query_embedding)
     kb._initialized = True
@@ -390,10 +393,10 @@ async def test_live_cross_kb_rrf_preserves_distinct_stored_sources_and_request_k
         document_uuid="shared-document-uuid",
         contents=["target policy requires manager approval"],
     )
-    kb_a = KnowledgeBase(name="rrf-kb-a", description="test", source_paths=[], tenant="tenant-a")
+    kb_a = make_knowledge_base(name="rrf-kb-a", description="test", source_paths=[], tenant="tenant-a")
     kb_a._vector_db = database_a
     kb_a._initialized = True
-    kb_b = KnowledgeBase(name="rrf-kb-b", description="test", source_paths=[], tenant="tenant-a")
+    kb_b = make_knowledge_base(name="rrf-kb-b", description="test", source_paths=[], tenant="tenant-a")
     kb_b._vector_db = database_b
     kb_b._initialized = True
     embedder = _DeterministicEmbedder(query_embedding)
@@ -433,7 +436,7 @@ async def test_live_hybrid_alpha_boundaries_exclude_zero_weight_branches(
             query_embedding,
         ],
     )
-    kb = KnowledgeBase(name="live-alpha", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="live-alpha", description="test", source_paths=[], tenant="tenant-a")
     kb._vector_db = database
     kb._embedder = _DeterministicEmbedder(query_embedding)
     kb._initialized = True
@@ -461,7 +464,7 @@ async def test_live_explicit_rerank_fails_without_a_configured_reranker(processi
         document_uuid="rerank-unconfigured-uuid",
         contents=["rerank contract test"],
     )
-    kb = KnowledgeBase(name="live-no-reranker", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="live-no-reranker", description="test", source_paths=[], tenant="tenant-a")
     kb._vector_db = database
     kb._initialized = True
 
@@ -487,7 +490,7 @@ async def test_live_mmr_failure_is_not_replaced_with_unranked_results(processing
         document_uuid="mmr-failure-uuid",
         contents=["semantic failure target"],
     )
-    kb = KnowledgeBase(name="live-mmr-failure", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="live-mmr-failure", description="test", source_paths=[], tenant="tenant-a")
     kb._vector_db = _FailingMMREmbeddingDatabase(database)
     kb._embedder = _DeterministicEmbedder(query_embedding)
     kb._initialized = True
@@ -513,7 +516,7 @@ async def test_live_neighbor_failure_is_not_replaced_with_unexpanded_results(pro
         document_uuid="neighbor-failure-uuid",
         contents=["neighbor failure target", "neighbor failure context"],
     )
-    kb = KnowledgeBase(name="live-neighbor-failure", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="live-neighbor-failure", description="test", source_paths=[], tenant="tenant-a")
     kb._vector_db = _FailingNeighborDatabase(database)
     kb._initialized = True
 
@@ -536,7 +539,7 @@ async def test_live_neighbor_count_honors_the_api_bound_of_ten(processing_tenant
             "center retrieval target" if index == center_index else f"context chunk {index}" for index in range(21)
         ],
     )
-    kb = KnowledgeBase(name="live-neighbor-bound", description="test", source_paths=[], tenant="tenant-a")
+    kb = make_knowledge_base(name="live-neighbor-bound", description="test", source_paths=[], tenant="tenant-a")
     kb._vector_db = database
     kb._initialized = True
 

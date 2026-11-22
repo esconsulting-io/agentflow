@@ -17,9 +17,9 @@ import pytest
 import pytest_asyncio
 
 from framework.knowledge.chunking import _document_metadata_fields
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.metadata_extractor import metadata_extractor
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.vector_store import tenant_asyncpg_dsn
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge, pytest.mark.asyncio]
@@ -43,7 +43,7 @@ def _literal(vec: list[float]) -> str:
 
 
 async def _new_kb(tenant: str) -> str:
-    kb = KnowledgeBase(name=f"search-correctness-{uuid.uuid4()}", description="Search fixture", tenant=tenant)
+    kb = make_knowledge_base(name=f"search-correctness-{uuid.uuid4()}", description="Search fixture", tenant=tenant)
     await kb.save_to_database()
     return kb.id
 

@@ -13,7 +13,6 @@ from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.kb_lifecycle import delete_kb_resources
 from framework.knowledge.knowledge_base import (
-    KnowledgeBase,
     KnowledgeBase as _RealKB,  # noqa: F401
 )
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
@@ -21,6 +20,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
 from framework.tools.tool_manager import ToolManager
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.root_turn import patch_root_turn_ownership
@@ -111,7 +111,7 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
     exists to prevent.
     """
     embedder = kb_kwargs.pop("embedder", _DeterministicTestEmbedder())
-    kb = KnowledgeBase(name=name, source_paths=source_paths, **kb_kwargs)
+    kb = make_knowledge_base(name=name, tenant=SESSION_TENANT, source_paths=source_paths, **kb_kwargs)
     kb._embedder = embedder
     kb._upload_local_source_object = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source")
     try:

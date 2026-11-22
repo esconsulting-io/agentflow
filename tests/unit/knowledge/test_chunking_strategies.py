@@ -18,8 +18,8 @@ from framework.knowledge.chunking import (
     parse_chunking_strategy,
 )
 from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.metadata_extractor import DocumentMetadata
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = pytest.mark.unit
 
@@ -134,7 +134,7 @@ def test_supported_strategy_metadata_matches_parser() -> None:
 
 
 def test_incremental_file_chunking_uses_full_ingestion_config() -> None:
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="incremental-config",
         description="",
         source_paths=["source.txt"],

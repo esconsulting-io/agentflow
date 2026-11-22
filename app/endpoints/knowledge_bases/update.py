@@ -30,6 +30,7 @@ from framework.knowledge import kb_registry
 from framework.knowledge.document_source import FILE_SOURCE_TYPES
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.icon_contract import validate_kb_icon
+from framework.knowledge.index_state import reindex_required_change
 from framework.knowledge.kb_persistence import (
     KnowledgeBaseChanged,
     build_kb_config_dict,
@@ -284,16 +285,14 @@ async def update_knowledge_base(
 
         kb.source_config = {**(kb.source_config or {}), "website": website_config}
 
-    if changed_indexing_settings:
+    if changed_indexing_settings and kb.source_type == "website":
         source_config = dict(kb.source_config or {})
-        source_config["needs_reindex"] = True
-        if kb.source_type == "website":
-            website_config = dict(source_config.get("website") or {})
-            website_config["needs_refresh"] = True
-            changed_settings = set(website_config.get("refresh_required_settings") or [])
-            changed_settings.update(changed_indexing_settings)
-            website_config["refresh_required_settings"] = sorted(changed_settings)
-            source_config["website"] = website_config
+        website_config = dict(source_config.get("website") or {})
+        website_config["needs_refresh"] = True
+        changed_settings = set(website_config.get("refresh_required_settings") or [])
+        changed_settings.update(changed_indexing_settings)
+        website_config["refresh_required_settings"] = sorted(changed_settings)
+        source_config["website"] = website_config
         kb.source_config = source_config
 
     if "reranker_model" in sent:
@@ -304,6 +303,8 @@ async def update_knowledge_base(
     # derived from that read (refresh flags, recrawl detection, the processing fingerprint), so a row written since
     # is a conflict. A running refresh writes other keys and conflicts only if it commits inside this request.
     changes = config_changes(config_before, build_kb_config_dict(kb))
+    if changed_indexing_settings:
+        changes.update(reindex_required_change())
     description = kb.description if kb.description != description_before else None
     if changes or description is not None:
         try:

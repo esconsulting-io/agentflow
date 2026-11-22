@@ -22,6 +22,7 @@ from framework.knowledge.knowledge_base import (
     _document_id_for_source_identity,
 )
 from framework.plugins.contracts import ScopeRef
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 
@@ -30,10 +31,10 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
 
 
-def test_control_plane_metadata_never_reaches_chunks_and_preserves_cache_fingerprint_compatibility() -> None:
+def test_control_plane_metadata_never_reaches_chunks_or_the_cache_fingerprint() -> None:
     from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 
-    internal = KnowledgeBase(
+    internal = make_knowledge_base(
         name="internal-metadata",
         description="test",
         tenant="tenant-a",
@@ -43,7 +44,7 @@ def test_control_plane_metadata_never_reaches_chunks_and_preserves_cache_fingerp
             "ownership_classification": {"reviewed_by": "security@example.test"},
         },
     )
-    public = KnowledgeBase(
+    public = make_knowledge_base(
         name="public-metadata",
         description="test",
         tenant="tenant-a",
@@ -51,13 +52,11 @@ def test_control_plane_metadata_never_reaches_chunks_and_preserves_cache_fingerp
     )
 
     assert internal._enrichment_source_kwargs()["kb_metadata"] == {"location": "downtown"}
-    # Existing system-KB chunks were stamped while ``managed_by`` participated
-    # in the fingerprint. Keep that input stable to avoid a fleet-wide reindex.
-    assert build_kb_cache_fingerprint(internal) != build_kb_cache_fingerprint(public)
+    assert build_kb_cache_fingerprint(internal) == build_kb_cache_fingerprint(public)
 
 
 def _kb() -> KnowledgeBase:
-    return KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    return make_knowledge_base(name="kb", description="test", source_paths=[], tenant="tenant-a")
 
 
 @pytest.mark.asyncio
@@ -75,7 +74,6 @@ async def test_cache_completeness_only_treats_zip_paths_as_archive_prefixes(
     """Archive members cover their ZIP source; arbitrary prefixes cannot conceal a missing source."""
     vector_db = _StatefulVectorDB()
     kb = _completeness_kb(monkeypatch, vector_db, [configured_source])
-    await kb._prepare_embedding_model()
     document = Document(id="quarterly", content="Quarterly supplier recovery review.", metadata={})
     kb._stamp_cache_fingerprint([document])
     await vector_db.add_document_chunks(
@@ -111,9 +109,7 @@ async def test_is_cache_valid_returns_false_with_mixed_missing_fingerprints() ->
 
 
 @pytest.mark.asyncio
-async def test_is_cache_valid_backfills_when_chunks_have_no_fingerprint() -> None:
-    from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-
+async def test_is_cache_valid_treats_chunks_without_a_fingerprint_as_stale() -> None:
     kb = _kb()
     kb.source_paths = ["legacy.txt"]
     fake_db = SimpleNamespace(
@@ -125,8 +121,8 @@ async def test_is_cache_valid_backfills_when_chunks_have_no_fingerprint() -> Non
     )
     kb._vector_db = fake_db
 
-    assert await kb._is_cache_valid() is True
-    fake_db.backfill_cache_fingerprint.assert_awaited_once_with(build_kb_cache_fingerprint(kb))
+    assert await kb._is_cache_valid() is False
+    fake_db.backfill_cache_fingerprint.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -391,7 +387,7 @@ async def test_build_or_load_resets_state_on_source_load_failure(monkeypatch: py
     """If ``_create_source`` raises mid-build, ``_vector_db`` must be reset so the
     next caller does a clean rebuild instead of querying a half-populated index.
     """
-    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
     # Pretend a previous successful build happened so we can confirm the failure
     # path actually clears state rather than relying on the constructor's defaults.
     kb._vector_db = MagicMock()
@@ -418,7 +414,7 @@ async def test_build_or_load_retry_skips_cache_after_partial_failure(monkeypatch
     """A failed build may leave partial rows in PGVector; the next retry must
     bypass the normal cache check and rebuild from source.
     """
-    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
     kb._force_rebuild_after_failure = True
 
     async def fail_if_cache_checked() -> bool:
@@ -442,7 +438,7 @@ async def test_build_or_load_rejects_transient_kb_before_indexing_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """PGVector source rows require the KB and its authoritative source object to be persisted first."""
-    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.txt"], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=["dummy.txt"], tenant="tenant-a")
 
     class SingleDocSource:
         async def load(self):
@@ -503,9 +499,10 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
     committed_session = Session()
     monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(committed_session)))
     monkeypatch.setattr(knowledge_base_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
+    monkeypatch.setattr(knowledge_base_module, "resolved_tenant_name", lambda: "tenant-a")
 
     owner = ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown")
-    kb = KnowledgeBase(name="persisted", description="test", tenant="tenant-a", owner_scope=owner)
+    kb = make_knowledge_base(name="persisted", description="test", tenant="tenant-a", owner_scope=owner)
     await kb.save_to_database()
 
     assert kb._db_backed is True
@@ -525,7 +522,7 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
 
     failed_session = Session(commit_error=RuntimeError("commit failed"))
     monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(failed_session)))
-    failed_kb = KnowledgeBase(name="transient", description="test", tenant="tenant-a")
+    failed_kb = make_knowledge_base(name="transient", description="test", tenant="tenant-a")
 
     with pytest.raises(RuntimeError, match="commit failed"):
         await failed_kb.save_to_database()
@@ -538,7 +535,7 @@ async def test_website_force_rebuild_aborts_before_vector_write_on_crawl_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A partial website crawl must leave the existing index untouched."""
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="website-kb",
         description="test",
         source_type="website",
@@ -566,7 +563,7 @@ async def test_website_force_rebuild_aborts_before_vector_write_on_crawl_error(
 async def test_website_force_rebuild_preserves_published_index_when_crawl_is_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="website-kb",
         description="test",
         source_type="website",
@@ -597,7 +594,7 @@ async def test_build_or_load_does_not_mark_enrichment_complete_without_documents
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An enrichment timestamp means chunk enrichment actually had documents."""
-    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=["dummy.pdf"], tenant="tenant-a")
     kb.enrichment_schema = _make_schema()
     kb._db_backed = True
 
@@ -624,7 +621,7 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(
     """Positive side of the timestamp contract: docs indexed + schema => mark complete."""
     source_path = tmp_path / "dummy.txt"
     source_path.write_text("hello")
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[str(source_path)], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[str(source_path)], tenant="tenant-a")
     kb.enrichment_schema = _make_schema()
     kb._db_backed = True
 
@@ -664,7 +661,7 @@ async def test_build_or_load_uploads_the_exact_source_when_basenames_collide(
     first_source.write_text("first source")
     second_source.write_text("second source")
 
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="kb",
         description="test",
         source_paths=[str(first_source), str(second_source)],
@@ -711,7 +708,7 @@ async def test_build_or_load_uploads_loader_owned_archive_member(
     extracted_path.write_text("Exact archive member bytes")
     source_file = f"{archive_path}!/report.txt"
 
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="kb",
         description="test",
         source_paths=[str(archive_path)],
@@ -760,7 +757,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     """Persisting the observability timestamp must not invalidate a successful build."""
     source_path = tmp_path / "dummy.txt"
     source_path.write_text("hello")
-    kb = KnowledgeBase(name="kb", description="test", source_paths=[str(source_path)], tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=[str(source_path)], tenant="tenant-a")
     kb.enrichment_schema = _make_schema()
     kb._db_backed = True
 
@@ -793,7 +790,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
 @pytest.mark.asyncio
 async def test_build_or_load_persists_website_extraction_before_vector_write(monkeypatch: pytest.MonkeyPatch) -> None:
     """Website chunks must point to the exact uploaded extraction object."""
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name="website-kb",
         description="test",
         source_type="website",
@@ -854,7 +851,7 @@ async def test_build_or_load_persists_website_extraction_before_vector_write(mon
 @pytest.mark.asyncio
 async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """The source row must receive the key returned by S3, never a local guess."""
-    kb = KnowledgeBase(name="kb", description="test", tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", tenant="tenant-a")
     kb._db_backed = True
     fake_s3 = MagicMock()
     fake_s3.upload_bytes = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source.txt")
@@ -918,7 +915,7 @@ def _completeness_kb(
     monkeypatch: pytest.MonkeyPatch, vector_db: _StatefulVectorDB, source_paths: list[str]
 ) -> KnowledgeBase:
     """DB-backed file KB using the real ``FileKnowledgeSource`` build seam."""
-    kb = KnowledgeBase(name="kb", description="test", source_paths=source_paths, tenant="tenant-a")
+    kb = make_knowledge_base(name="kb", description="test", source_paths=source_paths, tenant="tenant-a")
     kb._db_backed = True
     fake_embedder = MagicMock()
     fake_embedder.model = "fake-embedder"
@@ -1036,6 +1033,10 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
         source_index_empty=False,
         created_at=None,
         updated_at=None,
+        enrichment_completed_at=None,
+        owner_provider=None,
+        owner_scope_type=None,
+        owner_scope_id=None,
     )
 
     async def write_row(_kb_id, changes, *, expected_updated_at, description=None):
@@ -1049,7 +1050,6 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
     added_empty = tmp_path / "new-empty.txt"
     added_empty.write_text("")
     empty_key = f"knowledge_bases/{kb.id}/new-empty.txt"
-    monkeypatch.setattr(kb_module, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(
         kb_module,
         "get_s3_service",
@@ -1073,6 +1073,7 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
         ),
     )
 
+    monkeypatch.setattr(kb_module, "resolved_tenant_name", lambda: "tenant-a")
     fresh = await KnowledgeBase.load_from_database(kb.id)
     assert fresh is not None
     monkeypatch.setattr(fresh, "_create_vector_db", lambda: vector_db)

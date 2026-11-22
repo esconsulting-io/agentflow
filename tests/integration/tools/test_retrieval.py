@@ -66,6 +66,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
+from framework.knowledge.kb_persistence import kb_cache_fingerprint
 from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.executable import Event, EventType, ExecutionContext
@@ -84,6 +85,7 @@ from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.serialization import safe_json_serialize
+from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -304,7 +306,7 @@ async def _create_kb(
     """Create a file-backed KB from ``text`` through the production build path (chunk, embed, store, upload)."""
     source = source_dir / f"{uuid.uuid4().hex[:8]}-{name.lower().replace(' ', '_')}.md"
     source.write_text(text)
-    kb = KnowledgeBase(
+    kb = make_knowledge_base(
         name=name,
         description=f"{name} test knowledge base",
         source_paths=[str(source)],
@@ -362,15 +364,23 @@ async def seeded(
                     .where(KnowledgeBaseModel.id == uuid.UUID(kb_d.id))
                     .values(config=KnowledgeBaseModel.config.op("-")("context_max_chars"))
                 )
-                # The web KB becomes a website-sourced KB whose chunks predate cache fingerprints; loading it
-                # stamps the fingerprint of its website config, as for every such legacy index.
+                # The web KB becomes a website-sourced KB; its chunks carry the fingerprint of its website config.
+                web_url = "https://heronfield.example/handbook"
+                web_fingerprint = kb_cache_fingerprint(
+                    kb_web.settings.model_copy(update={"source_type": "website", "source_paths": [web_url]}),
+                    kb_web.kb_metadata,
+                )
                 await session.execute(
                     sa.update(KnowledgeBaseModel)
                     .where(KnowledgeBaseModel.id == uuid.UUID(kb_web.id))
                     .values(
                         config=KnowledgeBaseModel.config.op("||")(
                             sa.cast(
-                                {"source_type": "website", "source_paths": ["https://heronfield.example/handbook"]},
+                                {
+                                    "source_type": "website",
+                                    "source_paths": [web_url],
+                                    "cache_fingerprint": web_fingerprint,
+                                },
                                 JSONB,
                             )
                         )
@@ -378,10 +388,10 @@ async def seeded(
                 )
                 await session.execute(
                     sa.text(
-                        "UPDATE kb_documents SET chunk_metadata = chunk_metadata - 'kb_cache_fingerprint' "
-                        "WHERE kb_id = :kb_id"
+                        "UPDATE kb_documents SET chunk_metadata = jsonb_set(chunk_metadata, '{kb_cache_fingerprint}', "
+                        "to_jsonb(CAST(:fingerprint AS text))) WHERE kb_id = :kb_id"
                     ),
-                    {"kb_id": kb_web.id},
+                    {"kb_id": kb_web.id, "fingerprint": web_fingerprint},
                 )
                 await session.commit()
             kb_registry.clear(global_clear=True)
@@ -1125,7 +1135,7 @@ async def test_delegated_search_warns_when_an_authorized_kb_cannot_be_loaded(
                 id=uuid.uuid4(),
                 name="Heronfield Broken Index",
                 description="unloadable",
-                config={key: value for key, value in config.items() if key != "vector_db_type"},
+                config={key: value for key, value in config.items() if key != "embedding_model"},
                 is_public=True,
             )
             session.add(broken)

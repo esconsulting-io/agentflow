@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 from fastapi.testclient import TestClient
 import pytest
 
@@ -113,9 +115,10 @@ def test_create_from_url_persists_crawl_config_and_overlap(
         validation_order.append("config")
         captured["validated"] = kwargs
 
-    async def _validate_embedding_model(model, tenant_id) -> None:
+    async def _validate_embedding_model(model, tenant_id) -> str:
         validation_order.append("embedding")
         captured["embedding_validation"] = (model, tenant_id)
+        return model or "openai/text-embedding-3-small"
 
     def _create_kb_instance(**kwargs):
         captured["created"] = kwargs
@@ -127,7 +130,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
 
     monkeypatch.setattr(create_from_url_module, "assert_url_fetch_allowed", _allow_url)
     monkeypatch.setattr(create_from_url_module, "validate_kb_config", _validate_config)
-    monkeypatch.setattr(create_from_url_module, "validate_kb_embedding_model", _validate_embedding_model)
+    monkeypatch.setattr(create_from_url_module, "resolve_kb_embedding_model", _validate_embedding_model)
     monkeypatch.setattr(create_from_url_module, "create_kb_instance", _create_kb_instance)
     monkeypatch.setattr(create_from_url_module, "submit_website_creation_job", _submit)
 
@@ -243,6 +246,9 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
 
     monkeypatch.setattr(create_from_url_module, "assert_url_fetch_allowed", _allow_url)
     monkeypatch.setattr(create_from_url_module, "validate_kb_config", _validate_config)
+    monkeypatch.setattr(
+        create_from_url_module, "resolve_kb_embedding_model", AsyncMock(return_value="openai/text-embedding-3-small")
+    )
     monkeypatch.setattr(create_from_url_module, "create_kb_instance", _create_kb_instance)
     monkeypatch.setattr(create_from_url_module, "submit_website_creation_job", _submit)
 

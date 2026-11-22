@@ -61,7 +61,7 @@ def get_memory_embedder(model: str) -> LiteLLMEmbedder:
     embedder = LiteLLMEmbedder(
         model=model,
         dimensions=MEMORY_EMBEDDING_DIM,
-        resolve_tenant_model_policy=False,
+        enforce_tenant_model_policy=False,
         request_timeout_seconds=MEMORY_EMBEDDING_TIMEOUT_SECONDS,
     )
     _native_dimension(embedder)

@@ -25,6 +25,7 @@ from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.utils.token_count import count_text_tokens
+from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = pytest.mark.unit
 
@@ -150,7 +151,7 @@ def test_semantic_strategy_is_a_first_class_strategy() -> None:
 
 
 def _kb(strategy: str | None, name: str) -> KnowledgeBase:
-    return KnowledgeBase(
+    return make_knowledge_base(
         name=name,
         description="",
         source_paths=["/tmp/doc.txt"],
