@@ -113,7 +113,11 @@ async def test_a_stored_scope_over_the_budget_still_loads_and_only_new_growth_is
     shrunk = tool_result(
         await tenant.run(
             save_memory,
-            {"content": "Fact 0: short", "memory_id": ids[0], "expected_updated_at": target["updated_at"].isoformat()},
+            {
+                "content": "Fact 0: short",
+                "memory_id": ids[0],
+                "expected_updated_at": target["updated_at"].isoformat() + "Z",
+            },
         )
     )
     assert shrunk == f"Memory saved. id={ids[0]}"

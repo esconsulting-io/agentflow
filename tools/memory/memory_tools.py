@@ -1,5 +1,4 @@
 import asyncio
-from datetime import datetime
 import json
 from typing import Annotated, Literal, NoReturn
 
@@ -18,6 +17,8 @@ from framework.memory.memory_service import (
     MemoryKind,
     create_memory,
     delete_memory,
+    format_memory_timestamp,
+    parse_memory_version,
     recall_archival_matches,
     recall_core_matches,
     update_memory,
@@ -102,9 +103,9 @@ def _recall_item(match: MemoryRecallMatch) -> dict[str, object]:
     }
     if match.agent_id is not None:
         item["agent_id"] = match.agent_id
-    item["updated_at"] = match.updated_at.isoformat()
+    item["updated_at"] = format_memory_timestamp(match.updated_at)
     if match.valid_until is not None:
-        item["valid_until"] = match.valid_until.isoformat()
+        item["valid_until"] = format_memory_timestamp(match.valid_until)
     return item
 
 
@@ -160,8 +161,7 @@ async def save_memory(
     kind: MemoryKindArg | None = None,
     scope: MemoryScope | None = None,
     memory_id: MemoryId | None = None,
-    expected_updated_at: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$")]
-    | None = None,
+    expected_updated_at: Annotated[str, Field(description="The recalled updated_at, unchanged.")] | None = None,
     valid_until: MemoryExpiry = None,
     clear_expiry: StrictBool = False,
     *,
@@ -200,15 +200,21 @@ async def save_memory(
         _raise_memory_error("save_memory", "MEMORY_DISABLED", MEMORY_OFF_MESSAGE)
     conversation_id = runtime.conversation.conversation_id
     checked_id = _checked_memory_id(memory_id, tool_name="save_memory") if memory_id is not None else None
+    expected_version = None
+    if expected_updated_at is not None:
+        try:
+            expected_version = parse_memory_version(expected_updated_at)
+        except ValueError as e:
+            _raise_memory_error("save_memory", "VALIDATION_ERROR", str(e))
     try:
-        if checked_id is not None and expected_updated_at is not None:
+        if checked_id is not None and expected_version is not None:
             corrected = await update_memory(
                 user_id,
                 checked_id,
                 content=content,
                 valid_until=valid_until,
                 set_valid_until=valid_until is not None or clear_expiry,
-                expected_updated_at=datetime.fromisoformat(expected_updated_at),
+                expected_updated_at=expected_version,
                 requesting_agent_id=runtime.identity.agent_id,
                 enforce_agent_scope=True,
             )

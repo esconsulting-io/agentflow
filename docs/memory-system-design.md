@@ -332,7 +332,8 @@ The initial deterministic slice is implemented:
   The same rule applies to single-row writes and memory batches.
 - A single core edit (`save_memory` correction, `PATCH /memories/{id}`) that
   would repeat another core row of the same owner, scope, and agent is refused
-  with the other row's id. In a maintenance batch, exact same-content core
+  with the other row's id (`PATCH` answers 422 `memory_invalid`; 409
+  `memory_conflict` means only that the row changed since it was read). In a maintenance batch, exact same-content core
   updates coalesce: the explicitly updated row remains canonical and the
   pre-existing duplicate is deleted in the same transaction. A batch rejects multiple
   explicit core updates that would converge to the same key rather than
@@ -347,7 +348,9 @@ The initial deterministic slice is implemented:
   branch, so the documented empty-query view-all behavior is consistent with
   the actual SQL bind.
 - `save_memory` accepts timezone-qualified archival expiry (`valid_until`). A
-  correction is the same tool with `memory_id` + `expected_updated_at`: it
+  correction is the same tool with `memory_id` + `expected_updated_at`, the
+  recalled `updated_at` unchanged (every memory timestamp the tool and the
+  `/memories` routes return is ISO 8601 UTC ending in `Z`): it
   rewrites one recalled row without changing its kind or ownership. Omitting
   `valid_until` preserves the expiry, a new `valid_until` changes it, and
   `clear_expiry=true` deliberately clears it. Recall exposes expiry alongside

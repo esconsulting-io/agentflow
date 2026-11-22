@@ -58,6 +58,30 @@ def validate_memory_id(value: object) -> str:
     return value
 
 
+def format_memory_timestamp(value: datetime) -> str:
+    """Render a stored memory timestamp (naive UTC wall clock) as ISO 8601 UTC ending in ``Z``."""
+    if value.tzinfo is not None:
+        raise ValueError("stored memory timestamps are timezone-naive UTC")
+    return value.isoformat() + "Z"
+
+
+def parse_memory_version(value: object) -> datetime:
+    """Parse ``expected_updated_at``: exactly the ``updated_at`` string a memory read returned.
+
+    Returns the naive UTC datetime the row stores, for comparison with its ``updated_at``.
+    """
+    message = "expected_updated_at must be the updated_at string a memory read returned, unchanged (UTC, ending in Z)"
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ValueError(message)
+    try:
+        version = datetime.fromisoformat(value.removesuffix("Z"))
+    except ValueError as e:
+        raise ValueError(message) from e
+    if version.tzinfo is not None or format_memory_timestamp(version) != value:
+        raise ValueError(message)
+    return version
+
+
 def _validate_expiry_input(value: object) -> object:
     return validate_memory_expiry(value) if isinstance(value, str) else value
 

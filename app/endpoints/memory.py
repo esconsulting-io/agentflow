@@ -1,12 +1,13 @@
 """Memory API endpoints for viewing and managing user memories."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NaiveDatetime, field_validator, model_validator
+from fastapi import APIRouter, Depends, Path, Query, Response, status
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
 from framework.database.base import MemoryContentConflict, MemoryData
 from framework.memory.memory_service import (
@@ -17,11 +18,12 @@ from framework.memory.memory_service import (
     count_memories as count_memories_service,
     create_memory,
     delete_memory,
+    format_memory_timestamp,
     get_memory,
     list_memories as list_memories_service,
+    parse_memory_version,
     update_memory,
 )
-from framework.utils.datetime_utils import iso_or_none
 
 router = APIRouter(prefix="/memories", tags=["Memory"])
 
@@ -35,9 +37,9 @@ class MemoryResponse(BaseModel):
     scope: Scope
     agent_id: str | None = None
     source_conversation_id: str | None = None
-    valid_until: str | None = None
-    created_at: str
-    updated_at: str
+    valid_until: str | None = Field(description="Archival expiry, ISO 8601 UTC ending in Z; listed after it passes.")
+    created_at: str = Field(description="ISO 8601 UTC ending in Z.")
+    updated_at: str = Field(description="ISO 8601 UTC ending in Z; send it back as expected_updated_at to edit.")
 
 
 class MemoryListResponse(BaseModel):
@@ -68,15 +70,11 @@ class MemoryCreateRequest(BaseModel):
 class MemoryUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    expected_updated_at: NaiveDatetime
-
-    @field_validator("expected_updated_at", mode="before")
-    @classmethod
-    def _exact_read_version(cls, value: object) -> datetime:
-        if not isinstance(value, str) or "T" not in value:
-            raise ValueError("expected_updated_at must be the timestamp string returned by the memory read")
-        return datetime.fromisoformat(value)
-
+    expected_updated_at: Annotated[
+        datetime,
+        BeforeValidator(parse_memory_version),
+        Field(description="The memory's updated_at exactly as read (ISO 8601 UTC ending in Z)."),
+    ]
     kind: MemoryKind | None = None
     content: str | None = Field(default=None, min_length=1, max_length=MAX_MEMORY_CONTENT_CHARS)
     valid_until: AwareDatetime | None = None
@@ -95,10 +93,6 @@ class MemoryUpdateRequest(BaseModel):
         return self
 
 
-class MemoryDeleteResponse(BaseModel):
-    status: Literal["deleted"]
-
-
 def _memory_response(memory: MemoryData) -> MemoryResponse:
     return MemoryResponse(
         id=memory.id,
@@ -107,21 +101,34 @@ def _memory_response(memory: MemoryData) -> MemoryResponse:
         scope=memory.scope,
         agent_id=memory.agent_id,
         source_conversation_id=memory.source_conversation_id,
-        valid_until=iso_or_none(memory.valid_until, assume_utc=True),
-        created_at=memory.created_at.isoformat(),
-        updated_at=memory.updated_at.isoformat(),
+        valid_until=format_memory_timestamp(memory.valid_until) if memory.valid_until is not None else None,
+        created_at=format_memory_timestamp(memory.created_at),
+        updated_at=format_memory_timestamp(memory.updated_at),
     )
 
 
-@router.get("", response_model=MemoryListResponse)
+def _memory_not_found(memory_id: UUID) -> ApiError:
+    return ApiError(status.HTTP_404_NOT_FOUND, "memory_not_found", "Memory not found.", {"memory_id": str(memory_id)})
+
+
+def _memory_invalid(error: ValueError) -> ApiError:
+    return ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "memory_invalid", str(error))
+
+
+PersonalContext = Annotated[PersonalResourceContext, Depends(get_personal_resource_context)]
+MemoryIdPath = Annotated[UUID, Path(description="The memory id")]
+
+
+@router.get("", response_model=MemoryListResponse, responses=api_error_responses(422))
 async def list_memories(
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
-    scope: MemoryListScope = Query("user", description="Memory scope to list: user, agent, or all"),
-    agent_id: str | None = Query(None, description="Required when scope=agent"),
-    kind: MemoryKind | None = Query(None, description="Optional memory kind filter"),
-    limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    context: PersonalContext,
+    scope: Annotated[MemoryListScope, Query(description="Memory scope to list: user, agent, or all")] = "user",
+    agent_id: Annotated[str | None, Query(description="Required when scope=agent")] = None,
+    kind: Annotated[MemoryKind | None, Query(description="Optional memory kind filter")] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> MemoryListResponse:
+    """List the caller's memories, including archival rows past their expiry."""
     partition = MemoryScopePartition(context.scope_partition_key)
     try:
         memories = await list_memories_service(
@@ -141,7 +148,7 @@ async def list_memories(
             partition=partition,
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+        raise _memory_invalid(e) from e
     return MemoryListResponse(
         memories=[_memory_response(memory) for memory in memories],
         total=total,
@@ -150,11 +157,18 @@ async def list_memories(
     )
 
 
-@router.post("", response_model=MemoryResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=MemoryResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={status.HTTP_200_OK: {"model": MemoryResponse}, **api_error_responses(422)},
+)
 async def create_memory_endpoint(
     request: MemoryCreateRequest,
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
-):
+    context: PersonalContext,
+    response: Response,
+) -> MemoryResponse:
+    """Create a user-scope memory: 201 with the new row, or 200 with the identical active row already saved."""
     try:
         created = await create_memory(
             context.principal.user_id,
@@ -164,31 +178,36 @@ async def create_memory_endpoint(
             partition=MemoryScopePartition(context.scope_partition_key),
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+        raise _memory_invalid(e) from e
+    if created.outcome == "unchanged_duplicate":
+        response.status_code = status.HTTP_200_OK
     return _memory_response(created.memory)
 
 
-@router.get("/{memory_id}", response_model=MemoryResponse)
-async def get_memory_endpoint(
-    memory_id: UUID = Path(...),
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
-) -> MemoryResponse:
+@router.get("/{memory_id}", response_model=MemoryResponse, responses=api_error_responses(404))
+async def get_memory_endpoint(memory_id: MemoryIdPath, context: PersonalContext) -> MemoryResponse:
     memory = await get_memory(
         context.principal.user_id,
         str(memory_id),
         partition=MemoryScopePartition(context.scope_partition_key),
     )
     if memory is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
+        raise _memory_not_found(memory_id)
     return _memory_response(memory)
 
 
-@router.patch("/{memory_id}", response_model=MemoryResponse)
+@router.patch("/{memory_id}", response_model=MemoryResponse, responses=api_error_responses(404, 409, 422))
 async def update_memory_endpoint(
     request: MemoryUpdateRequest,
-    memory_id: UUID = Path(...),
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
-):
+    memory_id: MemoryIdPath,
+    context: PersonalContext,
+) -> MemoryResponse:
+    """Edit a memory read at ``expected_updated_at``.
+
+    409 ``memory_conflict`` means only that the row changed since that read (re-read it). Any other refusal of the
+    edit itself, including content another core memory already holds, is 422 ``memory_invalid``: the client must
+    change its input, and re-reading would not help.
+    """
     try:
         memory = await update_memory(
             context.principal.user_id,
@@ -201,24 +220,27 @@ async def update_memory_endpoint(
             partition=MemoryScopePartition(context.scope_partition_key),
         )
     except MemoryContentConflict as e:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+        raise ApiError(status.HTTP_409_CONFLICT, "memory_conflict", str(e), {"memory_id": str(memory_id)}) from e
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+        raise _memory_invalid(e) from e
     if memory is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
+        raise _memory_not_found(memory_id)
     return _memory_response(memory)
 
 
-@router.delete("/{memory_id}", response_model=MemoryDeleteResponse)
-async def delete_memory_endpoint(
-    memory_id: UUID = Path(...),
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
-) -> MemoryDeleteResponse:
+@router.delete(
+    "/{memory_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    responses=api_error_responses(404),
+)
+async def delete_memory_endpoint(memory_id: MemoryIdPath, context: PersonalContext) -> Response:
+    """Delete a memory and its embedding permanently."""
     deleted = await delete_memory(
         context.principal.user_id,
         str(memory_id),
         partition=MemoryScopePartition(context.scope_partition_key),
     )
     if deleted is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
-    return MemoryDeleteResponse(status="deleted")
+        raise _memory_not_found(memory_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

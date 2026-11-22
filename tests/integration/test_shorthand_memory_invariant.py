@@ -16,7 +16,7 @@ from framework.database.base import ShorthandMemoryError
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.memory import memory_service, sleep_time
-from framework.memory.memory_service import MemoryOperation, MemoryScopePartition
+from framework.memory.memory_service import MemoryOperation, MemoryScopePartition, format_memory_timestamp
 from framework.services.service_registry import ServiceRegistry
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -144,7 +144,7 @@ async def test_parallel_add_and_update_leave_exactly_one_row(user_id: str) -> No
         memory_tools.save_memory(
             corrected,
             memory_id=existing.id,
-            expected_updated_at=existing.updated_at.isoformat(),
+            expected_updated_at=format_memory_timestamp(existing.updated_at),
             runtime=build_tool_runtime_context(call_id="call_parallel_update"),
         ),
         return_exceptions=True,

@@ -14,7 +14,7 @@ from framework.context.tool_context import clear_context
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.memory import memory_service
-from framework.memory.memory_service import Scope
+from framework.memory.memory_service import Scope, format_memory_timestamp
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -74,7 +74,7 @@ async def test_memory_id_rewrites_the_existing_row_in_place(memory_case: SaveMem
     result = await _save(
         "Shorthand: ABC, AB = Alpha Beta Chart (weekly)",
         memory_id=existing.id,
-        expected_updated_at=existing.updated_at.isoformat(),
+        expected_updated_at=format_memory_timestamp(existing.updated_at),
     )
 
     assert result == f"Memory saved. id={existing.id}"
@@ -90,11 +90,16 @@ async def test_memory_id_cannot_rewrite_another_agents_row(memory_case: SaveMemo
     ).memory
 
     with pytest.raises(ToolError, match="Memory not found: "):
-        await _save("Hijacked", memory_id=other.id, expected_updated_at=other.updated_at.isoformat())
+        await _save("Hijacked", memory_id=other.id, expected_updated_at=format_memory_timestamp(other.updated_at))
     scopes: tuple[Literal["agent", "user"], ...] = ("agent", "user")
     for scope in scopes:
         with pytest.raises(ToolError, match="omit kind and scope"):
-            await _save("Hijacked", scope=scope, memory_id=other.id, expected_updated_at=other.updated_at.isoformat())
+            await _save(
+                "Hijacked",
+                scope=scope,
+                memory_id=other.id,
+                expected_updated_at=format_memory_timestamp(other.updated_at),
+            )
 
     assert await _active_core(memory_case.user_id, scope="agent", agent_id=OTHER_AGENT) == [
         (other.id, "Other agent convention")
@@ -106,7 +111,7 @@ async def test_unknown_memory_id_is_rejected_without_writing(memory_case: SaveMe
     missing_id = "00000000-0000-4000-8000-00000000abcd"
 
     with pytest.raises(ToolError, match="Memory not found: "):
-        await _save("Shorthand: XYZ = Something", memory_id=missing_id, expected_updated_at="2026-01-01T00:00:00")
+        await _save("Shorthand: XYZ = Something", memory_id=missing_id, expected_updated_at="2026-01-01T00:00:00Z")
 
     assert await memory_service.list_memories(memory_case.user_id) == []
 
@@ -121,7 +126,9 @@ async def test_memory_id_update_still_enforces_the_core_budget(memory_case: Save
 
     with pytest.raises(ToolError, match="user core memory budget"):
         await _save(
-            "Shorthand: ABC =" + " chart" * 650, memory_id=target.id, expected_updated_at=target.updated_at.isoformat()
+            "Shorthand: ABC =" + " chart" * 650,
+            memory_id=target.id,
+            expected_updated_at=format_memory_timestamp(target.updated_at),
         )
 
     contents = dict(await _active_core(memory_case.user_id))

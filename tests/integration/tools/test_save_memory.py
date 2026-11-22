@@ -177,7 +177,7 @@ async def test_core_correction_into_another_rows_text_is_refused(tenant: Tenant)
     instead of refusing and naming it."""
     kept = _saved_id(tool_result(await tenant.run(save_memory, {"content": "User's name is Dana."})), "Memory saved.")
     edited = _saved_id(tool_result(await tenant.run(save_memory, {"content": "User is Dan."})), "Memory saved.")
-    version = (await _memory_row(tenant, edited))["updated_at"].isoformat()
+    version = (await _memory_row(tenant, edited))["updated_at"].isoformat() + "Z"
 
     error = tool_error(
         await tenant.run(
@@ -273,7 +273,7 @@ async def test_correction_keeps_changes_or_clears_the_expiry(tenant: Tenant) -> 
     cancelled = "The November 20 meeting with Alex is cancelled."
 
     async def correct(**arguments: Any) -> str:
-        version = (await _memory_row(tenant, target))["updated_at"].isoformat()
+        version = (await _memory_row(tenant, target))["updated_at"].isoformat() + "Z"
         return tool_result(
             await tenant.run(
                 save_memory, {"content": cancelled, "memory_id": target, "expected_updated_at": version, **arguments}

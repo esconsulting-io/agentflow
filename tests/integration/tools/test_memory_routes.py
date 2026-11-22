@@ -1,0 +1,225 @@
+"""Integration contract for the ``/memories`` routes on a disposable tenant database.
+
+Requests go through the production ``ApiError`` handler, memory router and service; only the personal-scope
+dependency is replaced, by the unpartitioned context it resolves to when runtime scope partitioning is off. Every
+expected failure is the standard ``{"code", "message", "details"}`` body, and every timestamp is ISO 8601 UTC ending
+in ``Z``, the same string the ``recall_memory`` tool emits and ``expected_updated_at`` accepts.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import datetime
+import json
+import re
+from typing import Any
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient, Response
+import pytest
+import pytest_asyncio
+
+from app.api_errors import ApiError, api_error_handler
+from app.endpoints import memory
+from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
+from framework.context.tool_context import clear_context
+from framework.database.connection import tenant_context
+from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
+from tests.integration.tools.memory_wiki_harness import Tenant, tool_error, tool_result
+from tools.memory.memory_tools import recall_memory, save_memory
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+UTC_Z = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$"
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def client(tenant: Tenant) -> AsyncIterator[AsyncClient]:
+    app = FastAPI()
+    app.include_router(memory.router, prefix="/api/v1")
+    app.add_exception_handler(ApiError, api_error_handler)
+    principal = authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)
+    app.dependency_overrides[get_personal_resource_context] = lambda: PersonalResourceContext(
+        principal=principal, scope_partition_key=None
+    )
+    async with (
+        tenant_context(tenant.name),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http,
+    ):
+        # The request context the authentication middleware binds for this caller.
+        set_full_context_fixture(bearer_token=None, tenant_id=tenant.name, user_id=tenant.user_id)
+        try:
+            yield http
+        finally:
+            clear_context()
+
+
+def _api_error(response: Response, status_code: int, code: str) -> dict[str, Any] | None:
+    assert response.status_code == status_code, response.text
+    body = response.json()
+    assert set(body) == {"code", "message", "details"}, body
+    assert body["code"] == code
+    assert isinstance(body["message"], str) and body["message"]
+    return body["details"]
+
+
+async def _stored(tenant: Tenant, memory_id: str) -> dict[str, Any] | None:
+    rows = await tenant.sql(
+        "SELECT content, kind, valid_until, updated_at FROM memories WHERE id = CAST(:id AS uuid)", {"id": memory_id}
+    )
+    return rows[0] if rows else None
+
+
+async def test_create_returns_utc_z_timestamps_and_resolves_duplicates_with_200(
+    tenant: Tenant, client: AsyncClient
+) -> None:
+    """Fails when timestamps lack the ``Z`` UTC marker or name another instant than the row stores, when an identical
+    create is 201 or adds a row, or when an agent-scope create is accepted."""
+    created = await client.post(
+        "/api/v1/memories",
+        json={"content": "Board review on Friday.", "kind": "archival", "valid_until": "2099-01-01T09:00:00-05:00"},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    for field in ("created_at", "updated_at", "valid_until"):
+        assert body[field] is not None
+        assert re.fullmatch(UTC_Z, body[field]), body
+    assert body["valid_until"] == "2099-01-01T14:00:00Z"
+    stored = await _stored(tenant, body["id"])
+    assert stored is not None
+    assert datetime.fromisoformat(body["updated_at"]).replace(tzinfo=None) == stored["updated_at"]
+
+    again = await client.post(
+        "/api/v1/memories",
+        json={"content": "Board review on Friday.", "kind": "archival", "valid_until": "2099-01-01T14:00:00Z"},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json() == body
+    assert len(await tenant.sql("SELECT id FROM memories WHERE owner_user_id = :o", {"o": tenant.user_id})) == 1
+
+    agent_scope = await client.post("/api/v1/memories", json={"content": "x", "scope": "agent", "agent_id": "a1"})
+    assert agent_scope.status_code == 422
+
+
+async def test_edit_takes_back_the_read_updated_at_and_reports_conflict_and_invalid_input(
+    tenant: Tenant, client: AsyncClient
+) -> None:
+    """Fails when the ``updated_at`` a read returned is not accepted as ``expected_updated_at``, when any other
+    spelling of it is accepted, when a stale version is not 409 ``memory_conflict``, or when rewriting a core memory
+    into another one's content is not 422 ``memory_invalid``; no refused edit may write."""
+    other = await tenant.seed_memory("User prefers metric units.", kind="core")
+    target = await tenant.seed_memory("User prefers dark mode.", kind="core")
+    read = (await client.get(f"/api/v1/memories/{target}")).json()
+    token = read["updated_at"]
+
+    naive = token.removesuffix("Z")
+    offset = naive + "+00:00"
+    for spelled in (naive, offset, "yesterday"):
+        refused = await client.patch(
+            f"/api/v1/memories/{target}", json={"content": "User prefers light mode.", "expected_updated_at": spelled}
+        )
+        assert refused.status_code == 422, (spelled, refused.text)
+    assert (await _stored(tenant, target))["content"] == "User prefers dark mode."
+
+    duplicate = await client.patch(
+        f"/api/v1/memories/{target}", json={"content": "User prefers metric units.", "expected_updated_at": token}
+    )
+    assert _api_error(duplicate, 422, "memory_invalid") is None
+    assert other in duplicate.json()["message"]
+    assert (await _stored(tenant, target))["content"] == "User prefers dark mode."
+
+    edited = await client.patch(
+        f"/api/v1/memories/{target}", json={"content": "User prefers light mode.", "expected_updated_at": token}
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["content"] == "User prefers light mode."
+    assert edited.json()["updated_at"] != token
+
+    stale = await client.patch(
+        f"/api/v1/memories/{target}", json={"content": "User prefers sepia mode.", "expected_updated_at": token}
+    )
+    assert _api_error(stale, 409, "memory_conflict") == {"memory_id": target}
+    assert (await _stored(tenant, target))["content"] == "User prefers light mode."
+
+
+async def test_missing_rows_are_memory_not_found_and_delete_is_204(tenant: Tenant, client: AsyncClient) -> None:
+    """Fails when delete answers with anything but an empty 204, leaves the row, or when a read, edit or delete of a
+    missing or foreign memory is not 404 ``memory_not_found``."""
+    memory_id = await tenant.seed_memory("Acme renewal closes on September 30.")
+    foreign = await tenant.seed_memory("Foreign fact.", owner=tenant.other_user_id)
+    token = (await client.get(f"/api/v1/memories/{memory_id}")).json()["updated_at"]
+
+    deleted = await client.delete(f"/api/v1/memories/{memory_id}")
+    assert deleted.status_code == 204
+    assert deleted.content == b""
+    assert await _stored(tenant, memory_id) is None
+
+    for response in (
+        await client.get(f"/api/v1/memories/{memory_id}"),
+        await client.delete(f"/api/v1/memories/{memory_id}"),
+        await client.patch(f"/api/v1/memories/{memory_id}", json={"content": "x", "expected_updated_at": token}),
+        await client.delete(f"/api/v1/memories/{foreign}"),
+    ):
+        details = _api_error(response, 404, "memory_not_found")
+        assert details is not None and details["memory_id"] in {memory_id, foreign}
+    assert await _stored(tenant, foreign) is not None
+
+
+async def test_list_shows_expired_archival_rows_with_their_expiry(tenant: Tenant, client: AsyncClient) -> None:
+    """Fails when an expired archival memory is hidden from the list or count (so it cannot be deleted), or listed
+    without its ``Z`` expiry, or when an agent listing without ``agent_id`` is not 422 ``memory_invalid``."""
+    expired = await tenant.seed_memory("Offsite in Lisbon last spring.")
+    await tenant.sql(
+        "UPDATE memories SET valid_until = TIMESTAMP '2020-03-01 12:00:00' WHERE id = CAST(:id AS uuid)",
+        {"id": expired},
+    )
+    listed = await client.get("/api/v1/memories", params={"scope": "all"})
+    assert listed.status_code == 200, listed.text
+    [row] = [entry for entry in listed.json()["memories"] if entry["id"] == expired]
+    assert row["valid_until"] == "2020-03-01T12:00:00Z"
+    assert listed.json()["total"] == 1
+
+    _api_error(await client.get("/api/v1/memories", params={"scope": "agent"}), 422, "memory_invalid")
+
+
+async def test_recall_memory_emits_the_route_format_and_save_memory_takes_it_back(
+    tenant: Tenant, client: AsyncClient
+) -> None:
+    """Fails when ``recall_memory`` reports ``updated_at`` in a different format than the routes, or when a
+    ``save_memory`` correction refuses that string or accepts the naive spelling."""
+    memory_id = await tenant.seed_memory("Project BLUEHERON launches in Rotterdam.")
+    route_token = (await client.get(f"/api/v1/memories/{memory_id}")).json()["updated_at"]
+
+    recalled = json.loads(tool_result(await tenant.run(recall_memory, {"query": "BLUEHERON Rotterdam"})))
+    [item] = [entry for entry in recalled["memories"] if entry["id"] == memory_id]
+    assert item["updated_at"] == route_token
+
+    naive = tool_error(
+        await tenant.run(
+            save_memory,
+            {
+                "content": "Project BLUEHERON launches in Antwerp.",
+                "memory_id": memory_id,
+                "expected_updated_at": route_token.removesuffix("Z"),
+            },
+        )
+    )
+    assert "expected_updated_at" in json.dumps(naive)
+    assert (await _stored(tenant, memory_id))["content"] == "Project BLUEHERON launches in Rotterdam."
+
+    corrected = tool_result(
+        await tenant.run(
+            save_memory,
+            {
+                "content": "Project BLUEHERON launches in Antwerp.",
+                "memory_id": memory_id,
+                "expected_updated_at": item["updated_at"],
+            },
+        )
+    )
+    assert corrected == f"Memory saved. id={memory_id}"
+    assert (await _stored(tenant, memory_id))["content"] == "Project BLUEHERON launches in Antwerp."
