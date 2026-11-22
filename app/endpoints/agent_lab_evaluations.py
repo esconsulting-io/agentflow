@@ -20,7 +20,6 @@ from framework.llm.llm_config import merge_inherited_llm_config
 from framework.llm.reasoning import (
     ReasoningConfig,
     configured_llm_reasoning,
-    reasoning_effort_as_reasoning,
 )
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
@@ -93,7 +92,7 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
     effective = response.effective_config if response.effective_config is not None else AgentLabEffectiveConfig()
     changes = {
         **(response.runtime_overrides.model_dump(exclude_none=True) if response.runtime_overrides is not None else {}),
-        **reasoning_effort_as_reasoning(effective.runtime_overrides),
+        **effective.runtime_overrides,
     }
     merged = merge_inherited_llm_config(source.runtime_overrides, changes)
     model = merged.get("model")

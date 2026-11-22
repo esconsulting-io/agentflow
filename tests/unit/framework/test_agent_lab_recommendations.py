@@ -249,7 +249,7 @@ def test_recommendation_schema_only_allows_run_scoped_editable_paths() -> None:
     runtime_schema = proposal_schema["properties"]["effective_config"]["properties"]["runtime_overrides"]
     assert set(change_schema["properties"]["path"]["enum"]) == {
         "model",
-        "reasoning_effort",
+        "reasoning",
         "temperature",
         "top_p",
         "frequency_penalty",
@@ -278,8 +278,8 @@ async def test_recommendations_use_tenant_reflection_model_and_strict_json(monke
     proposal = {
         "id": "reason-more",
         "hypothesis": "More reasoning may improve tool selection.",
-        "changes": [{"path": "reasoning_effort", "operation": "set", "rationale": "Review the evidence."}],
-        "effective_config": {"runtime_overrides": {"reasoning_effort": "high"}},
+        "changes": [{"path": "reasoning", "operation": "set", "rationale": "Review the evidence."}],
+        "effective_config": {"runtime_overrides": {"reasoning": "high"}},
         "expected_tradeoffs": "Additional reasoning costs time and tokens.",
     }
 
@@ -318,9 +318,9 @@ async def test_recommendations_use_tenant_reflection_model_and_strict_json(monke
 
     assert len(result.proposals) == 1
     compiled = result.proposals[0]
-    assert compiled.title == "Update reasoning effort"
-    assert compiled.changes[0].value == "high"
-    assert compiled.effective_config.runtime_overrides == {"reasoning_effort": "high"}
+    assert compiled.title == "Update reasoning"
+    assert compiled.changes[0].value == {"mode": "effort", "effort": "high"}
+    assert compiled.effective_config.runtime_overrides == {"reasoning": {"mode": "effort", "effort": "high"}}
     assert len(calls) == 1
     assert calls[0]["model"] == "anthropic/tenant-house-model"
     assert calls[0]["allow_model_policy_fallback"] is False
@@ -490,7 +490,7 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
 
     model = "openai/gpt-5.4-mini"
     block = {"name": "answer_directly", "body": "Use the supplied facts.", "scope": "conversation", "message": "system"}
-    runtime = {"model": model, "temperature": 1.0, "reasoning_effort": "medium"}
+    runtime = {"model": model, "temperature": 1.0, "reasoning": "medium"}
     if invalid == "inherited_temperature":
         runtime["temperature"] = None
     elif invalid == "placement":
@@ -498,7 +498,7 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
     elif invalid in {"temperature", "corrected_temperature"}:
         runtime["temperature"] = 0.0
     else:
-        runtime["reasoning_effort"] = "invented"
+        runtime["reasoning"] = "invented"
     effective = {"runtime_overrides": runtime, "prompt_blocks": [block]}
     proposal = {
         "id": "p1",

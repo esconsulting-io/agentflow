@@ -31,10 +31,6 @@ from framework.database.base import (
 )
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ConversationPart, ConversationRun, PromptBlock, PromptConfig
-from framework.llm.reasoning import (
-    ReasoningConfig,
-    reasoning_effort_as_reasoning,
-)
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
@@ -98,11 +94,6 @@ def changed_accepted_fields(accepted: dict[str, Any], requested: dict[str, Any])
         if accepted.get(key) != requested.get(key)
     }
     old_input, new_input = accepted["request"], requested["request"]
-    if old_input.get("reasoning_effort") is not None:
-        # A turn accepted with the legacy field carries the ReasoningConfig the request validates to today.
-        old_input = reasoning_effort_as_reasoning(old_input)
-        old_input["reasoning"] = ReasoningConfig.model_validate(old_input["reasoning"]).model_dump(mode="json")
-        old_input["reasoning_effort"] = None
     fields.update(key for key in old_input.keys() | new_input.keys() if old_input.get(key) != new_input.get(key))
     return sorted(fields)
 

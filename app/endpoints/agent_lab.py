@@ -59,7 +59,6 @@ from framework.llm.llm_config import (
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import (
     ReasoningNotSupportedError,
-    reasoning_effort_as_reasoning,
     supported_reasoning_efforts_payload,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -1241,13 +1240,6 @@ def _proposal_with_effective_config(
         if value is not None:
             effective_values[path.value] = value
 
-    if any(change.path is AgentLabChangePath.REASONING_EFFORT for change in proposal.changes):
-        # Proposals express reasoning as the effort they were made with; the resolved config carries it as
-        # ``reasoning``, which validation produced from that same effort.
-        runtime = {key: value for key, value in effective_config.runtime_overrides.items() if key != "reasoning"}
-        runtime["reasoning_effort"] = proposal.effective_config.runtime_overrides["reasoning_effort"]
-        effective_config = effective_config.model_copy(update={"runtime_overrides": runtime})
-        effective_values["reasoning_effort"] = runtime["reasoning_effort"]
     missing_paths = [change.path.value for change in proposal.changes if change.path.value not in effective_values]
     if missing_paths:
         raise ValueError(f"Effective Agent Lab configuration is missing changed paths: {missing_paths}")
@@ -1656,9 +1648,7 @@ async def _resolve_agent_lab_effective_config(
 ) -> AgentLabEffectiveConfig:
     """Validate one recommendation against the current agent and tenant policy."""
     try:
-        runtime_overrides = AgentRuntimeOverrides.model_validate(
-            reasoning_effort_as_reasoning(config.runtime_overrides)
-        )
+        runtime_overrides = AgentRuntimeOverrides.model_validate(config.runtime_overrides)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -2421,9 +2411,7 @@ async def _create_improved_agent(
             artifact_ids = [resource["id"] for resource in inherited.artifacts]
     llm_config = merge_inherited_llm_config(
         source_agent.llm_config or {},
-        reasoning_effort_as_reasoning(
-            {key: value for key, value in effective_runtime.items() if key in LLM_CONFIG_KEYS}
-        ),
+        {key: value for key, value in effective_runtime.items() if key in LLM_CONFIG_KEYS},
     )
     enable_reflection = effective_runtime.get("enable_reflection", source_agent.enable_reflection)
     memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)

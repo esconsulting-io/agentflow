@@ -23,8 +23,8 @@ from framework.llm.model_registry import (
     get_model_spec,
 )
 from framework.llm.reasoning import (
+    ReasoningConfig,
     background_reasoning_for_model,
-    reasoning_effort_as_reasoning,
     supported_reasoning_efforts_payload,
 )
 from framework.llm.response_formats import strict_json_schema
@@ -141,8 +141,8 @@ available_options:
   already includes its provider; never invent a provider or model ID. Consider
   model capability, tool support, context window, quality, cost, and latency
   evidence; a run that keeps tools must use a model that supports tools.
-- reasoning_effort: raise it for reasoning/decomposition failures when the
-  chosen model supports it; lower it when the trace indicates latency or cost
+- reasoning: the reasoning effort. Raise it for reasoning/decomposition
+  failures when the chosen model supports it; lower it when the trace indicates latency or cost
   is the problem and the task does not need more reasoning.
 - temperature or top_p: these are alternative sampling controls. Change at
   most one unless the evidence specifically justifies both, and do not use
@@ -279,7 +279,7 @@ def recommendation_response_format(
             "top_p": {"type": ["number", "null"]},
             "frequency_penalty": {"type": ["number", "null"]},
             "presence_penalty": {"type": ["number", "null"]},
-            "reasoning_effort": {"type": ["string", "null"]},
+            "reasoning": {"type": ["string", "null"]},
             "enable_reflection": {"type": ["boolean", "null"]},
             "response_format": {
                 "anyOf": [
@@ -300,7 +300,7 @@ def recommendation_response_format(
             "top_p",
             "frequency_penalty",
             "presence_penalty",
-            "reasoning_effort",
+            "reasoning",
             "enable_reflection",
             "response_format",
         ],
@@ -344,9 +344,9 @@ def recommendation_response_format(
                     if parameter not in spec.supported_sampling_params:
                         properties[parameter] = {"type": "null"}
                 if efforts is not None:
-                    properties["reasoning_effort"] = {"type": ["string", "null"], "enum": [None, *efforts]}
+                    properties["reasoning"] = {"type": ["string", "null"], "enum": [None, *efforts]}
                 elif spec.reasoning.state == "unsupported":
-                    properties["reasoning_effort"] = {"type": "null"}
+                    properties["reasoning"] = {"type": "null"}
                 if spec.max_tokens is not None:
                     properties["max_tokens"] = {"type": ["integer", "null"], "minimum": 1, "maximum": spec.max_tokens}
                 if not spec.supports_json_object_response_format:
@@ -631,6 +631,21 @@ def _response_text(response: Any) -> str:
     return content
 
 
+def _analyst_effective_config(value: Any) -> AgentLabEffectiveConfig:
+    """The analyst's effective config, with its ``reasoning`` effort choice as the ``ReasoningConfig`` payload.
+
+    The analyst picks reasoning as one effort value from the selected model's supported efforts; null inherits.
+    """
+    config = AgentLabEffectiveConfig.model_validate(value)
+    effort = config.runtime_overrides.get("reasoning")
+    if effort is None:
+        return config
+    if not isinstance(effort, str):
+        raise ValueError("The analyst's reasoning choice must be an effort value or null")
+    reasoning = ReasoningConfig.from_effort(effort).model_dump(mode="json", exclude_none=True)
+    return config.model_copy(update={"runtime_overrides": {**config.runtime_overrides, "reasoning": reasoning}})
+
+
 def _compile_analyst_result(content: str) -> AgentLabRecommendationResult:
     """Display changes from their one executable value; the analyst supplies explanations only."""
     payload = json.loads(content)
@@ -640,14 +655,14 @@ def _compile_analyst_result(content: str) -> AgentLabRecommendationResult:
     for proposal in payload["proposals"]:
         if not isinstance(proposal, dict):
             raise ValueError("Each recommendation must be an object")
-        config = AgentLabEffectiveConfig.model_validate(proposal.get("effective_config"))
+        config = _analyst_effective_config(proposal.get("effective_config"))
         explanations = TypeAdapter(list[AgentLabChangeExplanation]).validate_python(proposal.get("changes"))
         changes = []
         for explanation in explanations:
             path = explanation.path.value
             value = (
                 config.runtime_overrides.get(path)
-                if path in LLM_CONFIG_KEYS or path in {"reasoning_effort", "enable_reflection"}
+                if path in LLM_CONFIG_KEYS or path == "enable_reflection"
                 else getattr(config, path)
             )
             if value is None:
@@ -666,9 +681,7 @@ def validate_recommendation_configuration(config: AgentLabEffectiveConfig, snaps
     for block in config.prompt_blocks or []:
         InlinePromptBlock.model_validate(block)
     baseline = dict(snapshot.current_agent_config.get("llm_config", {}))
-    changes = reasoning_effort_as_reasoning(
-        {key: value for key, value in config.runtime_overrides.items() if value is not None}
-    )
+    changes = {key: value for key, value in config.runtime_overrides.items() if value is not None}
     merged = {
         key: value for key, value in merge_inherited_llm_config(baseline, changes).items() if key in LLM_CONFIG_KEYS
     }

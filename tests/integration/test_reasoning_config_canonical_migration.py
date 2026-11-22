@@ -448,7 +448,9 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     await _rerun_upgrade(processing_tenant)
     assert await _snapshot() == after
 
-    # The rewritten records load through the routes and services that re-validate them.
+    # The rewritten records load through the routes and services that re-validate them, once the later revisions
+    # that the current code reads (0364 rewrites the proposals 0342 keeps) are applied.
+    await asyncio.to_thread(command.upgrade, _alembic(processing_tenant), "head")
     for agent_id in (*legacy_agents.values(), null_legacy_agent, canonical_agent):
         response = await client.get(f"/agents/{agent_id}")
         assert response.status_code == 200, response.text
@@ -461,7 +463,12 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     assert session["source_seed"]["source_runtime_defaults"]["reasoning"]["effort"] == "low"
     assert session["evaluation_source"]["runtime_overrides"]["reasoning"] == {"mode": "effort", "effort": "medium"}
     assert session["messages"][0]["responses"][0]["runtime_overrides"]["reasoning"]["effort"] == "xhigh"
-    assert session["auto"]["proposals"][0]["proposal"]["changes"][0]["path"] == "reasoning_effort"
+    assert session["auto"]["proposals"][0]["proposal"]["changes"][0] == {
+        "path": "reasoning",
+        "operation": "set",
+        "rationale": "More reasoning.",
+        "value": {"mode": "effort", "effort": "xhigh"},
+    }
     stored_evidence = await ConversationService.get_conversation_part(evidence_part_id, conversation_id=session_id)
     assert stored_evidence is not None
     validate_recommendation_configuration(

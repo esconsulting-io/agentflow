@@ -769,7 +769,11 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
 
     resolved = await agent_lab._resolve_agent_lab_effective_config(
         AgentLabEffectiveConfig(
-            runtime_overrides={"model": "openai/gpt-5.4", "response_format": None, "reasoning_effort": "high"}
+            runtime_overrides={
+                "model": "openai/gpt-5.4",
+                "response_format": None,
+                "reasoning": {"mode": "effort", "effort": "high"},
+            }
         ),
         db=FakeDb(),
         agent_id="agent-1",

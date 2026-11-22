@@ -1,8 +1,8 @@
 """Reasoning reaches AgentFlow only as ``ReasoningConfig``, on real PostgreSQL.
 
 Agent create and patch and agent chat reject a flat ``reasoning_effort`` field. Agent Lab recommendation proposals
-keep the effort change path the analyst emits and the pinned SDK parses; approving one stores the candidate's
-reasoning as ``ReasoningConfig``.
+change reasoning through the ``reasoning`` path with a ``ReasoningConfig`` value; editing a proposal with the
+``reasoning_effort`` path is rejected, and approving one stores the candidate's reasoning as ``ReasoningConfig``.
 """
 
 from __future__ import annotations
@@ -142,7 +142,7 @@ async def _session_metadata(session_id: str) -> dict[str, Any]:
     return conversation.metadata["agent_lab"]
 
 
-async def test_agent_lab_reasoning_effort_recommendation_applies_as_reasoning(admin_client):
+async def test_agent_lab_reasoning_recommendation_applies_as_reasoning(admin_client):
     client, principal = admin_client
     agent_id = await _lab_agent({"model": "openai/gpt-5.4", "reasoning": EFFORT_HIGH})
 
@@ -156,15 +156,13 @@ async def test_agent_lab_reasoning_effort_recommendation_applies_as_reasoning(ad
     [stored_candidate] = (await _session_metadata(session_id))["candidates"]
     assert stored_candidate["runtime_defaults"]["reasoning"] == EFFORT_HIGH
 
-    # A recommendation in the effort form the analyst emits and the pinned SDK parses.
+    effort_medium = {"mode": "effort", "effort": "medium"}
     proposal = {
         "id": "proposal-1",
         "title": "Think harder",
         "hypothesis": "The answer skipped a decomposition step.",
-        "changes": [
-            {"path": "reasoning_effort", "operation": "set", "rationale": "More reasoning.", "value": "medium"}
-        ],
-        "effective_config": {"runtime_overrides": {"reasoning_effort": "medium"}},
+        "changes": [{"path": "reasoning", "operation": "set", "rationale": "More reasoning.", "value": effort_medium}],
+        "effective_config": {"runtime_overrides": {"reasoning": effort_medium}},
         "expected_tradeoffs": "Slower and costlier.",
     }
     payload = await _session_metadata(session_id)
@@ -196,7 +194,41 @@ async def test_agent_lab_reasoning_effort_recommendation_applies_as_reasoning(ad
 
     listed = await client.get(f"/agent-lab/sessions/{session_id}")
     assert listed.status_code == 200, listed.text
-    assert listed.json()["auto"]["proposals"][0]["proposal"]["changes"][0]["path"] == "reasoning_effort"
+    [listed_proposal] = listed.json()["auto"]["proposals"]
+    assert listed_proposal["proposal"]["changes"][0]["path"] == "reasoning"
+    assert listed_proposal["proposal"]["title"] == "Update reasoning"
+
+    # An edit that spells the unset reasoning fields as null still matches its effective config.
+    spelled_out = {**effort_medium, "reasoning_budget_tokens": None}
+    edited = await client.patch(
+        f"/agent-lab/sessions/{session_id}/recommendations/proposals/proposal-1",
+        json={
+            "proposal": {
+                **listed_proposal["proposal"],
+                "changes": [{**listed_proposal["proposal"]["changes"][0], "value": spelled_out}],
+            },
+            "revision": listed_proposal["revision"],
+        },
+    )
+    assert edited.status_code == 200, edited.text
+    [edited_proposal] = edited.json()["auto"]["proposals"]
+    assert edited_proposal["proposal"]["changes"][0]["value"] == effort_medium
+
+    legacy = await client.patch(
+        f"/agent-lab/sessions/{session_id}/recommendations/proposals/proposal-1",
+        json={
+            "proposal": {
+                **edited_proposal["proposal"],
+                "changes": [
+                    {"path": "reasoning_effort", "operation": "set", "rationale": "More reasoning.", "value": "medium"}
+                ],
+                "effective_config": {"runtime_overrides": {"reasoning_effort": "medium"}},
+            },
+            "revision": edited_proposal["revision"],
+        },
+    )
+    assert legacy.status_code == 422, legacy.text
+    assert "reasoning_effort" in legacy.text
 
     approved = await client.post(f"/agent-lab/sessions/{session_id}/recommendations/proposals/proposal-1/approve")
     assert approved.status_code == 200, approved.text
@@ -204,10 +236,10 @@ async def test_agent_lab_reasoning_effort_recommendation_applies_as_reasoning(ad
     [stored_proposal] = body["auto"]["proposals"]
     assert stored_proposal["status"] == "approved"
     assert stored_proposal["proposal"]["changes"] == [
-        {"path": "reasoning_effort", "operation": "set", "rationale": "More reasoning.", "value": "medium"}
+        {"path": "reasoning", "operation": "set", "rationale": "More reasoning.", "value": effort_medium}
     ]
-    assert stored_proposal["proposal"]["effective_config"]["runtime_overrides"]["reasoning_effort"] == "medium"
-    assert "reasoning" not in stored_proposal["proposal"]["effective_config"]["runtime_overrides"]
+    assert stored_proposal["proposal"]["effective_config"]["runtime_overrides"]["reasoning"] == effort_medium
+    assert "reasoning_effort" not in stored_proposal["proposal"]["effective_config"]["runtime_overrides"]
     new_candidate = next(c for c in body["candidates"] if c["id"] == stored_proposal["approved_candidate_id"])
     assert new_candidate["runtime_overrides"]["reasoning"]["effort"] == "medium"
     stored = await _session_metadata(session_id)

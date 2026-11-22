@@ -7,10 +7,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from framework.llm.reasoning import ReasoningConfig
+
 
 class AgentLabChangePath(StrEnum):
     MODEL = "model"
-    REASONING_EFFORT = "reasoning_effort"
+    REASONING = "reasoning"
     TEMPERATURE = "temperature"
     TOP_P = "top_p"
     FREQUENCY_PENALTY = "frequency_penalty"
@@ -105,6 +107,10 @@ def _prompt_block_value(value: Any) -> dict[str, Any]:
     return {key: item for key, item in value.items() if item is not None}
 
 
+def _reasoning_value(value: Any) -> dict[str, Any]:
+    return ReasoningConfig.model_validate(value).model_dump(mode="json", exclude_none=True)
+
+
 class AgentLabEffectiveConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -144,6 +150,14 @@ class AgentLabProposal(BaseModel):
 
     @model_validator(mode="after")
     def validate_change_paths(self) -> AgentLabProposal:
+        # A reasoning value is held as its ``ReasoningConfig`` payload without unset fields, so a client that
+        # spells the unset fields as null still matches the effective config.
+        runtime_overrides = self.effective_config.runtime_overrides
+        if runtime_overrides.get("reasoning") is not None:
+            runtime_overrides["reasoning"] = _reasoning_value(runtime_overrides["reasoning"])
+        for change in self.changes:
+            if change.path == AgentLabChangePath.REASONING:
+                change.value = _reasoning_value(change.value)
         if len({change.path for change in self.changes}) != len(self.changes):
             raise ValueError("each proposal change path must be unique")
         configured_paths = set(self.effective_config.runtime_overrides)

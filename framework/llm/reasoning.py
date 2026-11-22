@@ -103,25 +103,6 @@ def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig |
     return configured if isinstance(configured, ReasoningConfig) else ReasoningConfig.model_validate(configured)
 
 
-def reasoning_effort_as_reasoning(values: Mapping[str, Any]) -> dict[str, Any]:
-    """``values`` with a flat ``reasoning_effort`` replaced by the equivalent ``reasoning`` payload.
-
-    Agent Lab recommendation proposals express a reasoning change as the ``reasoning_effort`` path, and accepted
-    turn receipts record the request fields they were accepted with. A null effort is dropped; values for both
-    keys are rejected.
-    """
-    effort = values.get("reasoning_effort")
-    canonical = {key: value for key, value in values.items() if key != "reasoning_effort"}
-    if effort is None:
-        return canonical
-    if values.get("reasoning") is not None:
-        raise ValueError("reasoning and reasoning_effort cannot both be supplied")
-    if not isinstance(effort, str):
-        raise ValueError("reasoning_effort must be a string")
-    canonical["reasoning"] = ReasoningConfig.from_effort(effort).model_dump(mode="json", exclude_none=True)
-    return canonical
-
-
 def agent_turn_reasoning(llm_config: Mapping[str, Any], model: str) -> ReasoningConfig:
     """The reasoning intent an agent turn sends when its request carries none.
 
