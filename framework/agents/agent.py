@@ -1269,14 +1269,23 @@ class Agent(PromptMixin, Executable):
                 agent_id=self._db_agent_id,
             ) as standalone_run:
                 response_root = kwargs.get("root_call_id") or call_id
-                binding = bind_response_root(response_root) if conversation_id is not None else contextlib.nullcontext()
+
+                # Each step of this generator may run in a different task, and therefore a
+                # different Context (the tool executor drives a sub-agent's steps through
+                # ``await_with_cancellation``). The response-root binding is set and reset
+                # within one step and never held across a ``yield``.
+                def bound_to_response_root() -> contextlib.AbstractContextManager[None]:
+                    if conversation_id is None:
+                        return contextlib.nullcontext()
+                    return bind_response_root(response_root)
+
                 terminal_events = []
                 observed_outcome = []
-                with binding:
-                    if conversation_id is not None:
-                        from framework.database.connection import get_async_session
-                        from framework.services.response_write_fences import fence_generated_writer_in_session
+                if conversation_id is not None:
+                    from framework.database.connection import get_async_session
+                    from framework.services.response_write_fences import fence_generated_writer_in_session
 
+                    with bound_to_response_root():
                         async with get_async_session() as session, session.begin():
                             await fence_generated_writer_in_session(
                                 session,
@@ -1286,7 +1295,14 @@ class Agent(PromptMixin, Executable):
                                 parent_call_id=kwargs.get("parent_call_id"),
                                 required=True,
                             )
-                    async for event in super(Agent, agent).run(input=input, **kwargs):
+                events = super(Agent, agent).run(input=input, **kwargs)
+                try:
+                    while True:
+                        with bound_to_response_root():
+                            try:
+                                event = await anext(events)
+                            except StopAsyncIteration:
+                                break
                         if standalone_run is not None:
                             if event.type in {EventType.ERROR, EventType.END}:
                                 observed_outcome.append(event)
@@ -1294,15 +1310,19 @@ class Agent(PromptMixin, Executable):
                                 terminal_events.append(event)
                                 continue
                         yield event
-                    if standalone_run is not None:
-                        status, error_info = derive_run_status_from_events(observed_outcome, root_call_id=call_id)
+                finally:
+                    with bound_to_response_root():
+                        await events.aclose()
+                if standalone_run is not None:
+                    status, error_info = derive_run_status_from_events(observed_outcome, root_call_id=call_id)
+                    with bound_to_response_root():
                         failure = await settle_conversation_run(
                             run_id=standalone_run.id, status=status, error_info=error_info
                         )
-                        if failure is not None:
-                            raise RuntimeError("Standalone conversation run could not finalize")
-                        for event in terminal_events:
-                            yield event
+                    if failure is not None:
+                        raise RuntimeError("Standalone conversation run could not finalize")
+                    for event in terminal_events:
+                        yield event
         finally:
             set_agent_id(previous_agent_id)
             set_agent_name(previous_agent_name)

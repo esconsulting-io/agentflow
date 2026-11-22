@@ -572,8 +572,9 @@ class SubAgent(Agent):
                 # runner wrapper. Enforce the same direct-only profile boundary
                 # here, after validation so cleanup covers every failure path.
                 set_personalization(None)
-            async for event in self.run(**run_kwargs):
-                yield event
+            async with contextlib.aclosing(self.run(**run_kwargs)) as events:
+                async for event in events:
+                    yield event
         finally:
             if delegated:
                 set_personalization(previous_personalization)
