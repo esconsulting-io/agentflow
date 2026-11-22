@@ -11,7 +11,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api_errors import ApiError, api_error_handler
+from app.api_errors import (
+    ApiError,
+    api_error_handler,
+    document_request_validation_errors,
+    request_validation_error_handler,
+)
 from app.endpoints import (
     admin_router,
     admin_scopes_router,
@@ -267,6 +272,19 @@ def _api_error_content(
 
 
 app.add_exception_handler(ApiError, api_error_handler)
+app.add_exception_handler(RequestValidationError, request_validation_error_handler)
+
+_fastapi_openapi = app.openapi
+
+
+def _openapi() -> dict:
+    """FastAPI's generated schema with 422 responses documented as ``ApiErrorBody``."""
+    if app.openapi_schema is None:
+        app.openapi_schema = document_request_validation_errors(_fastapi_openapi())
+    return app.openapi_schema
+
+
+app.openapi = _openapi  # type: ignore[method-assign]
 
 
 @app.exception_handler(HTTPException)
@@ -283,20 +301,6 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 async def upload_validation_error_handler(request: Request, exc: UploadValidationError):
     """Render a rejected knowledge-base upload as the standard ``ApiError`` body."""
     return await api_error_handler(request, ApiError(exc.status_code, "knowledge_base_upload_invalid", exc.detail))
-
-
-@app.exception_handler(RequestValidationError)
-async def request_validation_exception_handler(request: Request, exc: RequestValidationError):
-    response = JSONResponse(
-        status_code=422,
-        content=_api_error_content(
-            request,
-            status_code=422,
-            detail=exc.errors(),
-            details=exc.errors(),
-        ),
-    )
-    return _attach_cors_headers(request, response)
 
 
 @app.exception_handler(AgentRegistryUnavailable)

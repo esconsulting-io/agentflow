@@ -331,5 +331,8 @@ async def test_admin_catalog_mode_preserves_machine_authority_without_widening_m
 async def test_invalid_bulk_request_rejected_before_database(catalog, payload, location, error_type):
     response = await request(catalog.owner, "POST", json=payload)
     assert response.status_code == 422, response.text
-    assert any(error["loc"] == location and error["type"] == error_type for error in response.json()["detail"])
+    assert response.json()["code"] == "request_invalid"
+    assert any(
+        error["loc"] == location and error["type"] == error_type for error in response.json()["details"]["errors"]
+    )
     assert catalog.reads == []

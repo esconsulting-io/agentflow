@@ -1554,7 +1554,7 @@ async def test_saved_full_preview_rejects_malformed_agent_draft(prompt_api_harne
         json={"agent_draft": draft | draft_fields},
     )
     assert response.status_code == 422, response.text
-    assert response.json()["detail"][0]["loc"] == ["body", "agent_draft", error_field]
+    assert response.json()["details"]["errors"][0]["loc"] == ["body", "agent_draft", error_field]
     assert prompt_api_harness["prompt_config_service"].publish_calls == []
     assert prompt_api_harness["primary_agent"].system_message_requests == []
 
@@ -2325,10 +2325,10 @@ async def test_saved_full_preview_uses_draft_identity_preferences_and_blocks_wit
     payload["agent_draft"]["tool_ids"] = ["malformed"]
     invalid = await _request("POST", path, json=payload)
     assert invalid.status_code == 422
-    assert invalid.json()["detail"][0]["loc"] == ["body", "agent_draft", "tool_ids"]
+    assert invalid.json()["details"]["errors"][0]["loc"] == ["body", "agent_draft", "tool_ids"]
     payload["agent_draft"]["tool_ids"] = []
     payload["agent_draft"]["unknown_setting"] = True
     unknown = await _request("POST", path, json=payload)
     assert unknown.status_code == 422
-    assert unknown.json()["detail"][0]["loc"] == ["body", "agent_draft", "unknown_setting"]
-    assert unknown.json()["detail"][0]["type"] == "extra_forbidden"
+    assert unknown.json()["details"]["errors"][0]["loc"] == ["body", "agent_draft", "unknown_setting"]
+    assert unknown.json()["details"]["errors"][0]["type"] == "extra_forbidden"

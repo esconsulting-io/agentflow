@@ -136,8 +136,10 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
   Change a code only together with every client.
 - Check order in every handler: **authenticate → authorize → load (404) → state conflict (409) → validate (422)**.
   Authorizing before loading means unauthorized callers cannot probe for existence.
-- Request-model validation failures (Pydantic 422) use FastAPI's `{"detail": [...]}` shape. Endpoints that raise
-  `HTTPException` render through the `AGENTFLOW_STRUCTURED_ERRORS` envelope below.
+- Request-model validation failures (Pydantic 422) render as `ApiErrorBody` with code `request_invalid` and
+  `details.errors: [{loc, msg, type}]` (submitted input is never echoed), via `request_validation_error_handler`.
+  The OpenAPI schema documents every 422 as `ApiErrorBody`. Endpoints that raise `HTTPException` render through
+  the `AGENTFLOW_STRUCTURED_ERRORS` envelope below.
 
 ## URL Patterns
 

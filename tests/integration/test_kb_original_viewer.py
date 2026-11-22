@@ -366,7 +366,8 @@ async def test_original_locator_rejects_missing_padded_or_named_values_before_st
     response = await _request(owner, route="viewer", **args)
     assert response.status_code == 422, response.text
     if field == "kb_id":
-        assert [error["loc"] for error in response.json()["detail"]] == [["query", "kb_id"]]
+        assert response.json()["code"] == "request_invalid"
+        assert [error["loc"] for error in response.json()["details"]["errors"]] == [["query", "kb_id"]]
     else:
         assert response.json() == {
             "code": "document_query_invalid",

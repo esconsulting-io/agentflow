@@ -55,7 +55,7 @@ async def test_malformed_metadata_filter_returns_422_before_resource_work(entry,
         assert response.status_code == 422, response.text
         assert any(
             error["loc"] == location and error["type"] == error_type and error["msg"] == message
-            for error in response.json()["detail"]
+            for error in response.json()["details"]["errors"]
         )
         work.assert_not_awaited()
     finally:

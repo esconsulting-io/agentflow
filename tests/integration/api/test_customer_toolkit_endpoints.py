@@ -368,9 +368,11 @@ async def test_validate_rejects_legacy_manifest_payload(admin_client: AsyncClien
     )
 
     assert response.status_code == 422, response.text
-    detail = response.json()["detail"]
-    serialized = detail if isinstance(detail, str) else str(detail)
-    assert "manifest-based toolkit requests were replaced" in serialized
+    assert response.json()["code"] == "request_invalid"
+    assert any(
+        "manifest-based toolkit requests were replaced" in error["msg"]
+        for error in response.json()["details"]["errors"]
+    )
 
 
 # ---------------------------------------------------------------------------

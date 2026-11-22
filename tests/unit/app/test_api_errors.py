@@ -225,3 +225,69 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(mo
         assert bootstrap.await_count == 1  # The second request honors the existing cooldown.
     factory.assert_not_awaited()
     db.list_agents.assert_not_awaited()
+
+
+@pytest.mark.parametrize("structured_errors", ["true", "false"])
+def test_request_validation_errors_render_request_invalid_api_error_body(monkeypatch, structured_errors):
+    """Malformed requests get one ``request_invalid`` body whatever the structured-error toggle says."""
+    from pydantic import BaseModel, ConfigDict
+
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", structured_errors)
+    route_path = "/_test/request-validation"
+
+    class _Payload(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        name: str
+        limit: int
+
+    @app.post(route_path)
+    async def _accept_payload(payload: _Payload) -> dict[str, str]:
+        return {"name": payload.name}
+
+    try:
+        response = TestClient(app).post(
+            route_path,
+            json={"limit": "secret-value", "unknown": True},
+            headers={"Origin": "http://localhost:8080"},
+        )
+    finally:
+        app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != route_path]
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "code": "request_invalid",
+        "message": "Request validation failed.",
+        "details": {
+            "errors": [
+                {"loc": ["body", "name"], "msg": "Field required", "type": "missing"},
+                {
+                    "loc": ["body", "limit"],
+                    "msg": "Input should be a valid integer, unable to parse string as an integer",
+                    "type": "int_parsing",
+                },
+                {"loc": ["body", "unknown"], "msg": "Extra inputs are not permitted", "type": "extra_forbidden"},
+            ]
+        },
+    }
+    assert "secret-value" not in response.text
+    assert response.headers["Access-Control-Allow-Origin"] == "http://localhost:8080"
+
+
+def test_openapi_documents_request_validation_errors_as_api_error_body():
+    schema = app.openapi()
+
+    schemas = schema["components"]["schemas"]
+    assert "HTTPValidationError" not in schemas
+    assert "ValidationError" not in schemas
+    validation_responses = [
+        operation["responses"]["422"]["content"]["application/json"]["schema"]
+        for operations in schema["paths"].values()
+        for operation in operations.values()
+        if "422" in operation.get("responses", {})
+    ]
+    assert validation_responses
+    assert all(response == {"$ref": "#/components/schemas/ApiErrorBody"} for response in validation_responses)
+    chat_responses = schema["paths"]["/api/v1/agents/{agent_id}/chat"]["post"]["responses"]
+    assert chat_responses["422"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ApiErrorBody"
+    }

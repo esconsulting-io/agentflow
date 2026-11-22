@@ -3964,8 +3964,8 @@ async def test_chat_rejects_removed_conversation_history_field(test_registry):
         )
 
     assert resp.status_code == 422
-    detail = resp.json().get("detail", [])
-    assert any("conversation_history" in str(item) for item in detail)
+    errors = resp.json()["details"]["errors"]
+    assert any("conversation_history" in error["loc"] for error in errors)
 
 
 @pytest.mark.asyncio
@@ -3990,8 +3990,8 @@ async def test_subagent_run_rejects_removed_reset_conversation_history_field(tes
         )
 
     assert resp.status_code == 422
-    detail = resp.json().get("detail", [])
-    assert any("reset_conversation_history" in str(item) for item in detail)
+    errors = resp.json()["details"]["errors"]
+    assert any("reset_conversation_history" in error["loc"] for error in errors)
 
 
 @pytest.mark.asyncio

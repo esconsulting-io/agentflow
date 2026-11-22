@@ -1118,7 +1118,8 @@ async def test_knowledge_base_routes_reject_malformed_kb_id_before_database_acce
 
         for response in responses:
             assert response.status_code == 422, (response.request.url, response.text)
-            assert response.json()["detail"][0]["loc"] == ["path", "knowledge_base_id"]
+            assert response.json()["code"] == "request_invalid"
+            assert response.json()["details"]["errors"][0]["loc"] == ["path", "knowledge_base_id"]
         get_database.assert_not_awaited()
         authorize.assert_not_awaited()
     finally:
@@ -1150,8 +1151,8 @@ async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
             )
 
         assert response.status_code == 422, response.text
-        detail = response.json()["detail"]
-        assert any(error["loc"] == ["body", "retrieval_options", "reranker_model"] for error in detail)
+        errors = response.json()["details"]["errors"]
+        assert any(error["loc"] == ["body", "retrieval_options", "reranker_model"] for error in errors)
         init_authenticated_request.assert_not_awaited()
     finally:
         app.dependency_overrides.pop(get_current_principal, None)
