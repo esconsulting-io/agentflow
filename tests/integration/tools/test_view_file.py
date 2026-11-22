@@ -30,6 +30,11 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from config import settings as config
+from framework.agents.hydration_retention import (
+    EVICTION_SIZE_THRESHOLD,
+    HYDRATION_TTL_USER_TURNS,
+    evict_stale_tool_results,
+)
 from framework.attachments.ingestion import ingest_file
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.context.tool_context import clear_context
@@ -43,6 +48,7 @@ from framework.knowledge.sources import slide_deck
 from framework.plugins.contracts import ScopeRef
 from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
+from framework.tools.result_serialization import tool_result_to_json_string
 from framework.vision import file_views
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -512,3 +518,76 @@ async def test_an_artifact_inspection_from_another_conversation_or_an_upload_is_
         request = await _dispatch(world, _inspection(file_id), conversation_id=conversation_id)
         assert _images(request) == []
         assert any("missing or inaccessible" in label for label in _labels(request))
+
+
+async def test_a_view_evicted_in_an_earlier_turn_leaves_the_current_view_on_dispatch(
+    world: World, tmp_path: Path
+) -> None:
+    """Fails when hydration eviction places its plain-text stub inside the turn whose view_file results dispatch
+    parses as JSON, or when an evicted earlier view displaces the current turn's view."""
+    ledger = tmp_path / "ledger.pdf"
+    ledger.write_bytes(
+        build_pdf(
+            [
+                Page(
+                    [
+                        Text((36, 40 + 11 * line), f"Ledger line {line:02d} " + "audited balance " * 6)
+                        for line in range(64)
+                    ]
+                )
+            ]
+        )
+    )
+    async with tenant_context(world.tenant):
+        set_full_context_fixture(bearer_token=None, tenant_id=world.tenant, user_id=_U1)
+        try:
+            ledger_id = (
+                await ingest_file(
+                    file_path=str(ledger),
+                    original_filename="ledger.pdf",
+                    agent_id="universal",
+                    conversation_id=world.conversation,
+                    tenant=world.tenant,
+                    uploaded_by_user_id=_U1,
+                )
+            )["file_id"]
+        finally:
+            clear_context()
+    earlier_arguments = {"source": ledger_id, "pages": [1]}
+    earlier_content = tool_result_to_json_string(
+        tool_result(await _view(world, **earlier_arguments)), tool_name="view_file", tool_call_id="earlier_view"
+    )
+    assert len(earlier_content) >= EVICTION_SIZE_THRESHOLD
+    current_arguments = {"source": world.image_id}
+    current_result = tool_result(await _view(world, **current_arguments))
+
+    history: list[dict[str, Any]] = [
+        {"role": "user", "content": "Read the ledger page."},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "earlier_view",
+                    "type": "function",
+                    "function": {"name": "view_file", "arguments": json.dumps(earlier_arguments)},
+                }
+            ],
+        },
+        {"role": "tool", "name": "view_file", "tool_call_id": "earlier_view", "content": earlier_content},
+        {"role": "assistant", "content": "Every ledger line is audited."},
+    ]
+    for turn in range(HYDRATION_TTL_USER_TURNS - 1):
+        history += [{"role": "user", "content": f"Follow-up {turn}"}, {"role": "assistant", "content": "Noted."}]
+    history = _history(
+        history + [{"role": "user", "content": "What color are the chart bars?"}], current_arguments, current_result
+    )
+
+    async with tenant_context(world.tenant):
+        assert evict_stale_tool_results(history).evicted == 1
+    assert history[2]["content"].startswith("[Evicted view_file result.")
+
+    request = await _dispatch(world, history)
+
+    [image] = _images(request)
+    assert image.convert("RGB").getpixel((5, 5)) == (200, 30, 30)
+    assert f"Source: {world.image_id}; image" in _labels(request)
