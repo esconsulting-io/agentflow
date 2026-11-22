@@ -292,7 +292,8 @@ async def evaluate_guardrails(
 ) -> GuardrailEvaluation:
     """Evaluate ``content`` against guardrails already resolved for this caller by the execution plan.
 
-    When several failing guardrails replace the response, the first in assignment order supplies the replacement.
+    When several failing guardrails replace the response, the one whose slug sorts first supplies the replacement;
+    the execution plan lists guardrails by slug.
     """
     if not guardrails:
         return GuardrailEvaluation(passed=True)

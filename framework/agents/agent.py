@@ -72,7 +72,7 @@ from framework.artifacts.child_drafts import ArtifactAuthoringScope
 from framework.artifacts.generation_errors import ArtifactRepairMode
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
 from framework.artifacts.runtime import list_runtime_artifacts
-from framework.cancellation import OperationCancelled
+from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.citations.authority import CitationAuthority, admitted_citation_authority, response_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments, prepare_citation_invocation
 from framework.citations.handles import CitationHandleContractError
@@ -669,6 +669,40 @@ def _generated_content_validation_error_event(context: ExecutionContext) -> Even
         metadata=context.metadata,
         seq=context.next_seq(),
     )
+
+
+async def _record_blocking_guardrail_evaluation(
+    run_id: str | None,
+    guardrails: tuple[GuardrailRuntime, ...],
+    *,
+    stage: GuardrailStage,
+    started_at: float,
+    evaluation: GuardrailEvaluation | None = None,
+    status: GuardrailEvaluationStatus | None = None,
+    attempt: int | None = None,
+    error_type: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    """Record a blocking check's outcome on the run; a failed write is logged and never changes the enforcement."""
+    try:
+        await record_guardrail_run_evaluation(
+            run_id,
+            guardrails,
+            stage=stage,
+            execution_mode="blocking",
+            started_at=started_at,
+            evaluation=evaluation,
+            status=status,
+            attempt=attempt,
+            error_type=error_type,
+            error_message=error_message,
+        )
+    except Exception as exc:  # noqa: BLE001 - metadata must not weaken enforcement
+        logger.warning(
+            "Blocking guardrail metadata failed",
+            event="guardrail.blocking_metadata_failed",
+            data={"stage": stage, "error_type": type(exc).__name__},
+        )
 
 
 def _response_guardrail_evaluation_error_event(context: ExecutionContext) -> Event:
@@ -4241,6 +4275,7 @@ class Agent(PromptMixin, Executable):
             guardrail for _evaluation_content, guardrails in prompt_blocking_groups for guardrail in guardrails
         )
         if prompt_blocking:
+            prompt_blocking_started_at = time.perf_counter()
             outcomes = await asyncio.gather(
                 *(
                     evaluate_guardrails(
@@ -4264,6 +4299,15 @@ class Agent(PromptMixin, Executable):
             failure = next((outcome for outcome in outcomes if isinstance(outcome, Exception)), None)
             if failure is not None and all(evaluation.passed for evaluation in evaluations):
                 logger.error("Blocking prompt guardrail evaluation failed", exc_info=failure)
+                await _record_blocking_guardrail_evaluation(
+                    run_id,
+                    prompt_blocking,
+                    stage="prompt",
+                    started_at=prompt_blocking_started_at,
+                    status=GuardrailEvaluationStatus.FAILED_CLOSED,
+                    error_type=type(failure).__name__,
+                    error_message=redact_text(str(failure), max_chars=512),
+                )
                 context.add_custom_metric(
                     "prompt_blocking_guardrails",
                     {
@@ -4278,6 +4322,20 @@ class Agent(PromptMixin, Executable):
             failed = [evaluation for evaluation in evaluations if not evaluation.passed]
             blocked = failed[0] if failed else None
             allowed_state = next((evaluation.state for evaluation in evaluations if evaluation.state != 0), 0)
+            await _record_blocking_guardrail_evaluation(
+                run_id,
+                prompt_blocking,
+                stage="prompt",
+                started_at=prompt_blocking_started_at,
+                evaluation=(
+                    blocked
+                    if blocked is not None
+                    else next(
+                        (evaluation for evaluation in evaluations if evaluation.state != 0),
+                        GuardrailEvaluation(passed=True),
+                    )
+                ),
+            )
             context.add_custom_metric(
                 "prompt_blocking_guardrails",
                 {
@@ -6776,66 +6834,66 @@ class Agent(PromptMixin, Executable):
             )
             yield reflection_phase.start_event(), None
             try:
-                reflection_stream = self._run_reflection(
+                reflection_iter = self._run_reflection(
                     context=context,
                     run_state=run_state,
                     turn_result=turn_result,
                 )
-                if context.stream:
-                    reflection_iter = reflection_stream
-                    next_item: asyncio.Task[tuple[Event | None, str | None]] | None = asyncio.ensure_future(
-                        anext(reflection_iter)
-                    )
-                    next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
-                    try:
-                        while True:
-                            done, _ = await asyncio.wait(
-                                {next_item},
-                                timeout=max(0.0, next_status_at - time.monotonic()),
-                            )
-                            if not done:
-                                yield (
-                                    self._turn_status_event(
-                                        context,
-                                        self._reflection_verifying_content(
-                                            context=context,
-                                            attempt=max(1, run_state.turn_state.reflection_attempts),
-                                            max_attempts=run_state.max_reflection_attempts,
-                                        ),
+                next_item: asyncio.Task[tuple[Event | None, str | None]] = asyncio.ensure_future(anext(reflection_iter))
+                # A stop cancels the pending judge at once instead of waiting for its answer.
+                cancel_requested = (
+                    asyncio.ensure_future(context.cancellation_token.wait())
+                    if context.cancellation_token is not None
+                    else None
+                )
+                next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                try:
+                    while True:
+                        done, _ = await asyncio.wait(
+                            {next_item} if cancel_requested is None else {next_item, cancel_requested},
+                            timeout=max(0.0, next_status_at - time.monotonic()) if context.stream else None,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if cancel_requested is not None and cancel_requested in done:
+                            raise OperationCancelled(context.call_id, cancellation_token=context.cancellation_token)
+                        if not done:
+                            yield (
+                                self._turn_status_event(
+                                    context,
+                                    self._reflection_verifying_content(
+                                        context=context,
+                                        attempt=max(1, run_state.turn_state.reflection_attempts),
+                                        max_attempts=run_state.max_reflection_attempts,
                                     ),
-                                    None,
-                                )
-                                next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
-                                continue
-                            try:
-                                event, refinement = next_item.result()
-                            except StopAsyncIteration:
-                                break
-                            next_item = asyncio.ensure_future(anext(reflection_iter))
-                            next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
-                            if event is not None:
-                                yield event, None
-                            if refinement is not None:
-                                reflection_request = refinement
-                    finally:
-                        if not next_item.done():
-                            next_item.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await next_item
-                        try:
-                            await reflection_iter.aclose()
-                        except Exception as exc:  # noqa: BLE001
-                            logger.warning(
-                                f"Failed to close reflection progress stream: {exc}",
-                                event="agent.reflection_progress_stream_close_failed",
-                                data={"agent": self.name, "error_type": type(exc).__name__},
+                                ),
+                                None,
                             )
-                else:
-                    async for event, refinement in reflection_stream:
+                            next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                            continue
+                        try:
+                            event, refinement = next_item.result()
+                        except StopAsyncIteration:
+                            break
+                        next_item = asyncio.ensure_future(anext(reflection_iter))
+                        next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
                         if event is not None:
                             yield event, None
                         if refinement is not None:
                             reflection_request = refinement
+                finally:
+                    for waiter in (next_item, cancel_requested):
+                        if waiter is not None and not waiter.done():
+                            waiter.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await waiter
+                    try:
+                        await reflection_iter.aclose()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            f"Failed to close reflection progress stream: {exc}",
+                            event="agent.reflection_progress_stream_close_failed",
+                            data={"agent": self.name, "error_type": type(exc).__name__},
+                        )
             except (Exception, asyncio.CancelledError) as exc:
                 if response_guardrail_task is not None:
                     if not response_guardrail_task.done():
@@ -6863,7 +6921,7 @@ class Agent(PromptMixin, Executable):
                 started_at=response_guardrail_started_at,
                 task=response_guardrail_task,
             )
-        except asyncio.CancelledError as exc:
+        except (asyncio.CancelledError, OperationCancelled) as exc:
             if response_guardrail_phase is not None:
                 yield (
                     await _complete_trace_phase(
@@ -7008,10 +7066,10 @@ class Agent(PromptMixin, Executable):
         if not guardrails:
             return GuardrailEvaluation(passed=True)
         try:
-            evaluation = (
-                await task
+            evaluation = await await_with_cancellation(
+                task
                 if task is not None
-                else await evaluate_guardrails(
+                else evaluate_guardrails(
                     content,
                     guardrails,
                     stage="response",
@@ -7020,28 +7078,24 @@ class Agent(PromptMixin, Executable):
                     root_call_id=context.root_call_id or context.call_id,
                     model_policy=None,
                     conversation_context=context.guardrail_dialogue,
-                )
+                ),
+                cancellation_token=context.cancellation_token,
+                call_id=context.call_id,
             )
+        except OperationCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001 - blocking enforcement fails closed
             logger.exception("Blocking response guardrail evaluation failed")
-            try:
-                await record_guardrail_run_evaluation(
-                    run_id,
-                    guardrails,
-                    stage="response",
-                    execution_mode="blocking",
-                    started_at=started_at,
-                    status=GuardrailEvaluationStatus.FAILED_CLOSED,
-                    attempt=attempt,
-                    error_type=type(exc).__name__,
-                    error_message=redact_text(str(exc), max_chars=512),
-                )
-            except Exception as metadata_exc:  # noqa: BLE001 - metadata must not weaken enforcement
-                logger.warning(
-                    "Blocking response guardrail metadata failed",
-                    event="guardrail.blocking_metadata_failed",
-                    data={"error_type": type(metadata_exc).__name__},
-                )
+            await _record_blocking_guardrail_evaluation(
+                run_id,
+                guardrails,
+                stage="response",
+                started_at=started_at,
+                status=GuardrailEvaluationStatus.FAILED_CLOSED,
+                attempt=attempt,
+                error_type=type(exc).__name__,
+                error_message=redact_text(str(exc), max_chars=512),
+            )
             context.add_custom_metric(
                 "response_blocking_guardrails",
                 {
@@ -7061,22 +7115,14 @@ class Agent(PromptMixin, Executable):
                 "attempt": attempt,
             },
         )
-        try:
-            await record_guardrail_run_evaluation(
-                run_id,
-                guardrails,
-                stage="response",
-                execution_mode="blocking",
-                started_at=started_at,
-                evaluation=evaluation,
-                attempt=attempt,
-            )
-        except Exception as exc:  # noqa: BLE001 - metadata must not weaken enforcement
-            logger.warning(
-                "Blocking response guardrail metadata failed",
-                event="guardrail.blocking_metadata_failed",
-                data={"error_type": type(exc).__name__},
-            )
+        await _record_blocking_guardrail_evaluation(
+            run_id,
+            guardrails,
+            stage="response",
+            started_at=started_at,
+            evaluation=evaluation,
+            attempt=attempt,
+        )
         return evaluation
 
     async def _evaluate_background_guardrails(

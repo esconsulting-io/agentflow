@@ -620,11 +620,7 @@ def _hide_assistant_row(
     verdict: GuardrailEvaluation,
     now: datetime,
 ) -> None:
-    current_metadata = cast(dict[str, Any] | None, part.extra_metadata)
-    if current_metadata is None:
-        metadata: dict[str, Any] = {}
-    else:
-        metadata = dict(current_metadata)
+    metadata = dict(cast(dict[str, Any], part.extra_metadata))
     metadata.update(
         {
             **guardrail_replacement_metadata(verdict, blocked=True),

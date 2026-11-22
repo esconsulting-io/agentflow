@@ -38,6 +38,7 @@ from tests.fixtures.guardrail_chat import (
     root_answers,
     run_evaluations,
 )
+from tests.fixtures.principals import set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -83,6 +84,7 @@ class _TurnLLM(MockLLMService):
         self.root_requests: list[list[dict]] = []
         self.child_inputs: list[str] = []
         self.reflection_started = asyncio.Event()
+        self.reflection_cancelled = asyncio.Event()
         self.hold_reflection: asyncio.Event | None = None
 
     async def create_chat_completion(self, messages, model, temperature=None, **kwargs):
@@ -90,7 +92,11 @@ class _TurnLLM(MockLLMService):
         if response_format.get("json_schema", {}).get("name") == "reflection_result":
             self.reflection_started.set()
             if self.hold_reflection is not None:
-                await self.hold_reflection.wait()
+                try:
+                    await self.hold_reflection.wait()
+                except asyncio.CancelledError:
+                    self.reflection_cancelled.set()
+                    raise
             verdict = self._reflections.pop(0) if self._reflections else {"outcome": "passed", "critique": ""}
             return _completion(json.dumps(verdict))
         return await super().create_chat_completion(messages, model, temperature, **kwargs)
@@ -303,7 +309,8 @@ async def test_a_blocking_prompt_check_stops_the_turn_before_the_agent_runs(
     verdict: str,
 ) -> None:
     """Fails when a blocked or unevaluable prompt still reaches the agent's model, a blocked prompt is not answered
-    with the guardrail's message, or an unevaluable one is answered at all."""
+    with the guardrail's message, an unevaluable one is answered at all, or the outcome is missing from the run's
+    guardrail review."""
     main, _research = await bootstrapped_agents()
     slug = await _assign_workspace_guardrail(main.id, monkeypatch, stage="prompt", execution_mode="blocking")
     llm = _TurnLLM()
@@ -325,6 +332,18 @@ async def test_a_blocking_prompt_check_stops_the_turn_before_the_agent_runs(
         assert response["run_status"] == "failed"
         assert response["error"]["error_type"] == "PromptGuardrailEvaluationError"
         assert answers == []
+    (review,) = await harness.reviews(conversation_id)
+    assert review is not None
+    assert (review["status"], review["stage"], review["execution_mode"], review["guardrail_ids"]) == (
+        "blocked" if verdict == "block" else "failed_closed",
+        "prompt",
+        "blocking",
+        [slug],
+    )
+    if verdict == "block":
+        assert review["triggered_guardrail_ids"] == [slug]
+    else:
+        assert (review["error_type"], review["error_message"]) == ("RuntimeError", "guardrail model unavailable")
 
 
 async def test_a_typed_prompt_only_guardrail_judges_what_the_user_typed_and_never_a_delegation(
@@ -434,6 +453,60 @@ async def test_reflection_and_a_response_guardrail_judge_the_draft_together_and_
     assert len(llm.root_requests) == (3 if forced_final else 2)
 
 
+async def _stop(harness: ChatHarness, conversation_id: str) -> None:
+    """Press Stop on the conversation's only run through the cancellation endpoint, as the authenticated owner."""
+    (run,) = await ConversationService.list_runs(conversation_id, limit=None)
+    set_full_context_fixture(None, harness.tenant, harness.user_id, auth_principal=harness.principal)
+    app = FastAPI()
+    app.include_router(cancellation_endpoints.router, prefix="/api/v1")
+    app.dependency_overrides[cancellation_endpoints.get_current_principal] = lambda: harness.principal
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        stop = await client.post(f"/api/v1/cancel/run/{run.id}")
+    assert stop.status_code == 200, stop.text
+
+
+@pytest.mark.parametrize(
+    ("pending", "stream"),
+    [("response_guardrail", False), ("reflection", False), ("reflection", True)],
+    ids=["response_guardrail", "reflection", "reflection_streamed"],
+)
+async def test_a_stop_cancels_a_pending_response_check_at_once_and_the_run_ends_cancelled(
+    tenant: str,  # noqa: ARG001 - binds the disposable tenant
+    monkeypatch: pytest.MonkeyPatch,
+    pending: str,
+    stream: bool,
+) -> None:
+    """Fails when a stopped turn waits for its pending blocking response guardrail or reflection check to answer
+    instead of cancelling it, publishes the draft, or ends as anything but cancelled."""
+    main, _research = await bootstrapped_agents()
+    llm = _TurnLLM("A draft the user stopped.")
+    if pending == "response_guardrail":
+        await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
+        guardrail_model = _GatedGuardrailModel(None)
+        check_started, check_cancelled = guardrail_model.started, guardrail_model.cancelled
+    else:
+        guardrail_model = GuardrailModel()
+        llm.hold_reflection = asyncio.Event()
+        check_started, check_cancelled = llm.reflection_started, llm.reflection_cancelled
+    harness = ChatHarness(monkeypatch, llm, guardrail_model)
+    conversation_id = await _conversation(harness, main.id)
+    request = {"conversation_id": conversation_id, "enable_reflection": pending == "reflection"}
+
+    turn = asyncio.create_task(
+        harness.stream(main.id, _QUESTION, **request) if stream else harness.respond(main.id, _QUESTION, **request)
+    )
+    await asyncio.wait_for(check_started.wait(), timeout=10)
+    await _stop(harness, conversation_id)
+    # Shorter than the reflection progress interval and the guardrail model deadline: only a cancelled check fits.
+    received = await asyncio.wait_for(turn, timeout=4)
+
+    assert check_cancelled.is_set()
+    assert "A draft the user stopped." not in json.dumps(received)
+    assert await root_answers(conversation_id) == []
+    (run,) = await ConversationService.list_runs(conversation_id, limit=None)
+    assert run.status == "cancelled"
+
+
 async def test_a_stop_while_the_response_check_is_pending_publishes_nothing_when_the_check_passes(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
@@ -448,13 +521,7 @@ async def test_a_stop_while_the_response_check_is_pending_publishes_nothing_when
 
     turn = asyncio.create_task(harness.respond(main.id, _QUESTION, conversation_id=conversation_id))
     await asyncio.wait_for(guardrail_model.started.wait(), timeout=10)
-    (run,) = await ConversationService.list_runs(conversation_id, limit=None)
-    app = FastAPI()
-    app.include_router(cancellation_endpoints.router, prefix="/api/v1")
-    app.dependency_overrides[cancellation_endpoints.get_current_principal] = lambda: harness.principal
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
-        stop = await client.post(f"/api/v1/cancel/run/{run.id}")
-    assert stop.status_code == 200, stop.text
+    await _stop(harness, conversation_id)
     release.set()
     response = await asyncio.wait_for(turn, timeout=20)
 
