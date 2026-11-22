@@ -22,7 +22,7 @@ alwaysApply: true
 # Correct
 from framework.agents.agent import Agent
 from app.endpoints.shared import get_agent_by_id
-from tools.records.records_tools import search_records
+from framework.security.redaction import redact_text
 
 # Banned — ruff will reject these
 from .agent import Agent
@@ -33,7 +33,7 @@ from ..tools import something
 Enforced by ruff isort with `known-first-party` in pyproject.toml.
 
 **Layer boundary**: `framework/` and `tools/` must not import from `app/`. Shared logic belongs below the app layer
-so FastAPI endpoint modules depend inward; `tests/unit/framework/test_dependency_boundaries.py` enforces this.
+so FastAPI endpoint modules depend inward.
 
 ## Formatting & Linting
 **Formatter: ruff** (not black):

@@ -91,7 +91,7 @@ knowledge_bases/           # Top-level KB data files
 
 ### Multi-Tenant Database
 **Database-per-tenant architecture** — not single database:
-- `framework/database/tenant_database.py` — tenant DB management
+- `framework/database/tenant_registry.py` — process-local tenant engine and session lifecycle
 - `framework/database/tenant_provisioning.py` — provisioning flow
 - `scripts/migrate_tenants.py` — canonical tenant-aware migration runner;
   `scripts/migrate_all_databases.sh` delegates to it

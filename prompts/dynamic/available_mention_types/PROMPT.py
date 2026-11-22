@@ -11,12 +11,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from html import escape
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import mention_types_from_rows, read_mention_type_rows
 from framework.mentions.models import MentionDefinition
 from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
+from framework.security.redaction import redact_text
 from framework.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
@@ -48,15 +51,19 @@ def _render_xml(definitions: Sequence[MentionDefinition]) -> str:
     description="XML catalog of the mention types registered for this workspace.",
 )
 async def render() -> str:
+    db = await get_database()
     try:
-        db = await get_database()
         async with prompt_database_read(db), db.async_session_factory() as session:
             rows, availability = await read_mention_type_rows(db, session=session)
-        definitions = mention_types_from_rows(rows, availability, include_unavailable=False)
-    except Exception as e:  # noqa: BLE001 — block must render empty if the DB is partial/unavailable
+    except SQLAlchemyError as e:
         safe_increment("prompt_block.catalog_fetch_failed", tags=["resource:mention_type"])
-        logger.debug(f"DB mention type fetch skipped: {e}")
-        raise SkipPromptBlockCache("", reason="mention type catalog fetch failed") from e
+        logger.warning(
+            "Mention type catalog unavailable",
+            event="prompt.available_mention_types_failed",
+            data={"error_type": type(e).__name__, "message": redact_text(str(e))},
+        )
+        raise SkipPromptBlockCache("", reason="mention type storage unavailable") from e
+    definitions = mention_types_from_rows(rows, availability, include_unavailable=False)
     if not definitions:
         raise PromptBlockEmpty()
     return _render_xml(definitions)

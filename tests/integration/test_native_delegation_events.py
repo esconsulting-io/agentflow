@@ -808,15 +808,6 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             }
             old_config["tool_call_id"] = old_call
             with detached_root_turn():
-                assert (
-                    await job_store.create_job(
-                        old_job,
-                        harness.user_id,
-                        [],
-                        job_store.JobMetadata(operation="sub_agent_async", tenant_id=harness.tenant, config=old_config),
-                    )
-                    is None
-                )
                 old_seq = await ConversationService.reserve_conversation_part_seq_block(
                     harness.conversation_id, block_size=1
                 )
@@ -835,7 +826,25 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                         input_data={"input": "Already cancelled retained work"},
                     )
                 )
-                assert await job_store.mark_cancelled(old_job, "Stopped before this Stop intent")
+                # The live batch worker claims queued jobs, and this seeded row carries no worker auth
+                # marker, so it is created and cancelled in one transaction and is never visible as queued.
+                db = await get_database()
+                async with db.async_session_factory() as session, session.begin():
+                    assert (
+                        await job_store.create_job_in_session(
+                            session,
+                            job_id=old_job,
+                            user_id=harness.user_id,
+                            items=[],
+                            metadata=job_store.JobMetadata(
+                                operation="sub_agent_async", tenant_id=harness.tenant, config=old_config
+                            ),
+                        )
+                        is None
+                    )
+                    assert await job_store.mark_cancelled_in_session(
+                        session, old_job, "Stopped before this Stop intent"
+                    )
             old_cancelled = (old_call, old_job)
             deliver = subtree_cancellation.deliver_call_cancellation
 

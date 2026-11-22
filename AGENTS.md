@@ -207,24 +207,23 @@ make db-shell     # psql shell
 | `app/endpoints/artifact_action_routes.py` | Specialized artifact action routes (podcast_episode) |
 | `framework/artifacts/follow_up.py` | Hidden root-agent follow-up trigger for `EventAction(triggers_follow_up=True)` |
 | `framework/artifacts/html_safety.py` | Sandbox-contract validation for `html_canvas` / `motion_html_canvas` artifacts |
-| `framework/services/agent_follow_up_service.py` | Shared root-agent follow-up helper (deterministic seed, idempotent re-run) |
+| `framework/services/root_agent_follow_up_service.py` | Shared root-agent follow-up helper (deterministic seed, idempotent re-run) |
 | `agents/__init__.py` | Agent factory registration (8 agents) |
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
 | `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |
-| `framework/agents/agent.py` | Base Agent class (~4295 lines) |
+| `framework/agents/agent.py` | Base Agent class (~8478 lines) |
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |
 | `framework/decorators/sub_agent.py` | @sub_agent decorator |
 | `tools/internal/load_skill.py` | Runtime skill loader scoped to the calling agent's assigned skill catalog |
-| `tools/users/user_tools.py` | User resolver tool (`resolve_users`) + shared user matching helpers |
 | `framework/security/redaction.py` | Shared redaction helpers for tool errors and external diagnostics |
 | `framework/personalization.py` | Voice/style/verbosity option catalogs + validators (agent-owned response shaping) and the aboutUser user-settings shape |
 | `framework/services/tenant_external_api_key_service.py` | Tenant-scoped external (non-LLM) API key overrides for tools, falling back to env vars |
-| `framework/knowledge/knowledge_base.py` | Core KB implementation (~1928 lines) |
+| `framework/knowledge/knowledge_base.py` | Core KB implementation (~2604 lines) |
 | `framework/knowledge/access_policy.py` | Shared KB read policy (tenant admin, public KBs, owner-created KBs) |
-| `framework/database/postgresql.py` | PostgreSQL layer (~3723 lines) |
+| `framework/database/postgresql.py` | PostgreSQL layer (~6013 lines) |
 | `framework/database/connection.py` | Multi-tenant DB cache + canonical session acquisition (`get_async_session()` / `tenant_context()`) — request handlers and workers go through here |
-| `framework/llm/litellm_service.py` | Multi-provider LLM abstraction (~7487 lines) |
+| `framework/llm/litellm_service.py` | Multi-provider LLM abstraction (~10542 lines) |
 | `framework/llm/http_client.py` | Shared LiteLLM HTTP client, provider prewarm, stale-client healing, and shutdown-safe cancellation/draining |
 | `framework/prompts/block_registry.py` | Prompt block registry, decorators, cache behavior, and metadata |
 | `framework/prompts/runtime_blocks.py` | Prompt block placement into system/user messages and reminders |
@@ -237,14 +236,12 @@ make db-shell     # psql shell
 ## Large Files (Consider Refactoring)
 | File | Lines |
 |------|-------|
-| `framework/llm/litellm_service.py` | ~7487 |
-| `framework/agents/agent.py` | ~4295 |
-| `framework/database/postgresql.py` | ~3723 |
-| `app/endpoints/execution.py` | ~2113 |
-| `framework/knowledge/knowledge_base.py` | ~1928 |
-| `framework/knowledge/vectordb/pgvector_db.py` | ~1765 |
-| `app/endpoints/artifacts.py` | ~1406 |
-| `tools/records/records_tools.py` | ~1153 |
+| `framework/llm/litellm_service.py` | ~10542 |
+| `framework/agents/agent.py` | ~8478 |
+| `framework/database/postgresql.py` | ~6013 |
+| `app/endpoints/execution.py` | ~4207 |
+| `framework/knowledge/knowledge_base.py` | ~2604 |
+| `framework/knowledge/vectordb/pgvector_db.py` | ~2068 |
 
 These files have grown organically and are the main candidates for refactoring
 when adding new features in their neighborhood. The general splitting
