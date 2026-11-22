@@ -19,16 +19,13 @@ from app.endpoints.execution import (
     _build_runtime_kwargs,
     _clone_runtime_context_for_variant,
     _compare_group_id,
-    _compare_variant_guardrail_targets,
     _compare_variant_root_call_id,
-    _CompareVariantSlot,
     _merged_compare_variant_stream,
     _variant_runtime_kwargs,
 )
 from app.endpoints.shared import BaseAgentRequest, ChatResponseVariant
 from framework.database.base import compare_variant_group, compare_variant_index
 from framework.execution.runtime_context import RuntimeContext
-from framework.guardrails.prompt_block import PromptGuardrailJob
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.agent_chat_runtime import is_root_error_event
@@ -370,57 +367,3 @@ def test_variant_context_is_isolated_from_the_prepared_context():
 
     assert prepared.agent_response_preferences == {"voice": "warm"}
     assert prepared.user_name == "Ada"
-
-
-def test_guardrail_targets_cover_every_variant_beyond_the_first():
-    slots = [
-        _CompareVariantSlot(
-            0, "call_root", 52, RuntimeContext(), ChatResponseVariant(), "primary_private", asyncio.Event()
-        ),
-        _CompareVariantSlot(
-            1, "call_root__v1", 65587, RuntimeContext(), ChatResponseVariant(), "call_root__v1", asyncio.Event()
-        ),
-        _CompareVariantSlot(
-            2, "call_root__v2", 131123, RuntimeContext(), ChatResponseVariant(), "call_root__v2", asyncio.Event()
-        ),
-    ]
-
-    # Variant 0 is already the job's primary target, so it is not repeated here.
-    assert _compare_variant_guardrail_targets(slots) == (("call_root__v1", 65587), ("call_root__v2", 131123))
-
-
-def test_guardrail_job_applies_one_verdict_to_every_variant():
-    job = PromptGuardrailJob(
-        tenant="t",
-        user_id="u",
-        agent_id="a",
-        conversation_id="c",
-        message_id="m",
-        root_call_id="call_root",
-        run_id="r",
-        user_text="hi",
-        target_user_seq=0,
-        target_assistant_seq=52,
-        dialogue=(),
-        variant_targets=(("call_root__v1", 65587),),
-    )
-
-    assert job.all_targets == (("call_root", 52), ("call_root__v1", 65587))
-
-
-def test_single_completion_guardrail_job_targets_only_itself():
-    job = PromptGuardrailJob(
-        tenant="t",
-        user_id="u",
-        agent_id="a",
-        conversation_id="c",
-        message_id="m",
-        root_call_id="call_root",
-        run_id="r",
-        user_text="hi",
-        target_user_seq=0,
-        target_assistant_seq=52,
-        dialogue=(),
-    )
-
-    assert job.all_targets == (("call_root", 52),)
