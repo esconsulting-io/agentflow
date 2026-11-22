@@ -61,6 +61,7 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
 
     import sqlalchemy as sa
 
+    from app.job_runtimes import register_app_job_runtimes
     from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.agents.shared_registry import set_agent_registry
     from framework.database.migration_models import BatchJob, TeamsBot
@@ -72,6 +73,7 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
 
     state = funded_agent_runtime
     set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
+    register_app_job_runtimes()
     state.replies.extend(["I will remember the teal otter.", "You asked me to remember the teal otter."])
     monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
     get_encryption_service.cache_clear()

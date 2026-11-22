@@ -34,6 +34,9 @@ Enforced by ruff isort with `known-first-party` in pyproject.toml.
 
 **Layer boundary**: `framework/` and `tools/` must not import from `app/`. Shared logic belongs below the app layer
 so FastAPI endpoint modules depend inward.
+`tests/integration/test_import_layering.py` walks the first-party import graph, including function-level imports, to
+enforce it. A framework worker that must run an app-owned entry point declares a registration hook, and
+`app/job_runtimes.py` registers the implementation at startup.
 
 ## Formatting & Linting
 **Formatter: ruff** (not black):

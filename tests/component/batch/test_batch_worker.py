@@ -8,15 +8,16 @@ from uuid import UUID
 
 import pytest
 
-from app.endpoints import evals
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.job_store import SubmittedProviderJobClaim
 from framework.batch.provider_batches import ProviderBatchError
 from framework.budget.providers import tenant_budget_context
+from framework.evals import run_job as evaluation_run_job
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
@@ -882,7 +883,7 @@ async def test_batch_worker_passes_eval_budget_without_hydrating_work_items(monk
     }
     dispatched: dict[str, object] = {}
     process_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr(evals, "process_evaluation_run_job", process_mock)
+    monkeypatch.setattr(evaluation_run_job, "_processor", process_mock)
 
     def capture_dispatch(**kwargs):
         dispatched.update(kwargs)
@@ -919,8 +920,8 @@ async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypa
     }
     process_mock = AsyncMock(side_effect=ValueError("invalid persisted payload"))
     fail_run_mock = AsyncMock(return_value=generation_is_current)
-    monkeypatch.setattr(evals, "process_evaluation_run_job", process_mock)
-    monkeypatch.setattr(evals.EvaluationRunService, "fail_run", fail_run_mock)
+    monkeypatch.setattr(evaluation_run_job, "_processor", process_mock)
+    monkeypatch.setattr(EvaluationRunService, "fail_run", fail_run_mock)
 
     with patch(
         "framework.workers.batch_worker.fail_queued_job_if_generation",

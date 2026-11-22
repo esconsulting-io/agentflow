@@ -146,6 +146,10 @@ async def lifespan(app: FastAPI):
 
     register_app_slack_turn_handler_factory()
 
+    from app.job_runtimes import register_app_job_runtimes
+
+    register_app_job_runtimes()
+
     # WORKER_MODE controls which background tasks run in this process:
     #   "web"    — HTTP only, no background workers
     #   "both"   — HTTP serving + background workers

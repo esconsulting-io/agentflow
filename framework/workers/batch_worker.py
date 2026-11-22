@@ -36,6 +36,7 @@ from framework.batch.processor import (
     process_provider_batch_submission,
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
+from framework.evals.run_job import evaluation_run_job_processor
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
@@ -450,8 +451,7 @@ class BatchJobWorker:
                 budget_context=metadata.get("budget_context"),
             )
         if operation == "evaluation_run":
-            from app.endpoints.evals import process_evaluation_run_job
-
+            process_evaluation_run_job = evaluation_run_job_processor()
             return lambda: process_evaluation_run_job(
                 job_id=job_id,
                 request_payload=request_payload,

@@ -1,6 +1,7 @@
 """Teams messages use existing durable jobs and processing leases."""
 
-from typing import Any, Literal
+from collections.abc import Awaitable
+from typing import Any, Literal, Protocol
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict
@@ -22,9 +23,41 @@ from framework.database.migration_models import BatchJob, TeamsThread
 from framework.security.redaction import redact_text
 from framework.teams.client import TeamsConnector
 from framework.teams.conversations import resolve_teams_conversation, teams_origin_id
-from framework.teams.events import normalize_teams_channel_message
+from framework.teams.events import TeamsChannelMessage, normalize_teams_channel_message
 from framework.teams.identity import teams_bot_identity, teams_member_identity
 from framework.teams.service import get_bot, resolve_linked_user
+
+
+class TeamsTurnRunner(Protocol):
+    """Runs one agent turn for a Teams message and returns the reply text."""
+
+    def __call__(
+        self,
+        *,
+        tenant_id: str,
+        principal_id: str,
+        email: str | None,
+        charged_principal_id: str,
+        agent_id: str,
+        conversation_id: str,
+        message_id: str,
+        message: TeamsChannelMessage,
+    ) -> Awaitable[str]: ...
+
+
+_turn_runner: TeamsTurnRunner | None = None
+
+
+def register_teams_turn_runner(runner: TeamsTurnRunner) -> None:
+    """Install the app-owned runner that drives the authenticated chat entry point."""
+    global _turn_runner
+    _turn_runner = runner
+
+
+def _registered_turn_runner() -> TeamsTurnRunner:
+    if _turn_runner is None:
+        raise RuntimeError("No Teams turn runner is registered; app startup registers it")
+    return _turn_runner
 
 
 class TeamsTurnJob(BaseModel):
@@ -149,8 +182,7 @@ async def _claim_thread(thread_id: str, job_id: str) -> bool:
 
 
 async def _run(*, request: TeamsTurnJob, tenant_id: str, job_id: str) -> None:
-    from app.teams_runtime import run_teams_turn
-
+    run_teams_turn = _registered_turn_runner()
     bot = await get_bot(request.bot_id)
     activity = request.activity
     message = normalize_teams_channel_message(

@@ -617,9 +617,32 @@ def create_unique_tool_copy(tool_function):
     return tool_copy
 
 
+# Test directories whose suites run against PostgreSQL as a whole. Their tests reach
+# ``get_database()`` through endpoint code rather than a per-test prerequisite fixture.
+_DATABASE_SUITE_DIRECTORIES = (("tests", "api"),)
+
+
 # Custom test collection
 def pytest_collection_modifyitems(config, items):  # noqa: ARG001
-    """Modify test collection to add markers automatically."""
+    """Modify test collection to add markers automatically.
+
+    Stops the session when a database suite is collected without ``DATABASE_URL``.
+    """
+    if not os.getenv("DATABASE_URL"):
+        database_suites = sorted(
+            {
+                "/".join(directory)
+                for item in items
+                for directory in _DATABASE_SUITE_DIRECTORIES
+                if directory in zip(Path(str(item.fspath)).parts, Path(str(item.fspath)).parts[1:], strict=False)
+            }
+        )
+        if database_suites:
+            raise pytest.UsageError(
+                f"DATABASE_URL is not set, and {', '.join(database_suites)} requires PostgreSQL. "
+                "Set DATABASE_URL=postgresql+asyncpg://<user>:<password>@<host>:<port>/<database>; "
+                "the test session creates its own database on that server."
+            )
     for item in items:
         path_parts = Path(str(item.fspath)).parts
 
