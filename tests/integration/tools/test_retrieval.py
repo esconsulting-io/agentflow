@@ -1024,10 +1024,10 @@ async def test_exact_source_preserves_both_kb_and_document_scope(seeded: Seeded)
             await session.execute(
                 sa.text(
                     "INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, chunk_metadata, "
-                    "embedding, embedding_dim, source_file, s3_key, created_at, updated_at) "
+                    "embedding, source_file, s3_key, created_at, updated_at) "
                     "SELECT 'source-copy-' || id, kb_id, :document, chunk_index, content, "
                     "chunk_metadata || jsonb_build_object('document_id', CAST(:document AS text)), "
-                    "embedding, embedding_dim, source_file, s3_key, created_at, updated_at "
+                    "embedding, source_file, s3_key, created_at, updated_at "
                     "FROM kb_documents WHERE kb_id = :kb"
                 ),
                 {"kb": seeded.kb_a.id, "document": document_id},

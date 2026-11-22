@@ -2426,7 +2426,6 @@ class KBDocumentModel(Base):
     content = Column(Text, nullable=False)
     chunk_metadata = Column(postgresql.JSONB)
     embedding = Column(VECTOR(1536))
-    embedding_dim = Column(Integer, nullable=True)
     content_tsvector = deferred(
         Column(
             TSVECTOR,
@@ -2438,9 +2437,6 @@ class KBDocumentModel(Base):
     source_file = Column(String(500), nullable=False)
     s3_key = Column(String(1000))
     file_hash = Column(String(64))
-    file_modified_at = Column(DateTime(timezone=True))
-    s3_etag = Column(String(255))
-    uploaded_by_user_id = Column(String(255), nullable=True)
 
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
@@ -2460,6 +2456,7 @@ class KBDocumentModel(Base):
         Index("idx_kb_documents_kb_chunk", "kb_id", "chunk_index"),
         Index("idx_kb_documents_file_hash", "file_hash"),
         Index("idx_kb_documents_s3_key", "s3_key"),
+        Index("idx_kb_documents_src_idx", "kb_id", "source_file", "chunk_index"),
         Index("idx_kb_documents_fts", "content_tsvector", postgresql_using="gin"),
         Index("idx_kb_documents_meta", "chunk_metadata", postgresql_using="gin"),
     )

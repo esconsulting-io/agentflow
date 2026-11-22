@@ -36,7 +36,6 @@ async def _fresh_database() -> PGVectorDB:
         dsn=database_url,
         table_name=f"test_fts_{uuid.uuid4().hex[:12]}",
         kb_id=str(uuid.uuid4()),
-        embedding_dim=_EMBEDDING_DIM,
     )
     await database._bootstrap()
     return database

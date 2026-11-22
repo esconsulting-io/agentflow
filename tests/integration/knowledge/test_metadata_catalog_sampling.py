@@ -31,8 +31,8 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
         await connection.execute(
             "CREATE TEMP TABLE kb_documents (id text PRIMARY KEY, kb_id uuid, "
             "document_id text, source_file text, content text, chunk_metadata jsonb, "
-            "chunk_index integer DEFAULT 0, s3_key text, embedding_dim integer DEFAULT 3, "
-            "embedding vector(3) DEFAULT '[0.9,0.1,0]'::vector, "
+            "chunk_index integer DEFAULT 0, s3_key text, "
+            "embedding vector(1536) DEFAULT (ARRAY[0.9, 0.1] || array_fill(0::real, ARRAY[1534]))::vector, "
             "content_tsvector tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED)"
         )
         await connection.execute(
@@ -113,7 +113,8 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
             rows,
         )
         await connection.execute(
-            "UPDATE kb_documents SET embedding = '[1,0,0]'::vector WHERE chunk_metadata ? 'secret'"
+            "UPDATE kb_documents SET embedding = (ARRAY[1::real] || array_fill(0::real, ARRAY[1535]))::vector "
+            "WHERE chunk_metadata ? 'secret'"
         )
         reads = []
 
@@ -189,7 +190,7 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
                 request=request,
             )
             docs = [doc for doc, _score in results]
-            assert len(reads) == {"keyword": 1, "semantic": 2, "hybrid": 3}[read_kind]
+            assert len(reads) == {"keyword": 1, "semantic": 1, "hybrid": 2}[read_kind]
         assert len(docs) == count
         assert {doc.id for doc in docs} == {str(uuid.UUID(int=i + 10)) for i in range(count)}
         assert all(doc.metadata["approved"] is False and type(doc.metadata["amount"]) is int for doc in docs)

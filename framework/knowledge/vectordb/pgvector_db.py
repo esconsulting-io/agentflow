@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
-import datetime
 import json
 import os
 import re
@@ -33,6 +32,11 @@ from framework.knowledge.metadata_filters import compile_metadata_filters
 from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
 from framework.knowledge.mixins.scoring import apply_freshness_boost
 from framework.knowledge.source_files import SourceGenerationConflict, SourceRemoval, SourceVersion
+from framework.llm.embedding_dimensions import (
+    EMBEDDING_STORAGE_DIMENSION,
+    EmbeddingDimensionError,
+    pad_to_storage_dimension,
+)
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -64,7 +68,7 @@ class _PreparedDocumentChunkBatch:
     records: list[tuple]
     title_updates: list[tuple[str, str]]
     additional_updates: dict[str, list[tuple[str, str]]]
-    embedding_dim: int
+    native_dimension: int
     source_version: SourceVersion | None
     source_file: str
     s3_key: str
@@ -175,7 +179,6 @@ class PGVectorDB:
         kb_id: str,
         dsn: str | None = None,
         table_name: str = "kb_documents",
-        embedding_dim: int | None = None,
         additional_vector_fields: list[str] | None = None,
     ):
         if not isinstance(kb_id, str) or not kb_id:
@@ -215,17 +218,8 @@ class PGVectorDB:
         self._pool: asyncpg.Pool | None = None
         self.table_name = table_name
         self.kb_id = kb_id
-        self.embedding_dim = embedding_dim  # optional hint to create vector column
         self.additional_vector_fields = resolved_fields
         self._fusion = ReciprocalRankFusion()
-        # Cached on first search so query dim mismatches surface as
-        # actionable errors rather than pgvector's cryptic "expected N
-        # dimensions, not M".
-        self._cached_kb_dim: int | None = None
-        # Sticky flag — set when embedding_dim column is missing on a
-        # pre-migration DB so _check_query_dim short-circuits. Cleared
-        # implicitly when add_document_chunks writes a fresh _cached_kb_dim.
-        self._dim_check_disabled: bool = False
 
     async def _ensure_pool(self):
         current_loop = asyncio.get_running_loop()
@@ -278,8 +272,8 @@ class PGVectorDB:
     def _parse_row_metadata(row: dict, *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         """Parse chunk_metadata from a DB row into a plain dict.
 
-        Handles JSONB (dict or str), flattens nested 'custom' key, and merges
-        authoritative column values (document_id, chunk_index, source_file, s3_key).
+        Handles JSONB (dict or str) and merges authoritative column values
+        (document_id, chunk_index, source_file, s3_key).
         """
         md_raw = row.get("chunk_metadata") or row.get("metadata") or {}
         if isinstance(md_raw, str):
@@ -289,12 +283,6 @@ class PGVectorDB:
                 md = {}
         else:
             md = dict(md_raw) if isinstance(md_raw, dict) else {}
-
-        # Flatten legacy nested custom dict
-        custom = md.get("custom")
-        if isinstance(custom, dict):
-            md.pop("custom")
-            md.update(custom)
 
         # Authoritative columns override metadata values
         for col in ("document_id", "chunk_index", "source_file", "s3_key"):
@@ -309,90 +297,66 @@ class PGVectorDB:
         return md
 
     async def _bootstrap(self):
-        # API verified: asyncpg v0.27+, pgvector extension
+        """Create what Alembic does not own: an eval table and the configured field-vector columns.
+
+        Alembic owns the tenant ``kb_documents`` table and every index on it, so
+        a KB without field vectors runs no DDL here. Field-vector columns are
+        still added on first use until the fixed field set owns them in Alembic.
+        """
         await self._ensure_pool()
+        if self.table_name == "kb_documents" and not self.additional_vector_fields:
+            return
+        vector_type = f"VECTOR({EMBEDDING_STORAGE_DIMENSION})"
         async with self._pool.acquire() as conn:
-            await conn.execute("CREATE EXTENSION IF NOT EXISTS vector;")
-
-            vec_dim_clause = f"({self.embedding_dim})" if self.embedding_dim else ""
-            await conn.execute(
-                f"""
-                CREATE TABLE IF NOT EXISTS {self.table_name} (
-                    id TEXT PRIMARY KEY,
-                    kb_id TEXT,
-                    document_id TEXT,
-                    chunk_index INTEGER,
-                    source_file TEXT,
-                    s3_key TEXT,
-                    file_hash TEXT,
-                    content TEXT,
-                    chunk_metadata JSONB,
-                    embedding VECTOR{vec_dim_clause},
-                    embedding_dim INTEGER,
-                    created_at TIMESTAMPTZ DEFAULT NOW(),
-                    updated_at TIMESTAMPTZ DEFAULT NOW(),
-                    file_modified_at TIMESTAMPTZ,
-                    s3_etag TEXT,
-                    content_tsvector TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', COALESCE(content, ''))) STORED
-                );
-                """
-            )
-
-            # CREATE TABLE IF NOT EXISTS skips the embedding_dim column on
-            # tables provisioned before the column was added. Migration
-            # 0026 covers prod via Alembic; this catch-up ALTER keeps
-            # tenants provisioned without Alembic (test harnesses, older
-            # tenants) compatible.
-            await conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS embedding_dim INTEGER;")
-
-            # Alembic owns equivalent lookup coverage for the canonical
-            # kb_documents table. Keep these bootstrap indexes for
-            # standalone/custom tables, which do not inherit that schema.
             if self.table_name != "kb_documents":
-                await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
+                await conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {self.table_name} (
+                        id TEXT PRIMARY KEY,
+                        kb_id TEXT NOT NULL,
+                        document_id TEXT NOT NULL,
+                        chunk_index INTEGER NOT NULL,
+                        source_file TEXT NOT NULL,
+                        s3_key TEXT,
+                        file_hash TEXT,
+                        content TEXT NOT NULL,
+                        chunk_metadata JSONB,
+                        embedding {vector_type},
+                        created_at TIMESTAMPTZ DEFAULT NOW(),
+                        updated_at TIMESTAMPTZ DEFAULT NOW(),
+                        content_tsvector TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', content)) STORED
+                    );
+                    """
+                )
                 await conn.execute(
                     f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
                     f"ON {self.table_name}(kb_id, document_id, chunk_index);"
                 )
+                await conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx "
+                    f"ON {self.table_name}(kb_id, source_file, chunk_index);"
+                )
+                await conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta "
+                    f"ON {self.table_name} USING GIN (chunk_metadata);"
+                )
+                await conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts "
+                    f"ON {self.table_name} USING GIN (content_tsvector);"
+                )
+                await conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_emb_hnsw ON {self.table_name} "
+                    "USING hnsw (embedding vector_cosine_ops) WITH (m = 24, ef_construction = 200);"
+                )
 
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx "
-                f"ON {self.table_name}(kb_id, source_file, chunk_index);"
-            )
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta "
-                f"ON {self.table_name} USING GIN (chunk_metadata);"
-            )
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts "
-                f"ON {self.table_name} USING GIN (content_tsvector);"
-            )
-
-            # Create vector index for ANN search
-            await self._create_vector_index(conn)
-
-            # Create additional vector columns for configured fields
             for field in set(self.additional_vector_fields):
                 col = f"{field}_embedding"
-                await conn.execute(
-                    f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS {col} VECTOR{vec_dim_clause};"
-                )
+                await conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS {col} {vector_type};")
                 await conn.execute(
                     f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_{field}_hnsw "
                     f"ON {self.table_name} USING hnsw ({col} vector_cosine_ops) "
                     f"WITH (m = 24, ef_construction = 200);"
                 )
-
-    async def _create_vector_index(self, conn) -> None:
-        """Create HNSW vector index for ANN search."""
-        index_name = f"idx_{self.table_name}_emb_hnsw"
-
-        await conn.execute(f"""
-            CREATE INDEX IF NOT EXISTS {index_name}
-            ON {self.table_name}
-            USING hnsw (embedding vector_cosine_ops)
-            WITH (m = 24, ef_construction = 200);
-        """)
 
     def managed_file_read_predicate(self, denied_param: str) -> str:
         """Apply exact file identities before ranking, counting or pagination."""
@@ -406,7 +370,7 @@ class PGVectorDB:
         source_file: str | None = None,
         denied_resource_ids: list[str] | None = None,
     ) -> tuple[int, list[Document]]:
-        """One page of this KB's chunks ordered by (source_file, chunk_number, id).
+        """One page of this KB's chunks ordered by (source_file, chunk_index, id).
 
         Returns ``(total_count, documents)``. ``source_file`` is the exact
         persisted source identity, not a basename or pattern.
@@ -416,21 +380,15 @@ class PGVectorDB:
         params: list[Any] = [self.kb_id]
         if source_file:
             params.append(source_file)
-            where_sql += f" AND COALESCE(source_file, chunk_metadata->>'source_file') = ${len(params)}"
+            where_sql += f" AND source_file = ${len(params)}"
         if denied_resource_ids:
             params.append(sorted(set(denied_resource_ids)))
             denied_param = f"${len(params)}::text[]"
             where_sql += " AND " + self.managed_file_read_predicate(denied_param)
-        order_sql = (
-            "COALESCE(chunk_metadata->>'source_file', ''), "
-            "CASE WHEN (chunk_metadata->>'chunk_number') ~ '^[0-9]+$' "
-            "THEN (chunk_metadata->>'chunk_number')::int ELSE 0 END, "
-            "id"
-        )
         page_sql = (
             f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key "
             f"FROM {self.table_name} WHERE {where_sql} "
-            f"ORDER BY {order_sql} LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
+            f"ORDER BY source_file, chunk_index, id LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
         )
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
@@ -518,146 +476,6 @@ class PGVectorDB:
             docs.append(Document(id=r["id"], content=r["content"], metadata=md))
         return docs
 
-    async def add_documents(
-        self,
-        documents: list[Document],
-        embeddings: list[list[float]],
-        title_embeddings: list[list[float] | None] | None = None,
-        additional_field_embeddings: dict[str, list[list[float] | None]] | None = None,
-    ):
-        if not documents:
-            return
-        if len(documents) != len(embeddings):
-            raise IndexingError(
-                message="Document and embedding count mismatch",
-                document_count=len(documents),
-                details={},
-            )
-
-        # Every embedding for this batch must be the same length — pgvector
-        # rejects mixed-dim batches and a divergent row would silently break
-        # search. Matches the guard in add_document_chunks.
-        embedding_dim = len(embeddings[0])
-        if any(len(emb) != embedding_dim for emb in embeddings):
-            raise IndexingError(
-                message="Inconsistent embedding dimensions within a single ingestion batch",
-                document_count=len(embeddings),
-                details={"first_dim": embedding_dim},
-            )
-
-        # Build canonical ID mapping for all documents
-        canonical_ids = []
-        records = []
-        for _i, (doc, emb) in enumerate(zip(documents, embeddings, strict=False)):
-            md = doc.metadata or {}
-            # Normalize metadata to a JSON-serializable dict
-            # Prefer flattened mapping so custom fields are top-level for metadata filtering.
-            if hasattr(md, "_to_mapping"):
-                md = md._to_mapping()
-            elif hasattr(md, "model_dump"):
-                md = md.model_dump()
-            elif not isinstance(md, dict):
-                md = dict(md)
-
-            def _json_default(o):
-                if isinstance(o, (datetime.datetime, datetime.date)):
-                    return o.isoformat()
-                if isinstance(o, set):
-                    return list(o)
-                # Last resort: string cast to avoid failures
-                return str(o)
-
-            # Convert embedding list to pgvector literal string, to avoid driver codec issues
-            emb_vec = _vec_to_literal(emb)
-            # Canonicalize identity: prefer metadata document_uuid + chunk_index; else derive
-            # Expect document_uuid and chunk_index in metadata (set during chunking)
-            doc_uuid = md.get("document_uuid")
-            chunk_idx = md.get("chunk_index")
-
-            if doc_uuid is None or chunk_idx is None:
-                raise ValueError(
-                    f"Document missing required metadata fields. "
-                    f"document_uuid={doc_uuid}, chunk_index={chunk_idx}, doc_id={doc.id}"
-                )
-
-            canonical_id = f"{self.kb_id}:{doc_uuid}:{int(chunk_idx)}"
-            canonical_ids.append(canonical_id)
-            records.append(
-                (
-                    canonical_id,
-                    self.kb_id,
-                    doc.content,
-                    json.dumps(md, default=_json_default),
-                    emb_vec,
-                    embedding_dim,
-                )
-            )
-
-        await self._bootstrap()
-
-        # Upsert + per-field UPDATEs share one transaction so the row's
-        # main embedding and title/field embeddings stay aligned. Without
-        # this, a mid-ingest failure could leave new content paired with
-        # stale field vectors.
-        async with self._pool.acquire() as conn, conn.transaction():
-            await conn.executemany(
-                f"""
-                INSERT INTO {self.table_name} (id, kb_id, content, chunk_metadata, embedding, embedding_dim)
-                VALUES ($1, $2, $3, $4::jsonb, $5::vector, $6)
-                ON CONFLICT (id) DO UPDATE SET
-                    kb_id = EXCLUDED.kb_id,
-                    content = EXCLUDED.content,
-                    chunk_metadata = EXCLUDED.chunk_metadata,
-                    embedding = EXCLUDED.embedding,
-                    embedding_dim = EXCLUDED.embedding_dim
-                ;
-                """,
-                records,
-            )
-
-            # Update optional title embedding column if present/configured
-            if title_embeddings is not None and any(
-                f in self.additional_vector_fields for f in ["title", "section_title"]
-            ):
-                col = (
-                    "title_embedding"
-                    if "title" in self.additional_vector_fields
-                    else ("section_title_embedding" if "section_title" in self.additional_vector_fields else None)
-                )
-                if col:
-                    updates = []
-                    for i, emb in enumerate(title_embeddings):
-                        if emb is not None:
-                            updates.append((canonical_ids[i], _vec_to_literal(emb)))
-                    if updates:
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates,
-                        )
-
-            # Update generic additional field embeddings
-            if additional_field_embeddings:
-                for field, embs in additional_field_embeddings.items():
-                    if field not in self.additional_vector_fields:
-                        continue
-                    col = f"{field}_embedding"
-                    updates = []
-                    for i, emb in enumerate(embs):
-                        if emb is not None:
-                            updates.append((canonical_ids[i], _vec_to_literal(emb)))
-                    if updates:
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates,
-                        )
-
-        # Refresh the cache + re-enable dim validation. Mirrors the
-        # parity update at the end of add_document_chunks; without this,
-        # a KB that swaps embedding models would keep rejecting legitimate
-        # queries against the stale cached dim.
-        self._cached_kb_dim = embedding_dim
-        self._dim_check_disabled = False
-
     # Incremental update methods for document-level operations
     def _prepare_document_chunk_batch(self, batch: DocumentChunkBatch) -> _PreparedDocumentChunkBatch:
         if len(batch.chunks) != len(batch.embeddings):
@@ -676,15 +494,18 @@ class PGVectorDB:
         if batch.source_version is not None and batch.source_version.document_id != batch.document_id:
             raise ValueError("Source version must refer to the document being indexed")
 
-        embedding_dim = len(batch.embeddings[0]) if batch.embeddings else 0
-        if batch.embeddings and embedding_dim == 0:
+        native_dimension = len(batch.embeddings[0]) if batch.embeddings else 0
+        if batch.embeddings and native_dimension == 0:
             raise ValueError("Embeddings must have a positive dimension")
-        if any(len(embedding) != embedding_dim for embedding in batch.embeddings):
+        if any(len(embedding) != native_dimension for embedding in batch.embeddings):
             raise IndexingError(
                 message="Inconsistent embedding dimensions within a single ingestion batch",
                 document_count=len(batch.embeddings),
-                details={"first_dim": embedding_dim, "document_id": batch.document_id},
+                details={"first_dim": native_dimension, "document_id": batch.document_id},
             )
+
+        def storage_literal(vector: list[float]) -> str:
+            return _vec_to_literal(pad_to_storage_dimension(vector, native_dimension=native_dimension))
 
         document_uuid = _document_uuid_for_source(
             kb_id=self.kb_id,
@@ -717,21 +538,20 @@ class PGVectorDB:
                     chunk_source_file,
                     batch.s3_key,
                     batch.file_hash,
-                    _vec_to_literal(embedding),
-                    embedding_dim,
+                    storage_literal(embedding),
                 )
             )
 
             if batch.title_embeddings is not None and index < len(batch.title_embeddings):
                 title_embedding = batch.title_embeddings[index]
                 if title_embedding is not None:
-                    title_updates.append((canonical_id, _vec_to_literal(title_embedding)))
+                    title_updates.append((canonical_id, storage_literal(title_embedding)))
 
             if batch.additional_field_embeddings:
                 for field, embeddings in batch.additional_field_embeddings.items():
                     if index >= len(embeddings) or embeddings[index] is None:
                         continue
-                    additional_updates.setdefault(field, []).append((canonical_id, _vec_to_literal(embeddings[index])))
+                    additional_updates.setdefault(field, []).append((canonical_id, storage_literal(embeddings[index])))
 
         seen_ids: set[str] = set()
         unique_records: list[tuple] = []
@@ -748,7 +568,7 @@ class PGVectorDB:
             records=unique_records,
             title_updates=title_updates,
             additional_updates=additional_updates,
-            embedding_dim=embedding_dim,
+            native_dimension=native_dimension,
             source_version=batch.source_version,
             source_file=batch.source_file,
             s3_key=batch.s3_key,
@@ -769,9 +589,8 @@ class PGVectorDB:
                 f"""
             INSERT INTO {self.table_name}
             (id, kb_id, document_id, chunk_index, content, chunk_metadata,
-             source_file, s3_key, file_hash, embedding, embedding_dim, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector, $11,
-                    COALESCE($12, NOW()))
+             source_file, s3_key, file_hash, embedding, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector, COALESCE($11, NOW()))
             """,
                 records_with_timestamp,
             )
@@ -890,7 +709,11 @@ class PGVectorDB:
         *,
         replace_all: bool,
         job_ownership: BatchJobOwnership | None = None,
+        built_cache_fingerprint: str | None = None,
     ) -> int:
+        publishes_index_state = replace_all and job_ownership is not None
+        if publishes_index_state and built_cache_fingerprint is None:
+            raise ValueError("A claimed rebuild must name the cache fingerprint its index was built with")
         await self._bootstrap()
 
         async with self._pool.acquire() as conn, conn.transaction():
@@ -951,15 +774,19 @@ class PGVectorDB:
                     [batch.document_id for batch in batches if batch.records],
                 )
             await self._synchronize_published_index_state(conn)
-            if replace_all and job_ownership is not None:
+            if publishes_index_state:
+                # needs_reindex is cleared only while the stored settings fingerprint is the one this index was
+                # built with; a settings edit during the rebuild changes it, so the flag that edit set stays.
                 await conn.execute(
                     "UPDATE knowledge_bases SET config=jsonb_set(jsonb_set(jsonb_set("
-                    "config #- '{source_config,needs_reindex}', '{source_paths}', $2::jsonb), "
+                    "CASE WHEN config->>'cache_fingerprint' = $4 THEN config #- '{source_config,needs_reindex}' "
+                    "ELSE config END, '{source_paths}', $2::jsonb), "
                     "'{chunkless_source_paths}', $3::jsonb), '{source_config,processing_status}', "
                     "'\"ready\"'::jsonb), updated_at=NOW() WHERE id=$1",
                     self.kb_id,
                     json.dumps([batch.source_file for batch in batches]),
                     json.dumps([batch.source_file for batch in batches if not batch.records]),
+                    built_cache_fingerprint,
                 )
 
         return deleted_count
@@ -997,8 +824,6 @@ class PGVectorDB:
             )
         )
         await self._write_document_chunk_batches([batch], replace_all=False, job_ownership=job_ownership)
-        self._cached_kb_dim = batch.embedding_dim
-        self._dim_check_disabled = False
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
 
     async def add_document_chunk_batches(
@@ -1012,15 +837,13 @@ class PGVectorDB:
         deleted_count = await self._write_document_chunk_batches(
             prepared, replace_all=False, job_ownership=job_ownership
         )
-        self._cached_kb_dim = next((batch.embedding_dim for batch in prepared if batch.records), None)
-        self._dim_check_disabled = False
         return deleted_count
 
     def _prepare_document_chunk_batches(self, batches: list[DocumentChunkBatch]) -> list[_PreparedDocumentChunkBatch]:
         if not batches:
             raise ValueError("At least one document batch is required for publication")
         prepared = [self._prepare_document_chunk_batch(batch) for batch in batches]
-        dimensions = {batch.embedding_dim for batch in prepared if batch.records}
+        dimensions = {batch.native_dimension for batch in prepared if batch.records}
         if len(dimensions) > 1:
             raise IndexingError(
                 message="Inconsistent embedding dimensions across document batches",
@@ -1034,18 +857,22 @@ class PGVectorDB:
         batches: list[DocumentChunkBatch],
         *,
         job_ownership: BatchJobOwnership | None = None,
+        built_cache_fingerprint: str | None = None,
     ) -> int:
-        """Atomically replace every chunk in this KB with a rebuilt index."""
+        """Atomically replace every chunk in this KB with a rebuilt index.
+
+        A rebuild under a job claim also publishes the KB's index state and
+        must name ``built_cache_fingerprint``, the stored settings fingerprint
+        the rebuild loaded.
+        """
         if not batches:
             raise ValueError("At least one document batch is required for an atomic rebuild")
-        prepared_batches = self._prepare_document_chunk_batches(batches)
-        dimensions = {batch.embedding_dim for batch in prepared_batches if batch.records}
-        deleted_count = await self._write_document_chunk_batches(
-            prepared_batches, replace_all=True, job_ownership=job_ownership
+        return await self._write_document_chunk_batches(
+            self._prepare_document_chunk_batches(batches),
+            replace_all=True,
+            job_ownership=job_ownership,
+            built_cache_fingerprint=built_cache_fingerprint,
         )
-        self._cached_kb_dim = next(iter(dimensions), None)
-        self._dim_check_disabled = False
-        return deleted_count
 
     async def publish_empty_source(
         self,
@@ -1071,8 +898,6 @@ class PGVectorDB:
         deleted_count = await self._write_document_chunk_batches(
             [batch], replace_all=False, job_ownership=job_ownership
         )
-        self._cached_kb_dim = None
-        self._dim_check_disabled = False
         return deleted_count
 
     async def retire_source(
@@ -1108,8 +933,6 @@ class PGVectorDB:
                 f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2", self.kb_id, version.document_id
             )
             await self._synchronize_published_index_state(conn)
-        self._cached_kb_dim = None
-        self._dim_check_disabled = False
         return SourceRemoval(object_key=object_key, chunks_deleted=_parse_command_tag_count(result, "DELETE"))
 
     async def source_inventory_is_complete(self) -> bool | None:
@@ -1163,7 +986,7 @@ class PGVectorDB:
                         records=[],
                         title_updates=[],
                         additional_updates={},
-                        embedding_dim=0,
+                        native_dimension=0,
                         source_version=None,
                         source_file="",
                         s3_key="",
@@ -1201,14 +1024,12 @@ class PGVectorDB:
                     file_hash,
                     s3_key,
                     source_file,
-                    file_modified_at,
-                    s3_etag,
                     COUNT(*) as chunk_count,
                     MIN(created_at) as created_at,
                     MAX(updated_at) as updated_at
                 FROM {self.table_name}
                 WHERE kb_id = $1 AND document_id = $2
-                GROUP BY file_hash, s3_key, source_file, file_modified_at, s3_etag
+                GROUP BY file_hash, s3_key, source_file
                 """,
                 self.kb_id,
                 document_id,
@@ -1222,8 +1043,6 @@ class PGVectorDB:
                 "file_hash": row["file_hash"],
                 "s3_key": row["s3_key"],
                 "source_file": row["source_file"],
-                "file_modified_at": row["file_modified_at"],
-                "s3_etag": row["s3_etag"],
                 "chunk_count": row["chunk_count"],
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
@@ -1272,7 +1091,7 @@ class PGVectorDB:
                             THEN (chunk_metadata->>'content_length')::BIGINT
                         END
                     ) as content_length,
-                    SUM(OCTET_LENGTH(COALESCE(content, '')))::BIGINT as indexed_size_bytes,
+                    SUM(OCTET_LENGTH(content))::BIGINT as indexed_size_bytes,
                     MAX(NULLIF(chunk_metadata->>'source_type', '')) as source_type,
                     MAX(NULLIF(chunk_metadata->>'content_type', '')) as content_type,
                     MIN(created_at) as created_at,
@@ -1790,75 +1609,18 @@ class PGVectorDB:
                 logger.warning(f"PG fetch_document_by_id failed for doc_id={doc_id}: {e}")
                 raise RuntimeError(f"Error fetching document by ID '{doc_id}'") from e
 
-    async def _check_query_dim(self, query_embedding: list[float]) -> None:
-        """Raise a typed error if ``query_embedding`` doesn't match the KB's dim.
-
-        Semantic/hybrid searches need the query vector to match the stored
-        vector dim. pgvector will eventually reject a mismatch with a
-        low-level message, but by then the SQL has built and the error
-        surfaces deep in the stack. Catching it here gives the caller an
-        actionable message naming the KB and the expected dim.
-
-        Falls back silently when the KB has no rows yet (nothing to check
-        against) and when the embedding column is empty, matching the
-        freshly-created-KB path.
-        """
-        if not query_embedding:
-            return
-        query_dim = len(query_embedding)
-
-        if self._cached_kb_dim is None and not self._dim_check_disabled:
-            await self._ensure_pool()
-            try:
-                async with self._pool.acquire() as conn:
-                    row = await conn.fetchrow(
-                        f"SELECT embedding_dim FROM {self.table_name} "
-                        f"WHERE kb_id = $1 AND embedding_dim IS NOT NULL LIMIT 1",
-                        self.kb_id,
-                    )
-            except asyncpg.exceptions.UndefinedColumnError:
-                # Pre-migration DB: migration 0026 hasn't been applied yet and
-                # ``_bootstrap()`` — which carries the catch-up ``ALTER TABLE
-                # ADD COLUMN IF NOT EXISTS`` — hasn't run on this KB instance
-                # either. That only happens for DB-backed KBs with no
-                # ``source_paths`` (``knowledge_base.py`` init path that
-                # skips ``build_or_load``). Skip validation rather than
-                # regress search on existing KBs. Sticky-flag the skip so
-                # every subsequent search on this instance doesn't re-run
-                # the same failing SELECT — the next ingest runs
-                # ``_bootstrap()`` which recreates the column, at which
-                # point ``add_document_chunks`` refreshes ``_cached_kb_dim``
-                # directly and re-enables the check.
-                self._dim_check_disabled = True
-                logger.warning(
-                    "embedding_dim column missing on kb_documents — dim validation skipped",
-                    extra={"kb_id": self.kb_id},
-                )
-                return
-            # ``is not None`` rather than truthy: an embedder that returns a
-            # zero-length vector is an upstream bug, but if it ever happens
-            # we still want the validator to surface the mismatch instead of
-            # silently skipping because ``row["embedding_dim"]`` was 0.
-            if row is not None and row["embedding_dim"] is not None:
-                self._cached_kb_dim = int(row["embedding_dim"])
-
-        if self._dim_check_disabled:
-            return
-
-        expected = self._cached_kb_dim
-        if expected is not None and expected != query_dim:
+    def _storage_query_embedding(self, query_embedding: list[float]) -> list[float]:
+        """Zero-extend a query vector to the storage width; a wider or empty vector is a typed search error."""
+        try:
+            return pad_to_storage_dimension(query_embedding, native_dimension=len(query_embedding))
+        except EmbeddingDimensionError as exc:
             raise VectorDBError(
-                message=(
-                    f"Embedding dimension mismatch: KB {self.kb_id!r} stores "
-                    f"{expected}-dim vectors but the query is {query_dim}-dim. "
-                    "Re-initialize the KB with a matching embedder, or use a "
-                    "query embedder whose dimension matches the existing index."
-                ),
+                message=f"Query embedding for KB {self.kb_id!r} cannot be searched: {exc}",
                 db_type="pgvector",
                 operation="search",
-                details={"kb_id": self.kb_id, "expected_dim": expected, "got_dim": query_dim},
+                details={"kb_id": self.kb_id, "got_dim": len(query_embedding)},
                 retryable=False,
-            )
+            ) from exc
 
     async def search(
         self,
@@ -1904,7 +1666,7 @@ class PGVectorDB:
         run_semantic = search_type == "semantic" or (search_type == "hybrid" and alpha != 0.0)
         run_keyword = search_type == "keyword" or (search_type == "hybrid" and alpha != 1.0)
         if run_semantic:
-            await self._check_query_dim(query_embedding)
+            query_embedding = self._storage_query_embedding(query_embedding)
 
         async def semantic_branch() -> list[tuple[Document, float]]:
             if not run_semantic:
@@ -1947,62 +1709,6 @@ class PGVectorDB:
 
     def _compile_filters(self, filters: dict[str, Any] | None, *, start_param: int = 1) -> tuple[str, list[Any]]:
         return compile_metadata_filters(filters, start_param=start_param)
-
-    async def get_stats(self) -> dict[str, Any]:
-        """
-        Get database statistics.
-
-        Returns:
-            Dictionary with database statistics
-        """
-        try:
-            await self._ensure_pool()
-            async with self._pool.acquire() as conn:
-                # Get document count for this KB
-                doc_count = await conn.fetchval(
-                    f"SELECT COUNT(*) FROM {self.table_name} WHERE kb_id = $1",
-                    self.kb_id,
-                )
-
-                # Get table info
-                table_info = await conn.fetchrow(
-                    """
-                    SELECT
-                        schemaname,
-                        tablename,
-                        pg_size_pretty(pg_total_relation_size(schemaname||'.'||tablename)) as size
-                    FROM pg_tables
-                    WHERE tablename = $1
-                    """,
-                    self.table_name,
-                )
-
-                pgvector_stats = {
-                    "total_documents": doc_count,
-                    "kb_id": self.kb_id,
-                    "table_name": self.table_name,
-                    "embedding_dimension": self.embedding_dim,
-                    "additional_vector_fields": self.additional_vector_fields,
-                }
-
-                if table_info:
-                    pgvector_stats.update(
-                        {
-                            "table_size": table_info["size"],
-                            "schema": table_info["schemaname"],
-                        }
-                    )
-
-        except Exception as e:  # noqa: BLE001 — diagnostic stats collection
-            logger.warning(f"Failed to get PGVector stats: {e}")
-            pgvector_stats = {
-                "total_documents": 0,
-                "kb_id": self.kb_id,
-                "table_name": self.table_name,
-                "error": str(e),
-            }
-
-        return {"database_type": "PGVector", **pgvector_stats}
 
     async def close(self) -> None:
         """

@@ -41,7 +41,7 @@ from framework.billing.provider_receipts import (
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseEmbedder
 from framework.knowledge.internals.concurrency import semaphore_gather
-from framework.llm.embedding_dimensions import embedding_model_dimension
+from framework.llm.embedding_dimensions import embedding_model_accepts_dimensions, embedding_model_dimension
 from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.litellm_service import (
     LLMUsageAccountingError,
@@ -228,7 +228,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         return self.effective_model
 
     def _dimension_for_model(self, model: str) -> int | None:
-        if self.dimensions and self._supports_dimensions(model):
+        if self.dimensions and embedding_model_accepts_dimensions(model):
             return self.dimensions
         return embedding_model_dimension(model)
 
@@ -411,11 +411,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 event="embedding.usage_recording_failed",
                 data={"model": resolved_model, "tenant": tenant_id},
             )
-
-    @staticmethod
-    def _supports_dimensions(model: str) -> bool:
-        normalized = model.lower()
-        return "text-embedding-3" in normalized or "cohere.embed-v4" in normalized or "cohere/embed-v4" in normalized
 
     async def initialize(self) -> None:
         """Initialize embedder (no-op — dimension is resolved from model metadata)."""
@@ -629,7 +624,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             "encoding_format": self.encoding_format,
         }
 
-        if self.dimensions and self._supports_dimensions(resolved_model):
+        if self.dimensions and embedding_model_accepts_dimensions(resolved_model):
             kwargs["dimensions"] = self.dimensions
 
         return kwargs

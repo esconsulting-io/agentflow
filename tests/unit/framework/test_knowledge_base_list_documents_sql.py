@@ -39,7 +39,7 @@ class _FakeConnection:
             {
                 "id": "doc-1",
                 "content": "hello",
-                "chunk_metadata": {"category": "Support", "custom": {"team": "platform"}},
+                "chunk_metadata": {"category": "Support", "team": "platform"},
             }
         ]
 
@@ -75,7 +75,6 @@ async def test_list_documents_sql_uses_schema_inferred_kb_id_parameter() -> None
 
     assert [doc.id for doc in documents] == ["doc-1"]
     assert documents[0].metadata["team"] == "platform"
-    assert "custom" not in documents[0].metadata
     sql, params = kb._vector_db.conn.calls[0]
     assert "WHERE kb_id = $1 AND chunk_metadata->>'category' = $2" in sql
     assert "ORDER BY id ASC LIMIT $3 OFFSET $4" in sql

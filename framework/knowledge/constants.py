@@ -23,9 +23,6 @@ MAX_CONFIGURABLE_CHUNK_SIZE = 10000
 # Maximum context characters for summaries/context windows
 DEFAULT_CONTEXT_MAX_CHARS = 320
 
-# Default embedding dimension (OpenAI text-embedding-3-small native)
-DEFAULT_EMBEDDING_DIMENSION = 1536
-
 # =============================================================================
 # SEMANTIC CHUNKING BOUNDARY MODEL
 # =============================================================================

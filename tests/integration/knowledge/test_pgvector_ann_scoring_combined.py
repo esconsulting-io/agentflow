@@ -67,7 +67,6 @@ async def _fresh_db(additional_vector_fields: list[str] | None = None) -> PGVect
         dsn=dsn.replace("postgresql+asyncpg://", "postgresql://"),
         table_name=f"test_ann_scoring_{uuid.uuid4().hex[:12]}",
         kb_id=str(uuid.uuid4()),
-        embedding_dim=_DIM,
         additional_vector_fields=additional_vector_fields,
     )
     await db._bootstrap()
@@ -236,14 +235,13 @@ async def _insert_null_body_row(
         await conn.execute(
             f"INSERT INTO {db.table_name} "
             f"(id, kb_id, document_id, chunk_index, source_file, s3_key, content, chunk_metadata, "
-            f"embedding, embedding_dim, title_embedding) "
-            f"VALUES ($1, $2, $3, 0, 'f.txt', 'knowledge_bases/{db.kb_id}/source.txt', $4, $5, NULL, $6, $7::vector)",
+            f"embedding, title_embedding) "
+            f"VALUES ($1, $2, $3, 0, 'f.txt', 'knowledge_bases/{db.kb_id}/source.txt', $4, $5, NULL, $6::vector)",
             chunk_id,
             db.kb_id,
             f"null_body_{chunk_id}",
             f"null body chunk {chunk_id}",
             f'{{"document_uuid": "{document_uuid}", "chunk_index": 0}}',
-            _DIM,
             "[" + ", ".join(str(float(x)) for x in title_vec) + "]",
         )
 

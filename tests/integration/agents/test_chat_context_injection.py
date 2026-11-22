@@ -11,12 +11,12 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
-from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
 from framework.knowledge.kb_lifecycle import delete_kb_resources
 from framework.knowledge.knowledge_base import (
     KnowledgeBase,
     KnowledgeBase as _RealKB,  # noqa: F401
 )
+from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
@@ -42,8 +42,8 @@ class _DeterministicTestEmbedder:
 
     model = DEFAULT_EMBEDDING_MODEL
     effective_model = DEFAULT_EMBEDDING_MODEL
-    dimensions = DEFAULT_EMBEDDING_DIMENSION
-    dimension = DEFAULT_EMBEDDING_DIMENSION
+    dimensions = EMBEDDING_STORAGE_DIMENSION
+    dimension = EMBEDDING_STORAGE_DIMENSION
 
     async def prepare_model(self, _tenant_id: str | None) -> str:
         return self.effective_model

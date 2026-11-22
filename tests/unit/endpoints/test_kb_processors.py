@@ -188,12 +188,34 @@ async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_embedding_model_validation_rejects_model_without_known_dimension() -> None:
+@pytest.mark.parametrize(
+    ("model_id", "output_vector_size", "reason"),
+    [
+        (
+            "openai/vendor-embedding-unknown-dim",
+            None,
+            "Embedding model 'openai/vendor-embedding-unknown-dim' has no known vector dimension, so its vectors "
+            "cannot be stored.",
+        ),
+        (
+            "openai/vendor-embedding-wide",
+            3072,
+            "Embedding model 'openai/vendor-embedding-wide' produces 3072-dimension vectors; stored vectors are "
+            "1536-dimension, so the model must produce at most that many.",
+        ),
+    ],
+)
+async def test_embedding_model_validation_rejects_model_whose_vectors_cannot_be_stored(
+    monkeypatch: pytest.MonkeyPatch, model_id: str, output_vector_size: int | None, reason: str
+) -> None:
+    import litellm
+
     from framework.extensions import register_platform_model_policy
     from framework.extensions.contributions import extension_contribution_registry
     from framework.llm.model_registry import ModelSpec
 
-    model_id = "openai/vendor-embedding-unknown-dim"
+    if output_vector_size is not None:
+        monkeypatch.setitem(litellm.model_cost, model_id, {"output_vector_size": output_vector_size})
     snapshot = extension_contribution_registry.snapshot()
     try:
         register_platform_model_policy(
@@ -203,7 +225,7 @@ async def test_embedding_model_validation_rejects_model_without_known_dimension(
                     name="Vendor embedding",
                     context_window=8191,
                     provider="openai",
-                    description="Extension embedding model LiteLLM has no metadata for",
+                    description="Extension embedding model",
                     released_at="2026-01-01",
                 )
             },
@@ -217,8 +239,7 @@ async def test_embedding_model_validation_rejects_model_without_known_dimension(
 
     assert exc.value.status_code == 422
     assert exc.value.detail == (
-        f"Embedding model '{model_id}' has no known vector dimension, so a knowledge base cannot index with it. "
-        "Choose an embedding model whose dimension LiteLLM publishes."
+        f"{reason} A knowledge base cannot index with it; choose an embedding model whose vectors fit."
     )
 
 

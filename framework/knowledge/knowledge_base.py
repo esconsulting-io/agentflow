@@ -59,10 +59,7 @@ from framework.knowledge.base import (
 from framework.knowledge.chunking import parse_chunking_strategy, resolve_chunking_config
 
 # Import constants
-from framework.knowledge.constants import (
-    DEFAULT_CONTEXT_MAX_CHARS,
-    DEFAULT_EMBEDDING_DIMENSION,
-)
+from framework.knowledge.constants import DEFAULT_CONTEXT_MAX_CHARS
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.enrichment import EnrichmentSchema
 from framework.knowledge.exceptions import IndexingError, SearchError, SearchTimeoutError
@@ -100,6 +97,7 @@ from framework.knowledge.sources.file import FileKnowledgeSource
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, DocumentChunkBatch, PGVectorDB
+from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION, pad_to_storage_dimension
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
@@ -630,14 +628,9 @@ class KnowledgeBase:
         if self.vector_db_type != "pgvector":
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}. Only 'pgvector' is supported.")
 
-        embedding_dim = None
-        if hasattr(self.embedder, "get_embedding_dimension"):
-            embedding_dim = self.embedder.get_embedding_dimension()
-
         return PGVectorDB(
             kb_id=self._id,
             table_name="kb_documents" if self._eval_source is None else self._eval_source.vector_table_name,
-            embedding_dim=embedding_dim,
             additional_vector_fields=self.multi_vector_fields,
         )
 
@@ -689,7 +682,7 @@ class KnowledgeBase:
         """Get the embedder, creating if needed."""
         if self._embedder is None:
             model = self.embedding_model or DEFAULT_EMBEDDING_MODEL
-            dimensions = DEFAULT_EMBEDDING_DIMENSION
+            dimensions = EMBEDDING_STORAGE_DIMENSION
             tenant_key = self._tenant or get_tenant_id() or "_default"
             resolve_tenant_model_policy = self.embedding_model is None
             key = (tenant_key, model, dimensions, resolve_tenant_model_policy)
@@ -1131,7 +1124,11 @@ class KnowledgeBase:
                 )
                 if document_batches:
                     if job_ownership is not None and not initial_build:
-                        await self.vector_db.replace_all_document_chunks(document_batches, job_ownership=job_ownership)
+                        await self.vector_db.replace_all_document_chunks(
+                            document_batches,
+                            job_ownership=job_ownership,
+                            built_cache_fingerprint=self.persisted_cache_fingerprint,
+                        )
                     else:
                         await self.vector_db.add_document_chunk_batches(document_batches, job_ownership=job_ownership)
                 await fail_source_processing(
@@ -1740,9 +1737,10 @@ class KnowledgeBase:
                                 raise ValueError(f"Document missing 'score' in metadata. Doc ID: {doc.id}")
                             document_score_tuples.append((doc, score))
 
+                        # Stored vectors are storage-width, so the query is compared at that width.
                         mmr_results = await apply_maximal_marginal_relevance(
                             document_score_tuples,
-                            query_embedding,
+                            pad_to_storage_dimension(query_embedding, native_dimension=len(query_embedding)),
                             top_k=params.top_k,
                             lambda_param=params.mmr_lambda,
                         )

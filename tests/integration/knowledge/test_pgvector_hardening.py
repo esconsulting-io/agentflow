@@ -1,9 +1,7 @@
-"""Tests for PR B KB hardening: chunk dedup on re-ingest + embedding-dim validation.
+"""Tests for KB hardening: chunk dedup on re-ingest + batch validation.
 
 Covers:
 - ``add_document_chunks`` rejects a batch with inconsistent embedding dims.
-- ``_check_query_dim`` raises ``VectorDBError`` with actionable detail when a
-  query embedding doesn't match the KB's stored dim; passes when they match.
 - Re-ingesting the same ``document_id`` with fewer chunks removes the stale
   trailing chunks (the main regression we're protecting against). Gated on
   ``DATABASE_URL`` — skipped in envs without a local pgvector.
@@ -19,7 +17,7 @@ import uuid
 import pytest
 
 from framework.knowledge.base import Document
-from framework.knowledge.exceptions import IndexingError, VectorDBError
+from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
 pytestmark = pytest.mark.usefixtures("requires_database")
@@ -144,128 +142,6 @@ class TestBatchDimValidation:
                 source_file="ok.txt",
                 s3_key=s3_key,
             )
-
-
-class TestQueryDimValidation:
-    @pytest.mark.asyncio
-    async def test_matching_dim_is_noop(self, fake_db: PGVectorDB):
-        fake_db._cached_kb_dim = 1536
-        # No exception expected — 1536-dim query against 1536-dim KB.
-        await fake_db._check_query_dim([0.0] * 1536)
-
-    @pytest.mark.asyncio
-    async def test_mismatched_dim_raises_with_actionable_detail(self, fake_db: PGVectorDB):
-        fake_db._cached_kb_dim = 1536
-        with pytest.raises(VectorDBError) as exc_info:
-            await fake_db._check_query_dim([0.0] * 384)
-
-        err = exc_info.value
-        assert "dimension mismatch" in str(err).lower()
-        assert "1536" in str(err) and "384" in str(err), (
-            f"Error should name both the expected and actual dims; got: {err}"
-        )
-        assert err.details["expected_dim"] == 1536
-        assert err.details["got_dim"] == 384
-        assert err.details["kb_id"] == "kb-unit"
-        # Dim mismatch is a configuration error — not retryable.
-        assert err.retryable is False
-
-    @pytest.mark.asyncio
-    async def test_empty_query_embedding_is_noop(self, fake_db: PGVectorDB):
-        fake_db._cached_kb_dim = 1536
-        # No cached-dim lookup, no raise. A search with no query vector is
-        # keyword-only and can't be a dim mismatch.
-        await fake_db._check_query_dim([])
-
-    @pytest.mark.asyncio
-    @pytest.mark.database
-    @pytest.mark.integration
-    @pytest.mark.skipif(not _pg_available(), reason="DATABASE_URL required for cache-refresh regression")
-    async def test_add_document_chunks_refreshes_cached_dim(self, local_kb_storage):
-        """Re-ingest with a new embedder dim must refresh the cached dim.
-
-        Regression for the scenario where an operator swaps a KB's embedding
-        model between ingestions: the DB holds the new dim per-row (migration
-        0026), but a stale ``_cached_kb_dim`` would keep raising
-        ``VectorDBError`` on every subsequent search that correctly supplies
-        the new dim. The fix at the end of ``add_document_chunks`` writes
-        the batch's dim into the cache, overwriting any prior value.
-
-        Uses the real KB stack because the cache-refresh hook runs at the
-        tail of a full add-chunks call — mocking the DB path would test a
-        shape we don't actually run. The "previous" dim is injected directly
-        into the cache to simulate a prior search under the old model
-        without needing a second embedder.
-        """
-        from framework.knowledge import kb_registry
-
-        kb = _knowledge_base_with_local_embedder(
-            name=f"test_cache_refresh_{uuid.uuid4().hex[:8]}",
-            description="Cache-refresh regression",
-        )
-        await kb.save_to_database()
-        await kb_registry.register(kb, auto_initialize=True)
-        try:
-            await kb.embedder.initialize()
-
-            # Pretend a prior search under a now-replaced embedder cached a
-            # mismatching dim. Without the fix, the cache would stay at this
-            # value even after a re-ingest produces rows with a different dim.
-            stale_dim = 9999
-            kb.vector_db._cached_kb_dim = stale_dim
-
-            doc = Document(id="seed", content="priming content", metadata={"chunk_index": 0})
-            emb = await kb.embedder.embed_documents([doc.content])
-            await kb.vector_db.add_document_chunks(
-                document_id="prime_doc",
-                chunks=[doc],
-                embeddings=emb,
-                file_hash="h1",
-                source_file="prime.txt",
-                s3_key=f"knowledge_bases/{kb.id}/source.txt",
-            )
-            expected_dim = len(emb[0])
-            assert expected_dim != stale_dim, "precondition: embedder dim differs from injected stale dim"
-            assert kb.vector_db._cached_kb_dim == expected_dim, (
-                f"add_document_chunks must refresh the cache to the newly-written dim "
-                f"(expected {expected_dim}, got {kb.vector_db._cached_kb_dim})"
-            )
-        finally:
-            kb_registry.clear()
-
-    @pytest.mark.asyncio
-    async def test_no_cached_dim_skips_validation_for_empty_kb(self, monkeypatch, fake_db: PGVectorDB):
-        """A freshly-created KB has no rows and no cached dim yet.
-
-        ``_check_query_dim`` must not raise just because the cache is
-        cold — it falls through silently and lets the subsequent insert or
-        query validate the dim at the DB layer. We stub ``_ensure_pool``
-        and the pool's ``acquire`` / ``fetchrow`` to simulate "no rows
-        match" without opening a real connection.
-        """
-
-        class _FakeConn:
-            async def fetchrow(self, *_args, **_kwargs):
-                return None
-
-        class _FakePoolCtx:
-            async def __aenter__(self):
-                return _FakeConn()
-
-            async def __aexit__(self, *_a):
-                return False
-
-        class _FakePool:
-            def acquire(self):
-                return _FakePoolCtx()
-
-        async def _noop_ensure_pool(self):
-            self._pool = _FakePool()
-
-        monkeypatch.setattr(PGVectorDB, "_ensure_pool", _noop_ensure_pool)
-
-        await fake_db._check_query_dim([0.0] * 1536)
-        assert fake_db._cached_kb_dim is None, "Cache should remain empty when DB has no rows"
 
 
 @pytest.mark.asyncio

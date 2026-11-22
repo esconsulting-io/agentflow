@@ -17,6 +17,8 @@ import math
 import operator
 from typing import Any
 
+_COLUMN_FIELDS = frozenset({"document_id", "s3_key", "source_file", "chunk_index"})
+
 
 def is_metadata_filter_field(field: Any) -> bool:
     """Keys are exact JSON names; dollar prefixes belong to the filter DSL."""
@@ -26,24 +28,18 @@ def is_metadata_filter_field(field: Any) -> bool:
 def metadata_field_sql(field: str, params: list[Any], *, start_param: int = 1) -> tuple[str, str, str]:
     """Return JSON value, text value and null-safe presence for one projected key.
 
-    The same projection owns sorting and filtering. Nested custom keys override
-    flat metadata, while persisted source columns retain their authority.
+    The same projection owns sorting and filtering. Persisted source columns
+    are the only source for their keys; every other key reads ``chunk_metadata``.
     """
     if not is_metadata_filter_field(field):
         raise ValueError(f"Invalid metadata filter field {field!r}")
-    if field in {"document_id", "s3_key"}:
-        return f"to_jsonb({field})", field, f"{field} IS NOT NULL"
+    if field in _COLUMN_FIELDS:
+        text_value = "(chunk_index)::text" if field == "chunk_index" else field
+        return f"to_jsonb({field})", text_value, f"{field} IS NOT NULL"
     params.append(field)
     key = f"${start_param + len(params) - 1}::text"
-    custom_present = (
-        f"COALESCE((jsonb_typeof(chunk_metadata->'custom') = 'object' AND (chunk_metadata->'custom') ? {key}), FALSE)"
-    )
-    value = f"(CASE WHEN {custom_present} THEN chunk_metadata->'custom'->{key} ELSE chunk_metadata->{key} END)"
-    present = f"COALESCE((chunk_metadata ? {key} OR {custom_present}), FALSE)"
-    if field in {"source_file", "chunk_index"}:
-        value = f"COALESCE(to_jsonb({field}), {value})"
-        present = f"({field} IS NOT NULL OR {present})"
-    return value, f"({value} #>> '{{}}')", present
+    value = f"(chunk_metadata->{key})"
+    return value, f"({value} #>> '{{}}')", f"COALESCE(chunk_metadata ? {key}, FALSE)"
 
 
 _RANGE_OPS = {
