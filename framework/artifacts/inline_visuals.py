@@ -188,29 +188,6 @@ class Coordinates(VisualModel):
     lng: Number = Field(ge=-180, le=180)
 
 
-class MapLocation(VisualModel):
-    name: Text
-    address: str | None = None
-    description: str | None = None
-    distance: str | None = None
-    type: Literal["default", "office", "home", "store", "school"] | None = None
-    lat: Number | None = Field(default=None, ge=-90, le=90)
-    lng: Number | None = Field(default=None, ge=-180, le=180)
-
-    @model_validator(mode="after")
-    def paired_coordinates(self) -> Self:
-        if (self.lat is None) != (self.lng is None):
-            raise ValueError("A location needs both lat and lng, or neither")
-        return self
-
-
-class MapContent(VisualModel):
-    title: str | None = None
-    subtitle: str | None = None
-    center: Coordinates | None = None
-    locations: list[MapLocation] = Field(min_length=1)
-
-
 class QuizQuestion(VisualModel):
     question: Text
     options: list[Text] = Field(min_length=2)

@@ -10,7 +10,7 @@ from framework.artifacts.authored_content import (
 from framework.artifacts.generation_errors import AuthoredArtifactValidationError
 from framework.artifacts.inline_visuals import VisualDataset, summarize_visual
 from framework.artifacts.json_contract import canonical_json_bytes, json_values_equal
-from framework.artifacts.map_content import MapContent
+from framework.artifacts.map_content import LayeredMapContent
 from framework.artifacts.map_geography import geography_snapshot
 
 
@@ -66,9 +66,13 @@ async def _prepare_layered_map(
 async def _prepare_authored(
     content: dict[str, Any], previous: dict[str, Any] | None, author: AuthoredArtifactContent
 ) -> dict[str, Any]:
-    """Location maps carry no datasets; a layered map snapshots its datasets and geography."""
+    """Authored maps must contain geography; saved location cards remain readable."""
     if content.get("schema_version") != 2:
-        return content
+        raise AuthoredArtifactValidationError(
+            "Maps require schema_version: 2, named datasets and geographic layers. "
+            "A location card is not a map. Use registered boundary IDs or supplied coordinates "
+            "from the map specification."
+        )
     try:
         return await _prepare_layered_map(content, previous, author)
     except ValueError as exc:
@@ -95,7 +99,7 @@ def _view_definition(content: dict[str, Any]) -> ArtifactViewDefinition | None:
     supports_streaming=False,
     display_mode="inline",
     auto_open="never",
-    content_schema=MapContent,
+    content_schema=LayeredMapContent,
     authored_content_preparer=_prepare_authored,
     view_definition=_view_definition,
     required_skills=("map-geography",),

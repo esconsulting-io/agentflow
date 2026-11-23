@@ -5,18 +5,16 @@ from copy import deepcopy
 from pydantic import ValidationError
 import pytest
 
-from framework.artifacts.map_content import MapContent
+from framework.artifacts.map_content import LayeredMapContent
 
 
-def test_map_layers_validate_real_rows_and_preserve_legacy_location_cards():
+def test_map_layers_validate_real_rows_and_reject_location_cards():
     legacy = {
         "locations": [{"name": "Supplied address", "address": "User supplied street"}],
         "center": {"lat": 89, "lng": 0},
     }
-    assert (
-        MapContent.model_validate(legacy).model_dump(mode="json")["locations"][0]["address"] == "User supplied street"
-    )
-    assert MapContent.model_validate(legacy).model_dump(mode="json")["center"]["lat"] == 89
+    with pytest.raises(ValidationError):
+        LayeredMapContent.model_validate(legacy)
     content = {
         "schema_version": 2,
         "center": {"lat": 85, "lng": 0},
@@ -55,24 +53,26 @@ def test_map_layers_validate_real_rows_and_preserve_legacy_location_cards():
             {"id": "before", "label": "Before", "start_date": "2026-10-01", "end_date": "2026-10-07"},
         ],
     }
-    saved = MapContent.model_validate(content).model_dump(mode="json")
+    saved = LayeredMapContent.model_validate(content).model_dump(mode="json")
     assert saved["center"]["lat"] == 85
     detail = {**content, "basemap": "light", "zoom": -2}
-    assert MapContent.model_validate(detail).model_dump(mode="json")["zoom"] == -2
+    assert LayeredMapContent.model_validate(detail).model_dump(mode="json")["zoom"] == -2
     assert [row["value"] for row in saved["datasets"]["positions"]["rows"]] == [0, None]
     polar = deepcopy(content)
     polar["datasets"]["positions"]["rows"][0]["lat"] = 90
-    assert MapContent.model_validate(polar).model_dump(mode="json")["datasets"]["positions"]["rows"][0]["lat"] == 90
+    assert (
+        LayeredMapContent.model_validate(polar).model_dump(mode="json")["datasets"]["positions"]["rows"][0]["lat"] == 90
+    )
     # Independent layers can intentionally reuse the same data and feature identities.
     duplicate_layer = deepcopy(content["layers"][0])
     duplicate_layer["id"] = "comparison"
     content["layers"].append(duplicate_layer)
-    MapContent.model_validate(content)
+    LayeredMapContent.model_validate(content)
     for value in (True, "0", float("inf"), 10**400):
         invalid = deepcopy(content)
         invalid["datasets"]["positions"]["rows"][0]["value"] = value
         with pytest.raises(ValidationError):
-            MapContent.model_validate(invalid)
+            LayeredMapContent.model_validate(invalid)
     for mutate in (
         lambda data: data.update(locations=legacy["locations"]),
         lambda data: data["layers"][0].update(dataset="unknown"),
@@ -87,7 +87,7 @@ def test_map_layers_validate_real_rows_and_preserve_legacy_location_cards():
         invalid = deepcopy(content)
         mutate(invalid)
         with pytest.raises(ValidationError):
-            MapContent.model_validate(invalid)
+            LayeredMapContent.model_validate(invalid)
 
 
 def test_registered_map_extent_and_authorized_custom_geometry_preserve_missing_data():
@@ -119,11 +119,11 @@ def test_registered_map_extent_and_authorized_custom_geometry_preserve_missing_d
             }
         ],
     }
-    saved = MapContent.model_validate(content).model_dump(mode="json")
+    saved = LayeredMapContent.model_validate(content).model_dump(mode="json")
     assert [row["value"] for row in saved["datasets"]["values"]["rows"]] == [0, None]
     empty = deepcopy(content)
     empty["datasets"]["values"] = dataset([])
-    MapContent.model_validate(empty)
+    LayeredMapContent.model_validate(empty)
     for boundary in (
         {"dataset_id": "natural-earth-admin0-10m", "version": "5.1.1", "level": "county"},
         {
@@ -136,7 +136,7 @@ def test_registered_map_extent_and_authorized_custom_geometry_preserve_missing_d
         bad = deepcopy(content)
         bad["layers"][0]["boundary"] = boundary
         with pytest.raises(ValidationError):
-            MapContent.model_validate(bad)
+            LayeredMapContent.model_validate(bad)
     # Census states have an exact cross-dataset/version parent, not a same-version country alias.
     states = deepcopy(content)
     states["datasets"]["values"] = dataset([{"region": "us:state:2025:01", "value": 0}])
@@ -146,10 +146,10 @@ def test_registered_map_extent_and_authorized_custom_geometry_preserve_missing_d
         "level": "state",
         "parent": {"dataset_id": "natural-earth-admin0-10m", "version": "5.1.1", "id": "ne:admin0:USA"},
     }
-    MapContent.model_validate(states)
+    LayeredMapContent.model_validate(states)
     states["layers"][0]["boundary"]["parent"]["version"] = "2025-5m"
     with pytest.raises(ValidationError, match="dataset or version"):
-        MapContent.model_validate(states)
+        LayeredMapContent.model_validate(states)
     custom = deepcopy(content)
     custom["datasets"]["values"] = dataset([{"region": "supplied", "value": 0}])
     polygon = {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}
@@ -161,13 +161,13 @@ def test_registered_map_extent_and_authorized_custom_geometry_preserve_missing_d
         "geometry_key": "geometry",
     }
     with pytest.raises(ValidationError, match="authorized dataset ref"):
-        MapContent.model_validate(custom)
+        LayeredMapContent.model_validate(custom)
     custom["datasets"]["geometry"]["source"] = {
         "cache_id": "cr_fixture",
         "tool_name": "supplied_geometry",
         "tool_call_id": "call_geometry",
     }
-    MapContent.model_validate(custom)
+    LayeredMapContent.model_validate(custom)
     custom["datasets"]["geometry"]["rows"][0]["geometry"]["coordinates"][0][-1] = [0, 1]
     with pytest.raises(ValidationError, match="exact closure"):
-        MapContent.model_validate(custom)
+        LayeredMapContent.model_validate(custom)

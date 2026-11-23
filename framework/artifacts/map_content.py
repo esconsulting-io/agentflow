@@ -1,15 +1,14 @@
-"""Strict geographic map content; legacy location cards retain their persisted shape."""
+"""Strict geographic content for authored maps."""
 
 from datetime import date
 import math
 import sys
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, RootModel, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from framework.artifacts.inline_visuals import (
     Coordinates,
-    MapContent as LocationMapContent,
     Number,
     Text,
     VisualDataset,
@@ -413,7 +412,3 @@ def validate_map_number(value: object) -> int | float | None:
     if type(value) is float and math.isfinite(value):
         return value
     raise ValueError("map values must be finite numbers or explicit null")
-
-
-class MapContent(RootModel[LocationMapContent | LayeredMapContent]):
-    """Disjoint legacy and versioned payloads; mixed forms fail validation."""

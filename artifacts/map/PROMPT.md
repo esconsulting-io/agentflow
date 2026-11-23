@@ -31,6 +31,6 @@ A regions boundary may instead be `{kind:"custom",dataset:"geometry",feature_id_
 
 ## Existing location-card data
 
-Existing saved `{locations:[{name,address?,description?,distance?,type?,lat?,lng?}],title?,subtitle?,center?}` remains valid with its original identity. Latitude/longitude must occur together. Address-only locations remain address-only, with no inferred coordinates. Do not mix legacy locations with schema_version/datasets/layers. Prefer the geographic payload for newly requested geographic maps.
+The old `locations` payload is read-only saved data, not an authoring format. Every new or repaired map must use `schema_version: 2`, named datasets and geographic layers. A country request needs a regions layer with its exact registered boundary ID in a dataset row, even for a single country. A location card does not fulfill a map request. To repair a saved location card, replace its content with geographic content under the same artifact ID. Use supplied coordinates or registered boundaries; never infer coordinates from an address.
 
 `geography_snapshot` and persisted dataset provenance are server-owned. Never author or copy their hashes. To embed an existing proper map in A2MDX, bind its saved same-conversation ID: `<Map id="embedded-map" artifact_id="{{/map_artifact_id}}" />`. This mode has no inline markers, presentation overrides or child detail components; the saved map owns its data, appearance and view controls.

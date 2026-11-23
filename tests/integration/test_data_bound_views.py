@@ -52,6 +52,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_database, tenant_context
+from framework.database.migration_models import ArtifactInstance, TenantConfigModel
 from framework.identity.principal import PrincipalRef
 from framework.services import ServiceRegistry
 from framework.services.artifact_service import ArtifactService
@@ -74,6 +75,7 @@ from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.utils import pdf_pages
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.dev_fixtures import sales as sales_fixture
@@ -161,10 +163,19 @@ async def _machine_principal() -> AuthenticatedPrincipal:
 
 @pytest.fixture
 async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # noqa: ARG001 - owns tenant state
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
     register_sales_fixture_tools()
     monkeypatch.setattr(tool_defaults, "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED", True)
     register_runtime_catalog_modules()
     db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(TenantConfigModel).values(
+                llm_enabled_models=["openai/gpt-5.4"],
+                default_model="openai/gpt-5.4",
+            )
+        )
+        await session.commit()
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
@@ -238,7 +249,7 @@ async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # n
                 },
             )
             assert response.status_code == 200, response.text
-            assert not llm.steps, "the turn ended before every scripted model step ran"
+            assert not llm.steps, f"the turn ended before every scripted model step ran: {response.text}"
             return response.json()
 
         async def dataset(conversation_id: str, cache_id: str, *, status: int = 200) -> dict[str, Any]:
@@ -527,6 +538,99 @@ async def test_one_dataset_drives_chart_table_and_metric(harness):
 # ---------------------------------------------------------------------------
 # A6 + D1: invalid views go back to the agent, which repairs; nothing invalid is streamed or persisted
 # ---------------------------------------------------------------------------
+
+
+async def test_address_only_map_is_repaired_before_it_is_shown_or_persisted(harness):
+    """A successful map response must contain geography, not the old location-card shape."""
+    conversation_id = await harness.new_conversation()
+    country = {
+        "schema_version": 2,
+        "title": "Papua New Guinea",
+        "datasets": {"country": {"rows": [{"region": "ne:admin0:PNG"}]}},
+        "layers": [
+            {
+                "kind": "regions",
+                "id": "country",
+                "label": "Papua New Guinea",
+                "dataset": "country",
+                "region_key": "region",
+                "color": {"kind": "constant"},
+                "boundary": {
+                    "dataset_id": "natural-earth-admin0-10m",
+                    "version": "5.1.1",
+                    "level": "country",
+                    "parent": {
+                        "dataset_id": "natural-earth-continent-10m",
+                        "version": "5.1.1",
+                        "id": "ne:continent:oceania",
+                    },
+                },
+            }
+        ],
+    }
+
+    def repair(messages):
+        feedback = next(str(m["content"]) for m in reversed(messages) if is_view_feedback(str(m.get("content"))))
+        assert "schema_version" in feedback and "geographic" in feedback
+        return "<map>" + json.dumps(country) + "</map>", None
+
+    response = await harness.turn(
+        conversation_id,
+        "Can you show Papau New Guinea on a map for me?",
+        lambda _messages: (
+            'Address-only attempt:<map>{"title":"Papua New Guinea","locations":'
+            '[{"name":"Papua New Guinea","address":"Papua New Guinea","lat":null,"lng":null}]}</map>',
+            None,
+        ),
+        repair,
+    )
+    persisted = await agent_text(conversation_id)
+    assert "Address-only attempt" not in persisted and "Address-only attempt" not in json.dumps(response)
+    (saved,) = await saved_views(persisted)
+    assert saved.artifact_type == "map"
+    assert saved.content["schema_version"] == 2
+    assert saved.content["datasets"]["country"]["rows"] == [{"region": "ne:admin0:PNG"}]
+    assert saved.content["layers"][0]["boundary"] == country["layers"][0]["boundary"]
+    assert saved.content["geography_snapshot"]["datasets"]
+    assert [item.id for item in await ArtifactService.get_artifacts_by_conversation(conversation_id)] == [saved.id]
+
+    # Simulate the exact pre-upgrade persisted shape, without passing it through today's authoring API.
+    legacy_id = "art_" + uuid4().hex[:12]
+    legacy_content = {
+        "title": "Papua New Guinea",
+        "locations": [
+            {
+                "name": "Papua New Guinea",
+                "address": "Papua New Guinea",
+                "lat": None,
+                "lng": None,
+            }
+        ],
+    }
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        session.add(
+            ArtifactInstance(
+                id=legacy_id,
+                conversation_id=conversation_id,
+                artifact_type="map",
+                content=legacy_content,
+                state={"stream_status": "complete"},
+            )
+        )
+        await session.commit()
+    old = await ArtifactService.get_artifact(legacy_id)
+    assert old.content == legacy_content
+    await harness.turn(
+        conversation_id,
+        "Replace the saved location card with the country's boundary on a real map.",
+        lambda _messages: (f'<map id="{legacy_id}">' + json.dumps(country) + "</map>", None),
+    )
+    repaired = await ArtifactService.get_artifact(legacy_id)
+    assert repaired.id == legacy_id
+    assert (await ArtifactService.get_artifact(legacy_id)).content["datasets"]["country"]["rows"] == [
+        {"region": "ne:admin0:PNG"}
+    ]
 
 
 async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persisted(harness):

@@ -285,7 +285,31 @@ MINIMAL_CONTENT_BY_TYPE.update(
         },
         "sparkline": {"values": [3, 5, 4, 7]},
         "timeline": {"items": [{"title": "Release", "date": "2026-11-06", "status": "completed"}]},
-        "map": {"locations": [{"name": "Office", "address": "Supplied street address"}]},
+        "map": {
+            "schema_version": 2,
+            "title": "Supplied coordinates",
+            "datasets": {
+                "places": {
+                    "rows": [{"id": "origin", "name": "Origin", "lat": 0, "lng": 0}],
+                    "columns": [{"name": key, "type_family": None} for key in ("id", "name", "lat", "lng")],
+                    "total_rows": 1,
+                    "truncated": False,
+                }
+            },
+            "layers": [
+                {
+                    "id": "places",
+                    "label": "Places",
+                    "kind": "points",
+                    "dataset": "places",
+                    "id_key": "id",
+                    "label_key": "name",
+                    "lat_key": "lat",
+                    "lng_key": "lng",
+                    "color": {"kind": "constant"},
+                }
+            ],
+        },
         "quiz": {"questions": [{"question": "Which is larger?", "options": ["2", "3"], "correct": 1}]},
         "kpi_card": {"kpis": [{"title": "Orders", "value": 42, "unit": "orders"}]},
         "word_cloud": {"words": [{"text": "Reliable", "weight": 3}]},
