@@ -1,4 +1,4 @@
-"""Live retrieval-pipeline regressions for candidate-pool sizing.
+"""Live retrieval-pipeline regressions: candidate pools, ranking, fusion, and final-stage neighbor expansion.
 
 These tests use real PostgreSQL/pgvector tables and the real KnowledgeBase
 search path. The deterministic local embedder and reranker only replace paid
@@ -17,6 +17,7 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.context.tool_context import current_auth_principal
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
@@ -534,3 +535,169 @@ async def test_live_neighbor_count_honors_the_api_bound_of_ten(processing_tenant
 
     assert len(results) == 21
     assert {document.metadata["chunk_index"] for document in results} == set(range(21))
+
+
+async def _seed_windowed_documents(database: PGVectorDB, strengths: dict[str, int]) -> None:
+    """One three-chunk document per name whose middle chunk alone matches ``target``, ``strength`` times.
+
+    The middle chunk's embedding leans toward the unit query by ``strength``; its neighbors are orthogonal to it.
+    """
+    orthogonal = [0.0, 1.0, *([0.0] * (_EMBEDDING_DIM - 2))]
+    for name, strength in strengths.items():
+        await _seed_documents(
+            database,
+            [f"opening of {name}", " ".join(["target"] * strength) + f" answer in {name}", f"closing of {name}"],
+            [orthogonal, [float(strength), 1.0, *([0.0] * (_EMBEDDING_DIM - 2))], orthogonal],
+            document_id=name,
+        )
+
+
+def _kb_over(database: PGVectorDB, name: str, **settings) -> KnowledgeBase:
+    kb = make_knowledge_base(name=name, description="test", source_paths=[], tenant="tenant-a", **settings)
+    kb._vector_db = database
+    kb._initialized = True
+    return kb
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "winners"),
+    [("keyword", ["doc-a", "doc-b"]), ("rerank", ["doc-c", "doc-b"]), ("mmr", ["doc-a", "doc-b"])],
+)
+async def test_live_neighbors_attach_only_to_final_winners(processing_tenant, mode: str, winners: list[str]) -> None:
+    database = await _fresh_database(processing_tenant)
+    strengths = {"doc-a": 3, "doc-b": 2, "doc-c": 1}
+    await _seed_windowed_documents(database, strengths)
+    kb = _kb_over(
+        database,
+        "live-final-neighbors",
+        **({"reranker_model": "test/deterministic-reranker"} if mode == "rerank" else {}),
+    )
+    kb._embedder = _DeterministicEmbedder([1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))])
+    if mode == "rerank":
+        kb._reranker = _ReverseReranker()
+
+    results = await kb.search(
+        "target",
+        params=SearchParams(
+            top_k=2,
+            search_type="semantic" if mode == "mmr" else "keyword",
+            similarity_threshold=0.5,
+            enable_mmr=mode == "mmr",
+            mmr_lambda=1.0,
+            rerank=mode == "rerank",
+            neighboring_chunks_count=1,
+        ),
+    )
+
+    primaries = [document.content for document in results if not document.metadata.get("is_context_chunk")]
+    neighbors = {document.content for document in results if document.metadata.get("is_context_chunk")}
+    assert primaries == [" ".join(["target"] * strengths[name]) + f" answer in {name}" for name in winners]
+    assert neighbors == {f"{edge} of {name}" for name in winners for edge in ("opening", "closing")}
+
+
+@pytest.mark.asyncio
+async def test_live_multi_kb_neighbors_attach_only_to_fused_winners(processing_tenant) -> None:
+    database_a = await _fresh_database(processing_tenant)
+    database_b = await _fresh_database(processing_tenant)
+    await _seed_windowed_documents(database_a, {"doc-a": 3})
+    await _seed_windowed_documents(database_b, {"doc-d": 4, "doc-e": 3, "doc-f": 2, "doc-g": 1})
+
+    response = await search_multiple_kbs(
+        knowledge_bases=[_kb_over(database_a, "fused-a"), _kb_over(database_b, "fused-b")],
+        params=SearchParams(
+            query="target", top_k=4, search_type="keyword", enable_mmr=False, neighboring_chunks_count=1
+        ),
+        limit=4,
+    )
+
+    # Fused by per-KB rank: doc-a and doc-d lead their KBs, then doc-e and doc-f fill the limit and doc-g is cut.
+    # Neighbors that entered fusion as ranked hits would take doc-e's and doc-f's places.
+    chunks = [result["chunk"] for result in response["results"]]
+    primaries = {chunk["content"] for chunk in chunks if not chunk["metadata"].get("is_context_chunk")}
+    neighbors = {chunk["content"] for chunk in chunks if chunk["metadata"].get("is_context_chunk")}
+    winners = {"doc-a": 3, "doc-d": 4, "doc-e": 3, "doc-f": 2}
+    assert primaries == {" ".join(["target"] * strength) + f" answer in {name}" for name, strength in winners.items()}
+    assert neighbors == {f"{edge} of {name}" for name in winners for edge in ("opening", "closing")}
+
+
+@pytest.mark.asyncio
+async def test_live_adjacent_winners_stay_primary_with_their_ranked_metadata(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
+    query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
+    await _seed_documents(
+        database,
+        ["opening context", "target target first answer", "target second answer", "closing context"],
+        [query_embedding, query_embedding, query_embedding, [0.0, 1.0, *([0.0] * (_EMBEDDING_DIM - 2))]],
+        document_id="adjacent",
+    )
+    kb = _kb_over(database, "live-adjacent-winners")
+    kb._embedder = _DeterministicEmbedder(query_embedding)
+
+    def params(window: int) -> SearchParams:
+        return SearchParams(
+            top_k=2, search_type="hybrid", enable_mmr=False, similarity_threshold=0.0, neighboring_chunks_count=window
+        )
+
+    ranked = await kb.search("target", params=params(0))
+    expanded = await kb.search("target", params=params(1))
+
+    assert [document.content for document in ranked] == ["target target first answer", "target second answer"]
+    by_content = {document.content: document for document in expanded}
+    for winner in ranked:
+        emitted = by_content[winner.content].metadata
+        assert not emitted.get("is_context_chunk")
+        for key in ("score", "rrf_score", "fusion_sources"):
+            assert emitted[key] == winner.metadata[key]
+    neighbors = [document for document in expanded if document.metadata.get("is_context_chunk")]
+    assert {document.content for document in neighbors} == {"opening context", "closing context"}
+    assert all(document.metadata["score"] < ranked[-1].metadata["score"] for document in neighbors)
+
+
+@pytest.mark.asyncio
+async def test_live_single_kb_multi_search_keeps_the_reranked_order(processing_tenant) -> None:
+    database = await _fresh_database(processing_tenant)
+    await _seed_documents(
+        database,
+        [" ".join(["target"] * strength) + " passage" for strength in (1, 2, 3)],
+        [[1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))] for _strength in (1, 2, 3)],
+    )
+    kb = _kb_over(database, "multi-search-order", reranker_model="test/deterministic-reranker")
+    kb._reranker = _ReverseReranker()
+
+    response = await search_multiple_kbs(
+        knowledge_bases=[kb],
+        params=SearchParams(query="target", top_k=3, search_type="keyword", rerank=True, enable_mmr=False),
+        limit=3,
+    )
+
+    # Keyword rank orders the passages by strength (3, 2, 1); the reranker reverses that.
+    assert [result["chunk"]["content"] for result in response["results"]] == [
+        "target passage",
+        "target target passage",
+        "target target target passage",
+    ]
+    scores = [result["score"] for result in response["results"]]
+    assert scores[0] > scores[1] > scores[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("matches", "returned", "truncated"), [(1, 1, False), (5, 5, False), (6, 5, True)])
+async def test_live_multi_search_reports_truncation_only_when_the_limit_cut_matches(
+    processing_tenant, matches: int, returned: int, truncated: bool
+) -> None:
+    database = await _fresh_database(processing_tenant)
+    await _seed_documents(
+        database,
+        [f"guide section {index}" for index in range(matches)],
+        [[1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))] for _index in range(matches)],
+    )
+
+    response = await search_multiple_kbs(
+        knowledge_bases=[_kb_over(database, "multi-search-limit")],
+        params=SearchParams(query="guide section", top_k=5, search_type="keyword", enable_mmr=False),
+        limit=5,
+    )
+
+    assert len(response["results"]) == response["total_results"] == returned
+    assert response["search_metadata"]["truncated"] is truncated

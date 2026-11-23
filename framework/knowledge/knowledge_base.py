@@ -435,7 +435,7 @@ class KnowledgeBase:
         if fingerprints != {expected}:
             logger.info(
                 f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
-                data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
+                data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints, key=str), "expected": expected},
             )
             return False
 

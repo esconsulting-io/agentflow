@@ -412,7 +412,7 @@ async def test_cancelled_reindex_cannot_stamp_changed_settings_on_published_chun
             )
             await session.commit()
         fingerprints = await database.cache_fingerprints()
-        assert fingerprints == {"__missing_kb_cache_fingerprint__"}
+        assert fingerprints == {None}
         chunks = await _chunks(kb.id)
         sources = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         with pytest.raises(BatchJobClaimLost):

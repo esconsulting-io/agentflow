@@ -4,17 +4,14 @@ These cover the exact correctness gaps the fusion rewrite fixes:
 
 1. Distinct stored chunks remain separate evidence even when their text or
    document metadata matches. Repeated hits for one stored chunk fuse once.
-2. A single KB routed through ``search_multiple_kbs`` must keep that KB's
-   post-MMR/post-rerank order — fusion must not re-sort it away.
-3. Cross-KB ordering is decided by per-KB RANK, not by incommensurate raw
+2. Cross-KB ordering is decided by per-KB RANK, not by incommensurate raw
    relevance scores: a marginal keyword-only hit with a large ``ts_rank_score``
    must not outrank a strong semantic hit just because its raw score is bigger.
-4. Multiple KBs interleave by RRF, with a deterministic tie-break.
+3. Multiple KBs interleave by RRF, with a deterministic tie-break.
 
-The fusion math (``fuse_cross_kb_results``) is exercised directly. The single-KB
-ordering test drives the real ``search_multiple_kbs`` so the plumbing that
-carries per-KB order into the fusion input is also covered; the fake KB only
-stands in for KB I/O, the ranking/fusion code under test is the real code.
+The fusion functions are pure and exercised directly. ``search_multiple_kbs``
+ordering, truncation and neighbor expansion run on real PostgreSQL in
+``tests/integration/knowledge_integration/test_retrieval_pipeline_integration.py``.
 """
 
 from __future__ import annotations
@@ -29,8 +26,6 @@ from framework.knowledge.mixins.result_fusion import (
     fuse_cross_kb_results,
     fuse_multi_query_results,
 )
-from framework.knowledge.multi_kb_search import search_multiple_kbs
-from framework.knowledge.search_models import SearchParams
 
 pytestmark = [pytest.mark.unit]
 
@@ -152,90 +147,6 @@ def test_cross_kb_rrf_counts_duplicate_chunk_once_per_kb() -> None:
 
     assert fused.metadata["rrf_score"] == pytest.approx(2.0 * (1.0 / (RRF_K + 1)))
     assert fused.metadata["fusion_sources"] == ["kb_a", "kb_b"]
-
-
-class _OrderedFakeKB:
-    """A KB whose ``search`` returns a fixed, already-final-ordered list.
-
-    Mirrors the real contract: ``KnowledgeBase.search`` returns documents in
-    final post-rerank/post-MMR order. Source lifecycle state is intentionally
-    irrelevant to this retrieval contract.
-    """
-
-    def __init__(self, name: str, ordered_docs: list[Document]) -> None:
-        self.id = f"id_{name}"
-        self.name = name
-        self.source_type = "file"
-        self._initialized = True
-        self._ordered_docs = ordered_docs
-
-    async def initialize(self) -> None:
-        self._initialized = True
-
-    async def search(self, **_kwargs: Any) -> list[Document]:
-        return list(self._ordered_docs)
-
-
-@pytest.mark.asyncio
-async def test_single_kb_through_multi_search_preserves_post_mmr_order() -> None:
-    """One KB via search_multiple_kbs → fused order == KB's returned order.
-
-    The KB returns docs in an order that is the OPPOSITE of their raw ``score``
-    (simulating MMR/rerank having reordered them). The old code re-sorted by
-    raw score and would have flipped this; RRF on a single rank list is a
-    strict order-preserving no-op.
-    """
-    # Returned order: strong→weak by intent, but raw scores ascending so a
-    # score re-sort would reverse it.
-    ranked = [
-        _doc(doc_id="d", chunk_index=0, content="best (mmr/rerank #1)", score=0.10),
-        _doc(doc_id="d", chunk_index=1, content="second", score=0.50),
-        _doc(doc_id="d", chunk_index=2, content="third", score=0.90),
-    ]
-    kb = _OrderedFakeKB("solo", ranked)
-    params = SearchParams(query="q", top_k=3)
-
-    out = await search_multiple_kbs(knowledge_bases=[kb], params=params, limit=3)
-
-    result_chunks = [r["chunk"]["chunk_index"] for r in out["results"]]
-    assert result_chunks == [0, 1, 2], f"single-KB order not preserved (MMR/rerank discarded): {result_chunks}"
-    # RRF score must be strictly decreasing with rank (monotonic no-op).
-    scores = [r["score"] for r in out["results"]]
-    assert scores == sorted(scores, reverse=True)
-    assert scores[0] > scores[1] > scores[2]
-
-
-@pytest.mark.asyncio
-async def test_result_limit_reports_truncation() -> None:
-    documents = [
-        _doc(doc_id="guide", chunk_index=index, content=f"section {index}", score=1.0 - index / 10)
-        for index in range(6)
-    ]
-
-    out = await search_multiple_kbs(
-        knowledge_bases=[_OrderedFakeKB("guide", documents)],
-        params=SearchParams(query="q", top_k=5),
-        limit=5,
-    )
-
-    assert len(out["results"]) == 5
-    assert out["total_results"] == 5
-    # 6 qualified candidates against a limit of 5: the budget cut the tail.
-    assert out["search_metadata"]["truncated"] is True
-
-
-@pytest.mark.asyncio
-async def test_result_limit_does_not_force_fill_or_mark_single_match_truncated() -> None:
-    only_match = _doc(doc_id="guide", chunk_index=0, content="only qualified section", score=0.9)
-
-    out = await search_multiple_kbs(
-        knowledge_bases=[_OrderedFakeKB("guide", [only_match])],
-        params=SearchParams(query="q", top_k=5),
-        limit=5,
-    )
-
-    assert len(out["results"]) == 1
-    assert out["search_metadata"]["truncated"] is False
 
 
 def test_rank_fusion_ignores_incommensurate_raw_scores() -> None:

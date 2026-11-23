@@ -37,8 +37,6 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
-MISSING_CACHE_FINGERPRINT = "__missing_kb_cache_fingerprint__"
-
 IndexStatePublisher = Callable[[asyncpg.Connection], Awaitable[None]]
 
 
@@ -1062,8 +1060,8 @@ class PGVectorDB:
             rows = await conn.fetch("SELECT DISTINCT source_file FROM kb_documents WHERE kb_id = $1", self.kb_id)
         return {row["source_file"] for row in rows}
 
-    async def cache_fingerprints(self) -> set[str]:
-        """Return distinct KB cache fingerprints stored on indexed chunks."""
+    async def cache_fingerprints(self) -> set[str | None]:
+        """Return distinct KB cache fingerprints stored on indexed chunks; ``None`` stands for chunks without one."""
         async with tenant_asyncpg_connection() as conn:
             rows = await conn.fetch(
                 """
@@ -1073,30 +1071,7 @@ class PGVectorDB:
                 """,
                 self.kb_id,
             )
-        return {str(row["fingerprint"]) if row["fingerprint"] else MISSING_CACHE_FINGERPRINT for row in rows}
-
-    async def backfill_cache_fingerprint(self, fingerprint: str) -> int:
-        """Stamp `fingerprint` onto chunks that have no cache fingerprint.
-
-        Migrates chunks indexed before fingerprint tracking existed without
-        forcing a full re-embed. Only touches rows missing the key, so
-        chunks bearing a different (stale-config) fingerprint still trigger
-        a real rebuild.
-        """
-        async with tenant_asyncpg_connection() as conn:
-            result = await conn.execute(
-                """
-                UPDATE kb_documents
-                SET chunk_metadata = COALESCE(chunk_metadata, '{}'::jsonb)
-                                     || jsonb_build_object('kb_cache_fingerprint', $2::text),
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE kb_id = $1
-                  AND chunk_metadata->>'kb_cache_fingerprint' IS NULL
-                """,
-                self.kb_id,
-                fingerprint,
-            )
-        return _parse_command_tag_count(result, "UPDATE")
+        return {row["fingerprint"] for row in rows}
 
     async def fetch_document_by_id(self, doc_id: str) -> Document | None:
         """Look up one chunk of this KB by id; ``None`` is a miss and query errors propagate."""

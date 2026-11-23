@@ -91,38 +91,6 @@ async def test_is_cache_valid_returns_false_with_no_documents() -> None:
     assert await kb._is_cache_valid() is False
 
 
-@pytest.mark.asyncio
-async def test_is_cache_valid_returns_false_with_mixed_missing_fingerprints() -> None:
-    from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-
-    kb = _kb()
-    fake_db = MagicMock()
-    fake_db.document_count = AsyncMock(return_value=5)
-    fake_db.cache_fingerprints = AsyncMock(
-        return_value={build_kb_cache_fingerprint(kb), "__missing_kb_cache_fingerprint__"}
-    )
-    kb._vector_db = fake_db
-
-    assert await kb._is_cache_valid() is False
-
-
-@pytest.mark.asyncio
-async def test_is_cache_valid_treats_chunks_without_a_fingerprint_as_stale() -> None:
-    kb = _kb()
-    kb.source_paths = ["legacy.txt"]
-    fake_db = SimpleNamespace(
-        document_count=AsyncMock(return_value=5),
-        cache_fingerprints=AsyncMock(return_value={"__missing_kb_cache_fingerprint__"}),
-        source_inventory_is_complete=AsyncMock(return_value=None),
-        distinct_source_files=AsyncMock(return_value={"legacy.txt"}),
-        backfill_cache_fingerprint=AsyncMock(return_value=5),
-    )
-    kb._vector_db = fake_db
-
-    assert await kb._is_cache_valid() is False
-    fake_db.backfill_cache_fingerprint.assert_not_awaited()
-
-
 # ---------------------------------------------------------------------------
 # Fix 1: ``BaseKnowledgeSource._apply_batch_enrichment`` shared helper
 # ---------------------------------------------------------------------------
@@ -898,12 +866,8 @@ class _StatefulVectorDB:
     async def source_inventory_is_complete(self) -> None:
         return None
 
-    async def cache_fingerprints(self) -> set[str]:
-        return {
-            chunk.metadata.get("kb_cache_fingerprint") or "__missing_kb_cache_fingerprint__"
-            for chunks in self.documents.values()
-            for chunk in chunks
-        }
+    async def cache_fingerprints(self) -> set[str | None]:
+        return {chunk.metadata.get("kb_cache_fingerprint") for chunks in self.documents.values() for chunk in chunks}
 
     async def distinct_source_files(self) -> set[str]:
         return {self.source_files[document_id] for document_id in self.documents}
