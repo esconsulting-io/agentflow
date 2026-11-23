@@ -17,10 +17,8 @@ import pytest
 
 from framework.knowledge import base
 from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import (
-    KnowledgeBase,
-    _document_id_for_source_identity,
-)
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.source_files import document_id_for_source_identity
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -643,7 +641,7 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
     monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
-    assert await kb.build_or_load() == {_document_id_for_source_identity(str(source_path))}
+    assert await kb.build_or_load() == {document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
     mark_completed.assert_awaited_once_with(kb.id, kb.enrichment_completed_at)
     fake_vector_db.add_document_chunks.assert_awaited_once()
@@ -779,7 +777,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
     monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
-    assert await kb.build_or_load() == {_document_id_for_source_identity(str(source_path))}
+    assert await kb.build_or_load() == {document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
     assert kb._vector_db is fake_vector_db
     assert kb._force_rebuild_after_failure is False
@@ -828,7 +826,7 @@ async def test_build_or_load_persists_website_extraction_before_vector_write(mon
 
     indexed = await kb.build_or_load()
 
-    document_id = _document_id_for_source_identity("https://example.com")
+    document_id = document_id_for_source_identity("https://example.com")
     assert indexed == {document_id}
     upload_source.assert_awaited_once_with(
         "Exact extracted source content",
@@ -946,8 +944,8 @@ async def test_is_cache_valid_detects_missing_document_and_rebuild_repairs_it(
     vector_db = _StatefulVectorDB()
     kb = _completeness_kb(monkeypatch, vector_db, [str(path_a), str(path_b)])
 
-    doc_a = _document_id_for_source_identity(str(path_a))
-    doc_b = _document_id_for_source_identity(str(path_b))
+    doc_a = document_id_for_source_identity(str(path_a))
+    doc_b = document_id_for_source_identity(str(path_b))
     assert await kb.build_or_load(force_rebuild=True) == {doc_a, doc_b}
     assert await kb._is_cache_valid() is True
 
@@ -973,7 +971,7 @@ async def test_empty_source_file_does_not_cause_rebuild_loop(monkeypatch: pytest
     vector_db = _StatefulVectorDB()
     kb = _completeness_kb(monkeypatch, vector_db, [str(content_path), str(empty_path)])
 
-    assert await kb.build_or_load(force_rebuild=True) == {_document_id_for_source_identity(str(content_path))}
+    assert await kb.build_or_load(force_rebuild=True) == {document_id_for_source_identity(str(content_path))}
     assert kb._chunkless_source_paths == {str(empty_path)}
     assert await kb._is_cache_valid() is True
 
@@ -999,7 +997,7 @@ async def test_fresh_instance_with_chunkless_path_rebuilds_once_then_converges(
 
     fresh = _completeness_kb(monkeypatch, vector_db, [str(content_path), str(empty_path)])
     assert await fresh._is_cache_valid() is False
-    assert await fresh.build_or_load() == {_document_id_for_source_identity(str(content_path))}
+    assert await fresh.build_or_load() == {document_id_for_source_identity(str(content_path))}
     assert await fresh._is_cache_valid() is True
 
 

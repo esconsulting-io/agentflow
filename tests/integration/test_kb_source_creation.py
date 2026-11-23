@@ -32,11 +32,12 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge import kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import (
     SourceFileInput,
     SourceGenerationConflict,
     admit_initial_source_files_in_session,
+    document_id_for_source_identity,
     read_source_file_page,
 )
 from framework.services.s3_service import build_s3_key
@@ -71,7 +72,7 @@ def _stage(kb, tmp_path, inputs):
         path.write_bytes(payload)
         object_key = build_s3_key("knowledge_bases", kb.id, path.name)
         sources[str(path)] = SourceFileInput(
-            document_id=_document_id_for_source_identity(object_key),
+            document_id=document_id_for_source_identity(object_key),
             source_file=object_key,
             object_key=object_key,
             original_filename=filename,

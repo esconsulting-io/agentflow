@@ -16,7 +16,8 @@ from litellm.exceptions import AuthenticationError, BadRequestError, RateLimitEr
 import pytest
 
 from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.source_files import document_id_for_source_identity
 from framework.llm.retry_manager import RetryManager
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
@@ -161,7 +162,7 @@ async def test_transient_embedding_error_is_retried_and_build_succeeds(
 
     indexed = await kb.build_or_load()
 
-    assert indexed == {_document_id_for_source_identity(str(tmp_path / "dummy.txt"))}
+    assert indexed == {document_id_for_source_identity(str(tmp_path / "dummy.txt"))}
     assert len(embedder.calls) == 2
     fake_vector_db.add_document_chunks.assert_awaited_once()
 

@@ -20,7 +20,11 @@ from framework.knowledge.creation_publication import CREATION_JOB_CONFIG_KEY
 from framework.knowledge.kb_config import KnowledgeBaseSettings
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import SourceFileInput, admit_initial_source_files_in_session
+from framework.knowledge.source_files import (
+    SourceFileInput,
+    admit_initial_source_files_in_session,
+    document_id_for_source_identity,
+)
 from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
@@ -168,7 +172,6 @@ def prepare_creation_source(
     *, kb_id: str, source_path: str, original_filename: str | None, media_type: str | None
 ) -> SourceFileInput:
     """Bind a staged original to its exact retained object and byte identity."""
-    from framework.knowledge.knowledge_base import _document_id_for_source_identity
     from framework.services.s3_service import build_s3_key
 
     path = Path(source_path)
@@ -176,7 +179,7 @@ def prepare_creation_source(
     with path.open("rb") as source_file:
         checksum = hashlib.file_digest(source_file, "sha256").hexdigest()
     return SourceFileInput(
-        document_id=_document_id_for_source_identity(object_key),
+        document_id=document_id_for_source_identity(object_key),
         object_key=object_key,
         source_file=object_key,
         original_filename=original_filename,

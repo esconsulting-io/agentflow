@@ -80,8 +80,6 @@ _INTERNAL_FIELDS = {
     "context",
     "kb_cache_fingerprint",
     "kb_source_text",
-    "kb_chunk_index",
-    "document_uuid",
     "document_id",
     "next_chunk_id",
     "prev_chunk_id",

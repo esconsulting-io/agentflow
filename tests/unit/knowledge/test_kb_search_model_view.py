@@ -39,7 +39,6 @@ def _ingested_metadata(
         "kb_id": _KB_ID,
         "document_id": document_id,
         "chunk_index": chunk_index,
-        "document_uuid": f"uuid-{document_id}",
         "source_file": f"/var/folders/tmp/ingest_x1/{file_name}",
         "s3_key": f"knowledge_bases/{_KB_ID}/{file_name}",
         "file_name": file_name,
@@ -60,7 +59,6 @@ def _ingested_metadata(
         "rrf_score": 0.0164,
         "semantic_score": 0.73,
         "chunking_strategy": "markdown",
-        "total_kb_chunks": 7,
         "file_size": 645,
     }
 

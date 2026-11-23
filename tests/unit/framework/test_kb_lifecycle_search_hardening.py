@@ -7,10 +7,11 @@ import pytest
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import ProcessedQuery, SearchParams, SearchResponse, SearchResult
 from framework.knowledge.search_orchestrator import ResultProcessor
+from framework.knowledge.source_files import document_id_for_source_identity
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
@@ -70,7 +71,7 @@ async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(mo
     empty_file = tmp_path / "scan.txt"
     empty_file.write_text("")
     s3_key = "knowledge_bases/kb/scan.txt"
-    document_id = _document_id_for_source_identity(s3_key)
+    document_id = document_id_for_source_identity(s3_key)
     kb = _kb_with_fake_vector([{"document_id": document_id, "content": "obsolete searchable content"}])
     kb._initialized = True
     # knowledge_base.py binds this at module import, so patch the consuming module.

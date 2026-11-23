@@ -92,6 +92,7 @@ from framework.knowledge.source_files import (
     SourceGenerationConflict,
     SourceProcessingFailure,
     SourceVersion,
+    document_id_for_source_identity,
     fail_source_processing,
     verify_local_source_file,
 )
@@ -147,12 +148,6 @@ def _source_path_is_represented(path: str, indexed_source_files: set[str]) -> bo
         member_prefix = f"{path}!/"
         return any(source_file == path or source_file.startswith(member_prefix) for source_file in indexed_source_files)
     return path in indexed_source_files
-
-
-def _document_id_for_source_identity(source_identity: str) -> str:
-    if not isinstance(source_identity, str) or not source_identity:
-        raise ValueError("source_identity must be a non-empty string")
-    return hashlib.sha256(source_identity.encode()).hexdigest()[:32]
 
 
 @dataclass(frozen=True, slots=True)
@@ -800,7 +795,6 @@ class KnowledgeBase:
                     raise RuntimeError(
                         f"KnowledgeBase '{self.id}' must be persisted before source documents can be indexed"
                     )
-                self._apply_global_chunk_numbering(docs_to_embed)
                 source = self.source
                 vectors = await self._embed_chunks(
                     docs_to_embed, lambda source_file: source.get_source_document(source_file).content
@@ -861,13 +855,10 @@ class KnowledgeBase:
                             f"knowledge source did not publish an exact source document for '{effective_source_file}'"
                         )
 
-                    canonical_key = f"{self.id}/{effective_source_file}"
-                    document_uuid = uuid.uuid5(uuid.NAMESPACE_URL, canonical_key).hex
-
                     document_id = (
                         source_record.document_id
                         if source_record is not None
-                        else _document_id_for_source_identity(effective_source_file)
+                        else document_id_for_source_identity(effective_source_file)
                     )
                     indexed_document_ids.add(document_id)
 
@@ -893,11 +884,6 @@ class KnowledgeBase:
                             f"KnowledgeBase '{self.id}' could not persist source object for '{effective_source_file}'"
                         )
 
-                    for _idx, _chunk in enumerate(doc_chunks):
-                        _chunk.id = f"{self.id}:{document_uuid}:{_idx}"
-                        _chunk.metadata["chunk_index"] = _idx
-                        _chunk.metadata["document_uuid"] = document_uuid
-                        _chunk.metadata["source_file"] = effective_source_file
                     self._stamp_cache_fingerprint(doc_chunks)
                     await self._persist_extracted_source_text(
                         self.source,
@@ -1166,7 +1152,7 @@ class KnowledgeBase:
             if source_file is not None and source_file != source_record.source_file:
                 raise SourceGenerationConflict("Source identity differs from the admitted file")
         s3_service = get_s3_service(self._tenant)
-        document_id = source_record.document_id if source_record else _document_id_for_source_identity(s3_key)
+        document_id = source_record.document_id if source_record else document_id_for_source_identity(s3_key)
         indexed_source_file = source_record.source_file if source_record else (source_file or s3_key)
         source_version = (
             SourceVersion(document_id=document_id, generation=source_record.generation) if source_record else None
@@ -1431,29 +1417,6 @@ class KnowledgeBase:
             )
             for chunk, context in zip(chunks, contexts, strict=True):
                 chunk.metadata["context"] = context[: self.context_max_chars].rstrip()
-
-    def _apply_global_chunk_numbering(self, documents: list[BaseDocument]) -> None:
-        """Apply global chunk numbering across all documents."""
-        doc_groups: dict[str, list[BaseDocument]] = {}
-        for doc in documents:
-            source_file = doc.metadata.get("source_file", "unknown")
-            if source_file not in doc_groups:
-                doc_groups[source_file] = []
-            doc_groups[source_file].append(doc)
-
-        global_chunk_index = 0
-        total_chunks = len(documents)
-
-        for source_file in sorted(doc_groups.keys()):
-            doc_list = doc_groups[source_file]
-            doc_list.sort(key=lambda d: d.metadata.get("chunk_index", 0))
-
-            for doc in doc_list:
-                doc.chunk_index = global_chunk_index
-                doc.metadata["chunk_index"] = global_chunk_index
-                doc.metadata["kb_chunk_index"] = global_chunk_index
-                doc.metadata["total_kb_chunks"] = total_chunks
-                global_chunk_index += 1
 
     async def search(
         self,

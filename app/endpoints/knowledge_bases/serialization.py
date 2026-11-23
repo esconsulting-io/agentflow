@@ -67,13 +67,9 @@ def document_to_chunk(
 
     stored_chunk_index = metadata.get("chunk_index")
     if stored_chunk_index is None:
-        stored_chunk_index = metadata.get("kb_chunk_index")
-    if stored_chunk_index is None:
         stored_chunk_index = chunk_data.get("chunk_index")
     if stored_chunk_index is None:
         stored_chunk_index = metadata.get("chunk_number")
-    # ``kb_chunk_index`` is the KB-wide position and ``chunk_number`` the per-document position; the first present
-    # key is the chunk's public index.
     canonical_chunk_index = explicit_chunk_index(stored_chunk_index)
     chunk_index = canonical_chunk_index if canonical_chunk_index is not None else 0
 

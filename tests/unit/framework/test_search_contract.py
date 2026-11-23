@@ -98,7 +98,6 @@ def test_multi_kb_result_has_rrf_score_kind_and_canonical_locator() -> None:
                     "kb_id": "kb-1",
                     "document_id": "doc-1",
                     "chunk_index": 3,
-                    "document_uuid": "chunk-7",
                     "rrf_score": 0.0328,
                     "semantic_score": 0.82,
                     "lexical_rank": 0.61,

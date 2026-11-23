@@ -104,17 +104,15 @@ async def _seed_documents(
     embeddings: list[list[float]],
     *,
     document_id: str | None = None,
-    document_uuid: str | None = None,
 ) -> None:
-    document_uuid = document_uuid or uuid.uuid4().hex
-    document_id = document_id or document_uuid
+    document_id = document_id or uuid.uuid4().hex
     await database.add_document_chunks(
         document_id=document_id,
         chunks=[
             Document(
                 id=f"seed-{document_id}-{index}",
                 content=content,
-                metadata={"document_uuid": document_uuid, "chunk_index": index},
+                metadata={"chunk_index": index},
             )
             for index, content in enumerate(contents)
         ],
@@ -129,7 +127,6 @@ async def _seed_document(
     database: PGVectorDB,
     *,
     document_id: str,
-    document_uuid: str,
     contents: list[str],
 ) -> None:
     unit_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
@@ -138,7 +135,6 @@ async def _seed_document(
         contents,
         [unit_embedding for _content in contents],
         document_id=document_id,
-        document_uuid=document_uuid,
     )
 
 
@@ -287,23 +283,19 @@ async def test_live_multi_kb_neighbors_remain_with_each_distinct_source(processi
     database_a = await _fresh_database(processing_tenant)
     database_b = await _fresh_database(processing_tenant)
     shared_document_id = "shared-document"
-    shared_document_uuid = "shared-document-uuid"
     await _seed_document(
         database_a,
         document_id="a-distractor",
-        document_uuid="a-distractor-uuid",
         contents=["target target target distractor from A"],
     )
     await _seed_document(
         database_a,
         document_id=shared_document_id,
-        document_uuid=shared_document_uuid,
         contents=["target shared answer from A", "neighbor only in A"],
     )
     await _seed_document(
         database_b,
         document_id=shared_document_id,
-        document_uuid=shared_document_uuid,
         contents=["target shared answer from B", "neighbor only in B"],
     )
 
@@ -344,13 +336,11 @@ async def test_live_multi_query_rrf_uses_the_request_rrf_k(processing_tenant) ->
     await _seed_document(
         database,
         document_id="alpha-document",
-        document_uuid="alpha-document-uuid",
         contents=["alpha result"],
     )
     await _seed_document(
         database,
         document_id="beta-document",
-        document_uuid="beta-document-uuid",
         contents=["beta result"],
     )
     kb = make_knowledge_base(name="live-multi-query", description="test", source_paths=[], tenant="tenant-a")
@@ -384,13 +374,11 @@ async def test_live_cross_kb_rrf_preserves_distinct_stored_sources_and_request_k
     await _seed_document(
         database_a,
         document_id="shared-policy",
-        document_uuid="shared-document-uuid",
         contents=["target policy requires manager approval"],
     )
     await _seed_document(
         database_b,
         document_id="shared-policy",
-        document_uuid="shared-document-uuid",
         contents=["target policy requires manager approval"],
     )
     kb_a = make_knowledge_base(name="rrf-kb-a", description="test", source_paths=[], tenant="tenant-a")
@@ -410,8 +398,8 @@ async def test_live_cross_kb_rrf_preserves_distinct_stored_sources_and_request_k
 
     assert [result["score"] for result in response["results"]] == [0.5, 0.5]
     assert {result["chunk"]["id"] for result in response["results"]} == {
-        f"{database_a.kb_id}:shared-document-uuid:0",
-        f"{database_b.kb_id}:shared-document-uuid:0",
+        f"{database.kb_id}:{uuid.uuid5(uuid.NAMESPACE_URL, f'{database.kb_id}/shared-policy.txt').hex}:0"
+        for database in (database_a, database_b)
     }
     assert all(
         result["chunk"]["content"] == "target policy requires manager approval" for result in response["results"]
@@ -461,7 +449,6 @@ async def test_live_explicit_rerank_fails_without_a_configured_reranker(processi
     await _seed_document(
         database,
         document_id="rerank-unconfigured",
-        document_uuid="rerank-unconfigured-uuid",
         contents=["rerank contract test"],
     )
     kb = make_knowledge_base(name="live-no-reranker", description="test", source_paths=[], tenant="tenant-a")
@@ -487,7 +474,6 @@ async def test_live_mmr_failure_is_not_replaced_with_unranked_results(processing
     await _seed_document(
         database,
         document_id="mmr-failure",
-        document_uuid="mmr-failure-uuid",
         contents=["semantic failure target"],
     )
     kb = make_knowledge_base(name="live-mmr-failure", description="test", source_paths=[], tenant="tenant-a")
@@ -513,7 +499,6 @@ async def test_live_neighbor_failure_is_not_replaced_with_unexpanded_results(pro
     await _seed_document(
         database,
         document_id="neighbor-failure",
-        document_uuid="neighbor-failure-uuid",
         contents=["neighbor failure target", "neighbor failure context"],
     )
     kb = make_knowledge_base(name="live-neighbor-failure", description="test", source_paths=[], tenant="tenant-a")
@@ -534,7 +519,6 @@ async def test_live_neighbor_count_honors_the_api_bound_of_ten(processing_tenant
     await _seed_document(
         database,
         document_id="neighbor-bound",
-        document_uuid="neighbor-bound-uuid",
         contents=[
             "center retrieval target" if index == center_index else f"context chunk {index}" for index in range(21)
         ],

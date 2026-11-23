@@ -13,7 +13,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import json
 from typing import TYPE_CHECKING, Any, Literal, cast
-from urllib.parse import urlparse
 import uuid
 
 import asyncpg
@@ -123,31 +122,13 @@ async def _require_iterative_index_scan(conn: asyncpg.Connection) -> None:
     _iterative_scan_verified_tenants.add(tenant)
 
 
-def _canonical_document_uuid_source(source_file: str | None, document_id: str) -> str:
-    canonical_source = source_file or document_id
-    parsed = urlparse(canonical_source)
-    if parsed.scheme in {"http", "https"} and parsed.netloc:
-        return canonical_source
-    return document_id
+def _document_uuid(*, kb_id: str, source_file: str) -> str:
+    """The document segment of chunk ids: ``uuid5`` of ``{kb_id}/{source_file}``.
 
-
-def _document_uuid_for_source(
-    *,
-    kb_id: str,
-    source_file: str | None,
-    document_id: str,
-    chunks: list[Document],
-) -> str:
-    if chunks:
-        metadata = chunks[0].metadata or {}
-        if "document_uuid" in metadata:
-            document_uuid = metadata["document_uuid"]
-            if not isinstance(document_uuid, str) or not document_uuid or document_uuid != document_uuid.strip():
-                raise ValueError("document_uuid metadata must be a non-empty, trimmed string")
-            return document_uuid
-
-    canonical_source = _canonical_document_uuid_source(source_file, document_id)
-    return uuid.uuid5(uuid.NAMESPACE_URL, f"{kb_id}/{canonical_source}").hex
+    Chunk ``i`` of a document is stored as ``{kb_id}:{document_uuid}:{i}``, so a source keeps its chunk ids
+    whichever path (full build, incremental add, reindex) writes it.
+    """
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"{kb_id}/{source_file}").hex
 
 
 class PGVectorDB:
@@ -237,12 +218,7 @@ class PGVectorDB:
         def storage_literal(vector: list[float]) -> str:
             return _vec_to_literal(pad_to_storage_dimension(vector, native_dimension=native_dimension))
 
-        document_uuid = _document_uuid_for_source(
-            kb_id=self.kb_id,
-            source_file=batch.source_file,
-            document_id=batch.document_id,
-            chunks=batch.chunks,
-        )
+        document_uuid = _document_uuid(kb_id=self.kb_id, source_file=batch.source_file)
         field_vectors: dict[str, list[list[float] | None]] = {}
         if batch.title_embeddings is not None and "title" in self.additional_vector_fields:
             field_vectors["title"] = batch.title_embeddings

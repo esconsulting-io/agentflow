@@ -31,6 +31,13 @@ SOURCE_FILE_COLUMNS = (
 )
 
 
+def document_id_for_source_identity(source_identity: str) -> str:
+    """The stored ``document_id`` of the source with this identity (object key, URL or source path)."""
+    if not isinstance(source_identity, str) or not source_identity:
+        raise ValueError("source_identity must be a non-empty string")
+    return hashlib.sha256(source_identity.encode()).hexdigest()[:32]
+
+
 def _require_exact_document_id(value: str) -> str:
     if value != value.strip():
         raise ValueError("document_id must be an exact non-empty identifier")
