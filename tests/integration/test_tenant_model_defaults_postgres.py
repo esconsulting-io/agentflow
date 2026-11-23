@@ -11,6 +11,7 @@ import pytest_asyncio
 
 from framework.database.connection import close_database, get_current_tenant, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.llm import model_registry
 from framework.llm.model_registry import get_default_enabled_model_ids
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -40,9 +41,12 @@ async def selection(provisioner, tenant):
     connection = await connect(provisioner, tenant)
     try:
         row = await connection.fetchrow(
-            "SELECT llm_enabled_models, llm_helper_models, llm_enabled_embedding_models FROM tenant_config"
+            "SELECT llm_enabled_models, llm_helper_models, llm_enabled_embedding_models, "
+            "default_image_generation_model FROM tenant_config"
         )
-        return {key: json.loads(value) for key, value in row.items()}
+        return {
+            key: value if key == "default_image_generation_model" else json.loads(value) for key, value in row.items()
+        }
     finally:
         await connection.close()
 
@@ -70,6 +74,8 @@ async def test_new_tenant_uses_current_defaults_and_reprovision_preserves_saved_
     assert result["data_seeded"] is False
     defaults = await selection(provisioner, new_tenant)
     assert defaults["llm_enabled_models"] == list(get_default_enabled_model_ids())
+    # The current catalog defaults enable no image model, so a new workspace has no default image model.
+    assert defaults["default_image_generation_model"] is None
     assert {
         "openai/gpt-6-astra",
         "openai/gpt-6.1-sol",
@@ -126,3 +132,22 @@ async def test_model_initialization_failure_stops_provisioning(provisioning_data
         await provisioner.provision_tenant(tenant, provision_s3_bucket=False)
     seed.assert_not_awaited()
     assert get_current_tenant() is None
+
+
+async def test_new_tenant_default_image_model_is_the_first_image_model_the_catalog_defaults_enable(
+    provisioning_databases, monkeypatch
+):
+    """Fails when provisioning leaves a new workspace without a default image model although the catalog defaults
+    enable an image model, or picks one other than the first enabled image model in catalog order."""
+    provisioner, (tenant, _) = provisioning_databases
+    catalog_defaults = get_default_enabled_model_ids()
+    gemini_image, openai_image = model_registry.get_image_generation_model_ids()
+    monkeypatch.setattr(
+        model_registry, "get_default_enabled_model_ids", lambda: (*catalog_defaults, openai_image, gemini_image)
+    )
+
+    await provisioner.provision_tenant(tenant, seed_data=False, provision_s3_bucket=False)
+
+    saved = await selection(provisioner, tenant)
+    assert saved["llm_enabled_models"] == [*catalog_defaults, openai_image, gemini_image]
+    assert saved["default_image_generation_model"] == gemini_image

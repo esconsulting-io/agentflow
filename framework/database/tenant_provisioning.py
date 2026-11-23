@@ -240,7 +240,8 @@ class TenantProvisioner:
             raise
 
     async def initialize_model_defaults(self, tenant: str) -> None:
-        """Save current model defaults for a database created by this provision call.
+        """Save current model defaults for a database created by this provision call: the enabled model selection and
+        the workspace default image model it implies.
 
         Historical migrations retain their original model snapshots. Call this
         only after migrating a newly created database so retries and existing
@@ -248,10 +249,15 @@ class TenantProvisioner:
         existing caller-owned rollback contract.
         """
         from framework.extensions.loader import load_configured_extensions
-        from framework.llm.model_registry import get_default_enabled_model_ids
+        from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
 
         tenant = validate_tenant_name(tenant)
         load_configured_extensions()
+        enabled_models = get_default_enabled_model_ids()
+        # The workspace default image model is the first image model, in catalog order, that the defaults enable.
+        default_image_generation_model = next(
+            (model for model in get_image_generation_model_ids() if model in enabled_models), None
+        )
         # Provisioning may target a different server from the runtime DB registry.
         connection = await asyncpg.connect(
             self._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False),
@@ -262,11 +268,12 @@ class TenantProvisioner:
                 row_id = await connection.fetchval(
                     """
                     UPDATE tenant_config
-                    SET llm_enabled_models = $1::jsonb, updated_at = NOW()
+                    SET llm_enabled_models = $1::jsonb, default_image_generation_model = $2, updated_at = NOW()
                     WHERE id = '00000000-0000-0000-0000-000000000001'
                     RETURNING id
                     """,
-                    json.dumps(get_default_enabled_model_ids()),
+                    json.dumps(enabled_models),
+                    default_image_generation_model,
                 )
                 if row_id is None:
                     raise RuntimeError("Tenant configuration row is missing after migrations.")

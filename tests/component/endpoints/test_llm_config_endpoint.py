@@ -1308,7 +1308,7 @@ def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, oper
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
-    error = ModelAccessReferenced([("agent-a", "Support", "openai/gpt-5.4")], [])
+    error = ModelAccessReferenced([("agent-a", "Support", "openai/gpt-5.4")], [], None)
     service = AsyncMock()
     service.set_model_availability.side_effect = error
     service.set_llm_key_mode.side_effect = error

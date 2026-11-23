@@ -214,16 +214,23 @@ __all__ = [
 
 
 class ModelAccessReferenced(ValueError):
-    """Model access cannot be removed while active agents select it or the workspace default council models list it.
+    """Model access cannot be removed while active agents select it, the workspace default council models list it, or
+    it is the workspace default image model.
 
     ``agents`` and ``agent_ids`` name the referring agents; ``model_ids`` holds every referenced model, including the
-    ones only the default council models list.
+    ones only the workspace defaults name.
     """
 
-    def __init__(self, references: list[tuple[str, str, str]], council_model_ids: list[str]) -> None:
+    def __init__(
+        self,
+        references: list[tuple[str, str, str]],
+        council_model_ids: list[str],
+        image_generation_model: str | None,
+    ) -> None:
         self.agents = [{"id": agent_id, "name": name} for agent_id, name, _ in references]
         self.agent_ids = sorted({agent_id for agent_id, _, _ in references})
-        self.model_ids = sorted({model for _, _, model in references} | set(council_model_ids))
+        image_model_ids = {image_generation_model} if image_generation_model is not None else set()
+        self.model_ids = sorted({model for _, _, model in references} | set(council_model_ids) | image_model_ids)
         reasons = []
         if references:
             agents = ", ".join(f"{name} ({agent_id})" for agent_id, name, _ in references)
@@ -235,6 +242,11 @@ class ModelAccessReferenced(ValueError):
             reasons.append(
                 "Cannot remove model access listed in the workspace default council models (default_council_models): "
                 f"{', '.join(council_model_ids)}. Replace these models in the default council models first."
+            )
+        if image_generation_model is not None:
+            reasons.append(
+                "Cannot remove model access to the workspace default image model (default_image_generation_model): "
+                f"{image_generation_model}. Choose a different default image model first."
             )
         super().__init__(" ".join(reasons))
 
@@ -1438,11 +1450,12 @@ class TenantLLMService:
         removed_models: frozenset[str] = frozenset(),
         disabled_providers: frozenset[str] = frozenset(),
     ) -> None:
-        """Refuse removing access to a model an active agent selects or the default council models list.
+        """Refuse removing access to a model an active agent selects, the default council models list, or the
+        workspace default image model names.
 
         Raises:
-            ModelAccessReferenced: An active agent selects a removed model, or the workspace default council models
-                list one.
+            ModelAccessReferenced: An active agent selects a removed model, the workspace default council models list
+                one, or it is the workspace default image model.
         """
         if not removed_models and not disabled_providers:
             return
@@ -1450,23 +1463,28 @@ class TenantLLMService:
         result = await session.execute(
             sa.select(Agent.id, Agent.name, Agent.llm_config).where(Agent.is_active.is_(True)).order_by(Agent.id)
         )
+
+        def removed(model: str) -> bool:
+            return model in removed_models or get_model_provider(model, default="") in disabled_providers
+
         references = []
         for agent_id, name, llm_config in result.all():
             model = llm_config.get("model")
-            if model in removed_models or (model and get_model_provider(model, default="") in disabled_providers):
+            if model and removed(model):
                 references.append((agent_id, name, model))
-        council_models = await session.scalar(
-            sa.select(TenantConfigModel.default_council_models).where(
-                TenantConfigModel.id == uuid.UUID(_TENANT_CONFIG_SINGLETON_ID)
+        council_models, image_generation_model = (
+            await session.execute(
+                sa.select(
+                    TenantConfigModel.default_council_models, TenantConfigModel.default_image_generation_model
+                ).where(TenantConfigModel.id == uuid.UUID(_TENANT_CONFIG_SINGLETON_ID))
             )
+        ).one()
+        listed = [model for model in self._validate_persisted_council_models(council_models) if removed(model)]
+        removed_image_model = (
+            image_generation_model if image_generation_model is not None and removed(image_generation_model) else None
         )
-        listed = [
-            model
-            for model in self._validate_persisted_council_models(council_models)
-            if model in removed_models or get_model_provider(model, default="") in disabled_providers
-        ]
-        if references or listed:
-            raise ModelAccessReferenced(references, listed)
+        if references or listed or removed_image_model is not None:
+            raise ModelAccessReferenced(references, listed, removed_image_model)
 
     async def set_model_availability(
         self,
@@ -2006,7 +2024,10 @@ class TenantLLMService:
         *,
         updated_by: str,
     ) -> str | None:
-        """Set an enabled image-generation default; null uses an available provider."""
+        """Set the workspace default image model to an enabled, credentialed image model.
+
+        ``None`` clears it; an image call without a model is then refused until an admin sets one.
+        """
         normalized = validate_image_generation_model_id(model) if model is not None else None
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             policy_state = await self._lock_model_policy_state_in_session(session)

@@ -463,8 +463,8 @@ async def resolve_default_model(
 
 
 async def resolve_default_image_generation_model(tenant_id: str | None) -> str | None:
-    """The image-generation model an unset image-model argument runs on: the tenant's default image model, resolved
-    as the image generation service resolves it. ``None`` when no image model resolves."""
+    """The image-generation model an unset image-model argument runs on: the workspace default image model, resolved
+    as the image generation service resolves it. ``None`` when that default is unset or unavailable."""
     from framework.llm.image_generation import ImageGenerationError
     from framework.services.image_generation_service import resolve_image_generation_model
 
@@ -479,7 +479,8 @@ async def resolve_default_image_generation_model(tenant_id: str | None) -> str |
 @dataclass(frozen=True, slots=True)
 class WorkspaceModels:
     """The models a workspace's tool model arguments resolve against: the model an unset argument of each kind runs
-    on (``None`` when none resolves), and the image-generation models its model settings enable."""
+    on (the default chat model, ``None`` when none resolves; the workspace default image model, ``None`` when unset),
+    and the image-generation models its model settings enable."""
 
     defaults: Mapping[ModelArgumentKind, str | None]
     image_generation_models: tuple[str, ...]
@@ -491,20 +492,14 @@ async def resolve_workspace_models(tenant_id: str, *, principal: Any, policy: Te
     Image models come from the model settings alone: provider credentials are checked when a tool runs, so a
     workspace whose key is missing still lists its tools.
     """
-    from framework.services.image_generation_service import (
-        choose_image_generation_model,
-        enabled_image_generation_models,
-    )
+    from framework.services.image_generation_service import enabled_image_generation_models
 
-    image_models = enabled_image_generation_models(policy)
     return WorkspaceModels(
         defaults={
             "chat_model": await resolve_default_model(tenant_id, principal=principal, policy=policy),
-            "image_generation_model": choose_image_generation_model(
-                policy.default_image_generation_model, image_models
-            ),
+            "image_generation_model": policy.default_image_generation_model,
         },
-        image_generation_models=tuple(image_models),
+        image_generation_models=tuple(enabled_image_generation_models(policy)),
     )
 
 

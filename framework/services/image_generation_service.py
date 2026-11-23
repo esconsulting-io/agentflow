@@ -73,36 +73,24 @@ async def available_image_generation_models(
     return available
 
 
-def choose_image_generation_model(requested: str | None, available: list[str]) -> str | None:
-    """The tenant's image model: its chosen default when available, else the first available model.
-
-    ``None`` when the chosen default is unavailable or, with no default, when nothing is available.
-    """
-    if requested is not None:
-        return requested if requested in available else None
-    return available[0] if available else None
-
-
 async def resolve_image_generation_model(tenant_id: str, model: str | None) -> str:
-    """The image-generation model one call runs on: ``model`` when given, else the tenant's image model
-    (:func:`choose_image_generation_model`).
+    """The image-generation model one call runs on: ``model`` when given, else the workspace default image model.
 
     Raises:
-        ImageGenerationError: That model is disabled for the tenant or its provider credentials are unavailable, or
-            the tenant has no image-generation model. The message lists the image models the tenant can run.
+        ImageGenerationError: No model is given and the workspace has no default image model, or the model is
+            disabled for the tenant or its provider credentials are unavailable. An unavailable model's message lists
+            the image models the tenant can run.
     """
     configurations, policy, _ = await get_tenant_llm_service().get_model_configuration_snapshot(tenant_id)
     requested = model if model is not None else policy.default_image_generation_model
-    if requested is not None:
-        validate_image_generation_model_id(requested)
-    available = await available_image_generation_models(tenant_id, policy=policy, configurations=configurations)
-    chosen = choose_image_generation_model(requested, available)
-    if chosen is not None:
-        return chosen
     if requested is None:
         raise ImageGenerationError(
-            "No image-generation model is configured. Choose one in LLM settings and configure its provider."
+            "No default image model is set for this workspace. A workspace admin must choose one in LLM settings."
         )
+    validate_image_generation_model_id(requested)
+    available = await available_image_generation_models(tenant_id, policy=policy, configurations=configurations)
+    if requested in available:
+        return requested
     available_label = f"Available image models: {', '.join(available) or '(none)'}."
     if not policy.is_model_enabled(requested):
         raise ImageGenerationError(

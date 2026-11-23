@@ -111,7 +111,6 @@ from framework.services.bedrock_llm import (
 )
 from framework.services.image_generation_service import (
     available_image_generation_models,
-    choose_image_generation_model,
 )
 from framework.services.tenant_external_api_key_service import (
     get_tenant_external_api_key_service,
@@ -1086,9 +1085,11 @@ class LLMConfigListResponse(BaseModel):
     )
     default_reflection_model: str | None
     resolved_reflection_model: str | None
-    default_image_generation_model: str | None
+    default_image_generation_model: str | None = Field(
+        description="Workspace default image model, which an image call without a model runs on; null when unset."
+    )
     resolved_image_generation_model: str | None = Field(
-        description="The image model the image tool uses now; null when none is available."
+        description="The workspace default image model when it is available now; null when unset or unavailable."
     )
     available_image_generation_models: list[str]
     default_council_models: list[str] = Field(
@@ -1397,8 +1398,8 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         default_reflection_model=visible_default_reflection_model,
         resolved_reflection_model=resolved_reflection_model,
         default_image_generation_model=policy.default_image_generation_model,
-        resolved_image_generation_model=choose_image_generation_model(
-            policy.default_image_generation_model, image_models
+        resolved_image_generation_model=(
+            policy.default_image_generation_model if policy.default_image_generation_model in image_models else None
         ),
         available_image_generation_models=image_models,
         default_council_models=list(policy.default_council_models),

@@ -74,8 +74,8 @@ async def generate_image(
     try:
         image_model = await resolve_image_generation_model(identity.tenant_id, model)
     except ImageGenerationError as error:
-        # The framework fills an unset model with the workspace default before the tool runs, so ``model`` is
-        # unset only when the workspace has no image model; that error is the tool's own failure.
+        # The framework fills an unset model with the workspace default image model before the tool runs, so
+        # ``model`` is unset only when that default is unset or unavailable; that error is the tool's own failure.
         if model is None:
             raise
         raise ModelArgumentUnavailableError(

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import sqlalchemy as sa
 
+from framework.database.migration_models import TenantConfigModel
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService, _TenantModelPolicyState
 
 
@@ -60,13 +61,14 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
             session = MagicMock()
 
             async def execute(statement, *args):
+                if isinstance(statement, sa.sql.Select) and TenantConfigModel.__table__ in statement.get_final_froms():
+                    # No workspace default council model or default image model is removed by these writes.
+                    return MagicMock(one=MagicMock(return_value=([], None)))
                 if isinstance(statement, sa.sql.Select):
                     return connection.execute(statement, *args)
                 return MagicMock()
 
             session.execute = AsyncMock(side_effect=execute)
-            # The workspace default council models list no model these writes remove.
-            session.scalar = AsyncMock(return_value=[])
             session.commit = AsyncMock()
             session.__aenter__ = AsyncMock(return_value=session)
             session.__aexit__ = AsyncMock(return_value=False)
@@ -96,7 +98,7 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
             assert caught.value.agent_ids == [f"agent-{index:02}" for index in range(agent_count)]
             assert caught.value.model_ids == [model]
             assert "Select a different model for these agents first." in str(caught.value)
-            assert session.execute.await_count == 1
+            assert session.execute.await_count == 2
             session.commit.assert_not_awaited()
 
             # Once all references are inactive, removing access is permitted.
@@ -134,9 +136,9 @@ async def test_byo_access_removal_keeps_referenced_configuration_intact(operatio
     agent_result = MagicMock()
     agent_result.all.return_value = [("agent-a", "Support", {"model": model})]
     session = MagicMock()
-    session.execute = AsyncMock(side_effect=[config_result, agent_result])
-    # The workspace default council models list no model these writes remove.
-    session.scalar = AsyncMock(return_value=[])
+    # No workspace default council model or default image model is removed by these writes.
+    workspace_defaults_result = MagicMock(one=MagicMock(return_value=([], None)))
+    session.execute = AsyncMock(side_effect=[config_result, agent_result, workspace_defaults_result])
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)

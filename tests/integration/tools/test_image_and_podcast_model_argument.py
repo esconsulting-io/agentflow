@@ -97,7 +97,7 @@ class _Dispatched:
 @pytest_asyncio.fixture
 async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) -> AsyncIterator[_Workspace]:
     """A bootstrapped, funded tenant whose MainAgent has both tools, with OpenAI, Anthropic and Gemini platform keys,
-    both image models enabled and no default image model chosen (the first available image model runs)."""
+    both image models enabled and the Gemini image model as the workspace default image model."""
     from config import settings as config_settings
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
     from framework.utils import redis_pool
@@ -120,6 +120,7 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
         enabled_models=sorted(policy.enabled_models | {_GEMINI_IMAGE, _OPENAI_IMAGE}),
         updated_by="admin",
     )
+    await service.set_default_image_generation_model(processing_tenant, _GEMINI_IMAGE, updated_by="admin")
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
     image_row = await ToolService.get_tool_by_name("generate_image")
@@ -315,6 +316,7 @@ async def test_image_model_the_workspace_cannot_run_is_refused_without_a_substit
     """Fails when a disabled image model or a chat model reaches the image provider, leaves an artifact behind, or is
     refused without the reason and the image models the workspace can run."""
     service = get_tenant_llm_service()
+    await service.set_default_image_generation_model(workspace.tenant, _OPENAI_IMAGE, updated_by="admin")
     policy = await service.get_model_policy(workspace.tenant)
     await service.set_model_availability(
         workspace.tenant,
@@ -499,7 +501,8 @@ async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tool
     processing_tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a workspace on its own provider keys, with an image model enabled but no usable key for it, cannot
-    load its tools list, or the catalog offers other image models than the ones its settings enable."""
+    load its tools list, the catalog offers other image models than the ones its settings enable, or the catalog
+    reports a default image model while the workspace has none."""
     import uuid
 
     import sqlalchemy as sa
@@ -541,5 +544,66 @@ async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tool
         "kind": "enum",
         "options": [_OPENAI_IMAGE],
         "nullable": True,
-        "resolved_default": _OPENAI_IMAGE,
+        "resolved_default": None,
     }
+
+
+async def test_image_call_without_a_workspace_default_image_model_is_refused_without_a_substitute(
+    workspace: _Workspace,
+) -> None:
+    """Fails when an image call without ``model`` in a workspace with no default image model reaches the image
+    provider on any model, leaves an artifact behind, is refused without telling the agent an admin must choose the
+    default, or when the config API and the tool catalog report a default image model the workspace does not have."""
+    from tests.integration.tools.test_model_council_models import _llm_config_client
+
+    await get_tenant_llm_service().set_default_image_generation_model(workspace.tenant, None, updated_by="admin")
+
+    refused = await _dispatch(workspace, "generate_image", _IMAGE_ARGUMENTS)
+    async with _llm_config_client(workspace.tenant) as client:
+        config = (await client.get("/api/v1/llm/config")).json()
+    catalog_entry = await _catalog_model_argument(workspace, "generate_image")
+
+    assert refused.error()["error_message"] == (
+        "No default image model is set for this workspace. A workspace admin must choose one in LLM settings."
+    )
+    assert refused.live_input == _IMAGE_ARGUMENTS
+    assert workspace.image_requests == []
+    assert await _artifacts(workspace.tenant, workspace.conversation_id) == []
+    assert (config["default_image_generation_model"], config["resolved_image_generation_model"]) == (None, None)
+    assert catalog_entry["resolved_default"] is None
+
+
+async def test_disabling_the_workspace_default_image_model_is_refused_like_an_agent_selected_model(
+    workspace: _Workspace,
+) -> None:
+    """Fails when model availability can be updated to disable the workspace default image model, when the refusal is
+    not the agent-reference conflict (409 ``model_access_referenced``, same shape) naming
+    default_image_generation_model and the model, or when the refused update is saved anyway."""
+    from tests.integration.tools.test_model_council_models import _llm_config_client
+
+    async with _llm_config_client(workspace.tenant) as client:
+        before = (await client.get("/api/v1/llm/config")).json()
+        refused = await client.put(
+            "/api/v1/llm/config/availability",
+            json={
+                "disabled_providers": [],
+                "enabled_models": [model for model in before["enabled_models"] if model != _GEMINI_IMAGE],
+            },
+        )
+        after = (await client.get("/api/v1/llm/config")).json()
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == {
+        "code": "model_access_referenced",
+        "message": (
+            "Cannot remove model access to the workspace default image model (default_image_generation_model): "
+            f"{_GEMINI_IMAGE}. Choose a different default image model first."
+        ),
+        "agent_ids": [],
+        "agents": [],
+        "model_ids": [_GEMINI_IMAGE],
+    }
+    assert (after["enabled_models"], after["default_image_generation_model"]) == (
+        before["enabled_models"],
+        _GEMINI_IMAGE,
+    )
