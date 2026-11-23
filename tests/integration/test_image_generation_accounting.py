@@ -238,24 +238,24 @@ async def test_image_tool_uses_tenant_default_or_available_provider(processing_t
         updated_by="admin",
     )
     # A Google-only tenant can use the shared tool without an OpenAI key.
-    assert await images.resolve_image_generation_model(processing_tenant) == "gemini/gemini-3.1-flash-image"
+    assert await images.resolve_image_generation_model(processing_tenant, None) == "gemini/gemini-3.1-flash-image"
     with pytest.raises(ValueError, match="'openai/gpt-image-1.5' is not available in this tenant"):
         await service.set_default_image_generation_model(processing_tenant, "openai/gpt-image-1.5", updated_by="admin")
     keys["openai"] = "openai-test-only"
     await service.set_default_image_generation_model(
         processing_tenant, "gemini/gemini-3.1-flash-image", updated_by="admin"
     )
-    assert await images.resolve_image_generation_model(processing_tenant) == "gemini/gemini-3.1-flash-image"
+    assert await images.resolve_image_generation_model(processing_tenant, None) == "gemini/gemini-3.1-flash-image"
     await service.set_default_image_generation_model(processing_tenant, "openai/gpt-image-1.5", updated_by="admin")
-    assert await images.resolve_image_generation_model(processing_tenant) == "openai/gpt-image-1.5"
+    assert await images.resolve_image_generation_model(processing_tenant, None) == "openai/gpt-image-1.5"
     # Explicit defaults must fail when disabled, rather than silently change the provider charged.
     async with get_async_session() as session:
         await session.execute(sa.text("UPDATE tenant_config SET llm_disabled_providers='[\"openai\"]'::jsonb"))
         await session.commit()
     with pytest.raises(images.ImageGenerationError, match="disabled or not allowed"):
-        await images.resolve_image_generation_model(processing_tenant)
+        await images.resolve_image_generation_model(processing_tenant, None)
     await service.set_default_image_generation_model(processing_tenant, None, updated_by="admin")
-    assert await images.resolve_image_generation_model(processing_tenant) == "gemini/gemini-3.1-flash-image"
+    assert await images.resolve_image_generation_model(processing_tenant, None) == "gemini/gemini-3.1-flash-image"
     await service.set_default_image_generation_model(
         processing_tenant, "gemini/gemini-3.1-flash-image", updated_by="admin"
     )
@@ -267,6 +267,6 @@ async def test_image_tool_uses_tenant_default_or_available_provider(processing_t
         updated_by="admin",
     )
     with pytest.raises(images.ImageGenerationError, match="disabled or not allowed"):
-        await images.resolve_image_generation_model(processing_tenant)
+        await images.resolve_image_generation_model(processing_tenant, None)
     with pytest.raises(ValueError, match="does not support image generation"):
         await service.set_default_image_generation_model(processing_tenant, "openai/gpt-5.4-mini", updated_by="admin")

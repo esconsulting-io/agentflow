@@ -19,6 +19,11 @@ from sqlalchemy import text
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.llm.model_registry import (
+    get_model_provider,
+    get_supported_model_ids,
+    supports_json_schema_response_format,
+)
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.models.agent_models import AgentConfig
 from framework.registry import TenantToolState
@@ -370,7 +375,8 @@ async def _system_tool(client: AsyncClient, name: str) -> dict:
 async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_defaults(
     client: AsyncClient, agent: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an invalid lock is saved, a save does not replace the whole map, a system-tool sync drops a lock,
+    """Fails when an invalid lock or a lock on a model the workspace has not enabled is saved, a save does not
+    replace the whole map, a system-tool sync drops a lock,
     a lockable argument reports a default other than the value a run would use, or a reader who is not a tool admin
     receives the locked values."""
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
@@ -410,6 +416,15 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
     assert (await _system_tool(client, "calculator"))["lockable_arguments"] == []
     path = f"/api/v1/tools/{canvas['id']}"
     custom = await _create(client)
+    image = await _system_tool(client, "generate_image")
+    # Valid for the argument's type, but its provider has no platform key here, so the workspace has not enabled it.
+    not_enabled_chat_model = next(
+        model
+        for model in get_supported_model_ids()
+        if supports_json_schema_response_format(model) and get_model_provider(model, default=None) == "xai"
+    )
+    assert not policy.is_model_enabled(not_enabled_chat_model)
+    assert not policy.is_model_enabled("gemini/gemini-3.1-flash-image")
 
     for target, locked_arguments, reason in [
         (path, {"palette": "dark"}, "Tool 'create_html_canvas' has no argument 'palette'"),
@@ -426,6 +441,18 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
             f"/api/v1/tools/{custom['id']}",
             {"value": 5},
             f"Locked value for argument 'value' of tool '{custom['name']}' is invalid",
+        ),
+        (
+            path,
+            {"model": not_enabled_chat_model},
+            f"Locked value for argument 'model' of tool 'create_html_canvas' is invalid: model "
+            f"'{not_enabled_chat_model}' is not enabled in this workspace",
+        ),
+        (
+            f"/api/v1/tools/{image['id']}",
+            {"model": "gemini/gemini-3.1-flash-image"},
+            "Locked value for argument 'model' of tool 'generate_image' is invalid: model "
+            "'gemini/gemini-3.1-flash-image' is not enabled in this workspace",
         ),
     ]:
         refused = await client.patch(target, json={"locked_arguments": locked_arguments})

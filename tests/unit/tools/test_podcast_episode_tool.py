@@ -5,7 +5,7 @@ from decimal import Decimal
 import json
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -659,7 +659,7 @@ def test_create_podcast_episode_exposes_voice_dropdown_enums_and_no_model_choice
     assert _schema_enum(schema, "voice_b_id") == ["eve", "ara", "rex", "sal", "leo"]
 
 
-async def test_generate_script_resolves_schema_model_and_uses_long_tool_request_timeout(monkeypatch):
+async def test_generate_script_writes_with_the_resolved_model_and_long_tool_request_timeout(monkeypatch):
     captured_kwargs: dict[str, object] = {}
     script_payload = {
         "title": "Renewal Briefing",
@@ -679,21 +679,13 @@ async def test_generate_script_resolves_schema_model_and_uses_long_tool_request_
 
     monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
 
-    with (
-        patch.object(
-            podcast_module.ServiceRegistry,
-            "get",
-            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
-        ),
-        patch.object(
-            podcast_module,
-            "resolve_tenant_model",
-            new=create_autospec(
-                podcast_module.resolve_tenant_model, return_value=SimpleNamespace(model="xai/grok-4.3")
-            ),
-        ) as resolve_model,
+    with patch.object(
+        podcast_module.ServiceRegistry,
+        "get",
+        return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
     ):
         generated = await podcast_module._generate_script(
+            script_model="xai/grok-4.3",
             brief="Make a podcast",
             source_context=None,
             title=None,
@@ -703,7 +695,7 @@ async def test_generate_script_resolves_schema_model_and_uses_long_tool_request_
             voice_b_id="rex",
         )
 
-    resolve_model.assert_awaited_once_with("tenant-a", None, task="podcast script writing", require_json_schema=True)
+    assert (captured_kwargs["model"], generated["script_model"]) == ("xai/grok-4.3", "xai/grok-4.3")
     assert generated["title"] == "Renewal Briefing"
     assert captured_kwargs["request_timeout"] == podcast_module.LLM_LONG_TOOL_REQUEST_TIMEOUT
 

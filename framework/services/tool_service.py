@@ -1172,10 +1172,16 @@ class ToolService:
         the transaction.
 
         Raises:
-            ValueError: A setting does not fit the tool's arguments, or an argument is both fixed and bound.
+            ValueError: A setting does not fit the tool's arguments, an argument is both fixed and bound, or a
+                model argument is fixed to a model the workspace has not enabled.
         """
+        from framework.database.connection import get_current_tenant
         from framework.registry import tool_registry
-        from framework.tools.argument_locks import validate_bound_arguments, validate_locked_arguments
+        from framework.tools.argument_locks import (
+            require_enabled_model_locks,
+            validate_bound_arguments,
+            validate_locked_arguments,
+        )
 
         tool = await ToolService._get_tool_in_session(session, tool_id)
         if tool is None:
@@ -1193,6 +1199,12 @@ class ToolService:
             runtime,
             locked_arguments if locked_arguments is not None else tool.configuration.get(LOCKED_ARGUMENTS_KEY, {}),
         )
+        if locked_arguments is not None and fixed:
+            # The tenant whose database ``session`` reads, whose model settings a fixed model must be enabled in.
+            tenant_id = get_current_tenant()
+            if tenant_id is None:
+                raise LookupError("Saving a tool's locked arguments requires a tenant context")
+            await require_enabled_model_locks(runtime, fixed, tenant_id=tenant_id, session=session)
         bound = validate_bound_arguments(
             runtime,
             bound_arguments if bound_arguments is not None else tool.configuration.get(BOUND_ARGUMENTS_KEY, {}),

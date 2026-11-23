@@ -31,6 +31,7 @@ from framework.attachments import ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import JsonSchemaModelArgument
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -48,6 +49,7 @@ from framework.services.xai_tts_service import (
     resolve_xai_tts_execution_plan as _resolve_xai_tts_execution_plan,
     synthesize_xai_tts_segment as _synthesize_segment,
 )
+from framework.tools.argument_locks import resolve_chat_model_argument
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -374,8 +376,33 @@ def _script_response_payload(
     }
 
 
+async def _resolve_script_model(model: str | None) -> str:
+    """The chat model the script is written with, from the call's model argument.
+
+    The framework fills an unset ``model`` with the workspace default before the tool runs, so it is unset only
+    when no default resolves; this resolution then raises why. A model the tenant cannot run is refused, never
+    replaced.
+    """
+    if model is not None:
+        resolved = await resolve_chat_model_argument(
+            model, argument="model", tool_name=_TOOL_NAME, purpose="write this podcast script"
+        )
+        return resolved.model
+    try:
+        resolved = await resolve_tenant_model(
+            get_tenant_id(),
+            None,
+            task="podcast script writing",
+            require_json_schema=True,
+        )
+    except TenantModelPolicyError as exc:
+        raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
+    return resolved.model
+
+
 async def _generate_script(
     *,
+    script_model: str,
     brief: str,
     source_context: str | None,
     title: str | None,
@@ -385,16 +412,6 @@ async def _generate_script(
     voice_b_id: str,
 ) -> dict[str, Any]:
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
-    try:
-        resolved_model = await resolve_tenant_model(
-            get_tenant_id(),
-            None,
-            task="podcast script writing",
-            require_json_schema=True,
-        )
-    except TenantModelPolicyError as exc:
-        raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
-    effective_script_model = resolved_model.model
     prompt = _script_prompt(
         brief=brief,
         source_context=truncate_artifact_text(source_context, _SOURCE_CONTEXT_LIMIT),
@@ -403,7 +420,7 @@ async def _generate_script(
         style_instruction=style_instruction,
     )
     llm_config = {
-        "model": effective_script_model,
+        "model": script_model,
         "temperature": 0.7,
         "max_tokens": 12000,
         "response_format": _SCRIPT_SCHEMA,
@@ -436,7 +453,7 @@ async def _generate_script(
     return _script_response_payload(
         parsed,
         title_override=title,
-        script_model=effective_script_model,
+        script_model=script_model,
         voice_a_id=voice_a_id,
         voice_b_id=voice_b_id,
     )
@@ -568,6 +585,7 @@ async def create_podcast_episode(
     voice_a_id: XAITTSVoiceId | None = None,
     voice_b_id: XAITTSVoiceId | None = None,
     language: LanguageCode = _DEFAULT_LANGUAGE,
+    model: JsonSchemaModelArgument | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
@@ -583,6 +601,7 @@ async def create_podcast_episode(
         voice_a_id: Host A xAI voice id; built-in enum values or an 8-character custom id.
         voice_b_id: Host B xAI voice id; built-in enum values or an 8-character custom id.
         language: BCP-47 language code for xAI TTS.
+        model: Script-writing model id enabled in the workspace. Omit unless the user asked for a specific model.
     """
     if not isinstance(brief, str) or not brief.strip():
         raise ToolError("brief is required.", tool_name=_TOOL_NAME)
@@ -602,6 +621,8 @@ async def create_podcast_episode(
     host_a_voice = _voice_id(voice_a_id, _DEFAULT_VOICE_A)
     host_b_voice = _voice_id(voice_b_id, _DEFAULT_VOICE_B)
     language_code = _language_code(language)
+    # Resolved before the artifact row exists, so a refused model leaves nothing behind.
+    script_model = await _resolve_script_model(model)
 
     artifact = await ArtifactService.create_artifact(
         conversation_id=conversation_id,
@@ -646,6 +667,7 @@ async def create_podcast_episode(
             owner_label=_TOOL_NAME,
         )
         content = await _generate_script(
+            script_model=script_model,
             brief=brief,
             source_context=source_context,
             title=title,

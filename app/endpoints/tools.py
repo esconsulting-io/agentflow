@@ -91,8 +91,9 @@ from framework.tools.argument_locks import (
     BOUND_ARGUMENTS_KEY,
     LOCKED_ARGUMENTS_KEY,
     LockableArgument,
+    WorkspaceModels,
     lockable_arguments,
-    resolve_default_model,
+    resolve_workspace_models,
 )
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
@@ -617,7 +618,7 @@ def _tool_fields(
     editable: bool,
     dependencies: _CatalogToolDependencies,
     integrations: ToolIntegrationAvailabilitySnapshot,
-    default_model: str | None,
+    workspace_models: WorkspaceModels | None,
     shows_locks: bool,
 ) -> dict[str, Any]:
     """The ``_ToolFields`` of one catalog row, read from the registered runtime tool when there is one.
@@ -685,16 +686,18 @@ def _tool_fields(
         "locked_arguments": locked_arguments,
         "bound_arguments": bound_arguments,
         "lockable_arguments": (
-            lockable_arguments(runtime, locked_arguments, default_model) if runtime is not None and shows_locks else []
+            lockable_arguments(runtime, locked_arguments, workspace_models)
+            if runtime is not None and workspace_models is not None
+            else []
         ),
     }
 
 
-async def _default_json_schema_model(current_user: AuthenticatedPrincipal, *, session: AsyncSession) -> str | None:
-    """The chat model a run fills into a tool's unset model argument, from one read of the tenant model policy;
-    ``None`` when no model resolves."""
+async def _workspace_models(current_user: AuthenticatedPrincipal, *, session: AsyncSession) -> WorkspaceModels:
+    """The models a run fills into a tool's unset model arguments and the image models a lock may fix, from one read
+    of the tenant model policy."""
     policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name, session=session)
-    return await resolve_default_model(current_user.tenant_name, principal=current_user, policy=policy)
+    return await resolve_workspace_models(current_user.tenant_name, principal=current_user, policy=policy)
 
 
 async def _can_edit_custom_tools(current_user: AuthenticatedPrincipal, rows: Sequence[ToolCatalogRow]) -> bool:
@@ -729,7 +732,7 @@ async def _load_summaries(
         )
         graph = await read_skill_dependency_graph(scoped)
         shows_locks = await _is_tool_admin(current_user)
-        default_model = await _default_json_schema_model(current_user, session=scoped) if shows_locks else None
+        workspace_models = await _workspace_models(current_user, session=scoped) if shows_locks else None
         server_names = await _mcp_server_names(rows, session=scoped)
     editable = await _can_edit_custom_tools(current_user, rows)
     dependencies = [_catalog_tool_dependencies(row) for row in rows]
@@ -744,7 +747,7 @@ async def _load_summaries(
                 editable=editable,
                 dependencies=tool_dependencies,
                 integrations=integrations,
-                default_model=default_model,
+                workspace_models=workspace_models,
                 shows_locks=shows_locks,
             )
         )
@@ -852,7 +855,7 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
             await db.get_agent_refs_by_tool([row.id], session=session), principal=current_user
         )
         graph = await read_skill_dependency_graph(session)
-        default_model = await _default_json_schema_model(current_user, session=session)
+        workspace_models = await _workspace_models(current_user, session=session)
         server_names = await _mcp_server_names(rows, session=session)
     runtime = _runtime_tool(tool)
     examples = runtime.get_examples() if callable(getattr(runtime, "get_examples", None)) else []
@@ -867,7 +870,7 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
             editable=await _can_edit_custom_tools(current_user, rows),
             dependencies=dependencies,
             integrations=await _integration_snapshot([dependencies]),
-            default_model=default_model,
+            workspace_models=workspace_models,
             shows_locks=True,
         ),
         # The runtime caches its OpenAI schema; copy it so a response mutation cannot reach the cache.

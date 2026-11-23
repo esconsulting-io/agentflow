@@ -70,8 +70,9 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Tool argument locks**: a tenant admin fixes an argument of a code-defined tool in
   `tools.configuration["locked_arguments"]` (`PATCH /api/v1/tools/{tool_id}`). A locked argument is absent from the
   model's schema, refused when supplied, and filled in by `Tool.run(locked_arguments=...)` before validation; the tool
-  function reads it as an ordinary argument. An unset model argument (`JsonSchemaModelArgument`) or
-  reasoning-effort argument is filled the same way with the value it runs with (`framework_filled_arguments`), and
+  function reads it as an ordinary argument. An unset model argument (`JsonSchemaModelArgument` for a chat model,
+  `ImageGenerationModelId` for an image model; the type names the kind and its default) or reasoning-effort
+  argument is filled the same way with the value it runs with (`framework_filled_arguments`), and
   a tool call's input shown to people is the emitted arguments plus those filled values; the row replayed to the
   model keeps only what it emitted. Never add a decorator option or a per-tool branch for this: expose the
   choice as a typed optional argument and let `framework/tools/argument_locks.py` handle the lock.

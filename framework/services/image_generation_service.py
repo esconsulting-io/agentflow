@@ -52,19 +52,24 @@ class GeneratedImage:
     model: str
 
 
+def enabled_image_generation_models(policy: TenantModelPolicy) -> list[str]:
+    """The image-generation models the tenant's model settings enable, without checking provider credentials."""
+    return [model for model in get_image_generation_model_ids() if policy.is_model_enabled(model)]
+
+
 async def available_image_generation_models(
     tenant_id: str, *, policy: TenantModelPolicy, configurations: list[LLMConfigurationModel]
 ) -> list[str]:
+    """The enabled image-generation models whose provider credentials resolve for the tenant."""
     service = get_tenant_llm_service()
     snapshot = TenantProviderConfigurationSnapshot(tenant_id, tuple(configurations))
     available = []
-    for model in get_image_generation_model_ids():
-        if policy.is_model_enabled(model):
-            credentials = await service.resolve_litellm_credentials(
-                tenant_id, model, credential_mode=policy.mode, provider_snapshot=snapshot
-            )
-            if credentials.params.get("api_key"):
-                available.append(model)
+    for model in enabled_image_generation_models(policy):
+        credentials = await service.resolve_litellm_credentials(
+            tenant_id, model, credential_mode=policy.mode, provider_snapshot=snapshot
+        )
+        if credentials.params.get("api_key"):
+            available.append(model)
     return available
 
 
@@ -78,22 +83,32 @@ def choose_image_generation_model(requested: str | None, available: list[str]) -
     return available[0] if available else None
 
 
-async def resolve_image_generation_model(tenant_id: str) -> str:
+async def resolve_image_generation_model(tenant_id: str, model: str | None) -> str:
+    """The image-generation model one call runs on: ``model`` when given, else the tenant's image model
+    (:func:`choose_image_generation_model`).
+
+    Raises:
+        ImageGenerationError: That model is disabled for the tenant or its provider credentials are unavailable, or
+            the tenant has no image-generation model. The message lists the image models the tenant can run.
+    """
     configurations, policy, _ = await get_tenant_llm_service().get_model_configuration_snapshot(tenant_id)
-    requested = policy.default_image_generation_model
+    requested = model if model is not None else policy.default_image_generation_model
     if requested is not None:
         validate_image_generation_model_id(requested)
     available = await available_image_generation_models(tenant_id, policy=policy, configurations=configurations)
-    model = choose_image_generation_model(requested, available)
-    if model is not None:
-        return model
-    if requested is not None:
-        if not policy.is_model_enabled(requested):
-            raise ImageGenerationError(f"Image model {requested!r} is disabled or not allowed for this tenant.")
-        raise ImageGenerationError(f"Credentials for selected image model {requested!r} are unavailable.")
-    raise ImageGenerationError(
-        "No image-generation model is configured. Choose one in LLM settings and configure its provider."
-    )
+    chosen = choose_image_generation_model(requested, available)
+    if chosen is not None:
+        return chosen
+    if requested is None:
+        raise ImageGenerationError(
+            "No image-generation model is configured. Choose one in LLM settings and configure its provider."
+        )
+    available_label = f"Available image models: {', '.join(available) or '(none)'}."
+    if not policy.is_model_enabled(requested):
+        raise ImageGenerationError(
+            f"Image model {requested!r} is disabled or not allowed for this tenant. {available_label}"
+        )
+    raise ImageGenerationError(f"Credentials for image model {requested!r} are unavailable. {available_label}")
 
 
 def _request(model: str, prompt: str, options: ImageGenerationOptions, safety_identifier: str):

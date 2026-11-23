@@ -11,7 +11,9 @@ before the call is validated, so the tool receives it like any other argument. I
 *locked arguments* of a tool are its fixed values plus a :class:`SystemValueBinding` for each bound argument, which
 the call resolves from its own runtime context. A model or reasoning-effort argument that the call and the locks
 leave unset is filled the same way with the value it runs with, so the tool receives, and a person reading the call's
-input sees, the concrete model. A person reading the call's input sees a bound argument as its system value's
+input sees, the concrete model. A model argument's type names its kind: a chat model (``JsonSchemaModelArgument``)
+defaults to the workspace's default chat model, an image-generation model (``ImageGenerationModelId``) to the
+workspace's default image model. A person reading the call's input sees a bound argument as its system value's
 label, never its value.
 """
 
@@ -26,13 +28,19 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, get_args, get_
 from pydantic import AfterValidator, BaseModel
 
 from framework.exceptions import ToolError, ToolValidationError
-from framework.llm.model_registry import ReasoningEffortValue, validate_json_schema_model_id
+from framework.llm.model_registry import (
+    ReasoningEffortValue,
+    validate_image_generation_model_id,
+    validate_json_schema_model_id,
+)
 from framework.llm.reasoning import ReasoningNotSupportedError, background_reasoning_for_model
 from framework.tools.system_values import SystemValue, get_system_value, resolve_system_value
 
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
+    from sqlalchemy.ext.asyncio import AsyncSession
 
+    from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
 
@@ -46,6 +54,50 @@ FILLED_ARGUMENTS_KEY = "filled_arguments"
 UNLOCKABLE_ARGUMENT_NAMES: frozenset[str] = frozenset({"blocking", "runtime"})
 
 LockableArgumentKind = Literal["chat_model", "enum"]
+ModelArgumentKind = Literal["chat_model", "image_generation_model"]
+# A model argument's validator, which names the kind of model the argument takes.
+_MODEL_ARGUMENT_VALIDATORS: dict[Any, ModelArgumentKind] = {
+    validate_json_schema_model_id: "chat_model",
+    validate_image_generation_model_id: "image_generation_model",
+}
+
+
+class ModelArgumentUnavailableError(ToolError):
+    """A tool call's model argument names a model the workspace cannot run; the model is never replaced.
+
+    The message addresses the agent, which may pick another model. When a workspace admin fixed the argument, the
+    agent cannot change it, and :func:`address_locked_argument_refusal` readdresses the refusal to the admin.
+    ``alternatives`` are the models the agent may choose instead; ``None`` when ``reason`` already names them.
+    """
+
+    def __init__(
+        self,
+        *,
+        tool_name: str,
+        argument: str,
+        model: str,
+        purpose: str,
+        reason: str,
+        alternatives: list[str] | None,
+    ) -> None:
+        choices = "" if alternatives is None else f", or choose one of: {', '.join(alternatives) or '(none)'}"
+        super().__init__(
+            f"{argument} '{model}' cannot {purpose}: {reason} Omit {argument} to use the workspace default{choices}.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+        self.argument = argument
+        self.locked_message = (
+            f"The {argument} '{model}' a workspace admin fixed for tool '{tool_name}' is unavailable and cannot "
+            f"{purpose}: {reason} A workspace admin needs to update this tool's lock on '{argument}'."
+        )
+
+
+def address_locked_argument_refusal(error: ToolError, locked_arguments: Mapping[str, Any]) -> None:
+    """Readdress a refused model argument to the workspace admin when the workspace fixed that argument."""
+    if isinstance(error, ModelArgumentUnavailableError) and error.argument in locked_arguments:
+        error.message = error.locked_message
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +151,35 @@ def validate_locked_arguments(tool: Tool, locked_arguments: object) -> dict[str,
         except ValueError as exc:
             raise ValueError(f"Locked value for argument '{name}' of tool '{tool.name}' is invalid: {exc}") from exc
     return validated
+
+
+async def require_enabled_model_locks(
+    tool: Tool, locked_arguments: Mapping[str, Any], *, tenant_id: str, session: AsyncSession
+) -> None:
+    """Refuse a fixed model argument whose model the workspace's model settings do not enable.
+
+    Only the model settings are read: provider credentials are checked when the tool runs.
+
+    Raises:
+        ValueError: A model argument of ``tool`` is fixed to a model the workspace has not enabled.
+    """
+    from framework.services.tenant_llm_service import get_tenant_llm_service
+
+    typed = _optional_arguments(tool)
+    fixed_models = {
+        name: value
+        for name, value in locked_arguments.items()
+        if isinstance(value, str) and name in typed and _model_argument_kind(*typed[name][:2]) is not None
+    }
+    if not fixed_models:
+        return
+    policy = await get_tenant_llm_service().get_model_policy(tenant_id, session=session)
+    for name, model in fixed_models.items():
+        if not policy.is_model_enabled(model):
+            raise ValueError(
+                f"Locked value for argument '{name}' of tool '{tool.name}' is invalid: model '{model}' is not "
+                "enabled in this workspace"
+            )
 
 
 def _resolved_reference(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -300,10 +381,18 @@ def _value_type(field: FieldInfo) -> tuple[Any, tuple[Any, ...], bool]:
     return bare, (*member_metadata, *metadata), nullable
 
 
-def _is_json_schema_model_id(bare: Any, metadata: tuple[Any, ...]) -> bool:
-    return bare is str and any(
-        isinstance(item, AfterValidator) and item.func is validate_json_schema_model_id for item in metadata
-    )
+def _model_argument_kind(bare: Any, metadata: tuple[Any, ...]) -> ModelArgumentKind | None:
+    """The kind of model an argument takes, read from its validator; ``None`` for an argument that takes no model."""
+    if bare is not str:
+        return None
+    kinds: set[ModelArgumentKind] = {
+        _MODEL_ARGUMENT_VALIDATORS[item.func]
+        for item in metadata
+        if isinstance(item, AfterValidator) and item.func in _MODEL_ARGUMENT_VALIDATORS
+    }
+    if len(kinds) > 1:
+        raise TypeError(f"A model argument takes one kind of model, not {sorted(kinds)}")
+    return next(iter(kinds), None)
 
 
 def _string_options(bare: Any) -> list[str] | None:
@@ -365,23 +454,110 @@ async def resolve_default_model(
     return resolved.model
 
 
-def argument_defaults(tool: Tool, values: Mapping[str, Any], default_model: str | None) -> dict[str, str | None]:
+async def resolve_default_image_generation_model(tenant_id: str | None) -> str | None:
+    """The image-generation model an unset image-model argument runs on: the tenant's default image model, resolved
+    as the image generation service resolves it. ``None`` when no image model resolves."""
+    from framework.llm.image_generation import ImageGenerationError
+    from framework.services.image_generation_service import resolve_image_generation_model
+
+    if tenant_id is None:
+        return None
+    try:
+        return await resolve_image_generation_model(tenant_id, None)
+    except ImageGenerationError:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceModels:
+    """The models a workspace's tool model arguments resolve against: the model an unset argument of each kind runs
+    on (``None`` when none resolves), and the image-generation models its model settings enable."""
+
+    defaults: Mapping[ModelArgumentKind, str | None]
+    image_generation_models: tuple[str, ...]
+
+
+async def resolve_workspace_models(tenant_id: str, *, principal: Any, policy: TenantModelPolicy) -> WorkspaceModels:
+    """The :class:`WorkspaceModels` of a tenant from its model ``policy``.
+
+    Image models come from the model settings alone: provider credentials are checked when a tool runs, so a
+    workspace whose key is missing still lists its tools.
+    """
+    from framework.services.image_generation_service import (
+        choose_image_generation_model,
+        enabled_image_generation_models,
+    )
+
+    image_models = enabled_image_generation_models(policy)
+    return WorkspaceModels(
+        defaults={
+            "chat_model": await resolve_default_model(tenant_id, principal=principal, policy=policy),
+            "image_generation_model": choose_image_generation_model(
+                policy.default_image_generation_model, image_models
+            ),
+        },
+        image_generation_models=tuple(image_models),
+    )
+
+
+async def resolve_chat_model_argument(
+    model: str, *, argument: str, tool_name: str, purpose: str
+) -> ResolvedTenantModel:
+    """The chat model a tool call runs on when its ``argument`` names ``model``.
+
+    A model the tenant cannot run with strict JSON Schema responses is refused with
+    :class:`ModelArgumentUnavailableError` naming the models it can run, never replaced. ``purpose`` completes the
+    refusal "model 'x' cannot ...".
+    """
+    from framework.context.tool_context import get_auth_principal, get_tenant_id
+    from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+    from framework.services.tenant_llm_service import (
+        TenantModelPolicyError,
+        chat_model_waterfall,
+        get_tenant_llm_service,
+        resolve_tenant_model,
+    )
+
+    tenant_id = get_tenant_id()
+    try:
+        return await resolve_tenant_model(tenant_id, model, allow_fallback=False, require_json_schema=True)
+    except TenantModelPolicyError as error:
+        policy = merge_runtime_effective_model_policy(
+            await get_tenant_llm_service().get_model_policy(tenant_id), get_auth_principal()
+        )
+        raise ModelArgumentUnavailableError(
+            tool_name=tool_name,
+            argument=argument,
+            model=model,
+            purpose=purpose,
+            reason=str(error),
+            alternatives=chat_model_waterfall(policy, (), require_json_schema=True),
+        ) from error
+
+
+def argument_defaults(
+    tool: Tool, values: Mapping[str, Any], default_models: Mapping[ModelArgumentKind, str | None]
+) -> dict[str, str | None]:
     """The value each model and reasoning-effort argument of ``tool`` runs with when it is unset.
 
-    ``values`` are the arguments already decided (supplied or locked) and ``default_model`` is
-    :func:`resolve_default_model` for the tenant. A model argument defaults to ``default_model``. A reasoning-effort
-    argument defaults to the background effort of the model that runs: the model argument's value when it has one,
-    else ``default_model``; it has no default when that model carries no reasoning control.
+    ``values`` are the arguments already decided (supplied or locked) and ``default_models`` holds the workspace's
+    default model of every kind ``tool`` takes (:func:`resolve_default_model`,
+    :func:`resolve_default_image_generation_model`). A model argument defaults to the default model of its kind. A
+    reasoning-effort argument defaults to the background effort of the chat model that runs: the chat-model
+    argument's value when it has one, else the default chat model; it has no default when that model carries no
+    reasoning control.
     """
     typed = _optional_arguments(tool)
-    running_model = default_model
-    for name, (bare, metadata, _nullable) in typed.items():
-        if _is_json_schema_model_id(bare, metadata) and isinstance(values.get(name), str):
+    kinds = {name: _model_argument_kind(bare, metadata) for name, (bare, metadata, _nullable) in typed.items()}
+    running_model = default_models.get("chat_model")
+    for name, kind in kinds.items():
+        if kind == "chat_model" and isinstance(values.get(name), str):
             running_model = values[name]
     defaults: dict[str, str | None] = {}
-    for name, (bare, metadata, _nullable) in typed.items():
-        if _is_json_schema_model_id(bare, metadata):
-            defaults[name] = default_model
+    for name, (bare, _metadata, _nullable) in typed.items():
+        kind = kinds[name]
+        if kind is not None:
+            defaults[name] = default_models[kind]
         elif bare == ReasoningEffortValue:
             defaults[name] = _background_effort(running_model)
     return defaults
@@ -404,38 +580,57 @@ async def framework_filled_arguments(
     filled = shown_locked_arguments(locked_arguments)
     decided = {**arguments, **locked_arguments}
     typed = _optional_arguments(tool)
+    kinds = {name: _model_argument_kind(bare, metadata) for name, (bare, metadata, _nullable) in typed.items()}
     unset = [
         name
-        for name, (bare, metadata, _nullable) in typed.items()
-        if decided.get(name) is None and (_is_json_schema_model_id(bare, metadata) or bare == ReasoningEffortValue)
+        for name, (bare, _metadata, _nullable) in typed.items()
+        if decided.get(name) is None and (kinds[name] is not None or bare == ReasoningEffortValue)
     ]
     if not unset:
         return filled
-    needs_default_model = any(
-        _is_json_schema_model_id(bare, metadata) and not isinstance(decided.get(name), str)
-        for name, (bare, metadata, _nullable) in typed.items()
-    )
-    default_model = await resolve_default_model(get_tenant_id()) if needs_default_model else None
-    defaults = argument_defaults(tool, decided, default_model)
+    needed_kinds = {kind for name, kind in kinds.items() if kind is not None and not isinstance(decided.get(name), str)}
+    tenant_id = get_tenant_id()
+    default_models: dict[ModelArgumentKind, str | None] = {
+        "chat_model": await resolve_default_model(tenant_id) if "chat_model" in needed_kinds else None,
+        "image_generation_model": (
+            await resolve_default_image_generation_model(tenant_id)
+            if "image_generation_model" in needed_kinds
+            else None
+        ),
+    }
+    defaults = argument_defaults(tool, decided, default_models)
     filled.update({name: defaults[name] for name in unset if defaults[name] is not None})
     return filled
 
 
 def lockable_arguments(
-    tool: Tool, locked_arguments: Mapping[str, Any], default_model: str | None
+    tool: Tool, locked_arguments: Mapping[str, Any], workspace_models: WorkspaceModels
 ) -> list[LockableArgument]:
-    """The optional chat-model and string-choice arguments of ``tool``, classified by their types.
+    """The optional model and string-choice arguments of ``tool``, classified by their types.
 
-    ``resolved_default`` is the value a run fills in for an unset argument (:func:`argument_defaults` with the
-    workspace's locks), or a choice argument's own declared default.
+    A chat-model argument is ``chat_model``. An image-generation-model argument is an ``enum`` of the image models
+    the workspace can run. ``resolved_default`` is the value a run fills in for an unset argument
+    (:func:`argument_defaults` with the workspace's locks), or a choice argument's own declared default.
     """
-    defaults = argument_defaults(tool, locked_arguments, default_model)
+    defaults = argument_defaults(tool, locked_arguments, workspace_models.defaults)
     described: list[LockableArgument] = []
     for name, (bare, metadata, nullable) in _optional_arguments(tool).items():
-        if _is_json_schema_model_id(bare, metadata):
+        kind = _model_argument_kind(bare, metadata)
+        if kind == "chat_model":
             described.append(
                 LockableArgument(
                     name=name, kind="chat_model", options=None, nullable=nullable, resolved_default=defaults[name]
+                )
+            )
+            continue
+        if kind == "image_generation_model":
+            described.append(
+                LockableArgument(
+                    name=name,
+                    kind="enum",
+                    options=list(workspace_models.image_generation_models),
+                    nullable=nullable,
+                    resolved_default=defaults[name],
                 )
             )
             continue

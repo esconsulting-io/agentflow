@@ -67,6 +67,7 @@ from framework.services.executable_approval import (
 from framework.skills.validation import validate_required_skill_names
 from framework.tools.argument_locks import (
     SystemValueBinding,
+    address_locked_argument_refusal,
     apply_locked_arguments,
     conceal_bound_values,
     framework_filled_arguments,
@@ -1946,7 +1947,8 @@ class Tool(Executable):
         )
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
-        """Run one call; a tool error leaves carrying each bound system value's label, never its value."""
+        """Run one call; a tool error leaves carrying each bound system value's label, never its value, and a refused
+        model the workspace fixed is reported to the admin who can change it."""
         locked_arguments = kwargs.get("locked_arguments")
         runtime = kwargs.get("runtime")
         try:
@@ -1954,6 +1956,8 @@ class Tool(Executable):
                 async for event in events:
                     yield event
         except ToolError as exc:
+            if locked_arguments:
+                address_locked_argument_refusal(exc, locked_arguments)
             if locked_arguments and isinstance(runtime, ToolRuntimeContext):
                 conceal_bound_values(exc, locked_arguments, runtime)
             raise

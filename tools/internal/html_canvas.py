@@ -35,9 +35,8 @@ from framework.artifacts.progress import (
     truncate_artifact_text,
     validate_artifact_text_limit,
 )
-from framework.context.tool_context import get_auth_principal, get_tenant_id
+from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import JsonSchemaModelArgument, ReasoningEffortValue, get_model_spec
 from framework.llm.reasoning import (
@@ -55,12 +54,9 @@ from framework.services.brand_profile_service import get_artifact_brand_guidance
 from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import (
     ResolvedTenantModel,
-    TenantModelPolicyError,
-    chat_model_waterfall,
-    get_tenant_llm_service,
     resolve_task_model,
-    resolve_tenant_model,
 )
+from framework.tools.argument_locks import resolve_chat_model_argument
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -185,23 +181,13 @@ async def _resolve_canvas_generation(
     The framework fills an unset ``model`` with the workspace default and an unset ``reasoning_effort`` with the
     model's background effort before the tool runs, so both normally arrive concrete.
     """
-    tenant_id = get_tenant_id()
     if model is None:
         # No default model resolved for this workspace; this resolution raises why.
         resolved = await resolve_task_model("HTML canvas generation", require_json_schema=True)
     else:
-        try:
-            resolved = await resolve_tenant_model(tenant_id, model, allow_fallback=False, require_json_schema=True)
-        except TenantModelPolicyError as error:
-            policy = merge_runtime_effective_model_policy(
-                await get_tenant_llm_service().get_model_policy(tenant_id), get_auth_principal()
-            )
-            available = chat_model_waterfall(policy, (), require_json_schema=True)
-            raise _generation_argument_error(
-                f"model '{model}' cannot generate this canvas: {error} "
-                f"Omit model to use the workspace default, or choose one of: {', '.join(available) or '(none)'}.",
-                tool_name=tool_name,
-            ) from error
+        resolved = await resolve_chat_model_argument(
+            model, argument="model", tool_name=tool_name, purpose="generate this canvas"
+        )
     if reasoning_effort is None:
         # The model carries no reasoning control an argument could state. Background reasoning is still pinned
         # explicitly: generation must never inherit a chat-path reasoning default.

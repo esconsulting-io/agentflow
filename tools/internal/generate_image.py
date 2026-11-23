@@ -7,6 +7,8 @@ from pydantic import Field
 from framework import ToolRuntimeContext, tool
 from framework.attachments import ingest_bytes
 from framework.exceptions import ToolError
+from framework.llm.image_generation import ImageGenerationError
+from framework.llm.model_registry import ImageGenerationModelId
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.artifact_service import ArtifactService
 from framework.services.image_generation_service import (
@@ -14,18 +16,20 @@ from framework.services.image_generation_service import (
     generate_image as generate_image_bytes,
     resolve_image_generation_model,
 )
+from framework.tools.argument_locks import ModelArgumentUnavailableError
 
 
 @tool(
     name="generate_image",
     label="Generate Image",
     description=(
-        "Generate one new image from a text prompt with the tenant's configured image model and save it as a "
-        "generated_image artifact. Returns {artifact_ids, title, image_file_id, width, height, model, display}; show "
-        'it with the returned <artifact ref="art_xxx" /> marker. Each call is a paid generation: write the full '
-        "prompt once instead of iterating. Not for charts or diagrams built from data (use an artifact or canvas "
-        "tool). Option values a model does not support are rejected with the list of supported values: OpenAI "
-        "models take size, quality and background; Gemini models take size and aspect_ratio."
+        "Generate one new image from a text prompt with the workspace's image model, or the image model given in "
+        "model, and save it as a generated_image artifact. Returns {artifact_ids, title, image_file_id, width, "
+        'height, model, display}; show it with the returned <artifact ref="art_xxx" /> marker. Each call is a '
+        "paid generation: write the full prompt once instead of iterating. Not for charts or diagrams built from "
+        "data (use an artifact or canvas tool). Option values a model does not support are rejected with the list "
+        "of supported values: OpenAI models take size, quality and background; Gemini models take size and "
+        "aspect_ratio."
     ),
     group="Agent Capabilities",
     icon="image",
@@ -43,6 +47,7 @@ async def generate_image(
     aspect_ratio: Literal["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"] | None = None,
     background: Literal["auto", "opaque", "transparent"] | None = None,
     output_format: Literal["png", "jpeg", "webp"] = "png",
+    model: ImageGenerationModelId | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
@@ -55,7 +60,8 @@ async def generate_image(
         quality: OpenAI quality: low, medium or high. Omit for other providers.
         aspect_ratio: Gemini aspect ratio. Omit for OpenAI.
         background: OpenAI background: auto, opaque or transparent. Transparency requires PNG or WebP.
-        output_format: png, or jpeg/webp when the configured model supports them (OpenAI).
+        output_format: png, or jpeg/webp when the model supports them (OpenAI).
+        model: Image-generation model id enabled in the workspace. Omit unless the user asked for a specific model.
     """
     identity = runtime.identity
     conversation = runtime.conversation
@@ -65,9 +71,23 @@ async def generate_image(
         raise ToolError("Image generation requires a conversation.", tool_name="generate_image")
     if not prompt.strip() or not title.strip():
         raise ToolError("A prompt and title are required.", tool_name="generate_image")
-    model = await resolve_image_generation_model(identity.tenant_id)
+    try:
+        image_model = await resolve_image_generation_model(identity.tenant_id, model)
+    except ImageGenerationError as error:
+        # The framework fills an unset model with the workspace default before the tool runs, so ``model`` is
+        # unset only when the workspace has no image model; that error is the tool's own failure.
+        if model is None:
+            raise
+        raise ModelArgumentUnavailableError(
+            tool_name="generate_image",
+            argument="model",
+            model=model,
+            purpose="generate this image",
+            reason=str(error),
+            alternatives=None,
+        ) from error
     image = await generate_image_bytes(
-        model=model,
+        model=image_model,
         options=ImageGenerationOptions(
             size=size, quality=quality, aspect_ratio=aspect_ratio, background=background, output_format=output_format
         ),
