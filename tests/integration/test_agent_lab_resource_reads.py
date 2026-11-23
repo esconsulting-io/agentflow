@@ -242,15 +242,19 @@ async def test_no_resource_change_does_not_acquire_a_catalog_connection(processi
         event.remove(db.engine.sync_engine, "checkout", unexpected)
 
 
-async def test_lab_promotion_inherits_runtime_resources_without_reviving_disabled_assignments(
+@pytest.mark.parametrize("evaluated", [False, True])
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resources(
     processing_tool_catalog,
     processing_tenant,
     monkeypatch,
+    evaluated,
+    hidden,
 ):
-    """A successful eval remains promotable when its source retains unavailable or archived assignments."""
+    """Manual and evaluated promotion retain private prompts and active hidden assignments without reviving others."""
     from sqlalchemy import select, update
 
-    from framework.database.migration_models import PromptConfig, TenantConfigModel
+    from framework.database.migration_models import PromptBlock, PromptConfig, TenantConfigModel
     from framework.extensions import register_catalog_exposure_policy
     from framework.extensions.contributions import extension_contribution_registry
     from framework.services.evaluation_config_integrity import configuration_fingerprint
@@ -310,35 +314,37 @@ async def test_lab_promotion_inherits_runtime_resources_without_reviving_disable
             await session.flush()
             session.add_all(
                 [
-                    AgentTools(agent_id=source_id, tool_id=hidden_tool),
-                    PromptConfig(agent_id=source_id, block_ids=[], configuration_source="tenant_custom"),
+                    AgentTools(agent_id=source_id, tool_id=hidden_tool, config={"scope": "source-only"}),
+                    PromptBlock(id=uuid4(), name="instructions", owner_agent_id=source_id, body=f"Source {suffix}"),
+                    PromptConfig(agent_id=source_id, block_ids=["instructions"], configuration_source="tenant_custom"),
                     *[AgentSkills(agent_id=source_id, skill_id=ident) for ident in skill_ids],
                     *[AgentArtifacts(agent_id=source_id, artifact_id=ident) for ident in artifact_ids],
                 ]
             )
             await session.commit()
-        register_catalog_exposure_policy(
-            "test.lab-runtime-clone",
-            hidden_tools={f"hidden_clone_{suffix}"},
-            hidden_artifacts={f"clone_artifact_0_{suffix}"},
-        )
+        if hidden:
+            register_catalog_exposure_policy(
+                "test.lab-runtime-clone",
+                hidden_tools={f"hidden_clone_{suffix}"},
+                hidden_artifacts={f"clone_artifact_0_{suffix}"},
+            )
         fingerprint = await configuration_fingerprint(source_id, principal.user_id)
         created = await agent_lab._create_improved_agent(
             source_agent_id=source_id,
-            parent_agent_id=source_id,
             name=f"LabCloneWinner{suffix}",
             description="Validated clone",
             current_user=principal,
             effective_config=None,
-            runtime_overrides={},
-            tested_runtime=tested_runtime,
-            source_config_fingerprint=fingerprint,
+            runtime_overrides={} if evaluated else tested_runtime,
+            tested_runtime=tested_runtime if evaluated else None,
+            source_config_fingerprint=fingerprint if evaluated else None,
             runtime_defaults=None,
             creation_metadata={},
         )
         created_id = created.agent_id
         assert (await db.get_agent(created_id)).llm_config == tested_runtime
         assert (await db.get_agent(source_id)).llm_config == source_llm_config
+        assert await configuration_fingerprint(source_id, principal.user_id) == fingerprint
         assert await db.get_skills(created_id) == [str(skill_ids[0])]
         assert await db.get_artifacts(created_id) == [str(artifact_ids[0])]
         assert set(await db.get_skills(source_id)) == set(map(str, skill_ids))
@@ -348,6 +354,23 @@ async def test_lab_promotion_inherits_runtime_resources_without_reviving_disable
                 select(AgentTools.tool_id).where(AgentTools.agent_id == created_id, AgentTools.is_active.is_(True))
             )
             assert hidden_tool in set(selected_tools)
+            assert await session.scalar(
+                select(AgentTools.config).where(AgentTools.agent_id == created_id, AgentTools.tool_id == hidden_tool)
+            ) == {"scope": "source-only"}
+            for owner_id in (source_id, created_id):
+                assert (
+                    await session.scalar(
+                        select(PromptBlock.body).where(
+                            PromptBlock.owner_agent_id == owner_id, PromptBlock.name == "instructions"
+                        )
+                    )
+                    == f"Source {suffix}"
+                )
+                assert await session.scalar(
+                    select(PromptConfig.block_ids).where(
+                        PromptConfig.agent_id == owner_id, PromptConfig.user_id.is_(None)
+                    )
+                ) == ["instructions"]
     finally:
         extension_contribution_registry.restore(policy_snapshot)
         async with db.async_session_factory() as session:

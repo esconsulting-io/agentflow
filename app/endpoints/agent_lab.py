@@ -117,6 +117,7 @@ from framework.services.agent_tool_assignment_service import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict, configuration_fingerprint
 from framework.services.execution_service import ExecutionService
 from framework.services.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.services.prompt_config_service import get_prompt_config_service
@@ -2239,7 +2240,6 @@ async def promote_agent_lab_response(
         )
     return await _create_improved_agent(
         source_agent_id=candidate.agent_id,
-        parent_agent_id=candidate.parent_agent_id or candidate.agent_id,
         name=request.name,
         description=request.description,
         current_user=current_user,
@@ -2292,7 +2292,6 @@ def _evaluated_agent_runtime(model: str, reasoning: Any, overrides: dict[str, An
 async def _create_improved_agent(
     *,
     source_agent_id: str,
-    parent_agent_id: str,
     name: str,
     description: str | None,
     current_user: AuthenticatedPrincipal,
@@ -2306,6 +2305,13 @@ async def _create_improved_agent(
 ) -> AgentLabPromotedAgent:
     """Materialize a reviewed configuration through the canonical agent creation path."""
     db = await get_database()
+    if source_config_fingerprint is None:
+        try:
+            source_config_fingerprint = await configuration_fingerprint(source_agent_id, current_user.user_id)
+        except EvaluationConfigurationConflict as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="The candidate agent no longer exists"
+            ) from exc
     source_agent = await db.get_agent(source_agent_id)
     if source_agent is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The candidate agent no longer exists")
@@ -2434,11 +2440,8 @@ async def _create_improved_agent(
             kb_ids=kb_ids,
             skill_ids=skill_ids,
             artifact_ids=artifact_ids,
-            # A clone copies the source's guardrail instances with their settings; a promotion assigns the same
-            # guardrails from the current catalog.
-            guardrail_ids=[]
-            if tested_runtime is not None
-            else [row["slug"] for row in await db.list_agent_guardrail_instances(source_agent_id)],
+            # The clone path copies the source's guardrail instances with their settings.
+            guardrail_ids=[],
             llm_config=llm_config,
             memory_policy=memory_policy,
             kb_retrieval_options=source_agent.kb_retrieval_options,
@@ -2449,27 +2452,19 @@ async def _create_improved_agent(
                     for key in ("max_turns", "voice", "style", "verbosity")
                     if key in effective_runtime
                 }
-                if tested_runtime is not None
-                else {}
             ),
             enable_reflection=enable_reflection,
             max_reflection_attempts=source_agent.max_reflection_attempts,
             reflection_model=source_agent.reflection_model,
             reflection_criteria=source_agent.reflection_criteria,
-            parent_ids=[] if tested_runtime is not None else [parent_agent_id],
+            parent_ids=[],
             block_ids=block_ids,
             block_mutations=block_mutations or None,
             creation_metadata=creation_metadata,
             authorize_kb_assignment=assignment_authorizer,
-            **(
-                {
-                    "clone_source_agent_id": source_agent_id,
-                    "clone_source_config_fingerprint": source_config_fingerprint,
-                    "clone_fingerprint_snapshot": fingerprint_snapshot,
-                }
-                if tested_runtime is not None
-                else {}
-            ),
+            clone_source_agent_id=source_agent_id,
+            clone_source_config_fingerprint=source_config_fingerprint,
+            clone_fingerprint_snapshot=fingerprint_snapshot,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

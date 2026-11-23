@@ -126,7 +126,6 @@ async def adopt_evaluation_configuration(
     )
     return await lab._create_improved_agent(
         source_agent_id=attempt.agent_id,
-        parent_agent_id=attempt.agent_id,
         name=request.name,
         description=request.description,
         current_user=current_user,

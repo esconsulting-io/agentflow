@@ -3041,6 +3041,7 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
         ),
     )
     monkeypatch.setattr(agent_lab.SubAgentService, "create_agent", create)
+    monkeypatch.setattr(agent_lab, "configuration_fingerprint", AsyncMock(return_value="a" * 64))
     monkeypatch.setattr(
         agent_lab, "get_agent_lab_resource_options", AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[]))
     )
@@ -3069,6 +3070,9 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
     assert create.await_args.kwargs["retrieval_mode"] == expected
     assert create.await_args.kwargs["llm_config"] == {"temperature": 0}
     assert create.await_args.kwargs["enable_reflection"] is False
+    assert create.await_args.kwargs["clone_source_agent_id"] == source.id
+    assert create.await_args.kwargs["clone_source_config_fingerprint"] == "a" * 64
+    assert create.await_args.kwargs["parent_ids"] == []
 
 
 @pytest.mark.asyncio
