@@ -152,6 +152,6 @@ def test_validation_requires_tool_write_permission(client, monkeypatch):
     assert response.status_code == 403
     assert response.json() == {
         "code": "permission_denied",
-        "message": "Tenant admin permission required for tool changes.",
+        "message": "Tenant admin permission required to access tool configuration.",
         "details": None,
     }

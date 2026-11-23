@@ -260,6 +260,7 @@ def test_invalid_comparison_is_refused_before_dispatch(payload) -> None:
         "selected_sweep",
         "fresh_validation",
         "per_call_settings",
+        "reasoning_summary",
         "complete",
     ],
 )
@@ -267,6 +268,8 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
     snapshot, proposed = source(), response()
     if state == "per_call_settings":
         snapshot.request_overrides = {"enable_query_rewrite": True}
+    if state == "reasoning_summary":
+        proposed.runtime_overrides.reasoning_summary = "detailed"
     _, reasoning, overrides = improvements._execution_config(snapshot, proposed)
     candidate = SimpleNamespace(
         attempt_number=1,
@@ -374,6 +377,11 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
                 SimpleNamespace(id="lab-session", owner_user_id="owner"), "proposal-1", proposed
             )
         assert failure.value.status_code == 409
+        if state == "reasoning_summary":
+            assert (
+                failure.value.detail
+                == "These per-call settings cannot be saved as agent configuration: reasoning_summary"
+            )
 
 
 async def test_source_snapshot_is_exact_and_ambiguous_provider_settings_are_refused(monkeypatch) -> None:

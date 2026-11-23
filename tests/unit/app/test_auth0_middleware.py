@@ -9,6 +9,7 @@ from pydantic import ValidationError
 import pytest
 from starlette.requests import Request
 
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware import auth0_middleware
 import config.settings as config_settings
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
@@ -639,7 +640,15 @@ async def test_get_current_user_fails_closed_when_tenant_context_set_fails(monke
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_sets_tenant_context_and_permissions_from_verified_jwt_claims(monkeypatch):
+@pytest.mark.parametrize("permissions", [[], ["agentflow:admin"]])
+async def test_get_current_user_authorizes_from_primary_permissions_with_a_legacy_tenant_claim(
+    monkeypatch, permissions
+):
+    # A tenant can still arrive under the old namespace while permissions use the issuer's primary namespace.
+    _configure_legacy_claims(monkeypatch)
+    monkeypatch.setattr(auth0_middleware, "AUTH0_CLAIM_NAMESPACE", "https://useagentflow.co/")
+    monkeypatch.setattr(auth0_middleware, "AUTH0_KEY_PREFIX", "https://useagentflow.co/")
+
     async def fake_verify_user_token(_token: str) -> dict:
         return {
             "sub": canonical_test_user_id("auth0|user-1"),
@@ -649,8 +658,9 @@ async def test_get_current_user_sets_tenant_context_and_permissions_from_verifie
             "family_name": "Lovelace",
             "firstName": "Unsupported",
             "lastName": "Alias",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}permissions": ["agentflow:admin"],
+            f"{_LEGACY_CLAIM_NAMESPACE}tenant": "tenant-good",
+            "https://useagentflow.co/permissions": permissions,
+            "https://untrusted.example/permissions": ["agentflow:admin"],
         }
 
     seen: list[str | None] = []
@@ -667,8 +677,15 @@ async def test_get_current_user_sets_tenant_context_and_permissions_from_verifie
     assert user.email == "user@example.com"
     assert user.name == "User Name"
     assert user.tenant_name == "tenant-good"
-    assert user.token_scopes == ("agentflow:admin",)
+    assert user.token_scopes == tuple(permissions)
     assert seen == ["tenant-good"]
+    if permissions:
+        await require_tenant_admin_principal(user, detail="Tenant admin required.")
+    else:
+        with pytest.raises(HTTPException) as failure:
+            await require_tenant_admin_principal(user, detail="Tenant admin required.")
+        assert failure.value.status_code == 403
+        assert failure.value.detail == "Tenant admin required."
 
 
 @pytest.mark.asyncio

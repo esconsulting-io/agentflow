@@ -74,6 +74,10 @@ async def test_clearing_candidate_overrides_keeps_title_state_and_other_metadata
     assert stored.metadata["unrelated_metadata"] == {"must_survive": True}
     [stored_candidate] = stored.metadata[agent_lab.AGENT_LAB_METADATA_KEY][agent_lab.AGENT_LAB_CANDIDATES_KEY]
     assert stored_candidate.get("runtime_overrides") is None
+    # A fresh session read must inherit too; an optimistic PATCH response alone is not persistence proof.
+    reloaded = await agent_lab.get_agent_lab_session(conversation.id, owner)
+    reloaded_wire = reloaded.model_dump(mode="json")
+    assert next(item for item in reloaded_wire["candidates"] if item["id"] == candidate_id)["runtime_overrides"] is None
 
 
 async def test_auto_state_update_keeps_title_state_and_other_metadata(processing_tenant):

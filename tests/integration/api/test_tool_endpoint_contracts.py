@@ -541,20 +541,25 @@ async def test_create_with_unknown_agent_writes_nothing(client: AsyncClient) -> 
 
 
 @pytest.mark.asyncio
-async def test_non_admin_is_refused_before_the_tool_is_loaded(client: AsyncClient) -> None:
+async def test_non_admin_is_refused_before_the_tool_is_loaded(client: AsyncClient, agent: str) -> None:
     _act_as(_member())
     unknown = uuid4()
     for response in (
         await client.get(f"/api/v1/tools/{unknown}"),
         await client.patch(f"/api/v1/tools/{unknown}", json={"available": False}),
         await client.get("/api/v1/tools"),
+        await client.get(f"/api/v1/agents/{agent}/tools", params={"include_unavailable": True}),
     ):
         assert response.status_code == 403
         assert response.json() == {
             "code": "permission_denied",
-            "message": "Tenant admin permission required for tool changes.",
+            "message": "Tenant admin permission required to access tool configuration.",
             "details": None,
         }
+    # Ordinary assignment reads remain available without granting access to hidden configuration.
+    visible = await client.get(f"/api/v1/agents/{agent}/tools")
+    assert visible.status_code == 200, visible.text
+    assert visible.json() == []
 
 
 @pytest.mark.asyncio

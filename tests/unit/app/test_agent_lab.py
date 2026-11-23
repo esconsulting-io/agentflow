@@ -2967,11 +2967,23 @@ async def test_agent_lab_candidates_include_all_visible_agents_and_sub_agents(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("summary_location", [None, "response", "effective"])
 @pytest.mark.parametrize("overrides,expected", [({}, "automatic"), ({"retrieval_mode": "tool_calls"}, "tool_calls")])
-async def test_promoting_response_preserves_its_retrieval_policy(monkeypatch, overrides, expected):
+async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_settings(
+    monkeypatch, overrides, expected, summary_location
+):
     from app.endpoints import agent_lab
 
-    source = AgentConfig(id="agent-main", name="Source", retrieval_mode="automatic")
+    source = AgentConfig(
+        id="agent-main",
+        name="Source",
+        retrieval_mode="automatic",
+        llm_config={"temperature": 1},
+        enable_reflection=True,
+    )
+    overrides = {**overrides, "temperature": 0, "enable_reflection": False, "response_format": None}
+    if summary_location == "response":
+        overrides["reasoning_summary"] = "detailed"
     session = ConversationData(
         id="lab-session",
         owner_user_id="auth0|user",
@@ -3001,6 +3013,10 @@ async def test_promoting_response_preserves_its_retrieval_policy(monkeypatch, ov
             ]
         }
     )
+    if summary_location == "effective":
+        effective = AgentLabEffectiveConfig(runtime_overrides={"reasoning_summary": "detailed"})
+        part.extra_metadata["responses"][0]["effective_config"] = effective.model_dump(mode="json")
+        monkeypatch.setattr(agent_lab, "_resolve_agent_lab_effective_config", AsyncMock(return_value=effective))
     db = SimpleNamespace(
         get_agent=AsyncMock(return_value=source),
         get_skills=AsyncMock(return_value=[]),
@@ -3030,7 +3046,7 @@ async def test_promoting_response_preserves_its_retrieval_policy(monkeypatch, ov
     )
     monkeypatch.setattr(agent_lab, "bind_knowledge_base_scope_authority", AsyncMock())
 
-    result = await agent_lab.promote_agent_lab_response(
+    operation = agent_lab.promote_agent_lab_response(
         agent_lab.AgentLabPromotionRequest(name="Promoted", description="Tested agent"),
         Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
         session_id="lab-session",
@@ -3039,8 +3055,20 @@ async def test_promoting_response_preserves_its_retrieval_policy(monkeypatch, ov
         current_user=SimpleNamespace(user_id="auth0|user"),
     )
 
+    if summary_location is not None:
+        with pytest.raises(HTTPException) as failure:
+            await operation
+        assert failure.value.status_code == 409
+        assert (
+            failure.value.detail == "These per-call settings cannot be saved as agent configuration: reasoning_summary"
+        )
+        create.assert_not_awaited()
+        return
+    result = await operation
     assert result.agent_id == "promoted"
     assert create.await_args.kwargs["retrieval_mode"] == expected
+    assert create.await_args.kwargs["llm_config"] == {"temperature": 0}
+    assert create.await_args.kwargs["enable_reflection"] is False
 
 
 @pytest.mark.asyncio

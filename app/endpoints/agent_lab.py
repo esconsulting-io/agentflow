@@ -2258,7 +2258,7 @@ async def promote_agent_lab_response(
     )
 
 
-def _evaluated_agent_runtime(model: str, reasoning: Any, overrides: dict[str, Any]) -> AgentRuntimeOverrides:
+def _require_persistable_agent_overrides(overrides: dict[str, Any]) -> None:
     """Reject per-call settings that canonical agent creation cannot preserve."""
     persistent_fields = (set(AgentRuntimeOverrides.model_fields) - {"reasoning_summary"}) | {
         "selected_tools",
@@ -2276,6 +2276,10 @@ def _evaluated_agent_runtime(model: str, reasoning: Any, overrides: dict[str, An
         raise HTTPException(
             409, "These per-call settings cannot be saved as agent configuration: " + ", ".join(unsupported)
         )
+
+
+def _evaluated_agent_runtime(model: str, reasoning: Any, overrides: dict[str, Any]) -> AgentRuntimeOverrides:
+    _require_persistable_agent_overrides(overrides)
     return AgentRuntimeOverrides.model_validate(
         {
             "model": model,
@@ -2327,6 +2331,7 @@ async def _create_improved_agent(
         }
     if tested_runtime is not None:
         effective_runtime = tested_runtime
+    _require_persistable_agent_overrides(effective_runtime)
     prompt_config_service = await get_prompt_config_service()
     source_prompt_config = await prompt_config_service.get_effective_prompt_config(
         agent_id=source_agent_id,

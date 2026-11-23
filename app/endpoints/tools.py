@@ -116,7 +116,7 @@ logger = get_logger()
 
 router = APIRouter(tags=["tools"])
 
-_TOOL_ADMIN_MESSAGE = "Tenant admin permission required for tool changes."
+_TOOL_ADMIN_MESSAGE = "Tenant admin permission required to access tool configuration."
 _CUSTOM_API_CREATED_VIA = "custom_api_integration"
 _IGNORED_ICON_TYPE_DESCRIPTION = "Accepted and ignored; it has no effect."
 
