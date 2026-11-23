@@ -57,6 +57,7 @@ from framework.services.xai_tts_service import (
 )
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import clear_default_council_models
 
 pytestmark = [
     pytest.mark.integration,
@@ -214,6 +215,7 @@ async def _prepare_real_runtime_governance(
 ) -> None:
     """Configure the disposable tenant exactly as the real platform request path expects."""
 
+    await clear_default_council_models(tenant_id)
     await get_tenant_llm_service().set_model_availability(
         tenant_id,
         disabled_providers=[],

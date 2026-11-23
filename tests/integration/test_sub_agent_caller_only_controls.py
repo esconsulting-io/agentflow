@@ -47,7 +47,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
-from tools.internal.model_council import _run_member_turn_with_model
+from tools.internal.model_council import _run_member_model_turn
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
 
@@ -346,7 +346,7 @@ async def test_a_council_member_runs_on_the_model_the_council_assigns_it(
     try:
         for member_model in (_REFUSED_MODEL, _PARENT_RUN_MODEL):
             llm.calls_made.clear()
-            text, error = await _run_member_turn_with_model(
+            text, error = await _run_member_model_turn(
                 model=member_model,
                 message="Persona: Ada Lovelace.\n\nShould we ship on Friday?",
                 conversation_id=None,

@@ -65,6 +65,8 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
                 return MagicMock()
 
             session.execute = AsyncMock(side_effect=execute)
+            # The workspace default council models list no model these writes remove.
+            session.scalar = AsyncMock(return_value=[])
             session.commit = AsyncMock()
             session.__aenter__ = AsyncMock(return_value=session)
             session.__aexit__ = AsyncMock(return_value=False)
@@ -133,6 +135,8 @@ async def test_byo_access_removal_keeps_referenced_configuration_intact(operatio
     agent_result.all.return_value = [("agent-a", "Support", {"model": model})]
     session = MagicMock()
     session.execute = AsyncMock(side_effect=[config_result, agent_result])
+    # The workspace default council models list no model these writes remove.
+    session.scalar = AsyncMock(return_value=[])
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)

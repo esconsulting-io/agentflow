@@ -1,17 +1,123 @@
-"""Shared artifact helpers for panel-style model deliberation tools."""
+"""Shared argument, model and artifact helpers for panel-style model deliberation tools."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 from pydantic import Field
 
+from agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME
 from framework.artifacts.progress import ArtifactProgress, artifact_result_delta_payload
+from framework.context.tool_context import get_tenant_id
+from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.llm.council_models import (
+    COUNCIL_SIZE_MAX,
+    COUNCIL_SIZE_MIN,
+    CouncilModels,
+    WorkspaceDefaultCouncilModels,
+)
+from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
 from framework.services.artifact_service import ArtifactService
+from framework.services.tenant_llm_service import (
+    TenantModelPolicyError,
+    get_tenant_llm_service,
+    resolve_tenant_model,
+)
+from framework.tools.argument_locks import resolve_chat_model_argument
 
 PANEL_QUESTION_MAX_CHARS = 4000
 PanelQuestion = Annotated[str, Field(max_length=PANEL_QUESTION_MAX_CHARS)]
+
+_SEAT_WORKSPACE_DEFAULT = WorkspaceDefaultCouncilModels(size_argument="council_size")
+
+PanelSize = Annotated[int, Field(ge=COUNCIL_SIZE_MIN, le=COUNCIL_SIZE_MAX)]
+# The members' models in seat order; unset, the framework seats the workspace default council models.
+PanelModels = Annotated[CouncilModels, _SEAT_WORKSPACE_DEFAULT]
+
+
+@dataclass(frozen=True, slots=True)
+class PanelModelSeating:
+    """The models one panel call runs on."""
+
+    # One model per member, in seat order; each is used exactly once.
+    members: tuple[str, ...]
+    # The Council Member agent's configured model: it casts the panel, directs speakers and writes the judgment.
+    moderator: str
+    # The Council Member agent's stored ``llm_config``, whose reasoning setting the moderator's calls send.
+    moderator_config: Mapping[str, Any]
+
+    def moderator_reasoning(self, max_tokens: int) -> ReasoningConfig:
+        """The reasoning one moderator call with ``max_tokens`` sends, resolved as an agent turn resolves it: the
+        agent's configured reasoning, else the moderator model's catalog default."""
+        return agent_turn_reasoning({**self.moderator_config, "max_tokens": max_tokens}, self.moderator)
+
+
+def _panel_model_error(message: str, *, tool_name: str) -> ToolError:
+    return ToolError(message, tool_name=tool_name, is_retryable=False, error_type="VALIDATION_ERROR")
+
+
+async def resolve_panel_models(
+    models: list[str] | None, council_size: int | None, *, tool_name: str, panel_label: str
+) -> PanelModelSeating:
+    """Seat the panel's models and resolve its moderator model, refusing every model the tenant cannot run.
+
+    ``models`` normally arrives filled: the framework seats the workspace default council models into a call that
+    leaves it unset. It is ``None`` only when that seating was refused, which is repeated here to report why. A
+    ``council_size`` that differs from ``len(models)`` is refused. A seated model the workspace cannot run is refused
+    with :class:`~framework.tools.argument_locks.ModelArgumentUnavailableError`, which a workspace lock on ``models``
+    readdresses to the admin. No model is skipped or replaced.
+    """
+    tenant_id = get_tenant_id()
+    policy = await get_tenant_llm_service().get_model_policy(tenant_id)
+    if models is None:
+        try:
+            members = _SEAT_WORKSPACE_DEFAULT.seat(policy.default_council_models, {"council_size": council_size})
+        except ValueError as error:
+            raise _panel_model_error(str(error), tool_name=tool_name) from error
+    else:
+        if council_size is not None and council_size != len(models):
+            raise _panel_model_error(
+                f"council_size {council_size} does not match the {len(models)} models given; omit council_size "
+                "to seat one member per model.",
+                tool_name=tool_name,
+            )
+        members = list(models)
+    for model in members:
+        await resolve_chat_model_argument(
+            model, argument="models", tool_name=tool_name, purpose=f"sit on the {panel_label}"
+        )
+
+    council_agent = await (await get_database()).get_agent_by_name(MODEL_COUNCIL_AGENT_NAME)
+    if council_agent is None:
+        raise RuntimeError(f"The {MODEL_COUNCIL_AGENT_NAME} agent is not available in this tenant.")
+    configured = council_agent.llm_config.get("model")
+    try:
+        moderator = await resolve_tenant_model(
+            tenant_id,
+            configured,
+            task=f"the {panel_label} moderator",
+            allow_fallback=configured is None,
+            require_json_schema=True,
+            effective_policy=policy,
+        )
+    except TenantModelPolicyError as error:
+        reason = (
+            f"its Council Member agent's model '{configured}' is unavailable"
+            if configured is not None
+            else "its Council Member agent has no model set and no enabled model can moderate it"
+        )
+        raise ToolError(
+            f"The {panel_label} cannot run: {reason}: {error}",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="MODERATOR_MODEL_UNAVAILABLE",
+        ) from error
+    return PanelModelSeating(
+        members=tuple(members), moderator=moderator.model, moderator_config=council_agent.llm_config
+    )
 
 
 def _require_panel_question(question: str, *, tool_name: str) -> str:

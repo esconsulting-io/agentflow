@@ -2526,6 +2526,11 @@ class TenantConfigModel(Base):
     default_model = Column(String(255), nullable=True)
     default_reflection_model = Column(String(255), nullable=True)
     default_image_generation_model = Column(String(255), nullable=True)
+    default_council_models = Column(
+        postgresql.JSONB,
+        nullable=False,
+        server_default=sa.text("'[]'::jsonb"),
+    )
     website_url = Column(String(2048), nullable=True)
     favicon_url = Column(String(2048), nullable=True)
     logo_url = Column(String(2048), nullable=True)

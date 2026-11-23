@@ -28,6 +28,7 @@ from framework.llm.model_registry import ModelSpec
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import clear_default_council_models
 from tests.integration.test_provider_cost_persistence import TEST_REDIS_URL, _create_conversation
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
@@ -108,6 +109,7 @@ async def _run_turn(
         owner_user_id=canonical_test_user_id(user_id),
         title="Catalog-priced model availability",
     )
+    await clear_default_council_models(tenant)
     await get_tenant_llm_service().set_model_availability(
         tenant, disabled_providers=[], enabled_models=[model], updated_by=canonical_test_user_id(user_id)
     )

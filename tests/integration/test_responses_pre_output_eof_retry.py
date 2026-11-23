@@ -23,6 +23,7 @@ from framework.models.executable import EventType, ExecutionContext
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.tenant_model_policy import clear_default_council_models
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 
@@ -180,6 +181,7 @@ async def _fake_responses_provider(attempts: list[Attempt], monkeypatch) -> Asyn
 
 
 async def _run_agent(*, processing_tenant: str, funded_processing_tenant, monkeypatch) -> list:
+    await clear_default_council_models(processing_tenant)
     await get_tenant_llm_service().set_model_availability(
         processing_tenant,
         disabled_providers=[],

@@ -10,11 +10,12 @@ A fixed or bound argument is absent from the schema the agent sees, refused when
 before the call is validated, so the tool receives it like any other argument. In memory one map carries both: the
 *locked arguments* of a tool are its fixed values plus a :class:`SystemValueBinding` for each bound argument, which
 the call resolves from its own runtime context. A model or reasoning-effort argument that the call and the locks
-leave unset is filled the same way with the value it runs with, so the tool receives, and a person reading the call's
-input sees, the concrete model. A model argument's type names its kind: a chat model (``JsonSchemaModelArgument``)
-defaults to the workspace's default chat model, an image-generation model (``ImageGenerationModelId``) to the
-workspace's default image model. A person reading the call's input sees a bound argument as its system value's
-label, never its value.
+leave unset is filled the same way with the value it runs with, and so is a council-models argument
+(:class:`~framework.llm.council_models.WorkspaceDefaultCouncilModels`) with the workspace default council models it
+seats, so the tool receives, and a person reading the call's input sees, the concrete models. A model argument's type
+names its kind: a chat model (``JsonSchemaModelArgument``) defaults to the workspace's default chat model, an
+image-generation model (``ImageGenerationModelId``) to the workspace's default image model. A person reading the
+call's input sees a bound argument as its system value's label, never its value.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, get_args, get_
 from pydantic import AfterValidator, BaseModel
 
 from framework.exceptions import ToolError, ToolValidationError
+from framework.llm.council_models import WorkspaceDefaultCouncilModels
 from framework.llm.model_registry import (
     ReasoningEffortValue,
     validate_image_generation_model_id,
@@ -47,8 +49,8 @@ if TYPE_CHECKING:
 LOCKED_ARGUMENTS_KEY = "locked_arguments"
 BOUND_ARGUMENTS_KEY = "bound_arguments"
 # ``extra_metadata`` key of a tool call's request row: the argument values the framework filled into that call
-# (applied locks, the label of each bound system value, and resolved model and reasoning-effort defaults), as they
-# were when it ran.
+# (applied locks, the label of each bound system value, and resolved model, council-models and reasoning-effort
+# defaults), as they were when it ran.
 FILLED_ARGUMENTS_KEY = "filled_arguments"
 # Framework-owned call fields; a workspace never fixes or binds them.
 UNLOCKABLE_ARGUMENT_NAMES: frozenset[str] = frozenset({"blocking", "runtime"})
@@ -156,7 +158,8 @@ def validate_locked_arguments(tool: Tool, locked_arguments: object) -> dict[str,
 async def require_enabled_model_locks(
     tool: Tool, locked_arguments: Mapping[str, Any], *, tenant_id: str, session: AsyncSession
 ) -> None:
-    """Refuse a fixed model argument whose model the workspace's model settings do not enable.
+    """Refuse a fixed model argument, or a fixed council-models list, naming a model the workspace's model settings
+    do not enable.
 
     Only the model settings are read: provider credentials are checked when the tool runs.
 
@@ -166,20 +169,25 @@ async def require_enabled_model_locks(
     from framework.services.tenant_llm_service import get_tenant_llm_service
 
     typed = _optional_arguments(tool)
-    fixed_models = {
-        name: value
-        for name, value in locked_arguments.items()
-        if isinstance(value, str) and name in typed and _model_argument_kind(*typed[name][:2]) is not None
-    }
+    fixed_models: dict[str, list[str]] = {}
+    for name, value in locked_arguments.items():
+        if name not in typed:
+            continue
+        bare, metadata, _nullable = typed[name]
+        if isinstance(value, str) and _model_argument_kind(bare, metadata) is not None:
+            fixed_models[name] = [value]
+        elif isinstance(value, list) and any(isinstance(item, WorkspaceDefaultCouncilModels) for item in metadata):
+            fixed_models[name] = value
     if not fixed_models:
         return
     policy = await get_tenant_llm_service().get_model_policy(tenant_id, session=session)
-    for name, model in fixed_models.items():
-        if not policy.is_model_enabled(model):
-            raise ValueError(
-                f"Locked value for argument '{name}' of tool '{tool.name}' is invalid: model '{model}' is not "
-                "enabled in this workspace"
-            )
+    for name, models in fixed_models.items():
+        for model in models:
+            if not policy.is_model_enabled(model):
+                raise ValueError(
+                    f"Locked value for argument '{name}' of tool '{tool.name}' is invalid: model '{model}' is not "
+                    "enabled in this workspace"
+                )
 
 
 def _resolved_reference(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -563,15 +571,45 @@ def argument_defaults(
     return defaults
 
 
+async def _seated_council_models(
+    typed: Mapping[str, tuple[Any, tuple[Any, ...], bool]], decided: Mapping[str, Any]
+) -> dict[str, list[str]]:
+    """The workspace default council models each unset council-models argument seats for this call.
+
+    An argument whose seating is refused (its size argument is not a council size, or the workspace list is too
+    short) stays unset; the tool refuses the call with the reason when it runs.
+    """
+    seats = {
+        name: marker
+        for name, (_bare, metadata, _nullable) in typed.items()
+        if decided.get(name) is None
+        for marker in metadata
+        if isinstance(marker, WorkspaceDefaultCouncilModels)
+    }
+    if not seats:
+        return {}
+    from framework.context.tool_context import get_tenant_id
+    from framework.services.tenant_llm_service import get_tenant_llm_service
+
+    default_council_models = (await get_tenant_llm_service().get_model_policy(get_tenant_id())).default_council_models
+    seated: dict[str, list[str]] = {}
+    for name, marker in seats.items():
+        try:
+            seated[name] = marker.seat(default_council_models, decided)
+        except ValueError:
+            continue
+    return seated
+
+
 async def framework_filled_arguments(
     tool: Tool, arguments: Mapping[str, Any], locked_arguments: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The argument values the framework fills into one call of ``tool``.
 
     Every fixed value, the label of every bound system value (the value itself is resolved when the call runs and
-    is never recorded), plus the resolved default of each model and reasoning-effort argument that the call and the
-    locks leave unset, so the tool receives the concrete model it runs on. Empty for a call that supplies a locked
-    argument, which is refused before it runs.
+    is never recorded), plus the resolved default of each model, council-models and reasoning-effort argument that
+    the call and the locks leave unset, so the tool receives the concrete models it runs on. Empty for a call that
+    supplies a locked argument, which is refused before it runs.
     """
     from framework.context.tool_context import get_tenant_id
 
@@ -580,6 +618,7 @@ async def framework_filled_arguments(
     filled = shown_locked_arguments(locked_arguments)
     decided = {**arguments, **locked_arguments}
     typed = _optional_arguments(tool)
+    filled.update(await _seated_council_models(typed, decided))
     kinds = {name: _model_argument_kind(bare, metadata) for name, (bare, metadata, _nullable) in typed.items()}
     unset = [
         name

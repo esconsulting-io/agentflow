@@ -12,7 +12,7 @@ from framework.services.tenant_llm_service import (
     chat_model_waterfall,
     resolved_agent_llm_config,
 )
-from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+from tests.fixtures.tenant_model_policy import clear_default_council_models, use_platform_provider_keys
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -28,6 +28,7 @@ def _platform_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _enable(service: TenantLLMService, tenant: str, *models: str) -> None:
+    await clear_default_council_models(tenant)
     await service.set_model_availability(tenant, disabled_providers=[], enabled_models=list(models), updated_by=_ADMIN)
 
 

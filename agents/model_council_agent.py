@@ -4,9 +4,11 @@ Model Council tool.
 
 Intentionally NOT exposed to MainAgent as a callable tool (``parents=[]``). It's
 a private building block invoked directly from ``tools/internal/model_council.py``.
-Each council member turn is one invocation of this sub-agent with a per-turn model
-override and the council member's specific persona + debate transcript embedded in the
-message. Read-only tools (search_web, get_url_context, get_cached_result) are assigned to this agent by
+Each council member turn is one invocation of this sub-agent with the member's seated model
+as a per-turn override and the council member's specific persona + debate transcript embedded
+in the message. The agent's own configured model (agent config, else the tenant model
+waterfall) runs the panel's casting, director, synthesis and rapporteur calls. Read-only
+tools (search_web, get_url_context, get_cached_result) are assigned to this agent by
 ``agents/tool_defaults.py``; knowledge-base search tools arrive through KB-capability
 convergence only when a knowledge base is assigned to it.
 """
@@ -14,6 +16,8 @@ convergence only when a knowledge base is assigned to it.
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 from framework.prompts.block_registry import static_block
+
+MODEL_COUNCIL_AGENT_NAME = "ModelCouncilAgent"
 
 COUNCIL_ROLE = """You are a member of the Model Council, a panel of distinct \
 historical thinker personas convened to reason about a question. Each of you \
@@ -57,6 +61,7 @@ static_block(
         "Individual Model Council debater. Internal-only — invoked by the "
         "model_council tool, never by MainAgent directly."
     ),
+    name=MODEL_COUNCIL_AGENT_NAME,
     icon="user_circle",
     label="Council Member",
     verbosity="low",

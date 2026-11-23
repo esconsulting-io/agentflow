@@ -3,6 +3,7 @@
 import base64
 from decimal import Decimal
 import io
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
@@ -224,6 +225,11 @@ async def test_image_tool_uses_tenant_default_or_available_provider(processing_t
             )
         )
         session.add(Agent(id=agent_id, name="Image-capable ordinary agent"))
+        # The default council models must stay enabled, so they list only chat models this tenant keeps enabled.
+        await session.execute(
+            sa.text("UPDATE tenant_config SET default_council_models = CAST(:models AS jsonb)"),
+            {"models": json.dumps([agent_model, "gemini/gemini-3.8-flash"])},
+        )
         await session.commit()
     # Enable image models through the same tenant settings mutation used by the UI.
     await service.set_model_availability(

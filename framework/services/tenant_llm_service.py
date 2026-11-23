@@ -43,6 +43,7 @@ from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.llm.council_models import validate_council_models
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, storage_dimension_for_model
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
@@ -213,17 +214,29 @@ __all__ = [
 
 
 class ModelAccessReferenced(ValueError):
-    """Model access cannot be removed while active agents select it."""
+    """Model access cannot be removed while active agents select it or the workspace default council models list it.
 
-    def __init__(self, references: list[tuple[str, str, str]]) -> None:
+    ``agents`` and ``agent_ids`` name the referring agents; ``model_ids`` holds every referenced model, including the
+    ones only the default council models list.
+    """
+
+    def __init__(self, references: list[tuple[str, str, str]], council_model_ids: list[str]) -> None:
         self.agents = [{"id": agent_id, "name": name} for agent_id, name, _ in references]
         self.agent_ids = sorted({agent_id for agent_id, _, _ in references})
-        self.model_ids = sorted({model for _, _, model in references})
-        agents = ", ".join(f"{name} ({agent_id})" for agent_id, name, _ in references)
-        super().__init__(
-            f"Cannot remove model access selected by active agents: {agents}. "
-            "Select a different model for these agents first."
-        )
+        self.model_ids = sorted({model for _, _, model in references} | set(council_model_ids))
+        reasons = []
+        if references:
+            agents = ", ".join(f"{name} ({agent_id})" for agent_id, name, _ in references)
+            reasons.append(
+                f"Cannot remove model access selected by active agents: {agents}. "
+                "Select a different model for these agents first."
+            )
+        if council_model_ids:
+            reasons.append(
+                "Cannot remove model access listed in the workspace default council models (default_council_models): "
+                f"{', '.join(council_model_ids)}. Replace these models in the default council models first."
+            )
+        super().__init__(" ".join(reasons))
 
 
 @dataclass(frozen=True)
@@ -245,6 +258,9 @@ class TenantModelPolicy:
     # default"; reflection then continues down the model waterfall.
     default_reflection_model: str | None = None
     default_image_generation_model: str | None = None
+    # Workspace default council models, in seat order: the members a council or election call without ``models``
+    # seats. Policies built only to check model availability leave it empty.
+    default_council_models: tuple[str, ...] = ()
     runtime_allowed_models: frozenset[str] | None = None
 
     @property
@@ -876,6 +892,17 @@ class TenantLLMService:
                 )
 
     @staticmethod
+    def _validate_persisted_council_models(value: object) -> tuple[str, ...]:
+        """Enforce only the shape contract on the persisted default council models: a list of model ids.
+
+        Catalog and tenant availability are enforced at write time and again when a call seats the models, so a
+        catalog change never turns into a failed tenant read.
+        """
+        if not isinstance(value, list) or not all(isinstance(model, str) and model for model in value):
+            raise ValueError("default_council_models must be a list of model ids.")
+        return tuple(value)
+
+    @staticmethod
     def _validate_persisted_helper_models(value: object) -> dict[str, str | None]:
         """Enforce only the shape contract on persisted assignments.
 
@@ -1136,6 +1163,7 @@ class TenantLLMService:
         default_model: str | None = None,
         default_reflection_model: str | None = None,
         default_image_generation_model: str | None = None,
+        default_council_models: tuple[str, ...] = (),
     ) -> TenantModelPolicy:
         return TenantModelPolicy(
             mode=policy.mode,
@@ -1150,6 +1178,7 @@ class TenantLLMService:
             default_model=default_model,
             default_reflection_model=default_reflection_model,
             default_image_generation_model=default_image_generation_model,
+            default_council_models=default_council_models,
         )
 
     async def _get_model_policy_in_session(self, session, policy_state: _TenantModelPolicyState) -> TenantModelPolicy:
@@ -1187,7 +1216,7 @@ class TenantLLMService:
         self, session, previous: TenantModelPolicy, following: TenantModelPolicy
     ) -> None:
         candidates = previous.enabled_models | previous.allowed_models
-        await self._validate_agent_model_access_in_session(
+        await self._validate_model_access_references_in_session(
             session,
             removed_models=frozenset(
                 model
@@ -1355,6 +1384,7 @@ class TenantLLMService:
         str | None,
         str | None,
         str | None,
+        tuple[str, ...],
     ]:
         """Load the complete persisted policy snapshot in one tenant query."""
         if session is not None and get_current_tenant() != tenant_id:
@@ -1371,6 +1401,7 @@ class TenantLLMService:
                     TenantConfigModel.default_model,
                     TenantConfigModel.default_reflection_model,
                     TenantConfigModel.default_image_generation_model,
+                    TenantConfigModel.default_council_models,
                     LLMConfigurationModel,
                 )
                 .select_from(TenantConfigModel)
@@ -1389,7 +1420,7 @@ class TenantLLMService:
             raise ValueError("Tenant LLM policy row is missing.")
 
         state = self._model_policy_state_from_row(rows[0][:5])
-        configs = [row[9] for row in rows if row[9] is not None]
+        configs = [row[10] for row in rows if row[10] is not None]
         return (
             state,
             configs,
@@ -1397,15 +1428,22 @@ class TenantLLMService:
             rows[0][6],
             rows[0][7],
             rows[0][8],
+            self._validate_persisted_council_models(rows[0][9]),
         )
 
-    async def _validate_agent_model_access_in_session(
+    async def _validate_model_access_references_in_session(
         self,
         session,
         *,
         removed_models: frozenset[str] = frozenset(),
         disabled_providers: frozenset[str] = frozenset(),
     ) -> None:
+        """Refuse removing access to a model an active agent selects or the default council models list.
+
+        Raises:
+            ModelAccessReferenced: An active agent selects a removed model, or the workspace default council models
+                list one.
+        """
         if not removed_models and not disabled_providers:
             return
         # One tenant-scoped query covers main agents and sub-agents alike.
@@ -1417,8 +1455,18 @@ class TenantLLMService:
             model = llm_config.get("model")
             if model in removed_models or (model and get_model_provider(model, default="") in disabled_providers):
                 references.append((agent_id, name, model))
-        if references:
-            raise ModelAccessReferenced(references)
+        council_models = await session.scalar(
+            sa.select(TenantConfigModel.default_council_models).where(
+                TenantConfigModel.id == uuid.UUID(_TENANT_CONFIG_SINGLETON_ID)
+            )
+        )
+        listed = [
+            model
+            for model in self._validate_persisted_council_models(council_models)
+            if model in removed_models or get_model_provider(model, default="") in disabled_providers
+        ]
+        if references or listed:
+            raise ModelAccessReferenced(references, listed)
 
     async def set_model_availability(
         self,
@@ -1443,7 +1491,7 @@ class TenantLLMService:
                 credential_mode=policy_state.mode,
                 error_label="enabled model id",
             )
-            await self._validate_agent_model_access_in_session(
+            await self._validate_model_access_references_in_session(
                 session,
                 removed_models=policy_state.enabled_models - frozenset(enabled_model_ids),
                 disabled_providers=frozenset(disabled_provider_ids) - policy_state.disabled_providers,
@@ -1724,6 +1772,7 @@ class TenantLLMService:
             default_model,
             default_reflection_model,
             default_image_generation_model,
+            default_council_models,
         ) = await self._load_model_policy_inputs(tenant_id, session=session)
         policy = await self._build_model_policy_from_configs(state.mode, configs)
         policy = self._with_model_availability(
@@ -1735,6 +1784,7 @@ class TenantLLMService:
             default_model=default_model,
             default_reflection_model=default_reflection_model,
             default_image_generation_model=default_image_generation_model,
+            default_council_models=default_council_models,
         )
         return configs, policy, helper_models
 
@@ -1906,6 +1956,48 @@ class TenantLLMService:
             )
             await session.commit()
         return normalized
+
+    async def set_default_council_models(
+        self,
+        tenant_id: str,
+        models: object,
+        *,
+        updated_by: str,
+    ) -> tuple[str, ...]:
+        """Replace the workspace default council models.
+
+        ``models`` must be 2-5 distinct chat models that produce strict JSON Schema, each enabled in this tenant (in
+        BYO mode, one its keys allow).
+
+        Raises:
+            ValueError: ``models`` is not such a list.
+        """
+        validated = validate_council_models(models)
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy = await self._get_model_policy_in_session(
+                session, await self._lock_model_policy_state_in_session(session)
+            )
+            unavailable = [model for model in validated if not policy.is_model_enabled(model)]
+            if unavailable:
+                raise ValueError(f"Models not available in this tenant: {', '.join(map(repr, unavailable))}.")
+            await session.execute(
+                sa.text(
+                    """
+                    UPDATE tenant_config
+                    SET default_council_models = CAST(:models AS JSONB),
+                        updated_by_user_id = :updated_by,
+                        updated_at = NOW()
+                    WHERE id = CAST(:id AS UUID)
+                    """
+                ),
+                {
+                    "id": _TENANT_CONFIG_SINGLETON_ID,
+                    "models": json.dumps(list(validated)),
+                    "updated_by": updated_by,
+                },
+            )
+            await session.commit()
+        return validated
 
     async def set_default_image_generation_model(
         self,
@@ -2821,7 +2913,7 @@ class TenantLLMService:
                 )
 
             if policy_state.mode == "byo":
-                await self._validate_agent_model_access_in_session(
+                await self._validate_model_access_references_in_session(
                     session, removed_models=frozenset(retained_model_ids) - frozenset(normalized_allowed)
                 )
             if existing:
@@ -2890,7 +2982,7 @@ class TenantLLMService:
                     )
                 )
                 if policy_state.mode == "byo":
-                    await self._validate_agent_model_access_in_session(
+                    await self._validate_model_access_references_in_session(
                         session, removed_models=frozenset(retry_retained_model_ids) - frozenset(normalized_allowed)
                     )
                 if any(model_id not in retry_retained_model_ids for model_id in normalized_allowed):
@@ -3028,7 +3120,7 @@ class TenantLLMService:
                 )
 
             if policy_state.mode == "byo":
-                await self._validate_agent_model_access_in_session(
+                await self._validate_model_access_references_in_session(
                     session, removed_models=frozenset(retained_model_ids) - frozenset(normalized_allowed)
                 )
             if existing:
@@ -3233,7 +3325,7 @@ class TenantLLMService:
                 )
 
             if policy_state.mode == "byo" and normalized_allowed is not None:
-                await self._validate_agent_model_access_in_session(
+                await self._validate_model_access_references_in_session(
                     session, removed_models=frozenset(current_retained_model_ids) - frozenset(normalized_allowed)
                 )
             config.model_preferences = model_preferences
@@ -3282,7 +3374,7 @@ class TenantLLMService:
                 and is_supported_provider_id(raw_provider)
                 and str(getattr(config, "key_source", "")) == "tenant"
             ):
-                await self._validate_agent_model_access_in_session(
+                await self._validate_model_access_references_in_session(
                     session, disabled_providers=frozenset({raw_provider})
                 )
                 remaining_result = await session.execute(

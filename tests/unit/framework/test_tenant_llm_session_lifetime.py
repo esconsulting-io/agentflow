@@ -205,6 +205,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
                 "openai/gpt-5.4",
                 None,
                 "gemini/gemini-3.1-flash-image",
+                ["openai/gpt-5.4", "anthropic/claude-opus-4-6"],
                 config,
             )
             for config in platform_configs
@@ -217,6 +218,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
     assert policy.disabled_models == frozenset({non_chat_restriction})
     assert policy.default_model == "openai/gpt-5.4"
     assert policy.default_image_generation_model == "gemini/gemini-3.1-flash-image"
+    assert policy.default_council_models == ("openai/gpt-5.4", "anthropic/claude-opus-4-6")
     session.execute.assert_awaited_once()
 
 
@@ -234,6 +236,9 @@ async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
                 [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
                 helper_assignments("openai/gpt-5.4-mini"),
                 None,
+                None,
+                None,
+                [],
                 None,
             )
         ],
@@ -258,6 +263,9 @@ async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> Non
                 helper_assignments("openai/gpt-5.4-mini"),
                 None,
                 None,
+                None,
+                [],
+                None,
             )
         ],
     )
@@ -276,6 +284,8 @@ async def test_platform_availability_write_removes_omitted_unavailable_model() -
     agent_result = MagicMock()
     agent_result.all.return_value = []
     session.execute = AsyncMock(return_value=agent_result)
+    # The workspace default council models list no model these writes remove.
+    session.scalar = AsyncMock(return_value=[])
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
@@ -362,6 +372,8 @@ async def test_byo_availability_write_uses_byo_pricing_and_allows_removing_retai
     agent_result = MagicMock()
     agent_result.all.return_value = []
     session.execute = AsyncMock(return_value=agent_result)
+    # The workspace default council models list no model these writes remove.
+    session.scalar = AsyncMock(return_value=[])
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
@@ -652,6 +664,8 @@ async def test_delete_uses_locked_policy_state_and_aborts_invalid_byo_policy() -
     agent_result = MagicMock()
     agent_result.all.return_value = []
     session.execute = AsyncMock(side_effect=[config_result, agent_result, remaining_result])
+    # The workspace default council models list no model these writes remove.
+    session.scalar = AsyncMock(return_value=[])
     session.commit = AsyncMock()
     database = SimpleNamespace(async_session_factory=MagicMock())
     session_context = MagicMock()

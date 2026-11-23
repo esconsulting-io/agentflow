@@ -412,6 +412,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_council_models=(),
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
@@ -453,6 +454,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "default_image_generation_model": None,
         "resolved_image_generation_model": None,
         "available_image_generation_models": [],
+        "default_council_models": [],
         "disabled_providers": [],
         "provider_options": expected_provider_options,
     }
@@ -482,6 +484,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_council_models=(),
                 enabled_models=frozenset({model_id}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
@@ -542,6 +545,7 @@ def test_rotated_byo_scope_keeps_accessible_model_selectable_without_a_card(monk
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_council_models=(),
                 enabled_models=frozenset({model_id}),
                 enabled_embedding_models=frozenset(),
                 disabled_providers=frozenset(),
@@ -592,6 +596,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
                 default_reflection_model=static_model,
                 default_model=None,
                 default_image_generation_model=None,
+                default_council_models=(),
                 enabled_models=frozenset({current_model, static_model, removed_model, image_model}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
@@ -1074,6 +1079,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_council_models=(),
                 enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset({"xai"}),
@@ -1124,6 +1130,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_council_models=(),
                 enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset({"openrouter"}),
@@ -1173,6 +1180,7 @@ def test_set_llm_embedding_model_availability_for_admin_user(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_council_models=(),
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 enabled_embedding_models=frozenset(enabled_embedding_models),
                 disabled_providers=frozenset({"openai"}),
@@ -1300,7 +1308,7 @@ def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, oper
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
-    error = ModelAccessReferenced([("agent-a", "Support", "openai/gpt-5.4")])
+    error = ModelAccessReferenced([("agent-a", "Support", "openai/gpt-5.4")], [])
     service = AsyncMock()
     service.set_model_availability.side_effect = error
     service.set_llm_key_mode.side_effect = error
@@ -1348,6 +1356,7 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_council_models=(),
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),

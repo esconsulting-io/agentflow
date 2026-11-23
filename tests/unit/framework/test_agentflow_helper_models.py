@@ -150,7 +150,7 @@ async def test_persisted_helper_assignment_survives_catalog_availability_drift()
         "welcome_intro": None,
         "conversation_topics": None,
     }
-    row = ("platform", [], [], [], ["bedrock/amazon.titan-embed-text-v2:0"], drifted, None, None, None, None)
+    row = ("platform", [], [], [], ["bedrock/amazon.titan-embed-text-v2:0"], drifted, None, None, None, [], None)
     session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))
 
     @asynccontextmanager
@@ -164,7 +164,7 @@ async def test_persisted_helper_assignment_survives_catalog_availability_drift()
     service = TenantLLMService()
     service._database_for_tenant = database_for_tenant
 
-    _, _, helper_models, _, _, _ = await service._load_model_policy_inputs("tenant-a")
+    _, _, helper_models, _, _, _, _ = await service._load_model_policy_inputs("tenant-a")
 
     assert helper_models["autocomplete"] == "openai/model-retired-upstream"
     # The write boundary keeps rejecting what the catalog does not carry.

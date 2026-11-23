@@ -271,13 +271,17 @@ agent-facing schema.
 - **Resolved defaults:** a model argument the call and the locks leave unset (omitted, `null`, or locked to `null`)
   is filled with the workspace default of its kind before the tool runs: a `JsonSchemaModelArgument` with the
   default chat model, an `ImageGenerationModelId` with the default image model. An unset `ReasoningEffortValue`
-  argument takes the background effort of the chat model that runs, so the tool receives concrete values.
+  argument takes the background effort of the chat model that runs, so the tool receives concrete values. An unset
+  council-models argument (`CouncilModels` marked `WorkspaceDefaultCouncilModels`, in `framework/llm/council_models.py`)
+  is filled with the workspace default council models (`tenant_config.default_council_models`): the whole list, or the
+  first N when the call's size argument is N.
   `framework/tools/argument_locks.py` owns this: `resolve_default_model` (dispatch-accurate: policy, runtime scope,
   provider entitlement), `resolve_default_image_generation_model` (the image generation service's own resolution)
   and `argument_defaults` feed both `framework_filled_arguments` at run time and `resolved_default` in the catalog
   (`resolve_workspace_models`, from the one tenant model policy read).
 - **Model locks:** saving a fixed model argument is refused unless the workspace's model settings enable that model
-  (`require_enabled_model_locks`, chat and image models alike; enablement only, not credentials). A tool refuses a
+  (`require_enabled_model_locks`, chat and image models and each model of a council-models list alike; enablement
+  only, not credentials). A tool refuses a
   model it cannot run with `ModelArgumentUnavailableError`; when the workspace fixed that argument, `Tool` readdresses
   the refusal to the admin (the locked model is unavailable and the tool's lock needs updating) instead of telling
   the agent to omit an argument it cannot send. Nothing is filled when no model resolves or the model has no reasoning control;
@@ -292,7 +296,8 @@ agent-facing schema.
   arguments as `enum` of the image models the workspace's model settings enable (no credential check: a missing
   key fails when the tool runs, never the catalog), optional string `Literal`/enum arguments as
   `enum`, each with
-  `nullable` and the `resolved_default` an omitted argument runs with). Classification reads the type, never the name.
+  `nullable` and the `resolved_default` an omitted argument runs with; a council-models list is lockable through
+  `locked_arguments` but not yet offered here). Classification reads the type, never the name.
 - A model-retirement revision declares a `ModelRetirement` and calls `retire_models` from
   `migrations/model_retirement.py`, which moves every saved model choice, including locked values in
   `tools.configuration.locked_arguments`, to the same replacement; a lock that no longer validates removes the tool

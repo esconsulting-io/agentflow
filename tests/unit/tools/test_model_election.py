@@ -32,6 +32,22 @@ _KWARGS: dict[str, Any] = {
 }
 
 
+_SEATS = ("anthropic/claude-opus-4-6", "openai/gpt-5.5", "xai/grok-4")
+_MODERATOR = "anthropic/claude-sonnet-4-5-20250929"
+
+
+@pytest.fixture(autouse=True)
+def _seated_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools.internal._model_panel_artifacts import PanelModelSeating
+
+    async def seat(models, council_size, *, tool_name, panel_label):  # noqa: ARG001
+        workspace_default = _SEATS[:3]
+        members = tuple(models) if models is not None else workspace_default[:council_size]
+        return PanelModelSeating(members=members, moderator=_MODERATOR, moderator_config={})
+
+    monkeypatch.setattr("tools.internal.model_election.resolve_panel_models", seat)
+
+
 def _make_artifact(content: dict[str, Any] | None = None) -> ArtifactData:
     return ArtifactData(
         id=_ART_ID,
@@ -280,7 +296,7 @@ async def test_ballot_errors_when_no_panelist_casts_valid_vote():
 
 
 async def test_failed_member_excluded_from_vote_deliberation_transcript():
-    """A panelist that exhausts its fallback chain leaves a COUNCIL_ABSENT placeholder
+    """A panelist whose model fails its turn leaves a COUNCIL_ABSENT placeholder
     turn; that placeholder must NOT seed the voters' deliberation transcript."""
     from tools.internal import model_election as election_module
 

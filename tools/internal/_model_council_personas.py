@@ -1,5 +1,5 @@
 """
-Model Council roster, model pool, POV archetypes, and status-line flavor copy.
+Model Council roster, POV archetypes, and status-line flavor copy.
 
 Kept separate from ``model_council.py`` so the copy is easy to iterate on without
 touching orchestration code. All lists are plain constants; the tool selects
@@ -32,38 +32,6 @@ COUNCIL_ROSTER: list[str] = [
     "Confucius",
     "Benjamin Banneker",
     "George Boole",
-]
-
-# Small multi-provider pool. IDs match ``framework/llm/model_registry.py``.
-# The casting LLM picks one model per council member and prefers provider
-# diversity where possible; max-size councils may still include two members
-# on the same provider because the available provider set is smaller than the
-# maximum council size.
-MODEL_POOL: list[str] = [
-    "anthropic/claude-opus-4-6",
-    "openai/gpt-5.5",
-    "xai/grok-4",
-    "gemini/gemini-3.1-pro-preview",
-    "anthropic/claude-sonnet-4-5-20250929",
-]
-
-# Synthesizer model cascade — tried in order, falling through to the next on
-# failure (billing, rate limit, provider outage). Keeps the tool usable when
-# any one provider is down. The Chair voice is still consistent within a
-# single run; the fallback only kicks in if the primary is unreachable.
-SYNTHESIZER_MODELS: list[str] = [
-    "anthropic/claude-opus-4-6",
-    "openai/gpt-5.5",
-    "gemini/gemini-3.1-pro-preview",
-]
-
-# Casting model cascade — same fallback behavior. The casting call is short
-# and structured-JSON-only, so any capable model works. We keep a cheap
-# primary and fall back to heavier alternatives.
-CASTING_MODELS: list[str] = [
-    "anthropic/claude-sonnet-4-5-20250929",
-    "openai/gpt-5.4-mini",
-    "gemini/gemini-3.5-flash-lite",
 ]
 
 # POV examples shown to the casting LLM — it picks or invents a POV/personality
@@ -135,9 +103,9 @@ JUDGMENT_TYPE_LABELS: dict[str, str] = {
 # specific phase transitions.
 # ---------------------------------------------------------------------------
 
-# Rendered when every model in a council member's fallback chain has failed —
-# their argument text in the transcript uses one of these lines instead of a
-# bland error message. ``{name}`` is substituted at format time.
+# Rendered when a council member's model fails its turn — their argument text
+# in the transcript uses one of these lines instead of a bland error message.
+# ``{name}`` is substituted at format time.
 COUNCIL_ABSENT_LINES: list[str] = [
     "{name} vanished into a footnote and missed the bell.",
     "{name} is still wrestling a chalkboard full of symbols.",

@@ -22,7 +22,6 @@ from tools.internal._model_council_personas import (
     DELIBERATION_STYLE_GUIDANCE,
     DELIBERATION_STYLES,
     JUDGMENT_TYPE_LABELS,
-    MODEL_POOL,
     POV_EXAMPLES,
 )
 
@@ -37,7 +36,6 @@ def build_casting_prompt(question: str, council_size: int, deliberation_style: s
     The LLM must output strict JSON matching ``CASTING_RESPONSE_FORMAT`` below.
     """
     roster_bullets = "\n".join(f"  - {name}" for name in COUNCIL_ROSTER)
-    model_bullets = "\n".join(f"  - {m}" for m in MODEL_POOL)
     pov_bullets = "\n".join(f"  - {p}" for p in POV_EXAMPLES)
     style_bullets = "\n".join(f"  - {style}: {DELIBERATION_STYLE_GUIDANCE[style]}" for style in DELIBERATION_STYLES)
     requested_style_guidance = DELIBERATION_STYLE_GUIDANCE[deliberation_style]
@@ -67,12 +65,10 @@ def build_casting_prompt(question: str, council_size: int, deliberation_style: s
         "center of gravity, but still pick complementary per-member styles "
         "when that creates a sharper council:\n"
         f"{style_bullets}\n\n"
-        "- model: one model ID from this pool. Prefer provider diversity — if "
-        "council_size is 3, try to pick three distinct providers. Pool:\n"
-        f"{model_bullets}\n\n"
-        "Return ONLY valid JSON matching this schema exactly:\n"
+        f"Return ONLY valid JSON with exactly {council_size} entries in "
+        '"cast", matching this schema exactly:\n'
         '{"cast": [{"name": "Socrates", "pov": "...", '
-        '"deliberation_style": "grounded", "model": "provider/model"}, ...]}'
+        '"deliberation_style": "grounded"}, ...]}'
     )
 
 
@@ -89,9 +85,8 @@ CASTING_RESPONSE_FORMAT: dict[str, Any] = strict_json_schema(
                     "name": {"type": "string", "enum": COUNCIL_ROSTER},
                     "pov": {"type": "string", "minLength": 1},
                     "deliberation_style": {"type": "string", "enum": DELIBERATION_STYLES},
-                    "model": {"type": "string", "enum": MODEL_POOL},
                 },
-                "required": ["name", "pov", "deliberation_style", "model"],
+                "required": ["name", "pov", "deliberation_style"],
             },
         },
     },

@@ -48,6 +48,7 @@ from config.settings import (
 from framework.billing.provider_billing_identity import byo_billing_scope_id
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.llm import provider_model_access
+from framework.llm.council_models import CouncilModels
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.llm_config import (
     LLMGenerationConfig,
@@ -1090,6 +1091,12 @@ class LLMConfigListResponse(BaseModel):
         description="The image model the image tool uses now; null when none is available."
     )
     available_image_generation_models: list[str]
+    default_council_models: list[str] = Field(
+        description=(
+            "Workspace default council models, in seat order: a model_council or model_election call without "
+            "models seats: all of them, or the first council_size when the call sets one."
+        )
+    )
     disabled_providers: list[str]
     provider_options: list[APIKeyProviderOption]
 
@@ -1148,6 +1155,16 @@ class LLMReflectionDefaultRequest(BaseModel):
 class LLMImageGenerationDefaultRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     default_image_generation_model: ImageGenerationModelId | None = None
+
+
+class LLMCouncilDefaultRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_council_models: CouncilModels = Field(
+        description=(
+            "The complete list, in seat order: 2-5 distinct enabled chat models that produce strict JSON Schema."
+        )
+    )
 
 
 class LLMModelOption(BaseModel):
@@ -1384,6 +1401,7 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
             policy.default_image_generation_model, image_models
         ),
         available_image_generation_models=image_models,
+        default_council_models=list(policy.default_council_models),
         disabled_providers=sorted(policy.disabled_providers),
         provider_options=_api_key_provider_options(
             policy.configured_providers
@@ -2059,6 +2077,24 @@ async def set_llm_image_generation_default(
         await get_tenant_llm_service().set_default_image_generation_model(
             current_user.tenant_name,
             request.default_image_generation_model,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await _configuration_list_response(current_user.tenant_name)
+
+
+@router.put("/config/council-default", response_model=LLMConfigListResponse)
+async def set_llm_council_default(
+    request: LLMCouncilDefaultRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Replace the workspace default council models."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_default_council_models(
+            current_user.tenant_name,
+            request.default_council_models,
             updated_by=current_user.user_id,
         )
     except ValueError as exc:

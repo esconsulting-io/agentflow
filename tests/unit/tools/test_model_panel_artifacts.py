@@ -54,7 +54,6 @@ async def test_mark_model_panel_state_requires_persisted_state() -> None:
     ("invalid_values", "message", "error_type"),
     [
         ({"question": "   "}, "question is required", "ToolError"),
-        ({"council_size": 99}, "council_size must be between 2 and 5", "ToolError"),
         ({"deliberation_style": "not-a-style"}, "deliberation_style must be one of", "INVALID_DELIBERATION_STYLE"),
     ],
 )

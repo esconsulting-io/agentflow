@@ -101,7 +101,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.session_database import clone_migrated_tenant
-from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+from tests.fixtures.tenant_model_policy import clear_default_council_models, use_platform_provider_keys
 from tests.integration.test_durable_attempt_evidence import record
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 from tests.utils.mock_services import MockLLMService
@@ -2509,6 +2509,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         tenant_name=processing_tenant,
         runtime_budget_context=budget_context,
     )
+    await clear_default_council_models(processing_tenant)
     await get_tenant_llm_service().set_model_availability(
         processing_tenant,
         disabled_providers=[],
@@ -2830,6 +2831,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
     dispatched_reasoning: list[tuple[str | None, dict[str, object]]] = []
 
     async def set_enabled(model_ids: set[str]) -> None:
+        await clear_default_council_models(tenant)
         # Model access an active agent selects cannot be removed; keep those models enabled.
         async with database.async_session_factory() as session:
             selected = {

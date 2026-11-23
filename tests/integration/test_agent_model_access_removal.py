@@ -51,7 +51,13 @@ async def model_access_database(owned_database_url, monkeypatch):
         monkeypatch.setattr(service, "_invalidate_tenant_caches", lambda _tenant: None)
         async with factory() as session:
             await service._lock_model_policy_state_in_session(session)
-            await session.execute(sa.update(TenantConfigModel).values(llm_enabled_models=[SELECTED, RETAINED]))
+            await session.execute(
+                sa.update(TenantConfigModel).values(
+                    llm_enabled_models=[SELECTED, RETAINED],
+                    # These tests remove model access; no default council model may block it.
+                    default_council_models=[],
+                )
+            )
             await session.commit()
         yield db, service, factory
     finally:

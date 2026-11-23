@@ -302,6 +302,7 @@ def apply_runtime_model_policy_overlay(
         enabled_embedding_models=policy.enabled_embedding_models,
         default_reflection_model=policy.default_reflection_model,
         default_image_generation_model=policy.default_image_generation_model,
+        default_council_models=policy.default_council_models,
         runtime_allowed_models=runtime_allowed_models,
     )
 

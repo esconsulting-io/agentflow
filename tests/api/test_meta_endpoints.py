@@ -398,6 +398,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 None,
                 None,
                 None,
+                (),
             ),
             (
                 _TenantModelPolicyState(
@@ -412,6 +413,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 None,
                 None,
                 None,
+                (),
             ),
         ]
     )

@@ -69,3 +69,19 @@ def use_platform_provider_keys(monkeypatch: pytest.MonkeyPatch, *env_names: str)
         monkeypatch.setenv(name, f"test-{name.lower()}")
     monkeypatch.setattr(SecretsManagerService, "get_api_key", AsyncMock(return_value=None))
     monkeypatch.setattr(bedrock_identity, "platform_aws_credentials_available", lambda _region: False)
+
+
+async def clear_default_council_models(tenant: str) -> None:
+    """Empty ``tenant``'s workspace default council models.
+
+    A model-availability update may not remove a model the default council models list, so a test that narrows the
+    enabled models to ones outside that list clears it first. A council or election call without ``models`` is then
+    refused in that tenant.
+    """
+    import sqlalchemy as sa
+
+    from framework.database.connection import get_database, tenant_context
+
+    async with tenant_context(tenant), (await get_database()).async_session_factory() as session:
+        await session.execute(sa.text("UPDATE tenant_config SET default_council_models = CAST('[]' AS jsonb)"))
+        await session.commit()

@@ -2,19 +2,25 @@
 Model Council — a bounded multi-LLM debate tool.
 
 Convenes N council members (each a fresh ``ModelCouncilAgent`` sub-agent instance with its
-own persona + model) to deliberate on a user question, then synthesizes their
+own persona + seated model) to deliberate on a user question, then synthesizes their
 transcript into a single well-reasoned answer. Produces a ``model_council``
 artifact that the receiving agent may include in its response.
 
+Models: each member runs on one seated model (the call's ``models``, else the workspace
+default council models, the first ``council_size`` when set), each used exactly once. The
+``ModelCouncilAgent``'s configured model, the moderator, runs every casting, director and
+synthesis call with the agent's configured reasoning (else the model's catalog default).
+A model the tenant cannot run refuses the call; no model is ever replaced.
+
 Shape of a single invocation:
-  1. Create artifact (state=in_progress) with initial content skeleton
-  2. Cast the council — one Sonnet-class LLM call returns strict JSON
-     {"cast": [{"name", "pov", "deliberation_style", "model"}, ...]}
+  1. Seat and resolve the models, then create the artifact (state=in_progress)
+  2. Cast the council — one moderator call returns strict JSON
+     {"cast": [{"name", "pov", "deliberation_style"}, ...]}; member i takes seat i's model
   3. Run debate turns:
        - round_robin: each cast member speaks once per requested round.
        - directed: a hidden Director returns {"next_speaker", "convene_panel"} until
          the panel is convened or max_turns is reached.
-  4. Stream synthesis from an Opus-class LLM into artifact.content.synthesis
+  4. Stream synthesis from the moderator into artifact.content.synthesis
   5. Mark artifact complete; return its ID to the receiving agent
 
 The tool updates the durable artifact and yields compact
@@ -42,8 +48,6 @@ from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_knowledge_base_scope, get_knowledge_bases
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.model_registry import get_model_provider
-from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import EventType
 from framework.security.redaction import redact_text
@@ -52,7 +56,6 @@ from framework.services.service_registry import ServiceRegistry
 from framework.streaming.event_collection import get_end_event_result, visible_text_delta
 from tools.internal._model_council_personas import (
     CAST_ASSEMBLED_TEMPLATE,
-    CASTING_MODELS,
     CASTING_STATUS,
     COMPLETE_STATUS,
     COUNCIL_ABSENT_LINES,
@@ -69,15 +72,12 @@ from tools.internal._model_council_personas import (
     INDEPENDENT_ANALYSIS_STATUS,
     INDEPENDENT_MEMBER_DONE_TEMPLATE,
     JUDGMENT_TYPES,
-    MODEL_POOL,
-    POV_EXAMPLES,
     RAPPORTEUR_COMPLETE_STATUS,
     RAPPORTEUR_SYNTHESIS_STATUS,
     ROUND_FINAL_STATUS,
     ROUND_MIDDLE_STATUS,
     ROUND_OPENING_STATUS,
     SYNTHESIS_STATUS,
-    SYNTHESIZER_MODELS,
 )
 from tools.internal._model_council_prompts import (
     CASTING_RESPONSE_FORMAT,
@@ -92,7 +92,10 @@ from tools.internal._model_council_prompts import (
     render_persona_header,
 )
 from tools.internal._model_panel_artifacts import (
+    PanelModels,
+    PanelModelSeating,
     PanelQuestion,
+    PanelSize,
     _require_panel_deliberation_style,
     _require_panel_int_bound,
     _require_panel_question,
@@ -100,6 +103,7 @@ from tools.internal._model_panel_artifacts import (
     mark_model_panel_state,
     model_panel_progress,
     model_panel_result_delta,
+    resolve_panel_models,
     update_model_panel_artifact,
 )
 
@@ -108,14 +112,9 @@ logger = get_logger()
 _ARTIFACT_TYPE = "model_council"
 
 # Bounds — protect against runaway LLM costs from over-eager parameters.
-_COUNCIL_SIZE_MIN, _COUNCIL_SIZE_MAX = 2, 5
 _ROUNDS_MIN, _ROUNDS_MAX = 1, 4
 _MAX_TURNS_MIN, _MAX_TURNS_MAX = 1, 20
 
-CouncilSize = Annotated[
-    int,
-    Field(ge=_COUNCIL_SIZE_MIN, le=_COUNCIL_SIZE_MAX, description="Number of council members to convene."),
-]
 RoundCount = Annotated[int, Field(ge=_ROUNDS_MIN, le=_ROUNDS_MAX)]
 MaxTurns = Annotated[int, Field(ge=_MAX_TURNS_MIN, le=_MAX_TURNS_MAX)]
 OrchestrationMode = Literal["round_robin", "directed", "independent"]
@@ -163,6 +162,8 @@ JudgmentTypeSelection = Annotated[
 
 # Persist streamed synthesis at most every N characters to avoid DB thrashing.
 _SYNTHESIS_UPDATE_STRIDE = 80
+_SYNTHESIS_MAX_TOKENS = 1200
+_RAPPORTEUR_MAX_TOKENS = 2400
 
 
 def _require_judgment_type(value: Any) -> list[str]:
@@ -360,186 +361,106 @@ async def _mark_cancelled(artifact_id: str, message_id: str, content: dict[str, 
     )
 
 
-async def _cascade_structured_call(
+async def _structured_call(
     llm_service: Any,
     *,
-    models: list[str],
+    seating: PanelModelSeating,
     messages: list[dict[str, str]],
     response_format: dict[str, Any],
     validate: Callable[[Any], Any],
     max_tokens: int,
     tenant_id: str | None,
     error_type: str,
-    exhausted_message: str,
+    failure: str,
     tool_name: str,
-    event_prefix: str,
-    retry_event: str,
 ) -> Any:
-    """Cascade one non-streaming structured-JSON call across ``models``.
+    """One non-streaming structured-JSON call on the moderator model with its configured reasoning.
 
-    For each model: ``create_chat_completion(stream=False, response_format=...)``
-    → ``json.loads`` → ``validate(parsed_json)``. ``validate`` returns the
-    site-specific extracted result; raising from it (bad shape, empty payload)
-    triggers fallover to the next model exactly like a provider error. Cancellation
-    re-raises. When every model is exhausted, raises ``ToolError(error_type=...)``
-    with the last error redacted into ``details``.
+    ``create_chat_completion(stream=False, response_format=...)`` → ``json.loads`` →
+    ``validate(parsed_json)``, which returns the site-specific result. A provider error or a
+    payload ``validate`` rejects raises ``ToolError(error_type=...)`` naming the model; no other
+    model is tried. Cancellation re-raises.
     """
-    last_error: Exception | None = None
-    for model in models:
-        try:
-            response = await llm_service.create_chat_completion(
-                messages=messages,
-                model=model,
-                stream=False,
-                # Pin background reasoning explicitly: this helper must never inherit a
-                # chat-path reasoning default, whose change would silently move its
-                # cost and latency budget.
-                reasoning=background_reasoning_for_model(model),
-                response_format=response_format,
-                max_tokens=max_tokens,
-                tenant_id=tenant_id,
-                request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
-            )
-            content = response.choices[0].message.content or ""
-            payload = json.loads(content)
-            return validate(payload)
-        except (asyncio.CancelledError, OperationCancelled):
-            raise
-        except Exception as e:  # noqa: BLE001 — any provider/shape error is a fallover trigger
-            last_error = e
-            logger.warning(
-                "Model Council structured call failed; trying next model",
-                event=f"{event_prefix}.{retry_event}",
-                data={"model": model, "error": redact_text(str(e), max_chars=240)},
-            )
-            continue
-
-    raise ToolError(
-        exhausted_message,
-        tool_name=tool_name,
-        details={"last_error": redact_text(str(last_error), max_chars=240)} if last_error else None,
-        error_type=error_type,
-    )
+    model = seating.moderator
+    try:
+        response = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model,
+            stream=False,
+            reasoning=seating.moderator_reasoning(max_tokens),
+            response_format=response_format,
+            max_tokens=max_tokens,
+            tenant_id=tenant_id,
+            request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
+        )
+        content = response.choices[0].message.content or ""
+        return validate(json.loads(content))
+    except (asyncio.CancelledError, OperationCancelled):
+        raise
+    except Exception as e:  # noqa: BLE001 — any provider or payload error fails the call, naming its model
+        raise ToolError(
+            f"{failure} on model '{model}': {redact_text(str(e), max_chars=240)}",
+            tool_name=tool_name,
+            details={"model": model},
+            error_type=error_type,
+        ) from e
 
 
 async def _cast_council(
     llm_service: Any,
     question: str,
-    council_size: int,
+    seating: PanelModelSeating,
     deliberation_style: str,
     tenant_id: str | None,
     *,
     tool_name: str = "model_council",
-    event_prefix: str = "model_council",
     panel_label: str = "Model Council",
 ) -> list[dict[str, str]]:
-    """One LLM call returning strict JSON. Cascades through CASTING_MODELS on
-    failure (billing, rate limit, provider outage).
+    """Cast one persona per seated model in a single moderator call returning strict JSON.
 
-    Raises ``ToolError`` when no casting model produces any usable council member —
-    silently fabricating a full cast from the roster hides systemic outages and
-    produces a debate where no member's POV came from the LLM. Partial casts
-    (LLM returned at least one valid council member but fewer than ``council_size``) are
-    still backfilled from the roster — that's a recoverable shape mismatch,
-    not a total failure.
+    The casting payload must name exactly ``len(members)`` distinct roster personas, each
+    with a non-blank POV and a known deliberation style; anything else fails the call naming
+    the moderator model. Member ``i`` takes seat ``i``'s model, so every seated model is used
+    exactly once.
     """
-    prompt = build_casting_prompt(question, council_size, deliberation_style)
+    members = seating.members
+    prompt = build_casting_prompt(question, len(members), deliberation_style)
     messages = [{"role": "user", "content": prompt}]
+    roster_set = set(COUNCIL_ROSTER)
+    style_set = set(DELIBERATION_STYLES)
 
-    def _extract_cast(payload: Any) -> list[Any]:
-        cast = payload.get("cast") or []
-        if not cast:
-            # An empty cast is a fallover trigger, not a usable result — keep
-            # cascading to the next model rather than breaking on nothing.
-            raise ValueError("casting model returned an empty cast")
-        return cast
+    def _extract_cast(payload: Any) -> list[dict[str, str]]:
+        cast = payload.get("cast")
+        if not isinstance(cast, list) or len(cast) != len(members):
+            raise ValueError(f"casting must return exactly {len(members)} council members")
+        clean: list[dict[str, str]] = []
+        for entry, model in zip(cast, members, strict=True):
+            if not isinstance(entry, dict):
+                raise ValueError("every cast entry must be an object")
+            name, pov, member_style = entry.get("name"), entry.get("pov"), entry.get("deliberation_style")
+            if not isinstance(name, str) or name not in roster_set:
+                raise ValueError(f"cast name {name!r} is not on the roster")
+            if any(member["name"] == name for member in clean):
+                raise ValueError(f"cast name {name!r} is repeated")
+            if not isinstance(member_style, str) or member_style not in style_set:
+                raise ValueError(f"deliberation_style {member_style!r} is not a known style")
+            if not isinstance(pov, str) or not pov.strip():
+                raise ValueError(f"{name} has a blank pov")
+            clean.append({"name": name, "pov": pov.strip(), "deliberation_style": member_style, "model": model})
+        return clean
 
-    cast = await _cascade_structured_call(
+    return await _structured_call(
         llm_service,
-        models=CASTING_MODELS,
+        seating=seating,
         messages=messages,
         response_format=CASTING_RESPONSE_FORMAT,
         validate=_extract_cast,
         max_tokens=1200,
         tenant_id=tenant_id,
-        error_type="CASTING_EXHAUSTED",
-        exhausted_message=f"{panel_label} casting failed: no casting model produced a usable council member.",
+        error_type="CASTING_FAILED",
+        failure=f"{panel_label} casting failed",
         tool_name=tool_name,
-        event_prefix=event_prefix,
-        retry_event="casting_retry",
     )
-
-    # Validate the strict JSON cast against the known roster/model pool.
-    roster_set = set(COUNCIL_ROSTER)
-    pool_set = set(MODEL_POOL)
-    style_set = set(DELIBERATION_STYLES)
-    clean: list[dict[str, str]] = []
-    used_names: set[str] = set()
-    for entry in cast:
-        if not isinstance(entry, dict):
-            continue
-        name = entry.get("name")
-        pov = entry.get("pov")
-        member_style = entry.get("deliberation_style")
-        model = entry.get("model")
-        if (
-            not isinstance(name, str)
-            or not isinstance(pov, str)
-            or not isinstance(member_style, str)
-            or not isinstance(model, str)
-        ):
-            continue
-        if name not in roster_set or name in used_names:
-            continue
-        if member_style not in style_set:
-            continue
-        if model not in pool_set:
-            continue
-        pov = pov.strip()
-        if not pov:
-            continue
-        clean.append({"name": name, "pov": pov, "deliberation_style": member_style, "model": model})
-        used_names.add(name)
-        if len(clean) == council_size:
-            break
-
-    if not clean:
-        # The cascade returned a non-empty cast, but every entry was unusable
-        # (unknown names, invalid models/styles, blank POVs). Raise instead of
-        # silently fabricating a full cast — backfill belongs to partial
-        # results, not to universally broken outputs. (A cast that was empty
-        # from every model already raised CASTING_EXHAUSTED inside the cascade.)
-        raise ToolError(
-            f"{panel_label} casting failed: no casting model produced a usable council member.",
-            tool_name=tool_name,
-            error_type="CASTING_EXHAUSTED",
-        )
-
-    if len(clean) < council_size:
-        # Partial cast — the LLM returned fewer valid council members than we asked for
-        # (e.g. picked an unknown name, repeated one, dropped a model id).
-        # Backfill from roster/pool deterministically so the council always
-        # convenes at the requested size, cycling through POV_EXAMPLES and
-        # MODEL_POOL by index.
-        remaining_names = [n for n in COUNCIL_ROSTER if n not in used_names]
-        for i, name in enumerate(remaining_names):
-            if len(clean) >= council_size:
-                break
-            backfill_style = (
-                DELIBERATION_STYLES[i % len(DELIBERATION_STYLES)]
-                if deliberation_style == "balanced"
-                else deliberation_style
-            )
-            clean.append(
-                {
-                    "name": name,
-                    "pov": POV_EXAMPLES[i % len(POV_EXAMPLES)],
-                    "deliberation_style": backfill_style,
-                    "model": MODEL_POOL[i % len(MODEL_POOL)],
-                }
-            )
-
-    return clean
 
 
 async def _direct_next_speaker(
@@ -550,9 +471,10 @@ async def _direct_next_speaker(
     max_turns: int,
     tenant_id: str | None,
     *,
+    seating: PanelModelSeating,
     convene_destination: str = "synthesis",
     tool_name: str = "model_council",
-    event_prefix: str = "model_council",
+    panel_label: str = "Model Council",
 ) -> dict[str, Any]:
     """Ask the hidden Director whether to hear another speaker.
 
@@ -575,19 +497,17 @@ async def _direct_next_speaker(
             raise ValueError("director cannot convene before any council member has spoken")
         return {"next_speaker": next_speaker, "convene_panel": convene_panel}
 
-    return await _cascade_structured_call(
+    return await _structured_call(
         llm_service,
-        models=CASTING_MODELS,
+        seating=seating,
         messages=messages,
         response_format=DIRECTOR_RESPONSE_FORMAT,
         validate=_extract_decision,
         max_tokens=300,
         tenant_id=tenant_id,
-        error_type="DIRECTOR_EXHAUSTED",
-        exhausted_message="Model Council director failed: no scheduler model returned a usable next speaker decision.",
+        error_type="DIRECTOR_FAILED",
+        failure=f"{panel_label} director failed",
         tool_name=tool_name,
-        event_prefix=event_prefix,
-        retry_event="director_retry",
     )
 
 
@@ -616,48 +536,7 @@ def _extract_error_message(error_event: Any) -> str:
     return str(content or "unknown error")
 
 
-def _provider_of(model_id: str) -> str:
-    """Return the application-level provider for a registry model id."""
-    return get_model_provider(model_id, default="") or ""
-
-
-def _build_member_fallback_chain(primary_model: str) -> list[str]:
-    """Return ``[primary, alt1, alt2]`` with fallbacks drawn from ``MODEL_POOL``.
-
-    Fallbacks prefer a *different* provider than the primary so a provider-wide
-    outage (billing, rate limit, 5xx storm) doesn't defeat the entire chain.
-    Falls back to same-provider models only when no cross-provider candidate
-    remains in the pool.
-    """
-    chain: list[str] = [primary_model]
-    primary_provider = _provider_of(primary_model)
-
-    # First alternative: different provider
-    for candidate in MODEL_POOL:
-        if candidate in chain:
-            continue
-        if _provider_of(candidate) != primary_provider:
-            chain.append(candidate)
-            break
-
-    # Second alternative: any remaining model (prefer cross-provider again)
-    for candidate in MODEL_POOL:
-        if candidate in chain:
-            continue
-        if _provider_of(candidate) != primary_provider:
-            chain.append(candidate)
-            break
-    if len(chain) < 3:
-        # No second cross-provider candidate; accept a same-provider fallback.
-        for candidate in MODEL_POOL:
-            if candidate not in chain:
-                chain.append(candidate)
-                break
-
-    return chain
-
-
-async def _run_member_turn_with_model(
+async def _run_member_model_turn(
     model: str,
     message: str,
     conversation_id: str | None,
@@ -666,7 +545,7 @@ async def _run_member_turn_with_model(
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
 ) -> tuple[str, Exception | None]:
-    """One attempt at a council member turn with a specific model.
+    """One council member turn on the member's seated ``model``.
 
     Returns ``(text, error)``. ``text`` is non-empty on success, empty on failure.
     ``error`` is set when the attempt failed (either via exception during
@@ -711,7 +590,7 @@ async def _run_member_turn_with_model(
                 error_event = event
     except (asyncio.CancelledError, OperationCancelled):
         raise
-    except Exception as e:  # noqa: BLE001 — any provider/infra failure triggers fallback
+    except Exception as e:  # noqa: BLE001 — any provider/infra failure marks the member's turn failed
         return "", e
 
     if error_event is not None:
@@ -740,64 +619,36 @@ async def _invoke_member(
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
-) -> tuple[str, bool, str]:
-    """Prepend the persona to ``base_message`` and run the model fallback chain.
+) -> tuple[str, bool]:
+    """Prepend the persona to ``base_message`` and run the turn on the member's seated model.
 
     Shared by the debate (``_run_member_turn``) and independent
-    (``_run_independent_member_turn``) callers so the persona-prepend and
-    fallback-chain logic live in exactly one place. Returns
-    ``(text, failed, ran_model)``: on success the council member's contribution
-    text, ``failed=False``, and the model that actually produced it (the primary
-    or whichever fallback succeeded). When every model in the chain fails, a
-    whimsical absent-line placeholder, ``failed=True``, and the primary model.
+    (``_run_independent_member_turn``) callers. Returns ``(text, failed)``: the council
+    member's contribution and ``False``, or, when the model fails or answers with nothing,
+    an absent-line placeholder and ``True``. No other model is tried.
     """
     message = f"{_persona_prefix(member)}{base_message}"
-
-    chain = _build_member_fallback_chain(member["model"])
-    last_error: Exception | None = None
-    for attempt_model in chain:
-        text, error = await _run_member_turn_with_model(
-            model=attempt_model,
-            message=message,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            parent_call_id=parent_call_id,
-            cancellation_token=cancellation_token,
-            memory_enabled=memory_enabled,
-        )
-        if text:
-            if attempt_model != member["model"]:
-                logger.info(
-                    "council member turn succeeded with fallback model",
-                    event="model_council.debater_fallback_success",
-                    data={
-                        "member": member["name"],
-                        "primary_model": member["model"],
-                        "fallback_model": attempt_model,
-                    },
-                )
-            return text, False, attempt_model
-        last_error = error
-        logger.warning(
-            "council member turn failed; trying next model in chain",
-            event="model_council.debater_retry",
-            data={
-                "member": member["name"],
-                "model": attempt_model,
-                "error": redact_text(str(error), max_chars=240) if error else "empty_response",
-            },
-        )
-
+    text, error = await _run_member_model_turn(
+        model=member["model"],
+        message=message,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        parent_call_id=parent_call_id,
+        cancellation_token=cancellation_token,
+        memory_enabled=memory_enabled,
+    )
+    if text:
+        return text, False
     logger.warning(
-        "council member turn exhausted all fallback models",
-        event="model_council.debater_exhausted",
+        "council member turn failed",
+        event="model_council.debater_failed",
         data={
             "member": member["name"],
-            "primary_model": member["model"],
-            "error": redact_text(str(last_error), max_chars=240) if last_error else "empty_response",
+            "model": member["model"],
+            "error": redact_text(str(error), max_chars=240) if error else "empty_response",
         },
     )
-    return random.choice(COUNCIL_ABSENT_LINES).format(name=member["name"]), True, member["model"]
+    return random.choice(COUNCIL_ABSENT_LINES).format(name=member["name"]), True
 
 
 async def _run_member_turn(
@@ -813,7 +664,7 @@ async def _run_member_turn(
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
-) -> tuple[str, bool, str]:
+) -> tuple[str, bool]:
     """Invoke ModelCouncilAgent for a single council member's debate turn."""
     base_message = build_debater_user_prompt(
         question=question,
@@ -842,7 +693,7 @@ async def _run_independent_member_turn(
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
-) -> tuple[str, bool, str]:
+) -> tuple[str, bool]:
     """Invoke ModelCouncilAgent for a single council member's independent (no cross-talk) analysis."""
     base_message = build_independent_user_prompt(question)
     return await _invoke_member(
@@ -909,7 +760,7 @@ async def _run_visible_member_turn(
         status_label=content["status_label"],
     )
 
-    argument, failed, ran_model = await _run_member_turn(
+    argument, failed = await _run_member_turn(
         member=member,
         question=question,
         cast=cast,
@@ -926,7 +777,6 @@ async def _run_visible_member_turn(
 
     content["turns"][-1]["argument"] = argument
     content["turns"][-1]["failed"] = failed
-    content["turns"][-1]["model"] = ran_model
     content["turns"][-1]["streaming"] = False
     artifact = await update_artifact(artifact_id, content, message_id)
     yield result_delta(
@@ -980,7 +830,7 @@ async def run_panel_deliberation(
     *,
     llm_service: Any,
     question: str,
-    council_size: int,
+    seating: PanelModelSeating,
     deliberation_style: str,
     rounds: int,
     max_turns: int,
@@ -997,7 +847,6 @@ async def run_panel_deliberation(
     result_delta_fn: Any,
     progress_fn: Any,
     tool_name: str,
-    event_prefix: str,
     panel_label: str,
     convene_destination: str,
     allow_independent: bool,
@@ -1020,15 +869,12 @@ async def run_panel_deliberation(
     cast = await _cast_council(
         llm_service,
         question,
-        council_size,
+        seating,
         deliberation_style,
         tenant_id,
         tool_name=tool_name,
-        event_prefix=event_prefix,
         panel_label=panel_label,
     )
-    if not cast:
-        raise ValueError("casting produced an empty cast")
 
     content["cast"] = cast
     async for update in _emit_phase(
@@ -1097,9 +943,10 @@ async def run_panel_deliberation(
                 transcript=_finalized_transcript(content["turns"]),
                 max_turns=max_turns,
                 tenant_id=tenant_id,
+                seating=seating,
                 convene_destination=convene_destination,
                 tool_name=tool_name,
-                event_prefix=event_prefix,
+                panel_label=panel_label,
             )
             if decision["convene_panel"]:
                 break
@@ -1172,8 +1019,8 @@ async def run_panel_deliberation(
             status_label=content["status_label"],
         )
 
-        async def _analyze(index: int, member: dict[str, str]) -> tuple[int, str, bool, str]:
-            text, failed, ran_model = await _run_independent_member_turn(
+        async def _analyze(index: int, member: dict[str, str]) -> tuple[int, str, bool]:
+            text, failed = await _run_independent_member_turn(
                 member=member,
                 question=question,
                 conversation_id=conversation_id,
@@ -1182,15 +1029,14 @@ async def run_panel_deliberation(
                 cancellation_token=cancellation_token,
                 memory_enabled=memory_enabled,
             )
-            return index, text, failed, ran_model
+            return index, text, failed
 
         tasks = [asyncio.ensure_future(_analyze(index, member)) for index, member in enumerate(cast)]
         try:
             for coro in asyncio.as_completed(tasks):
-                index, text, failed, ran_model = await coro
+                index, text, failed = await coro
                 content["turns"][index]["argument"] = text
                 content["turns"][index]["failed"] = failed
-                content["turns"][index]["model"] = ran_model
                 content["turns"][index]["streaming"] = False
                 speaker = content["turns"][index]["speaker"]
                 content["status_label"] = INDEPENDENT_MEMBER_DONE_TEMPLATE.format(name=speaker)
@@ -1228,98 +1074,58 @@ async def _stream_synthesis(
     artifact_id: str,
     message_id: str,
     artifact_content: dict[str, Any],
+    *,
+    seating: PanelModelSeating,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """Stream the synthesis LLM call into ``artifact.content.synthesis``.
+    """Stream the moderator's synthesis into ``artifact.content.synthesis``.
 
     Yields ``{"artifact_id": ...}`` deltas so the caller can snapshot each
-    persisted content update into the live artifact cache.
-
-    Cascades through ``SYNTHESIZER_MODELS`` on failure. If every synthesis
-    model errors before producing a single token, raises ``ToolError`` so the
-    caller can surface a real failure instead of a canned "could not converge"
-    string. Partial streams (a fallback model produced some text before the
-    next failure) are persisted as-is.
+    persisted content update into the live artifact cache. A provider error, or a
+    stream that ends without text, raises ``ToolError(SYNTHESIS_FAILED)`` naming the
+    moderator model; no other model is tried.
     """
     prompt = build_synthesis_prompt(question, cast, transcript, judgment_type)
     messages = [{"role": "user", "content": prompt}]
+    moderator = seating.moderator
 
     synthesis_text = ""
-    best_partial_synthesis = ""
     last_persisted_len = 0
-    last_error: Exception | None = None
-    for model in SYNTHESIZER_MODELS:
-        synthesis_text = ""
-        last_persisted_len = 0
-        # Clear any orphaned partial text persisted by a prior failed attempt
-        # so the UI doesn't briefly show stale tokens while the fallback model
-        # warms up to the first stride-sized update.
-        if artifact_content.get("synthesis"):
-            artifact_content["synthesis"] = ""
-            artifact = await _update_artifact(artifact_id, artifact_content, message_id)
-            yield {"artifact_id": artifact_id, "artifact": artifact}
-        try:
-            stream = await llm_service.create_chat_completion(
-                messages=messages,
-                model=model,
-                stream=True,
-                # Pin background reasoning explicitly: this helper must never inherit a
-                # chat-path reasoning default, whose change would silently move its
-                # cost and latency budget.
-                reasoning=background_reasoning_for_model(model),
-                max_tokens=1200,
-                tenant_id=tenant_id,
-                request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
-            )
-            async for chunk in stream:
-                try:
-                    delta = chunk.choices[0].delta
-                    piece = getattr(delta, "content", None)
-                except (AttributeError, IndexError, KeyError):
-                    piece = None
-                if not piece:
-                    continue
-                synthesis_text += piece
-                if len(synthesis_text) - last_persisted_len >= _SYNTHESIS_UPDATE_STRIDE:
-                    artifact_content["synthesis"] = synthesis_text
-                    artifact = await _update_artifact(artifact_id, artifact_content, message_id)
-                    yield {"artifact_id": artifact_id, "artifact": artifact, "synthesis_chars": len(synthesis_text)}
-                    last_persisted_len = len(synthesis_text)
-            # Synthesis stream ran to completion for this model — stop here.
-            last_error = None
-            break
-        except (asyncio.CancelledError, OperationCancelled):
-            raise
-        except Exception as e:  # noqa: BLE001 — any provider error triggers fallover
-            last_error = e
-            if len(synthesis_text) > len(best_partial_synthesis):
-                best_partial_synthesis = synthesis_text
-            logger.warning(
-                "Model Council synthesis attempt failed; trying next model",
-                event="model_council.synthesis_retry",
-                data={"model": model, "error": redact_text(str(e), max_chars=240)},
-            )
-            continue
-
-    if last_error is not None:
-        # A later fallback model may have emitted fewer tokens than an earlier
-        # one before failing — keep whichever partial is longer rather than
-        # discarding a better earlier attempt for a worse final one.
-        synthesis_text = max([synthesis_text, best_partial_synthesis], key=len)
-
-    if last_error is not None and not synthesis_text:
-        # Every synthesis model failed before producing a single token. Raise
-        # so the tool surfaces a real error instead of returning a canned
-        # "could not converge" string the caller can't distinguish from a
-        # successful synthesis. Partial streams (synthesis_text non-empty)
-        # are still persisted below.
-        raise ToolError(
-            "Model Council synthesis failed: every synthesis model errored.",
-            tool_name="model_council",
-            details={"last_error": redact_text(str(last_error), max_chars=240)},
-            error_type="SYNTHESIS_EXHAUSTED",
+    try:
+        stream = await llm_service.create_chat_completion(
+            messages=messages,
+            model=moderator,
+            stream=True,
+            reasoning=seating.moderator_reasoning(_SYNTHESIS_MAX_TOKENS),
+            max_tokens=_SYNTHESIS_MAX_TOKENS,
+            tenant_id=tenant_id,
+            request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
         )
+        async for chunk in stream:
+            try:
+                delta = chunk.choices[0].delta
+                piece = getattr(delta, "content", None)
+            except (AttributeError, IndexError, KeyError):
+                piece = None
+            if not piece:
+                continue
+            synthesis_text += piece
+            if len(synthesis_text) - last_persisted_len >= _SYNTHESIS_UPDATE_STRIDE:
+                artifact_content["synthesis"] = synthesis_text
+                artifact = await _update_artifact(artifact_id, artifact_content, message_id)
+                yield {"artifact_id": artifact_id, "artifact": artifact, "synthesis_chars": len(synthesis_text)}
+                last_persisted_len = len(synthesis_text)
+        if not synthesis_text:
+            raise ValueError("the synthesis stream ended without text")
+    except (asyncio.CancelledError, OperationCancelled):
+        raise
+    except Exception as e:  # noqa: BLE001 — any provider error fails the synthesis, naming its model
+        raise ToolError(
+            f"Model Council synthesis failed on model '{moderator}': {redact_text(str(e), max_chars=240)}",
+            tool_name="model_council",
+            details={"model": moderator},
+            error_type="SYNTHESIS_FAILED",
+        ) from e
 
-    # Final persist
     artifact_content["synthesis"] = synthesis_text
     artifact = await _update_artifact(artifact_id, artifact_content, message_id)
     yield {
@@ -1343,8 +1149,8 @@ def _extract_concordance(payload: Any) -> tuple[str, dict[str, list[str]]]:
     """Authoritative validation of a fully-parsed rapporteur payload.
 
     Enforces the SPA contract: a non-empty ``fused_answer`` string plus an
-    ``analysis`` dict carrying all five list keys. Raising here triggers
-    fallover to the next synthesizer model (bad shape == provider error).
+    ``analysis`` dict carrying all five list keys. Raising here fails the
+    rapporteur call (bad shape == provider error).
     """
     candidate_answer = payload.get("fused_answer")
     candidate_analysis = payload.get("analysis")
@@ -1409,8 +1215,10 @@ async def _stream_rapporteur_synthesis(
     artifact_id: str,
     message_id: str,
     artifact_content: dict[str, Any],
+    *,
+    seating: PanelModelSeating,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """Stream the Rapporteur concordance live into the artifact.
+    """Stream the moderator's Rapporteur concordance live into the artifact.
 
     The model emits one structured-JSON document (``fused_answer`` + the
     five-array ``analysis``). We stream it token-by-token and, on a throttled
@@ -1423,92 +1231,68 @@ async def _stream_rapporteur_synthesis(
     the final ``synthesis`` / ``rapporteur`` are set from THAT, so a flaky
     partial parse can never corrupt the result.
 
-    Cascades through ``SYNTHESIZER_MODELS`` on any provider/parse error,
-    mirroring ``_stream_synthesis``. Raises ``ToolError(RAPPORTEUR_EXHAUSTED)``
-    when every model fails to produce a valid concordance. Cancellation re-raises.
+    A provider or parse error raises ``ToolError(RAPPORTEUR_FAILED)`` naming the
+    moderator model; no other model is tried. Cancellation re-raises.
 
     Yields ``{"artifact_id", "artifact", ...}`` deltas on each throttled update
     and a final delta carrying ``"synthesis_text"`` (the fused answer).
     """
     prompt = build_rapporteur_prompt(question, cast, transcript)
     messages = [{"role": "user", "content": prompt}]
+    moderator = seating.moderator
 
-    last_error: Exception | None = None
-    for model in SYNTHESIZER_MODELS:
-        buffer = ""
-        last_surfaced_len = 0
-        # Clear any partial state a prior failed attempt left behind so the UI
-        # doesn't show stale tokens while the fallback model warms up.
-        if artifact_content.get("synthesis") or artifact_content.get("rapporteur"):
-            artifact_content["synthesis"] = None
-            artifact_content["rapporteur"] = None
-            artifact = await _update_artifact(artifact_id, artifact_content, message_id)
-            yield {"artifact_id": artifact_id, "artifact": artifact}
-        try:
-            stream = await llm_service.create_chat_completion(
-                messages=messages,
-                model=model,
-                stream=True,
-                # Pin background reasoning explicitly: this helper must never inherit a
-                # chat-path reasoning default, whose change would silently move its
-                # cost and latency budget.
-                reasoning=background_reasoning_for_model(model),
-                response_format=RAPPORTEUR_RESPONSE_FORMAT,
-                max_tokens=2400,
-                tenant_id=tenant_id,
-                request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
-            )
-            async for chunk in stream:
-                try:
-                    delta = chunk.choices[0].delta
-                    piece = getattr(delta, "content", None)
-                except (AttributeError, IndexError, KeyError):
-                    piece = None
-                if not piece:
-                    continue
-                buffer += piece
-                if len(buffer) - last_surfaced_len < _SYNTHESIS_UPDATE_STRIDE:
-                    continue
-                last_surfaced_len = len(buffer)
-                fused_answer, analysis = _partial_concordance(buffer)
-                # Don't surface ``rapporteur`` until there's something real to
-                # show — otherwise the SPA flashes its all-empty "No notable
-                # divergence" line mid-stream.
-                if fused_answer is None and analysis is None:
-                    continue
-                if fused_answer is not None:
-                    artifact_content["synthesis"] = fused_answer
-                if analysis is not None:
-                    artifact_content["rapporteur"] = {"analysis": analysis}
-                artifact = await _update_artifact(artifact_id, artifact_content, message_id)
-                yield {
-                    "artifact_id": artifact_id,
-                    "artifact": artifact,
-                    "synthesis_chars": len(artifact_content.get("synthesis") or ""),
-                }
-            # Stream ran to completion — authoritatively parse the full buffer.
-            payload = json.loads(buffer)
-            fused_answer, analysis = _extract_concordance(payload)
-            last_error = None
-            break
-        except (asyncio.CancelledError, OperationCancelled):
-            raise
-        except Exception as e:  # noqa: BLE001 — any provider/parse error triggers fallover
-            last_error = e
-            logger.warning(
-                "Model Council rapporteur attempt failed; trying next model",
-                event="model_council.rapporteur_retry",
-                data={"model": model, "error": redact_text(str(e), max_chars=240)},
-            )
-            continue
-
-    if last_error is not None:
-        raise ToolError(
-            "Model Council rapporteur failed: every model errored before producing a valid concordance.",
-            tool_name="model_council",
-            details={"last_error": redact_text(str(last_error), max_chars=240)},
-            error_type="RAPPORTEUR_EXHAUSTED",
+    buffer = ""
+    last_surfaced_len = 0
+    try:
+        stream = await llm_service.create_chat_completion(
+            messages=messages,
+            model=moderator,
+            stream=True,
+            reasoning=seating.moderator_reasoning(_RAPPORTEUR_MAX_TOKENS),
+            response_format=RAPPORTEUR_RESPONSE_FORMAT,
+            max_tokens=_RAPPORTEUR_MAX_TOKENS,
+            tenant_id=tenant_id,
+            request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
         )
+        async for chunk in stream:
+            try:
+                delta = chunk.choices[0].delta
+                piece = getattr(delta, "content", None)
+            except (AttributeError, IndexError, KeyError):
+                piece = None
+            if not piece:
+                continue
+            buffer += piece
+            if len(buffer) - last_surfaced_len < _SYNTHESIS_UPDATE_STRIDE:
+                continue
+            last_surfaced_len = len(buffer)
+            fused_answer, analysis = _partial_concordance(buffer)
+            # Don't surface ``rapporteur`` until there's something real to
+            # show — otherwise the SPA flashes its all-empty "No notable
+            # divergence" line mid-stream.
+            if fused_answer is None and analysis is None:
+                continue
+            if fused_answer is not None:
+                artifact_content["synthesis"] = fused_answer
+            if analysis is not None:
+                artifact_content["rapporteur"] = {"analysis": analysis}
+            artifact = await _update_artifact(artifact_id, artifact_content, message_id)
+            yield {
+                "artifact_id": artifact_id,
+                "artifact": artifact,
+                "synthesis_chars": len(artifact_content.get("synthesis") or ""),
+            }
+        # Stream ran to completion — authoritatively parse the full buffer.
+        fused_answer, analysis = _extract_concordance(json.loads(buffer))
+    except (asyncio.CancelledError, OperationCancelled):
+        raise
+    except Exception as e:  # noqa: BLE001 — any provider/parse error fails the rapporteur, naming its model
+        raise ToolError(
+            f"Model Council rapporteur failed on model '{moderator}': {redact_text(str(e), max_chars=240)}",
+            tool_name="model_council",
+            details={"model": moderator},
+            error_type="RAPPORTEUR_FAILED",
+        ) from e
 
     # Authoritative final state — overwrite whatever the incremental ticks left.
     artifact_content["rapporteur"] = {"analysis": analysis}
@@ -1528,7 +1312,9 @@ async def _stream_rapporteur_synthesis(
     description=(
         "Convene a council of diverse LLMs, each cast as a historical philosopher, "
         "mathematician, scientist, or polymath persona with its own model, POV, "
-        "and read-only tool access. Use for judgment-heavy questions where a "
+        "and read-only tool access. Pass models only when the user names the "
+        "models to seat; otherwise the workspace default council models are "
+        "seated. Use for judgment-heavy questions where a "
         "single perspective is insufficient — strategy, tradeoffs, ambiguous "
         "classifications, recommendations, contested calls. Do NOT use for "
         "factual lookups, simple arithmetic, or questions with a clear one-line "
@@ -1550,7 +1336,8 @@ async def _stream_rapporteur_synthesis(
 )
 async def model_council(
     question: PanelQuestion,
-    council_size: CouncilSize = 3,
+    models: PanelModels | None = None,
+    council_size: PanelSize | None = None,
     rounds: RoundCount = 3,
     deliberation_style: DeliberationStyle = "balanced",
     judgment_type: JudgmentTypeSelection = ("consolidated_recommendation",),
@@ -1565,7 +1352,11 @@ async def model_council(
     Args:
         question: The question or decision to deliberate. Phrase it the way you
             want the Council to consider it — they see this verbatim.
-        council_size: How many council members to convene. Must be between 2 and 5. Default 3.
+        models: The model id of each council member, in seat order: 2-5 distinct models enabled in the
+            workspace, each seated exactly once. Omit to seat the workspace default council models.
+        council_size: How many council members to convene, 2-5. With models, omit it (it is len(models));
+            a different value is refused. Without models, it seats the first council_size workspace default
+            council models; omit both to seat the whole default list.
         rounds: How many debate rounds. Must be between 1 and 4. Default 3. Each
             round, each council member speaks once, in order. The final round nudges
             them toward convergence. Used only when orchestration_mode is 'round_robin';
@@ -1594,13 +1385,6 @@ async def model_council(
         The Chair's synthesis plus ``artifact_ids`` containing the full persisted transcript.
     """
     question = _require_panel_question(question, tool_name="model_council")
-    council_size = _require_panel_int_bound(
-        council_size,
-        field_name="council_size",
-        lo=_COUNCIL_SIZE_MIN,
-        hi=_COUNCIL_SIZE_MAX,
-        tool_name="model_council",
-    )
     rounds = _require_panel_int_bound(
         rounds,
         field_name="rounds",
@@ -1638,6 +1422,8 @@ async def model_council(
     if not conversation_id or not message_id:
         raise ValueError("model_council requires conversation_id and message_id to persist the artifact")
 
+    # Resolved before the artifact row exists: a refused model leaves nothing behind.
+    seating = await resolve_panel_models(models, council_size, tool_name="model_council", panel_label="Model Council")
     llm_service = ServiceRegistry.get("llm_service")
 
     # --- 0. Create the artifact before streaming durable updates -------------
@@ -1672,7 +1458,7 @@ async def model_council(
         async for update in run_panel_deliberation(
             llm_service=llm_service,
             question=question,
-            council_size=council_size,
+            seating=seating,
             deliberation_style=deliberation_style,
             rounds=rounds,
             max_turns=max_turns,
@@ -1689,7 +1475,6 @@ async def model_council(
             result_delta_fn=_model_council_result_delta,
             progress_fn=_model_council_progress,
             tool_name="model_council",
-            event_prefix="model_council",
             panel_label="Model Council",
             convene_destination="synthesis",
             allow_independent=True,
@@ -1771,6 +1556,7 @@ async def model_council(
                 artifact_id=artifact_id,
                 message_id=message_id,
                 artifact_content=content,
+                seating=seating,
             ):
                 if "synthesis_text" in update:
                     synthesis_text = update["synthesis_text"]
@@ -1797,6 +1583,7 @@ async def model_council(
                 artifact_id=artifact_id,
                 message_id=message_id,
                 artifact_content=content,
+                seating=seating,
             ):
                 if "synthesis_text" in update:
                     synthesis_text = update["synthesis_text"]
@@ -1851,7 +1638,7 @@ async def model_council(
         await _mark_cancelled(artifact_id, message_id, content)
         raise
     except Exception as e:  # noqa: BLE001 — top-level tool handler, surface cleanly
-        safe_error = redact_text(str(e))
+        safe_error = redact_text(e.message if isinstance(e, ToolError) else str(e))
         logger.error(
             "Model Council failed",
             event="model_council.failed",

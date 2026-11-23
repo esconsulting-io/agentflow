@@ -23,7 +23,9 @@ from framework.tools.clean_validation import AppliesWhen
 from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (
+    PanelModels,
     PanelQuestion,
+    PanelSize,
     _require_panel_deliberation_style,
     _require_panel_int_bound,
     _require_panel_question,
@@ -31,11 +33,11 @@ from tools.internal._model_panel_artifacts import (
     mark_model_panel_state,
     model_panel_progress,
     model_panel_result_delta,
+    resolve_panel_models,
     update_model_panel_artifact,
 )
 from tools.internal.model_council import (
     _active_turns,
-    _build_member_fallback_chain,
     _completed_turn_count,
     _finalized_transcript,
     _rounds_run,
@@ -44,9 +46,7 @@ from tools.internal.model_council import (
 
 _ARTIFACT_TYPE = "model_election"
 _TOOL_NAME = "model_election"
-_EVENT_PREFIX = "model_election"
 
-_COUNCIL_SIZE_MIN, _COUNCIL_SIZE_MAX = 2, 5
 _ROUNDS_MIN, _ROUNDS_MAX = 1, 4
 _MAX_TURNS_MIN, _MAX_TURNS_MAX = 1, 20
 _OPTIONS_MIN, _OPTIONS_MAX = 2, 8
@@ -56,10 +56,6 @@ BALLOT_VOTING_STATUS = "Collecting the parchment ballots..."
 BALLOT_COMPLETE_STATUS = "The abacus has spoken."
 BALLOT_ERROR_STATUS = "The ballot box coughed up smoke"
 
-CouncilSize = Annotated[
-    int,
-    Field(ge=_COUNCIL_SIZE_MIN, le=_COUNCIL_SIZE_MAX, description="Number of voting panelists to convene."),
-]
 RoundCount = Annotated[int, Field(ge=_ROUNDS_MIN, le=_ROUNDS_MAX)]
 MaxTurns = Annotated[int, Field(ge=_MAX_TURNS_MIN, le=_MAX_TURNS_MAX)]
 BallotKind = Literal["true_false", "single_choice", "multi_choice"]
@@ -294,42 +290,30 @@ async def _cast_vote(
     transcript: list[dict[str, Any]],
     tenant_id: str | None,
 ) -> dict[str, Any]:
-    chain = _build_member_fallback_chain(member["model"])
-    last_error: Exception | None = None
-    for attempt_model in chain:
-        try:
-            vote = await _cast_vote_with_model(
-                llm_service=llm_service,
-                model=attempt_model,
-                member=member,
-                question=question,
-                ballot_type=ballot_type,
-                options=options,
-                cast=cast,
-                transcript=transcript,
-                tenant_id=tenant_id,
-            )
-            return {
-                "speaker": member["name"],
-                "model": attempt_model,
-                "primary_model": member["model"],
-                "vote": vote,
-                "status": "cast",
-            }
-        except (asyncio.CancelledError, OperationCancelled):
-            raise
-        except Exception as e:  # noqa: BLE001 — provider or shape errors fall through the member chain
-            last_error = e
-            continue
-
-    return {
-        "speaker": member["name"],
-        "model": member["model"],
-        "primary_model": member["model"],
-        "vote": None,
-        "status": "abstained",
-        "error": redact_text(str(last_error), max_chars=240) if last_error else "empty_response",
-    }
+    """The member's ballot, cast on its seated model; an abstention carrying the error when that model fails."""
+    try:
+        vote = await _cast_vote_with_model(
+            llm_service=llm_service,
+            model=member["model"],
+            member=member,
+            question=question,
+            ballot_type=ballot_type,
+            options=options,
+            cast=cast,
+            transcript=transcript,
+            tenant_id=tenant_id,
+        )
+    except (asyncio.CancelledError, OperationCancelled):
+        raise
+    except Exception as e:  # noqa: BLE001 — a provider or ballot-shape error is this member's abstention
+        return {
+            "speaker": member["name"],
+            "model": member["model"],
+            "vote": None,
+            "status": "abstained",
+            "error": redact_text(str(e), max_chars=240),
+        }
+    return {"speaker": member["name"], "model": member["model"], "vote": vote, "status": "cast"}
 
 
 def _tally_votes(options: list[str], votes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -396,7 +380,8 @@ async def model_election(
     question: PanelQuestion,
     ballot_type: BallotKind = "single_choice",
     options: BallotOptions = None,
-    council_size: CouncilSize = 3,
+    models: PanelModels | None = None,
+    council_size: PanelSize | None = None,
     rounds: RoundCount = 2,
     deliberation_style: DeliberationStyle = "balanced",
     orchestration_mode: OrchestrationMode = "round_robin",
@@ -412,7 +397,11 @@ async def model_election(
         ballot_type: Answer contract for the ballot: true_false, single_choice, or multi_choice.
         options: The 2-8 exact option strings the panel votes on. A true_false ballot always votes on
             ['True', 'False'].
-        council_size: Number of voting panelists, 2-5.
+        models: The model id of each panelist, in seat order: 2-5 distinct models enabled in the workspace, each
+            seated exactly once. Omit to seat the workspace default council models.
+        council_size: Number of voting panelists, 2-5. With models, omit it (it is len(models)); a different
+            value is refused. Without models, it seats the first council_size workspace default council models;
+            omit both to seat the whole default list.
         rounds: Deliberation rounds before voting, 1-4. Used only when orchestration_mode is 'round_robin';
             'directed' ignores it.
         deliberation_style: Casting center of gravity and member-level style enum.
@@ -431,13 +420,6 @@ async def model_election(
             error_type="INVALID_BALLOT_TYPE",
         )
     options_list = ["True", "False"] if options is None else _require_options(options)
-    council_size = _require_panel_int_bound(
-        council_size,
-        field_name="council_size",
-        lo=_COUNCIL_SIZE_MIN,
-        hi=_COUNCIL_SIZE_MAX,
-        tool_name=_TOOL_NAME,
-    )
     rounds = _require_panel_int_bound(
         rounds,
         field_name="rounds",
@@ -468,6 +450,8 @@ async def model_election(
     if not conversation_id or not message_id:
         raise ValueError("model_election requires conversation_id and message_id to persist the artifact")
 
+    # Resolved before the artifact row exists: a refused model leaves nothing behind.
+    seating = await resolve_panel_models(models, council_size, tool_name=_TOOL_NAME, panel_label="Model Election")
     llm_service = ServiceRegistry.get("llm_service")
     discussion_question = render_ballot_question(question, ballot_type, options_list)
 
@@ -512,7 +496,7 @@ async def model_election(
         async for update in run_panel_deliberation(
             llm_service=llm_service,
             question=discussion_question,
-            council_size=council_size,
+            seating=seating,
             deliberation_style=deliberation_style,
             rounds=rounds,
             max_turns=max_turns,
@@ -529,7 +513,6 @@ async def model_election(
             result_delta_fn=_model_election_result_delta,
             progress_fn=_model_election_progress,
             tool_name=_TOOL_NAME,
-            event_prefix=_EVENT_PREFIX,
             panel_label="Model Election",
             convene_destination="voting",
             allow_independent=False,
@@ -634,7 +617,7 @@ async def model_election(
             await _mark_cancelled(artifact_id, message_id, content)
         raise
     except Exception as e:  # noqa: BLE001 — top-level tool handler, surface cleanly
-        safe_error = redact_text(str(e))
+        safe_error = redact_text(e.message if isinstance(e, ToolError) else str(e))
         artifact = await _mark_error(artifact_id, message_id, safe_error, content)
         yield _model_election_result_delta(
             artifact_id,
