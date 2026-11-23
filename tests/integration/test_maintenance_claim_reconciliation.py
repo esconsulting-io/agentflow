@@ -611,6 +611,7 @@ async def test_completion_resets_a_failure_streak(conversation):
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     frozen = await _freeze(db, claim)
+    assert await progress.record_maintenance_application(frozen, outcome="updated")
     assert await progress.finish_maintenance(frozen, completed_seq=frozen.through_seq, outcome="updated")
 
     row = await _row(db, identity)

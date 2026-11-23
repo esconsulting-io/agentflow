@@ -63,6 +63,13 @@ repos:
 
   - repo: local
     hooks:
+      - id: check-import-layering
+        name: Keep framework and tools below the app layer
+        entry: python scripts/check_import_layering.py
+        language: python
+        pass_filenames: false
+        types: [python]
+
       - id: check-migration-conflicts
         name: Check for database migration conflicts
         entry: bash

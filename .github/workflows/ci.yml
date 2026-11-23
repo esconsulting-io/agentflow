@@ -23,6 +23,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  maintenance-model:
+    name: maintenance / model and historical counterexamples
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - run: uv sync --locked
+      - name: Fetch pinned TLC
+        run: curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar --output "$RUNNER_TEMP/tla2tools.jar"
+      - name: Check production policy and reproduce past bugs
+        run: uv run python scripts/verify_maintenance_model.py --jar "$RUNNER_TEMP/tla2tools.jar" --check-replays
+
   migration-base-freshness:
     if: github.event_name == 'pull_request'
     name: migrations / base branch freshness
@@ -247,6 +272,9 @@ jobs:
 
       - name: Sync project environment
         run: uv sync --locked
+
+      - name: Check first-party import layering
+        run: python scripts/check_import_layering.py
 
       - name: Determine changed Python files
         id: changed-python
@@ -687,7 +715,7 @@ jobs:
         run: uv run python scripts/mutation_gate.py --require-database --shard "${{ matrix.shard_number }}/${{ strategy.job-total }}"
 
   test:
-    needs: [test-unit, test-serial, mutation-gate]
+    needs: [test-unit, test-serial, mutation-gate, maintenance-model]
     if: always()
     name: test
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
@@ -930,10 +958,11 @@ jobs:
           UNIT_RESULT: ${{ needs.test-unit.result }}
           SERIAL_RESULT: ${{ needs.test-serial.result }}
           MUTATION_RESULT: ${{ needs.mutation-gate.result }}
+          MODEL_RESULT: ${{ needs.maintenance-model.result }}
           MERGE_RESULT: ${{ steps.merge-reports.outcome }}
         run: |
-          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MUTATION_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
-            echo "::error::CI test shards, mutation gate, or report aggregation failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, mutation=$MUTATION_RESULT, reports=$MERGE_RESULT)."
+          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MUTATION_RESULT" != "success" || "$MODEL_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
+            echo "::error::CI tests, mutation gate, model, or reports failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, mutation=$MUTATION_RESULT, model=$MODEL_RESULT, reports=$MERGE_RESULT)."
             exit 1
           fi
 

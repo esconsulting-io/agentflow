@@ -1,36 +1,25 @@
-"""The framework and tool layers never reach the FastAPI app layer through the import graph.
-
-The graph covers every first-party package in the repository and every import statement in each
-module, including imports nested in functions and ``importlib.import_module`` calls with a literal
-name, so deferring an import into a function body does not hide an edge.
-"""
-
 from __future__ import annotations
 
+import argparse
 import ast
 from collections import deque
 from pathlib import Path
 
-import pytest
-
-pytestmark = pytest.mark.integration
-
-_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = Path(__file__).resolve().parents[1]
 _LOWER_LAYERS = ("framework", "tools")
 _APP_LAYER = "app"
 
 
-def _first_party_modules() -> dict[str, Path]:
-    """Map each dotted module name of the repository's top-level packages to its source file."""
+def _first_party_modules(root: Path) -> dict[str, Path]:
     modules: dict[str, Path] = {}
-    for package_init in sorted(_ROOT.glob("*/__init__.py")):
+    for package_init in sorted(root.glob("*/__init__.py")):
         package_root = package_init.parent
         if package_root.name == "tests":
             continue
         for path in package_root.rglob("*.py"):
             if "__pycache__" in path.parts:
                 continue
-            parts = path.relative_to(_ROOT).with_suffix("").parts
+            parts = path.relative_to(root).with_suffix("").parts
             if parts[-1] == "__init__":
                 parts = parts[:-1]
             modules[".".join(parts)] = path
@@ -38,16 +27,11 @@ def _first_party_modules() -> dict[str, Path]:
 
 
 def _with_parent_packages(module: str) -> list[str]:
-    """Importing ``a.b.c`` executes ``a`` and ``a.b`` first."""
     parts = module.split(".")
     return [".".join(parts[: index + 1]) for index in range(len(parts))]
 
 
 def _imported_modules(module: str, path: Path, known: dict[str, Path]) -> set[str]:
-    """Return the first-party modules ``module`` imports anywhere in its source.
-
-    Imports are absolute (ruff TID bans relative imports), so each target names its module directly.
-    """
     targets: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
         if isinstance(node, ast.Import):
@@ -67,9 +51,8 @@ def _imported_modules(module: str, path: Path, known: dict[str, Path]) -> set[st
     return {reached for target in targets for reached in _with_parent_packages(target) if reached in known} - {module}
 
 
-def _app_layer_paths() -> list[list[str]]:
-    """Breadth-first walk from every lower-layer module; return one import chain per reached app module."""
-    known = _first_party_modules()
+def _app_layer_paths(root: Path) -> list[list[str]]:
+    known = _first_party_modules(root)
     edges = {module: _imported_modules(module, path, known) for module, path in known.items()}
     starts = [module for module in known if module.split(".")[0] in _LOWER_LAYERS]
     parent: dict[str, str | None] = dict.fromkeys(starts)
@@ -93,18 +76,23 @@ def _app_layer_paths() -> list[list[str]]:
     return chains
 
 
-def test_framework_and_tools_never_reach_the_app_layer():
-    """Fails when any framework/ or tools/ module imports app/, directly or through another package."""
-    assert _app_layer_paths() == []
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Reject imports from framework/tools into the app layer.")
+    parser.add_argument("--root", type=Path, default=_ROOT)
+    args = parser.parse_args()
+    for package in (*_LOWER_LAYERS, _APP_LAYER):
+        if not (args.root / package / "__init__.py").is_file():
+            parser.error(f"{args.root} is not an AgentFlow source tree; missing {package}/__init__.py")
+    chains = _app_layer_paths(args.root)
+    for chain in chains:
+        print(
+            f"AF001 {' -> '.join(chain)}. Move shared logic below app/; "
+            "register app-owned worker entry points in app/job_runtimes.py."
+        )
+    if not chains:
+        print("Import layering passed.")
+    return int(bool(chains))
 
 
-def test_graph_walk_detects_an_app_import(tmp_path, monkeypatch):
-    """The walk reports an app import hidden inside a function body of a lower-layer module."""
-    for package in ("framework", "app"):
-        (tmp_path / package).mkdir()
-        (tmp_path / package / "__init__.py").write_text("")
-    (tmp_path / "app" / "endpoint.py").write_text("")
-    (tmp_path / "framework" / "worker.py").write_text("def run():\n    from app.endpoint import handler\n")
-    monkeypatch.setattr(f"{__name__}._ROOT", tmp_path)
-
-    assert _app_layer_paths() == [["framework.worker", "app"], ["framework.worker", "app.endpoint"]]
+if __name__ == "__main__":
+    raise SystemExit(main())

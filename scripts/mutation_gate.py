@@ -820,6 +820,16 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
     ),
     Mutation(
+        "M63-maintenance-completion-requires-application",
+        "framework/memory/maintenance_progress.py",
+        "                  AND ((CAST(:seq AS bigint) IS NULL AND p.application_outcome IS NULL)\n"
+        "                       OR (CAST(:seq AS bigint) IS NOT NULL AND p.application_outcome = :outcome))\n",
+        "",
+        "A completion caller advances past unapplied memory or Wiki work, or erases committed application evidence.",
+        ("tests/integration/test_maintenance_progress.py::test_completion_requires_the_exact_durable_application",),
+        requires_database=True,
+    ),
+    Mutation(
         "M60-validated-wiki-no-op-completes-claim",
         "framework/memory/maintenance_progress.py",
         '        "wiki_skipped_empty_response": "no_op",\n',

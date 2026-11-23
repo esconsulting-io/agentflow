@@ -556,19 +556,13 @@ async def has_claimable_maintenance(conversation_id: str, user_id: str) -> bool:
 
 
 async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | None, outcome: str) -> bool:
-    """Fence completion by claim token, original cursor and exact source revision.
-
-    None releases a known non-completed/no-write attempt. Exceptions and crashes
-    must not call this: their claim remains visible for explicit reconciliation.
-    """
+    """Advance an applied interval, or release an attempt with no recorded application."""
     if completed_seq is not None and not claim.after_seq < completed_seq <= claim.through_seq:
         raise ValueError("Completion must cover only the claimed sequence interval")
     async with get_async_session() as session:
         if completed_seq is not None:
             if claim.review_digest is None or completed_seq != claim.through_seq:
                 raise ValueError("Completion requires the frozen reviewed interval")
-            # Serialize with source writers only for this short completion
-            # transaction, never while waiting for a model or applying effects.
             await session.execute(
                 text("SELECT id FROM conversations WHERE id = :id FOR UPDATE"), {"id": claim.conversation_id}
             )
@@ -606,6 +600,8 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
                   AND c.scope_partition_key IS NOT DISTINCT FROM :scope_partition
                   AND p.claim_scope_partition_key IS NOT DISTINCT FROM :scope_partition
                   AND p.review_digest IS NOT DISTINCT FROM :digest
+                  AND ((CAST(:seq AS bigint) IS NULL AND p.application_outcome IS NULL)
+                       OR (CAST(:seq AS bigint) IS NOT NULL AND p.application_outcome = :outcome))
                 RETURNING p.completed_seq
             """
             ),
@@ -820,33 +816,16 @@ class MaintenanceReconciliation:
 
 
 def classify_parked_claim(claim: ParkedClaim, evidence: ClaimEvidence) -> ClaimDisposition:
-    """Decide one claim from recorded facts alone.
-
-    ``release_undispatched`` requires positive proof that no provider call was
-    dispatched. ``complete_applied`` requires positive proof that the effect or
-    validated no-op returned. Provider settlement alone proves neither, so it
-    never advances the cursor.
-    """
     if claim.application_outcome is not None:
         if claim.review_digest is None or claim.application_outcome not in APPLICATION_OUTCOMES[claim.operation]:
             return "unresolved"
         return "complete_applied"
     if evidence.foreign_conversation:
-        # Evidence carrying another conversation's identity breaks the
-        # assumption that the token names this review. Do not act on it.
         return "unresolved"
     if claim.review_digest is None:
         if evidence.settled or evidence.rejected:
-            # A dispatch cannot precede the freeze that commits before it, so
-            # this pairing means the ordering it rests on no longer holds.
-            # Keep the claim and let the stuck report surface the contradiction.
             return "unresolved"
         return "release_undispatched"
-    # A rejected-only token is deliberately not released. One logical call can
-    # arm several attempts (litellm retries append ":retry:<n>" to the usage
-    # event key) and a sibling attempt left in ``unknown`` carries no call_id,
-    # so "every terminal outcome was a no-spend rejection" cannot be shown to
-    # mean "every attempt was".
     return "unresolved"
 
 

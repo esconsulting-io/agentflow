@@ -89,6 +89,25 @@ async def _prepare(db, claim, through_seq=None):
     return await progress.prepare_maintenance(claim, reviewed_parts=[p for p in parts if p.seq <= through_seq])
 
 
+@pytest.mark.parametrize(("operation", "outcome"), [("memory", "unchanged"), ("wiki", "wiki_unchanged")])
+async def test_completion_requires_the_exact_durable_application(conversation, operation, outcome):
+    db, identity, user = conversation
+    claim = await progress.claim_maintenance(identity, user, operation)
+    assert claim is not None
+    claim = await _prepare(db, claim)
+    assert not await progress.finish_maintenance(claim, completed_seq=claim.through_seq, outcome=outcome)
+    row = next(row for row in await _rows(db, identity) if row["operation"] == operation)
+    assert row["completed_seq"] == claim.after_seq
+    assert row["claim_token"] == claim.token
+    assert await progress.record_maintenance_application(claim, outcome=outcome)
+    assert not await progress.finish_maintenance(claim, completed_seq=claim.through_seq, outcome="wrong_outcome")
+    assert not await progress.finish_maintenance(claim, completed_seq=None, outcome="preparation_error")
+    assert await progress.finish_maintenance(claim, completed_seq=claim.through_seq, outcome=outcome)
+    row = next(row for row in await _rows(db, identity) if row["operation"] == operation)
+    assert row["completed_seq"] == claim.through_seq
+    assert row["claim_token"] is None
+
+
 async def test_duplicate_claims_and_stale_completion_preserve_independent_cursors(conversation):
     db, identity, user = conversation
     claims = await asyncio.gather(*(progress.claim_maintenance(identity, user, "memory") for _ in range(8)))
@@ -98,11 +117,13 @@ async def test_duplicate_claims_and_stale_completion_preserve_independent_cursor
     wiki = await progress.claim_maintenance(identity, user, "wiki")
     assert wiki is not None
     wiki = await _prepare(db, wiki)
+    assert await progress.record_maintenance_application(wiki, outcome="wiki_unchanged")
     assert await progress.finish_maintenance(wiki, completed_seq=1, outcome="wiki_unchanged")
     # A restarted process has no local state to consult: SQL remains authoritative.
     assert await progress.claim_maintenance(identity, user, "wiki") is None
     assert await progress.claim_maintenance(identity, user, "memory") is None
-    assert not await progress.finish_maintenance(replace(memory, token=uuid4()), completed_seq=0, outcome="updated")
+    assert await progress.record_maintenance_application(memory, outcome="unchanged")
+    assert not await progress.finish_maintenance(replace(memory, token=uuid4()), completed_seq=0, outcome="unchanged")
     assert await progress.finish_maintenance(memory, completed_seq=0, outcome="unchanged")
     next_claim = await progress.claim_maintenance(identity, user, "memory")
     assert next_claim is not None and next_claim.after_seq == 0
@@ -127,6 +148,7 @@ async def test_new_content_remains_pending_and_structural_edits_fence_completion
         await session.commit()
     with pytest.raises(ValueError, match="claimed sequence interval"):
         await progress.finish_maintenance(claim, completed_seq=3, outcome="unchanged")
+    assert await progress.record_maintenance_application(claim, outcome="unchanged")
     assert await progress.finish_maintenance(claim, completed_seq=1, outcome="unchanged")
     async with db.async_session_factory() as session:
         await session.execute(
@@ -141,6 +163,7 @@ async def test_new_content_remains_pending_and_structural_edits_fence_completion
     new_claim = await progress.claim_maintenance(identity, user, "memory")
     assert new_claim is not None and (new_claim.after_seq, new_claim.through_seq) == (1, 3)
     new_claim = await _prepare(db, new_claim)
+    assert await progress.record_maintenance_application(new_claim, outcome="updated")
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(
@@ -198,6 +221,7 @@ async def test_scoped_claim_retains_and_fences_the_exact_partition(conversation,
     assert (await _rows(db, identity))[0]["claim_scope_partition_key"] == downtown
 
     claim = await _prepare(db, claim)
+    assert await progress.record_maintenance_application(claim, outcome="wiki_unchanged")
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text("UPDATE conversations SET scope_partition_key = :partition WHERE id = :id"),
@@ -286,6 +310,7 @@ async def test_fresh_owner_activity_reenrolls_legacy_progress_and_refreshes_scop
         assert RuntimeScopeSnapshot.from_payload(after["runtime_scope_snapshot"]) == expected_snapshot
 
         claim = await _prepare(db, claim)
+        assert await progress.record_maintenance_application(claim, outcome="unchanged")
         assert await progress.finish_maintenance(claim, completed_seq=2, outcome="unchanged")
         async with db.async_session_factory() as session:
             await session.execute(
@@ -342,6 +367,7 @@ async def test_fresh_owner_activity_reenrolls_legacy_progress_and_refreshes_scop
             assert still_owned["claim_token"] == refreshed_claim.token
             assert RuntimeScopeSnapshot.from_payload(still_owned["runtime_scope_snapshot"]) == expected_snapshot_b
             refreshed_claim = await _prepare(db, refreshed_claim)
+            assert await progress.record_maintenance_application(refreshed_claim, outcome="unchanged")
             assert await progress.finish_maintenance(refreshed_claim, completed_seq=3, outcome="unchanged")
         finally:
             current_auth_principal.reset(principal_b_token)
@@ -607,6 +633,7 @@ async def test_unused_sequence_reservation_does_not_make_completed_work_pending(
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     claim = await _prepare(db, claim)
+    assert await progress.record_maintenance_application(claim, outcome="unchanged")
     assert await progress.finish_maintenance(claim, completed_seq=1, outcome="unchanged")
 
     async with db.async_session_factory() as session:
@@ -706,10 +733,11 @@ async def test_claim_and_completion_sql_count_is_independent_of_transcript_size(
         claim = await progress.claim_maintenance(identity, user, "memory")
         assert claim is not None
         claim = await _prepare(db, claim)
+        assert await progress.record_maintenance_application(claim, outcome="unchanged")
         assert await progress.finish_maintenance(claim, completed_seq=part_count - 1, outcome="unchanged")
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", count)
-    assert len(statements) == 7
+    assert len(statements) == 8
 
 
 def _runtime(monkeypatch, captured):

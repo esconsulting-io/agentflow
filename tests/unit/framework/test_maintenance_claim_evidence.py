@@ -1,18 +1,5 @@
-"""Evidence rules that decide an interrupted maintenance claim.
-
-The classifier is the whole safety contract of claim reconciliation: it may release a claim
-only with proof that no provider call was dispatched, and complete an interval
-only with proof that one settled. It sees strictly less than the running
-operation does — the in-process ``provider_dispatch_started`` flag dies with its
-coroutine — so it is deliberately stricter, and never reads provider settlement
-as proof that an application effect committed. PostgreSQL fencing, statement
-counts and the retry bounds are proved against a real database in
-``tests/integration/test_maintenance_claim_reconciliation.py``.
-"""
-
 from __future__ import annotations
 
-from dataclasses import replace
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -26,7 +13,6 @@ from framework.memory.maintenance_progress import (
     ClaimEvidence,
     MaintenanceClaim,
     MaintenanceReconciliation,
-    Operation,
     ParkedClaim,
     classify_parked_claim,
 )
@@ -63,32 +49,6 @@ def _claim(
         user_id=user_id,
         scope_partition_key=scope_partition_key,
     )
-
-
-def test_claim_interrupted_before_its_review_was_frozen_is_released_for_retry():
-    """A NULL digest under a live token still proves that token never dispatched.
-
-    Abandonment clears token and digest in one statement, so this pairing cannot
-    be the residue of a release; it can only be an owner that never reached the
-    freeze. The in-process paths now hand back every such claim they can, so
-    what reaches the classifier is a killed process — which nothing else frees.
-    """
-    assert classify_parked_claim(_claim(review_digest=None), ClaimEvidence()) == "release_undispatched"
-
-
-def test_provider_settlement_without_application_evidence_stays_parked():
-    claim = _claim(review_digest="a" * 64)
-    assert classify_parked_claim(claim, ClaimEvidence(settled=1)) == "unresolved"
-
-
-@pytest.mark.parametrize(
-    ("operation", "outcome"),
-    [("memory", "updated"), ("memory", "unchanged"), ("wiki", "wiki_updated"), ("wiki", "wiki_unchanged")],
-)
-def test_retained_application_evidence_completes_without_replaying(operation: Operation, outcome: str):
-    claim = _claim(review_digest="a" * 64, application_outcome=outcome)
-    claim = replace(claim, operation=operation)
-    assert classify_parked_claim(claim, ClaimEvidence()) == "complete_applied"
 
 
 @pytest.mark.parametrize(

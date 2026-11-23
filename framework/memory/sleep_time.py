@@ -646,8 +646,6 @@ async def _settle_review(claim: MaintenanceClaim, attempt: _OperationAttempt, pr
         if not await finish_maintenance(claim, completed_seq=None, outcome=outcome):
             attempt.report("needs_reconciliation", level=logging.WARNING)
         return False
-    # An applied effect records its proof in its own write transaction; a validated no-op has none, so its proof is
-    # recorded here before completion.
     if disposition == "no_op" and not await record_maintenance_application(claim, outcome=outcome):
         attempt.report("needs_reconciliation", level=logging.WARNING)
         return False
