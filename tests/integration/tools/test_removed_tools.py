@@ -1,9 +1,9 @@
 """A tool deleted from code leaves stored conversations and tenant rows working.
 
-``convert_text_to_structured_data`` was removed outright. Conversations that
-called it must still rebuild into LLM history and render as a timeline, and
-boot tool sync must retire its catalog row: deactivate it as removed from code,
-delete seed-owned assignments, and keep user-owned rows inert.
+``convert_text_to_structured_data``, ``get_current_weather`` and ``get_weather_forecast`` were removed outright.
+Conversations that called them must still rebuild into LLM history and render as a timeline, and boot tool sync
+must retire each catalog row: archive it as removed from code, delete seed-owned assignments, and keep user-owned
+rows inert.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from tests.fixtures.conversation_history import insert_historical_conversation_p
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-REMOVED_TOOL = "convert_text_to_structured_data"
+REMOVED_TOOLS = ("convert_text_to_structured_data", "get_current_weather", "get_weather_forecast")
 
 
 @pytest.fixture
@@ -53,11 +53,13 @@ def _call_events(node: Any, call_id: str) -> Iterator[dict[str, Any]]:
             yield from _call_events(item, call_id)
 
 
+@pytest.mark.parametrize("removed_tool", REMOVED_TOOLS)
 async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
     processing_tenant: str,
     _isolated_history_cache: None,
+    removed_tool: str,
 ) -> None:
-    assert tool_registry.get_tool(REMOVED_TOOL) is None
+    assert tool_registry.get_tool(removed_tool) is None
     db = await get_database()
     suffix = uuid4().hex
     seeded_agent_id = f"removed-tool-seeded-{suffix}"
@@ -72,7 +74,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
                 Agent(id=user_agent_id, name=user_agent_name, is_system_agent=False),
                 ToolModel(
                     id=tool_id,
-                    name=REMOVED_TOOL,
+                    name=removed_tool,
                     description="Converts text into a JSON object with the fields you specify.",
                     source="system",
                 ),
@@ -113,11 +115,11 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
     ]
 
     snapshot = (await get_active_agent_tool_assignments(db, [user_agent_id]))[user_agent_id]
-    assert REMOVED_TOOL not in snapshot.tool_names
+    assert removed_tool not in snapshot.tool_names
     assert snapshot.tool_count == len(snapshot.tool_names)
     tool_registry.invalidate_tenant_state()
     effective = await tool_registry.get_effective_tools_for_agent(user_agent_name)
-    assert REMOVED_TOOL not in {tool.name for tool in effective}
+    assert removed_tool not in {tool.name for tool in effective}
 
     started_at = utc_now_naive()
     stored_input = {
@@ -144,7 +146,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
             call_id=call_id,
             parent_call_id="root_1",
             root_call_id="root_1",
-            tool_name=REMOVED_TOOL,
+            tool_name=removed_tool,
             input_data=stored_input,
             status="running",
             started_at=started_at,
@@ -157,7 +159,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
             call_id=call_id,
             parent_call_id="root_1",
             root_call_id="root_1",
-            tool_name=REMOVED_TOOL,
+            tool_name=removed_tool,
             output_data=stored_output,
             status="completed",
             started_at=started_at,
@@ -180,7 +182,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
     replayed_calls = [
         call for message in history for call in message.get("tool_calls") or [] if call.get("id") == call_id
     ]
-    assert [call["function"]["name"] for call in replayed_calls] == [REMOVED_TOOL]
+    assert [call["function"]["name"] for call in replayed_calls] == [removed_tool]
     tool_messages = [message for message in history if message.get("tool_call_id") == call_id]
     assert len(tool_messages) == 1
     assert '"temperature_f": 75' in tool_messages[0]["content"]
@@ -190,5 +192,5 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
         metrics=[],
     )
     events = list(_call_events(timeline, call_id))
-    assert {event["call_name"] for event in events} == {REMOVED_TOOL}
+    assert {event["call_name"] for event in events} == {removed_tool}
     assert {event["type"] for event in events} >= {"start", "end"}

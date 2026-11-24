@@ -3,8 +3,8 @@
 Each probe issues the *cheapest* authenticated request that distinguishes a
 valid credential (2xx) from an invalid one (401/403) for one integration. The
 endpoints, base URLs, and auth styles mirror the production tool that actually
-consumes each credential (``tools/research/...``, ``tools/basic/weather.py``,
-``tools/youtube/...``) so a probe validates the same path the runtime uses.
+consumes each credential (``tools/research/...``, ``tools/youtube/...``) so a
+probe validates the same path the runtime uses.
 
 Probes are kept as cheap as faithful validation allows: most are read-only
 lookups bounded to a single result, or token/auth handshakes that return
@@ -323,8 +323,8 @@ async def _probe_opencorporates(credentials: dict[str, str]) -> ProbeResult:
 async def _probe_openweather(credentials: dict[str, str]) -> ProbeResult:
     """Validate an OpenWeather key via a single current-weather lookup.
 
-    Mirrors ``tools/basic/weather.py`` (appid query param at
-    ``https://api.openweathermap.org/data/2.5/weather``). A bad key returns 401.
+    Sends the key as the ``appid`` query param to
+    ``https://api.openweathermap.org/data/2.5/weather``. A bad key returns 401.
     """
     if "api_key" not in credentials:
         return _missing_field("OpenWeather", "api_key")

@@ -44,10 +44,9 @@ from framework.exceptions import (
 )
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.integrations.tool_dependencies import IntegrationToolDependency
-from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
-from framework.models.enums import ExecutionType, RetryStrategy
+from framework.models.enums import ExecutionType
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
@@ -399,13 +398,6 @@ class Tool(Executable):
         secure_execution: bool = True,
         sandbox_mode: str = "auto",
         execution_timeout: float = 10.0,
-        # Retry configuration
-        retry_strategy: RetryStrategy = RetryStrategy.NONE,
-        max_retries: int = 3,
-        retry_delay: float = 0.5,
-        backoff_factor: float = 2.0,
-        retry_on_exceptions: list[type[Exception]] | None = None,
-        max_retry_time: float | None = None,
         # Approval configuration
         approval_config: Optional["ApprovalConfig"] = None,
         # Deterministic checks that must pass before an approval is requested (and again when the call runs)
@@ -473,12 +465,6 @@ class Tool(Executable):
             secure_execution: Whether to use secure sandboxed execution
             sandbox_mode: "deno" for JavaScript function code run in the Deno sandbox; "auto" for in-process functions
             execution_timeout: Timeout for secure execution
-            retry_strategy: Retry strategy (NONE, FIXED, EXPONENTIAL)
-            max_retries: Maximum number of retry attempts
-            retry_delay: Initial delay between retries in seconds
-            backoff_factor: Multiplier for exponential backoff
-            retry_on_exceptions: Specific exceptions that trigger retries
-            max_retry_time: Maximum total time to spend retrying
             approval_config: Configuration for user approval requirements
             pre_approval_check: Async check called with the call's typed arguments and runtime after validation and
                 before any approval is requested; raising from it fails the call without an approval request.
@@ -524,14 +510,6 @@ class Tool(Executable):
         self.execution_timeout = execution_timeout
         self._deno_executor = None
         self.runtime_configuration: dict[str, Any] = {}
-
-        # Retry configuration
-        self.retry_strategy = retry_strategy
-        self.max_retries = max_retries
-        self.retry_delay = retry_delay
-        self.backoff_factor = backoff_factor
-        self.retry_on_exceptions = retry_on_exceptions
-        self.max_retry_time = max_retry_time
 
         # Approval configuration
         self.approval_config = approval_config
@@ -625,9 +603,6 @@ class Tool(Executable):
 
         # Infer content type from return type annotation
         self.inferred_content_type = self._infer_content_type()
-
-        # Setup retry configuration
-        self._retry_config = self._setup_retry_config()
 
     def _invalidate_openai_schema_cache(self) -> None:
         cache = cast(dict[str, Any], self.__dict__)
@@ -764,20 +739,6 @@ class Tool(Executable):
             )
         except (ValueError, TypeError, RuntimeError) as e:
             raise MalformedSchemaError(f"Failed to generate schema for tool '{self.name}': {e}") from e
-
-    def _setup_retry_config(self) -> dict[str, Any]:
-        """Setup retry configuration using RetryManager."""
-        # Handle None case for retry_on_exceptions
-        retry_exceptions = self.retry_on_exceptions if self.retry_on_exceptions is not None else []
-
-        return RetryManager.configure_retry(
-            strategy=self.retry_strategy,
-            max_retries=self.max_retries,
-            retry_delay=self.retry_delay,
-            backoff_factor=self.backoff_factor,
-            retry_on_exceptions=retry_exceptions,
-            max_retry_time=self.max_retry_time,
-        )
 
     def _infer_content_type(self) -> str | None:
         """Infer content type from function return type annotation."""
@@ -1172,7 +1133,7 @@ class Tool(Executable):
         eval_environment = runtime.client.eval_environment
         if eval_environment is not None:
             if not self._is_eval_environment_mock(eval_environment):
-                return await self._execute_live_with_retry(
+                return await self._execute_live(
                     validated_args,
                     context,
                     runtime,
@@ -1189,14 +1150,14 @@ class Tool(Executable):
                 tool_name=self.name,
                 arguments=arguments,
             )
-        return await self._execute_live_with_retry(
+        return await self._execute_live(
             validated_args,
             context,
             runtime,
             call_timeout=call_timeout,
         )
 
-    async def _execute_live_with_retry(
+    async def _execute_live(
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,
@@ -1204,7 +1165,7 @@ class Tool(Executable):
         *,
         call_timeout: float,
     ) -> Any:
-        """Execute the concrete tool implementation with retry logic and security."""
+        """Execute the concrete tool implementation under the call timeout."""
 
         async def execute_function():
             await self._initialize_client_dependencies()
@@ -1238,55 +1199,12 @@ class Tool(Executable):
                     details={"timeout_seconds": call_timeout},
                 ) from e
 
-        # Execute with retry if enabled
-        if self._retry_config["retry_enabled"]:
-            try:
-                return await RetryManager.execute_with_retry(execute_with_timeout, self._retry_config)
-            except (asyncio.CancelledError, OperationCancelled):
-                raise
-            except Exception as e:
-                # RetryManager has already spent any retryable ToolError budget;
-                # the final model-facing result must not ask for another retry.
-                if isinstance(e, ToolError):
-                    if e.is_retryable:
-                        tool_error_inputs = e.inputs or redact_value(validated_args)
-                        execution_error = ToolExecutionError(
-                            message=e.message,
-                            tool_name=e.tool_name or self.name,
-                            details=e.details,
-                            inputs=tool_error_inputs,
-                            execution_id=e.execution_id or f"execute_{self.name}",
-                            is_retryable=False,
-                            error_type=e.error_type,
-                        )
-                        execution_error.__cause__ = e
-                    else:
-                        execution_error = e
-                else:
-                    execution_error = self._execution_error(e, validated_args)
-
-                logger.error(
-                    f"Tool '{self.name}' failed after retries",
-                    event="tool.retries_exhausted",
-                    data={
-                        "tool_name": self.name,
-                        "function_name": self.func.__name__ if self.func else "unknown",
-                        "retry_attempts": self._retry_config.get("max_attempts", 1) - 1,
-                        "retry_strategy": (self.retry_strategy.value if self.retry_strategy else "none"),
-                        "error_type": type(e).__name__,
-                        "error_message": redact_text(str(e)),
-                        "secure_execution": self.secure_execution,
-                    },
-                )
-
-                raise execution_error from e
-        else:
-            try:
-                return await execute_with_timeout()
-            except (OperationCancelled, asyncio.CancelledError, ToolError):
-                raise
-            except Exception as e:
-                raise self._execution_error(e, validated_args) from e
+        try:
+            return await execute_with_timeout()
+        except (OperationCancelled, asyncio.CancelledError, ToolError):
+            raise
+        except Exception as e:
+            raise self._execution_error(e, validated_args) from e
 
     def _execution_error(self, error: Exception, validated_args: dict[str, Any]) -> ToolExecutionError:
         """Wrap a non-tool failure, keeping its exception type as ``error_type``.
@@ -2404,8 +2322,6 @@ class Tool(Executable):
             "secure_execution": self.secure_execution,
             "sandbox_mode": self.sandbox_mode,
             "execution_timeout": self.execution_timeout,
-            "retry_strategy": self.retry_strategy,
-            "max_retries": self.max_retries,
             "source": self.source,
             "timeline_source": self.timeline_source,
             "show_prompt_to_user": self.show_prompt_to_user,

@@ -1,21 +1,32 @@
-"""Keep stored read_file results evictable and reject reissued calls without executing them."""
+"""Reject reissued calls to retired tools without executing them and keep stored read_file results evictable."""
 
 from framework.exceptions import ToolError
 
 # Stored results of these tools stay evictable from history although the tools are no longer in the catalog.
-RETIRED_TOOLS = frozenset({"read_file"})
+RETIRED_EVICTABLE_TOOLS = frozenset({"read_file"})
 TOOL_RETIRED_ERROR_TYPE = "TOOL_RETIRED"
+
+_WEATHER_RETIRED_MESSAGE = (
+    "{tool_name} was retired and no weather tool replaces it. Use a web search tool if you have one; "
+    "otherwise tell the user live weather is unavailable."
+)
+_RETIRED_TOOL_MESSAGES = {
+    "read_file": (
+        "read_file was retired. Use read_attachment(file_id, start_line) for chat attachments or "
+        "read_kb_document(source, start_line) for knowledge-base documents. "
+        'Find generated files with search_attachments(origin="generated").'
+    ),
+    "get_current_weather": _WEATHER_RETIRED_MESSAGE.format(tool_name="get_current_weather"),
+    "get_weather_forecast": _WEATHER_RETIRED_MESSAGE.format(tool_name="get_weather_forecast"),
+}
 
 
 def retired_tool_error(tool_name: str) -> ToolError | None:
-    if tool_name not in RETIRED_TOOLS:
+    message = _RETIRED_TOOL_MESSAGES.get(tool_name)
+    if message is None:
         return None
     return ToolError(
-        message=(
-            "read_file was retired. Use read_attachment(file_id, start_line) for chat attachments or "
-            "read_kb_document(source, start_line) for knowledge-base documents. "
-            'Find generated files with search_attachments(origin="generated").'
-        ),
+        message=message,
         tool_name=tool_name,
         error_type=TOOL_RETIRED_ERROR_TYPE,
         is_retryable=False,

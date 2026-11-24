@@ -29,7 +29,6 @@ from framework.base_client import get_client_dependencies
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.exceptions import MalformedSchemaError
 from framework.models.approval_models import ApprovalConfig
-from framework.models.core_models import RetryConfig
 from framework.registry import tool_registry
 from framework.tools.auth import ToolAuth
 from framework.tools.integration_dependencies import (
@@ -105,7 +104,6 @@ def tool(
     icon: str | None = None,
     icon_color: str | None = None,
     icon_variant: str | None = None,
-    retry_config: RetryConfig | None = None,
     timeout: float | None = None,
     auth: ToolAuth | None = None,
     supports_async: bool = False,
@@ -142,7 +140,6 @@ def tool(
         icon: Icon key for UI display.
         icon_color: Icon color, for example "blue".
         icon_variant: Icon variant (outline, solid).
-        retry_config: Retry policy applied when the tool body raises.
         timeout: Execution timeout in seconds. Defaults to ``DEFAULT_EXECUTABLE_TIMEOUT``.
         auth: Execution auth contract: "user", "service" or "internal".
         supports_async: Whether the tool exposes the framework-owned blocking control for background execution.
@@ -245,7 +242,6 @@ def tool(
                 argument_validator=argument_validator,
                 strict_runtime_contract=True,
                 timeout=timeout,
-                **_process_retry_config(retry_config),
             )
             tool_registry.register_tool(tool_instance)
         except (ValueError, TypeError, MalformedSchemaError, docstring_parser.ParseError) as exc:
@@ -294,23 +290,3 @@ def _validate_tool_tags(tags: list[str] | None) -> list[str]:
         seen.add(tag)
         validated.append(tag)
     return validated
-
-
-def _process_retry_config(retry_config: RetryConfig | None) -> dict[str, Any]:
-    """Return the ``Tool`` constructor arguments a ``retry_config`` declares."""
-    if retry_config is None:
-        return {}
-
-    if not isinstance(retry_config, RetryConfig):
-        raise TypeError(
-            f"retry_config must be framework.models.core_models.RetryConfig or None; got {type(retry_config).__name__}"
-        )
-
-    return {
-        "retry_strategy": retry_config.strategy,
-        "max_retries": retry_config.max_retries,
-        "retry_delay": retry_config.delay,
-        "backoff_factor": retry_config.backoff_factor,
-        "retry_on_exceptions": retry_config.retry_on_exceptions,
-        "max_retry_time": retry_config.max_retry_time,
-    }

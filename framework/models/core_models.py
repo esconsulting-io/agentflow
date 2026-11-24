@@ -11,7 +11,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.models.enums import ExecutionType, RetryStrategy
+from framework.models.enums import ExecutionType
 
 
 # === CORE MESSAGE MODELS ===
@@ -108,23 +108,3 @@ class LLMParams(BaseModel):
             tool_choice=config.get("tool_choice", "auto"),
             response_format=config.get("response_format"),
         )
-
-
-# === RETRY CONFIGURATION ===
-class RetryConfig(BaseModel):
-    """Configuration for retry behavior."""
-
-    strategy: RetryStrategy = Field(
-        default=RetryStrategy.NONE,
-        description="Strategy for retrying failed operations",
-    )
-    max_retries: int = Field(default=3, description="Maximum number of retry attempts (original + retries)")
-    delay: float = Field(default=1.0, description="Initial delay in seconds between retries")
-    backoff_factor: float = Field(
-        default=2.0,
-        description="Multiplier for delay between retries (for exponential backoff)",
-    )
-    retry_on_exceptions: list[type[Exception]] | None = Field(
-        default=None, description="Specific exceptions that should trigger a retry"
-    )
-    max_retry_time: float | None = Field(default=None, description="Maximum total time in seconds to spend retrying")

@@ -48,7 +48,7 @@ McpServerRequest = Callable[[StreamableHttpMcpClient, str, dict[str, str]], Awai
 
 async def _mcp_runtime_placeholder() -> None:
     """Never called; McpTool overrides the execution hook."""
-    raise RuntimeError("McpTool executes through _execute_live_with_retry")
+    raise RuntimeError("McpTool executes through _execute_live")
 
 
 @dataclass(frozen=True)
@@ -506,7 +506,7 @@ class McpTool(Tool):
                 details={"output": redact_value(structured)},
             ) from exc
 
-    async def _execute_live_with_retry(
+    async def _execute_live(
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,

@@ -227,9 +227,8 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
 ) -> None:
     """Fails when the catalog omits a tool whose integration is unconfigured, reports a requirement the tool does
     not declare or without its integration's display name, or reads tenant integration state once per listed tool."""
-    for env_var in ("OPENWEATHER_API_KEY", "PERPLEXITY_API_KEY", "EXA_API_KEY", "PARALLEL_API_KEY"):
+    for env_var in ("GOOGLE_API_KEY", "PERPLEXITY_API_KEY", "EXA_API_KEY", "PARALLEL_API_KEY"):
         monkeypatch.delenv(env_var, raising=False)
-    monkeypatch.setenv("GOOGLE_API_KEY", "platform-youtube-key")
     status_reads = 0
     load_rows = TenantExternalApiKeyService._load_integration_rows
 
@@ -245,28 +244,28 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
     assert listed.status_code == 200, listed.text
     assert status_reads == 1
     by_name = {tool["name"]: tool for tool in listed.json()}
-    assert by_name["get_current_weather"]["integration_dependencies"] == [
-        {"provider_id": "openweather", "required": True, "visibility": "catalog", "capability": "current_weather"}
+    assert by_name["search_youtube_videos"]["integration_dependencies"] == [
+        {"provider_id": "youtube", "required": True, "visibility": "catalog", "capability": "video_search"}
     ]
-    assert by_name["get_current_weather"]["integration_availability"] == {
-        "tool_name": "get_current_weather",
+    assert by_name["search_youtube_videos"]["integration_availability"] == {
+        "tool_name": "search_youtube_videos",
         "available": False,
-        "missing_required_provider_ids": ["openweather"],
+        "missing_required_provider_ids": ["youtube"],
         "dependencies": [
             {
-                "provider_id": "openweather",
-                "display_name": "OpenWeather",
+                "provider_id": "youtube",
+                "display_name": "YouTube Data API",
                 "required": True,
                 "visibility": "catalog",
                 "configured": False,
                 "available": False,
                 "source": "none",
                 "missing_fields": [],
-                "missing_capabilities": ["current_weather"],
+                "missing_capabilities": ["video_search"],
                 "fields": [],
-                "capability": "current_weather",
+                "capability": "video_search",
                 "reason_code": None,
-                "reason": "OpenWeather integration is not configured.",
+                "reason": "YouTube Data API integration is not configured.",
             }
         ],
     }
@@ -287,21 +286,15 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
             "reason": "No web_search integration is configured.",
         }
     ]
-    youtube = by_name["search_youtube_videos"]["integration_availability"]
-    assert (youtube["available"], youtube["dependencies"][0]["source"], youtube["dependencies"][0]["display_name"]) == (
-        True,
-        "platform",
-        "YouTube Data API",
-    )
     assert (
         by_name["get_url_context"]["integration_dependencies"],
         by_name["get_url_context"]["integration_availability"],
     ) == ([], None)
 
-    detail = await client.get(f"/api/v1/tools/{by_name['get_current_weather']['id']}")
+    detail = await client.get(f"/api/v1/tools/{by_name['search_youtube_videos']['id']}")
     assert detail.status_code == 200, detail.text
     assert {key: detail.json()[key] for key in ("integration_dependencies", "integration_availability")} == {
-        key: by_name["get_current_weather"][key] for key in ("integration_dependencies", "integration_availability")
+        key: by_name["search_youtube_videos"][key] for key in ("integration_dependencies", "integration_availability")
     }
 
 

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from framework.exceptions import ToolError, ToolValidationError
+from framework.exceptions import ToolValidationError
 from framework.services import sub_agent_messaging_service
-from tools.basic import calculator, location, weather
+from tools.basic import calculator, location
 from tools.internal import background_sub_agents, load_skill, message_parent
 from tools.wiki import wiki_tools
 
@@ -84,73 +84,6 @@ def test_location_schema_does_not_offer_ip_mode() -> None:
     assert "method" not in schema["properties"]
     assert _schema_branch(schema, "latitude", "number")["minimum"] == -90
     assert _schema_branch(schema, "longitude", "number")["maximum"] == 180
-
-
-def test_weather_provider_error_is_redacted_and_bounded() -> None:
-    raw = "api_key=plaintext-secret " + ("x" * 2000)
-
-    with pytest.raises(ToolError) as exc_info:
-        weather._raise_provider_error(500, tool_name="get_current_weather", location="Boston", raw=raw)
-
-    error = exc_info.value
-    assert error.error_type == "PROVIDER_ERROR"
-    assert error.is_retryable is True
-    message = error.message
-    assert "plaintext-secret" not in message
-    assert "[REDACTED]" in message
-    assert len(message) < 700
-
-
-def test_weather_provider_payload_error_handles_keyerror_without_args() -> None:
-    with pytest.raises(ToolError) as exc_info:
-        weather._raise_provider_payload_error(KeyError(), tool_name="get_current_weather", location="Boston")
-
-    assert exc_info.value.error_type == "PROVIDER_ERROR"
-    assert "(missing field)" in exc_info.value.message
-
-
-def test_weather_tools_share_default_units() -> None:
-    current_schema = weather.get_current_weather.get().input_schema_openai
-    forecast_schema = weather.get_weather_forecast.get().input_schema_openai
-
-    assert current_schema["properties"]["units"]["default"] == "imperial"
-    assert forecast_schema["properties"]["units"]["default"] == "imperial"
-
-
-@pytest.mark.asyncio
-async def test_weather_rejects_padded_location_before_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fail_resolve_external_api_key(_provider: str) -> str:
-        raise AssertionError("provider key lookup should not run for invalid location")
-
-    monkeypatch.setattr(weather, "resolve_external_api_key", fail_resolve_external_api_key)
-
-    with pytest.raises(ToolError, match="location must not have surrounding whitespace"):
-        await weather.get_current_weather(" Boston, Massachusetts ")
-
-
-class _WeatherResponse:
-    status_code = 200
-    text = "{}"
-
-    def __init__(self, data: dict) -> None:
-        self._data = data
-
-    def json(self) -> dict:
-        return self._data
-
-
-class _WeatherClient:
-    def __init__(self, response: _WeatherResponse, **_kwargs) -> None:
-        self._response = response
-
-    async def __aenter__(self) -> _WeatherClient:
-        return self
-
-    async def __aexit__(self, *_args) -> None:
-        return None
-
-    async def get(self, *_args, **_kwargs) -> _WeatherResponse:
-        return self._response
 
 
 @pytest.mark.parametrize(

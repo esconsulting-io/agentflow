@@ -202,7 +202,7 @@ parameter schemas, return types. These are core implementation, not configuratio
 
 | Agent | File | Tools |
 |-------|------|-------|
-| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/data/*.py`, `tools/goals/*.py` | calculator, weather, location, planning, model_council, model_election, html canvases, podcast episodes, forecasting, goals |
+| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/data/*.py`, `tools/goals/*.py` | calculator, location, planning, model_council, model_election, html canvases, podcast episodes, forecasting, goals |
 | All bundled agents | `tools/memory/memory_tools.py`, `tools/wiki/wiki_tools.py`, `tools/conversations/*.py` | save/recall/forget memory, wiki pages, conversation search and reading |
 | ResearchAgent | `tools/research/search_web.py`, `tools/research/url_context.py` | search_web, get_url_context, retrieval |
 | SlackAgent | Native Slack runtime in `framework/slack/` and `app/slack_runtime.py`; Slack search and action tools are extension-owned | tenant Slack HTTP/events/socket execution |

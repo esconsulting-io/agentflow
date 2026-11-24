@@ -206,7 +206,7 @@ async def test_query_key_transport_failure_does_not_leak_through_chained_traceba
         tool, "_call_api", AsyncMock(side_effect=aiohttp.ClientError("https://example.com?access_key=secret-marker"))
     )
     with pytest.raises(ToolExecutionError) as error:
-        await tool._execute_live_with_retry(
+        await tool._execute_live(
             {},
             SimpleNamespace(call_id="test", cancellation_token=None),
             SimpleNamespace(identity=SimpleNamespace(tenant_id="tenant-a")),

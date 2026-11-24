@@ -27,7 +27,7 @@ _MAX_RESPONSE_BYTES = 1024 * 1024
 
 
 async def _custom_api_runtime_placeholder() -> None:
-    raise RuntimeError("CustomApiTool executes through _execute_live_with_retry")
+    raise RuntimeError("CustomApiTool executes through _execute_live")
 
 
 async def _bounded_body(response: aiohttp.ClientResponse) -> bytes:
@@ -82,7 +82,7 @@ class CustomApiTool(Tool):
             args_schema=api_config.input_schema,
         )
 
-    async def _execute_live_with_retry(
+    async def _execute_live(
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,

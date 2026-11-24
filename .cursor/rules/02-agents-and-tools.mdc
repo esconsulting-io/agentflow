@@ -155,7 +155,7 @@ async def search_records(query: str, limit: int = 10, *, runtime: ToolRuntimeCon
 ```
 
 Always called with parentheses (`@tool()` when no arguments are needed). Assign bundled consumers in `agents/tool_defaults.py`.
-Additional params: `icon_color`, `icon_variant`, `timeline_source`, `require_approval`, `retry_config`,
+Additional params: `icon_color`, `icon_variant`, `timeline_source`, `require_approval`,
 `timeout` (per-tool execution timeout in seconds, overrides the framework default of 300s — `create_html_canvas`
 and `create_motion_html_canvas` set `timeout=600`), `auth`, `supports_async`, `inject_context_on_error`,
 `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`. `auth="user"` requires the active bearer token,

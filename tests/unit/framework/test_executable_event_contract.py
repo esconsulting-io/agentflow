@@ -15,7 +15,6 @@ from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.llm.litellm_service import LLMProtocolError
 from framework.models import executable as executable_module
-from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
@@ -651,23 +650,20 @@ async def test_tool_error_envelope_emits_each_diagnostic_once_and_unwraps_messag
     from framework.tools.tool import Tool
 
     def raise_provider_error(location: str) -> dict:
-        # A tool raising a base ``ToolError``; the retry path wraps it into a
-        # ``ToolExecutionError``. ``str(e)`` would carry a "ToolError(Tool: x): "
-        # prefix, so the surfaced message must be the raw cause, once.
+        # ``str(e)`` of a ``ToolError`` carries a "ToolError(Tool: x): " prefix, so the surfaced message must be
+        # the raw cause, once.
         raise ToolError(
             "Invalid OpenWeatherMap API key.",
             tool_name="get_current_weather",
             error_type="CONFIGURATION_ERROR",
-            is_retryable=True,
+            is_retryable=False,
+            inputs={"location": location},
         )
 
     tool = Tool(
         name="get_current_weather",
         description="Provider error probe",
         func=raise_provider_error,
-        retry_strategy=RetryStrategy.EXPONENTIAL,
-        max_retries=1,
-        retry_delay=0.0,
     )
 
     events = [

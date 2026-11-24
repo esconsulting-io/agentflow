@@ -33,10 +33,9 @@ Longitude = Annotated[float | None, Field(ge=-180, le=180)]
     description=(
         "Resolve where the user is (city, region, country, timezone, address) from coordinates. With no arguments "
         "it uses the coordinates the user's browser shared with this request; pass latitude and longitude together "
-        "to resolve a specific point instead. Never guesses from the server IP. To look up a named place's weather, "
-        "call the weather tools with the place name directly. Errors: LOCATION_COORDINATES_REQUIRED (the browser "
-        "shared no location and none was passed: ask the user where they are), INVALID_COORDINATES, "
-        "LOCATION_DETECTION_FAILED (reverse geocoding failed; retryable)."
+        "to resolve a specific point instead. Never guesses from the server IP. Errors: "
+        "LOCATION_COORDINATES_REQUIRED (the browser shared no location and none was passed: ask the user where "
+        "they are), INVALID_COORDINATES, LOCATION_DETECTION_FAILED (reverse geocoding failed; retryable)."
     ),
 )
 async def get_user_location(

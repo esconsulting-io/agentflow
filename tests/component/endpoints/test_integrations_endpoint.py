@@ -46,7 +46,6 @@ from framework.services.tenant_external_api_key_service import (
     IntegrationStatus,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-import tools.basic.weather  # noqa: F401 - registers the weather tools whose dependencies the catalog reports
 import tools.research.search_web  # noqa: F401 - registers search_web
 import tools.youtube.youtube_tools  # noqa: F401 - registers the YouTube tools
 
@@ -494,10 +493,6 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch, _stub_native_i
         "perplexity": [search_web],
         "exa": [search_web],
         "parallel": [search_web],
-        "openweather": [
-            {"tool_name": "get_current_weather", "display_name": "Get Current Weather"},
-            {"tool_name": "get_weather_forecast", "display_name": "Get Weather Forecast"},
-        ],
         "youtube": [
             {"tool_name": "list_youtube_videos", "display_name": "Get Video Details"},
             {"tool_name": "search_youtube_videos", "display_name": "Search YouTube"},

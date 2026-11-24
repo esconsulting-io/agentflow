@@ -105,7 +105,7 @@ from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVecto
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION, pad_to_storage_dimension
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
-from framework.models.core_models import RetryStrategy
+from framework.models.enums import RetryStrategy
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,

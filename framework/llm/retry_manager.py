@@ -49,7 +49,7 @@ from tenacity import (
 )
 
 from framework.exceptions import ToolError
-from framework.models.core_models import RetryStrategy
+from framework.models.enums import RetryStrategy
 
 # Type variable for generic return type
 T = TypeVar("T")

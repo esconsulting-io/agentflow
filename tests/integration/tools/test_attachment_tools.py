@@ -630,8 +630,9 @@ async def test_edit_file_cannot_reach_another_users_attachment(world: World) -> 
 
 async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: World) -> None:
     """Fails when MainAgent's executor runs a call replayed from a pre-split conversation, answers a re-issued
-    read_file without its replacement call, keeps a TOOL_RETIRED redirect for the deleted list_directory /
-    list_knowledge_bases, or drops read_file's history evictability."""
+    read_file without its replacement call or a re-issued weather call without saying no weather tool replaces it,
+    keeps a TOOL_RETIRED redirect for the deleted list_directory / list_knowledge_bases, drops read_file's history
+    evictability, or makes stored weather results evictable."""
     stored_cursor = (
         base64.urlsafe_b64encode(
             json.dumps({"file_id": world.trace_id, "offset": 5000}, separators=(",", ":")).encode()
@@ -645,6 +646,8 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "call_read_workspace": ("read_file", {"path": "notes.md"}),
         "call_list_directory": ("list_directory", {"directory": "."}),
         "call_list_kbs": ("list_knowledge_bases", {}),
+        "call_weather": ("get_current_weather", {"location": "Boston, Massachusetts, US"}),
+        "call_forecast": ("get_weather_forecast", {"location": "Boston, Massachusetts, US", "units": "metric"}),
     }
     async with tenant_context(world.tenant):
         set_full_context_fixture(bearer_token=None, tenant_id=world.tenant, user_id=_U1)
@@ -678,6 +681,8 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "call_read_workspace": "TOOL_RETIRED",
         "call_list_directory": "ValueError",
         "call_list_kbs": "ValueError",
+        "call_weather": "TOOL_RETIRED",
+        "call_forecast": "TOOL_RETIRED",
     }
     for call_id in ("call_read_file", "call_read_kb", "call_read_workspace"):
         assert results[call_id]["error_message"] == (
@@ -691,9 +696,24 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
     assert results["call_list_kbs"]["error_message"] == (
         "Tool 'list_knowledge_bases' is not available in this execution scope"
     )
-    assert all(result["retryable"] is False for call_id, result in results.items() if call_id.startswith("call_read"))
+    assert {call_id: results[call_id]["error_message"] for call_id in ("call_weather", "call_forecast")} == {
+        "call_weather": (
+            "get_current_weather was retired and no weather tool replaces it. Use a web search tool if you have one; "
+            "otherwise tell the user live weather is unavailable."
+        ),
+        "call_forecast": (
+            "get_weather_forecast was retired and no weather tool replaces it. Use a web search tool if you have one; "
+            "otherwise tell the user live weather is unavailable."
+        ),
+    }
+    retired_call_ids = ("call_read_file", "call_read_kb", "call_read_workspace", "call_weather", "call_forecast")
+    assert all(results[call_id]["retryable"] is False for call_id in retired_call_ids)
     assert [tool_registry.get_tool(name) for name in ("list_directory", "list_knowledge_bases")] == [None, None]
     assert tool_registry.is_evictable("read_file") is True
+    assert [tool_registry.is_evictable(name) for name in ("get_current_weather", "get_weather_forecast")] == [
+        False,
+        False,
+    ]
 
 
 async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(

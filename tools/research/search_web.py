@@ -20,8 +20,6 @@ from framework.integrations.web_search import (
     resolve_web_search_provider,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.models.core_models import RetryConfig
-from framework.models.enums import RetryStrategy
 from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_tenant_web_search_provider
 from framework.tools.content_trust import UNTRUSTED_WEB
@@ -238,7 +236,6 @@ def _raise_provider_status_error(provider: WebSearchProvider, status: int, raw: 
     show_in_panel=False,
     evictable=True,
     timeout=SEARCH_WEB_TIMEOUT_SECONDS,
-    retry_config=RetryConfig(strategy=RetryStrategy.NONE, max_retries=0),
     integration_dependencies=({"capability": WEB_SEARCH_CAPABILITY},),
 )
 async def search_web(

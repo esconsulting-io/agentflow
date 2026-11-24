@@ -348,7 +348,7 @@ covers the complete bundled catalog. Canvas/podcast/plan creation need these pla
 The 14 goal tools retain goal-scoped guidance rather than granting it to ordinary runs. Authoring
 skills are role-specific guidance, not prerequisites of generic workspace or review tools. Export,
 web/research, memory/wiki, conversation/attachment/KB retrieval, MCP discovery, delegation, models,
-settings, weather, YouTube, and other utilities are self-contained tools; they must not pull in
+settings, YouTube, and other utilities are self-contained tools; they must not pull in
 report preparation, brand, authoring, or unrelated specialist skills. Their resource/tool dependencies
 remain as listed below. Revisit this explicit contract when introducing a tool that needs a playbook.
 
@@ -436,7 +436,7 @@ independent attachment policies. New source tools need an explicit disposition b
 | Research/web | `search_web`, `get_url_context` | Optional; no automatic network capability from an input URL. |
 | Creation/models | `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, `generate_image`, `model_council`, `model_election` | Optional, retaining artifact and delegation contracts. |
 | Data analysis | `python_analysis`, `python_stats`, `forecast_timeseries` | Optional; `python_analysis` and `python_stats` code runs on Pyodide in the Deno sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
-| General utilities | `calculator`, `get_user_location`, `get_current_weather`, `get_weather_forecast`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
+| General utilities | `calculator`, `get_user_location`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
 
 Internal reflection stays flag-gated outside the catalog. `load_data` and `list_tables` are
 unregistered helpers in this checkout, so they are not attachable.

@@ -12,7 +12,7 @@ from tenacity import wait_fixed
 
 from framework.exceptions import ToolExecutionError
 from framework.llm.retry_manager import RetryManager
-from framework.models.core_models import RetryStrategy
+from framework.models.enums import RetryStrategy
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 

@@ -7,7 +7,6 @@ __all__ = [
     "ToolRequest",
     "ToolResponse",
     "LLMParams",
-    "RetryConfig",
     "AgentConfig",
     "MessageRole",
     "ExecutionType",
@@ -28,7 +27,6 @@ def __getattr__(name: str):
     if name in {
         "BaseAgentInfo",
         "LLMParams",
-        "RetryConfig",
         "ToolRequest",
         "ToolResponse",
     }:
