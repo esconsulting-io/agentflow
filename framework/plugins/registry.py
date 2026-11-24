@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import re
 import threading
 from types import MappingProxyType
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, cast
 
 from framework.plugins.contracts import (
     AuthProvider,
@@ -65,23 +65,6 @@ class PluginProviderNotFoundError(PluginRegistryError):
 
 class InvalidPluginProviderError(PluginRegistryError):
     """Raised when a provider registration violates the registry contract."""
-
-
-class PluginProviderSelectionProtocol(Protocol):
-    @property
-    def admin_auth_provider(self) -> str: ...
-
-    @property
-    def runtime_auth_provider(self) -> str: ...
-
-    @property
-    def scope_directory_provider(self) -> str: ...
-
-    @property
-    def scope_resolver_provider(self) -> str: ...
-
-    @property
-    def tenant_mapping_provider(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +137,7 @@ class PluginRegistry:
                 available=tuple(sorted(self._providers[kind])),
             )
 
-    def validate_provider_selection(self, selection: PluginProviderSelectionProtocol) -> None:
+    def validate_provider_selection(self, selection: PluginProviderSelection) -> None:
         self.get_admin_auth_provider(selection.admin_auth_provider)
         self.get_runtime_auth_provider(selection.runtime_auth_provider)
         self.get_scope_directory_provider(selection.scope_directory_provider)

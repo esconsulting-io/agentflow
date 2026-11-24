@@ -816,17 +816,6 @@ class GlobalToolRegistry:
             self._tenant_states.clear()
         logger.debug("GlobalToolRegistry cleared")
 
-    def get_stats(self) -> dict[str, Any]:
-        """Get registry statistics."""
-        with self._lock:
-            stats = {
-                "total_tools": len(self._tools_by_name),
-                "tool_names": list(self._tools_by_name.keys()),
-            }
-        with self._tenant_lock:
-            stats["tenant_states_cached"] = len(self._tenant_states)
-        return stats
-
 
 # Global instance
 tool_registry = GlobalToolRegistry()

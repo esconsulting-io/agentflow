@@ -16,7 +16,6 @@ from framework.integrations.manifests import (
     get_integration_manifest,
     integration_key_ids_for_provider,
     integration_location_for_key_id,
-    is_external_api_key_integration,
     key_id_for_field,
     register_integration_manifest,
     register_integration_manifest_bindings,
@@ -103,12 +102,10 @@ def test_manifest_fields_are_strict_and_complete() -> None:
             assert manifest.probe is not None
             assert manifest.probe.probe_id == provider_id
             assert manifest.tool_bindings == ()
-            assert is_external_api_key_integration(provider_id) is True
 
         field_ids = [field.field_id for field in manifest.fields]
         assert len(field_ids) == len(set(field_ids))
         for field in manifest.fields:
-            assert field.platform_env_vars == field.env_vars
             assert field.env_vars
             assert field.key_id not in seen_key_ids
             assert integration_location_for_key_id(field.key_id) == (provider_id, field.field_id)
@@ -130,7 +127,6 @@ def test_slack_manifest_is_managed_oauth_and_not_external_key_backed() -> None:
     assert manifest.auth_scheme == "oauth_authorization_code"
     assert manifest.credential_mode == "managed_oauth_installation"
     assert manifest.uses_external_api_keys is False
-    assert is_external_api_key_integration("slack_agent") is False
     assert manifest.fields == ()
     assert manifest.probe is None
     assert integration_key_ids_for_provider("slack_agent") == ()

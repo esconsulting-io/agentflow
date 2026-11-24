@@ -3127,7 +3127,7 @@ async def test_mcp_oauth_403_does_not_flip_status(monkeypatch: pytest.MonkeyPatc
         async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
             return credential
 
-        async def _set_needs_reauth(*, server_id, credential_id, session=None):  # noqa: ANN001
+        async def _set_needs_reauth(*, credential_id, **_kwargs: Any) -> bool:
             flipped.append(credential_id)  # pragma: no cover - must not fire for 403
             return True
 
@@ -3138,7 +3138,7 @@ async def test_mcp_oauth_403_does_not_flip_status(monkeypatch: pytest.MonkeyPatc
             "user_can_access_tool",
             lambda *_args, **_kwargs: asyncio.sleep(0, result=True),
         )
-        monkeypatch.setattr(McpService, "set_credential_needs_reauth", staticmethod(_set_needs_reauth))
+        monkeypatch.setattr(McpService, "set_oauth_grant_needs_reauth", staticmethod(_set_needs_reauth))
 
         tool = McpTool(
             name="mcp_retail_demo_return_policy",

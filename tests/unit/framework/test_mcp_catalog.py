@@ -3,14 +3,16 @@ from __future__ import annotations
 import pytest
 
 import framework.mcp.catalog as mcp_catalog
-from framework.mcp.catalog import MCP_CATALOG_MANIFESTS, get_mcp_catalog_manifest, list_mcp_catalog_manifests
+from framework.mcp.catalog import get_mcp_catalog_manifest, list_mcp_catalog_manifests
 from framework.mcp.models import validate_streamable_http_endpoint
 
 pytestmark = pytest.mark.unit
 
 
 def test_mcp_catalog_has_expected_candidate_set_and_stable_order() -> None:
-    assert set(MCP_CATALOG_MANIFESTS) == {
+    catalog_ids = [item.catalog_id for item in list_mcp_catalog_manifests()]
+
+    assert set(catalog_ids) == {
         "amplitude",
         "asana",
         "atlassian",
@@ -25,7 +27,7 @@ def test_mcp_catalog_has_expected_candidate_set_and_stable_order() -> None:
         "unleash",
         "x_api",
     }
-    assert [item.catalog_id for item in list_mcp_catalog_manifests()] == sorted(MCP_CATALOG_MANIFESTS)
+    assert catalog_ids == sorted(catalog_ids)
 
 
 def test_mcp_catalog_uses_one_manifest_file_per_provider() -> None:
@@ -33,9 +35,7 @@ def test_mcp_catalog_uses_one_manifest_file_per_provider() -> None:
     manifest_files = sorted(path for path in manifest_dir.glob("*.yaml"))
 
     assert manifest_files
-    assert {path.stem for path in manifest_files} == set(MCP_CATALOG_MANIFESTS)
-    for path in manifest_files:
-        assert MCP_CATALOG_MANIFESTS[path.stem].catalog_id == path.stem
+    assert {path.stem for path in manifest_files} == {item.catalog_id for item in list_mcp_catalog_manifests()}
 
 
 def test_mcp_catalog_loads_manifests_lazily_and_fails_on_access(
@@ -59,7 +59,7 @@ def test_mcp_catalog_uses_canonical_provider_display_names() -> None:
 
 
 def test_mcp_catalog_installable_entries_fit_current_runtime_contract() -> None:
-    for manifest in MCP_CATALOG_MANIFESTS.values():
+    for manifest in list_mcp_catalog_manifests():
         if not manifest.installable:
             continue
         assert manifest.transport == "streamable_http"
@@ -92,7 +92,7 @@ def test_mcp_catalog_keeps_blocked_and_unsupported_entries_non_installable() -> 
 
 
 def test_mcp_catalog_records_validation_notes_and_official_sources() -> None:
-    for manifest in MCP_CATALOG_MANIFESTS.values():
+    for manifest in list_mcp_catalog_manifests():
         assert manifest.source_urls
         assert all(url.startswith("https://") for url in manifest.source_urls)
         assert manifest.icon is not None

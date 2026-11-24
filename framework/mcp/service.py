@@ -1627,49 +1627,6 @@ class McpService:
         return _row_to_credential(row)
 
     @staticmethod
-    async def set_credential_needs_reauth(
-        *,
-        server_id: str,
-        credential_id: str,
-        session: AsyncSession | None = None,
-    ) -> bool:
-        """Flip an MCP credential to ``needs_reauth`` so it can no longer be used.
-
-        Idempotent: a credential already in ``needs_reauth`` stays there. The
-        encrypted payload is left intact so an operator can inspect the dead
-        grant; ``headers_for_credential`` already blocks any status != active.
-        Returns True when a matching row was updated.
-        """
-        server_uuid = _require_uuid(server_id, field_name="server_id")
-        credential_uuid = _require_uuid(credential_id, field_name="credential_id")
-
-        async def write(write_session: AsyncSession) -> bool:
-            result = await write_session.execute(
-                sa.text("""
-                    UPDATE mcp_credentials
-                    SET status = 'needs_reauth',
-                        updated_at = :updated_at
-                    WHERE server_id = :server_id
-                      AND id = :credential_id
-                      AND auth_type = 'oauth'
-                """),
-                {
-                    "server_id": server_uuid,
-                    "credential_id": credential_uuid,
-                    "updated_at": utc_now_naive(),
-                },
-            )
-            return result.rowcount > 0
-
-        if session is not None:
-            return await write(session)
-        async with (await get_database()).async_session_factory() as raw_session:
-            db_session = cast(AsyncSession, raw_session)
-            updated = await write(db_session)
-            await db_session.commit()
-            return updated
-
-    @staticmethod
     async def list_oauth_credentials_due_for_refresh(
         *,
         within_seconds: int,

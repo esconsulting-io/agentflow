@@ -7,7 +7,7 @@ runtime contract; tenant-specific server rows remain owned by ``McpService``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, ValuesView
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -37,7 +37,6 @@ McpCatalogRiskTier: TypeAlias = Literal["low", "medium", "high"]
 _CATALOG_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _CATALOG_STATUSES: frozenset[str] = frozenset(("supported", "beta", "blocked", "unsupported"))
 _TRANSPORTS: frozenset[str] = frozenset(("streamable_http", "sse", "stdio", "local", "proxy", "unknown"))
-_NEXT_ACTIONS: frozenset[str] = frozenset(("oauth", "static_headers", "discover", "blocked", "unsupported"))
 _RISK_TIERS: frozenset[str] = frozenset(("low", "medium", "high"))
 
 
@@ -250,28 +249,6 @@ def _load_mcp_catalog_manifests() -> dict[str, McpCatalogManifest]:
 @cache
 def _get_mcp_catalog_manifests() -> Mapping[str, McpCatalogManifest]:
     return _load_mcp_catalog_manifests()
-
-
-class _LazyMcpCatalogManifestMapping(Mapping[str, McpCatalogManifest]):
-    """Read-only catalog mapping that loads manifest files only when used."""
-
-    def __getitem__(self, catalog_id: str) -> McpCatalogManifest:
-        return _get_mcp_catalog_manifests()[catalog_id]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(_get_mcp_catalog_manifests())
-
-    def __len__(self) -> int:
-        return len(_get_mcp_catalog_manifests())
-
-    def get(self, catalog_id: str, default: McpCatalogManifest | None = None) -> McpCatalogManifest | None:
-        return _get_mcp_catalog_manifests().get(catalog_id, default)
-
-    def values(self) -> ValuesView[McpCatalogManifest]:
-        return _get_mcp_catalog_manifests().values()
-
-
-MCP_CATALOG_MANIFESTS: Mapping[str, McpCatalogManifest] = _LazyMcpCatalogManifestMapping()
 
 
 def list_mcp_catalog_manifests() -> list[McpCatalogManifest]:

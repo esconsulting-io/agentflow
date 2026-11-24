@@ -465,26 +465,6 @@ def validate_oauth_credential_payload(payload: Any) -> None:
 
 
 @dataclass(frozen=True)
-class McpServerOauthConfig:
-    """Validated, non-secret view of a server's OAuth client configuration.
-
-    The client secret is handled in ciphertext by the service layer and is never
-    carried here.
-    """
-
-    issuer: str
-    client_id: str
-    scopes: str | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "issuer", validate_https_url(self.issuer, field_name="oauth_issuer"))
-        if not isinstance(self.client_id, str) or self.client_id != self.client_id.strip() or not self.client_id:
-            raise ValueError("oauth_client_id must be a non-empty unpadded string")
-        if self.scopes is not None:
-            object.__setattr__(self, "scopes", validate_oauth_scopes_string(self.scopes))
-
-
-@dataclass(frozen=True)
 class McpServerRecord:
     id: str
     name: str

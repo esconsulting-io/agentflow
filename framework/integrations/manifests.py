@@ -122,11 +122,6 @@ class IntegrationField:
         _validate_optional_text("field default", self.default)
         _validate_optional_text("field placeholder", self.placeholder)
 
-    @property
-    def platform_env_vars(self) -> tuple[str, ...]:
-        """Environment variables checked for platform fallback credentials."""
-        return self.env_vars
-
 
 @dataclass(frozen=True)
 class IntegrationProbeBinding:
@@ -777,11 +772,6 @@ def integration_error_details(provider_id: str) -> dict[str, str]:
 
 def is_integration_provider_id(provider_id: str) -> bool:
     return provider_id in INTEGRATION_MANIFESTS
-
-
-def is_external_api_key_integration(integration_id: str) -> bool:
-    manifest = INTEGRATION_MANIFESTS.get(integration_id)
-    return bool(manifest and manifest.uses_external_api_keys)
 
 
 def integration_location_for_key_id(key_id: str) -> tuple[str, str]:

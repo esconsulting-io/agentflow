@@ -179,10 +179,6 @@ class NativeIntegrationProvisionerRegistry:
             f"Available native integration provisioners: {available_text}."
         )
 
-    def list_integration_ids(self) -> tuple[str, ...]:
-        with self._lock:
-            return tuple(sorted(self._provisioners))
-
     def snapshot(self) -> Mapping[str, NativeIntegrationProvisioner]:
         with self._lock:
             return dict(self._provisioners)
