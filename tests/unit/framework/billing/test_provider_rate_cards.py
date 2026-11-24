@@ -8,8 +8,6 @@ from decimal import Decimal, localcontext
 import pytest
 
 from framework.billing.provider_rate_cards import (
-    ProviderBillingScope,
-    ProviderCredentialVersion,
     ProviderRateCard,
     ProviderRateCardAmbiguityError,
     ProviderRateCardMissingEntryError,
@@ -254,59 +252,6 @@ def test_rate_card_model_resolution_fails_closed_for_unknown_and_ambiguous_varia
             rate_card=card,
             model="gpt-5.4-mini-2026-03-17",
             operation="chat_completion",
-        )
-
-
-def test_billing_identity_domain_accepts_only_non_secret_stable_identifiers() -> None:
-    scope = ProviderBillingScope(
-        billing_scope_id="pbs_platform_openai",
-        provider="openai",
-        scope_kind="platform",
-        pricing_authorization="standard_list",
-    )
-    version = ProviderCredentialVersion(
-        credential_version_id="pcv_openai_2026_08_22",
-        billing_scope_id=scope.billing_scope_id,
-    )
-
-    assert scope.scope_kind == "platform"
-    assert scope.pricing_authorization == "standard_list"
-    assert version.billing_scope_id == scope.billing_scope_id
-    assert set(scope.to_record()) == {"billing_scope_id", "provider", "scope_kind", "pricing_authorization"}
-    assert set(version.to_record()) == {"credential_version_id", "billing_scope_id"}
-
-    with pytest.raises(ValueError, match="platform or byo"):
-        ProviderBillingScope(
-            billing_scope_id="pbs_invalid",
-            provider="openai",
-            scope_kind="global",
-            pricing_authorization="scope_bound",
-        )
-
-    with pytest.raises(TypeError, match="pricing_authorization"):
-        ProviderBillingScope(
-            billing_scope_id="pbs_byo_implicit",
-            provider="openai",
-            scope_kind="byo",
-        )
-
-    for authorization in ("standard_list", "scope_bound"):
-        assert (
-            ProviderBillingScope(
-                billing_scope_id=f"pbs_byo_{authorization}",
-                provider="openai",
-                scope_kind="byo",
-                pricing_authorization=authorization,
-            ).pricing_authorization
-            == authorization
-        )
-
-    with pytest.raises(ValueError, match="provider must be lowercase"):
-        ProviderBillingScope(
-            billing_scope_id="pbs_platform_openai",
-            provider="OpenAI",
-            scope_kind="platform",
-            pricing_authorization="standard_list",
         )
 
 

@@ -16,15 +16,8 @@ class SlackTurnHandler(Protocol):
         """Handle a normalized Slack turn."""
 
 
-class SlackTurnDeduper(Protocol):
-    async def should_process(self, turn: SlackTurn) -> bool:
-        """Return false when this Slack event has already been received."""
-        ...
-
-
 AckCallable = Callable[..., Any]
 TurnCallable = Callable[[SlackTurn], Awaitable[None] | None]
-DeduperCallable = Callable[[SlackTurn], Awaitable[bool] | bool]
 
 
 class SlackSocketWorker:
@@ -34,20 +27,18 @@ class SlackSocketWorker:
         self,
         turn_handler: SlackTurnHandler | TurnCallable,
         *,
-        deduper: SlackTurnDeduper | DeduperCallable | None = None,
         max_concurrency: int | None = None,
         regenerate_handler: RegenerateActionCallable | None = None,
     ) -> None:
         if max_concurrency is not None and max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1")
         self._turn_handler = turn_handler
-        self._deduper = deduper
         self._regenerate_handler = regenerate_handler
         self._semaphore = asyncio.Semaphore(max_concurrency) if max_concurrency is not None else None
 
     async def handle_envelope(self, envelope: Mapping[str, Any], ack: AckCallable | None = None) -> None:
         turn = normalize_slack_event(envelope)
-        if turn is not None and await self._should_process(turn):
+        if turn is not None:
             await self._process_turn(turn)
         await acknowledge_socket_mode_envelope(ack)
 
@@ -91,24 +82,12 @@ class SlackSocketWorker:
             if inspect.isawaitable(result):
                 await result
 
-    async def _should_process(self, turn: SlackTurn) -> bool:
-        if self._deduper is None:
-            return True
-        dedupe_func = getattr(self._deduper, "should_process", None)
-        if not callable(dedupe_func):
-            dedupe_func = cast(DeduperCallable, self._deduper)
-        result = dedupe_func(turn)
-        if inspect.isawaitable(result):
-            result = await result
-        return bool(result)
-
 
 async def run_bolt_socket_mode_worker(
     *,
     app_token: str,
     turn_handler: SlackTurnHandler | TurnCallable,
     bot_token: str | None = None,
-    deduper: SlackTurnDeduper | DeduperCallable | None = None,
     max_concurrency: int | None = None,
     regenerate_handler: RegenerateActionCallable | None = None,
     commands: list[str] | None = None,
@@ -137,7 +116,6 @@ async def run_bolt_socket_mode_worker(
     app = AsyncApp(token=normalized_bot_token, process_before_response=True)
     worker = SlackSocketWorker(
         turn_handler,
-        deduper=deduper,
         max_concurrency=max_concurrency,
         regenerate_handler=regenerate_handler,
     )

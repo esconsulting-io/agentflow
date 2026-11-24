@@ -6,7 +6,6 @@ import pytest
 
 from config.settings import settings
 from framework.slack.block_kit import (
-    could_be_slack_block_kit_payload_prefix,
     parse_slack_block_kit_payload,
     render_slack_response,
     should_buffer_slack_block_kit_payload_prefix,
@@ -102,13 +101,6 @@ def test_parse_slack_block_kit_payload_applies_broad_mention_policy(monkeypatch:
     assert parsed is not None
     assert parsed.fallback_text == "Ping &lt;!here&gt;"
     assert parsed.blocks[0]["text"]["text"] == "Ping &lt;!channel&gt;"
-
-
-def test_block_kit_prefix_detection_is_narrow() -> None:
-    assert could_be_slack_block_kit_payload_prefix("```slack-block-kit\n{") is True
-    assert could_be_slack_block_kit_payload_prefix("```python") is False
-    assert could_be_slack_block_kit_payload_prefix("{") is True
-    assert could_be_slack_block_kit_payload_prefix("Here is regular prose") is False
 
 
 def test_block_kit_stream_buffering_bounds_ambiguous_json_prefixes() -> None:

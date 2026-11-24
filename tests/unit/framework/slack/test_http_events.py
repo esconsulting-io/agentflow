@@ -9,7 +9,6 @@ import pytest
 
 from framework.slack.http_events import (
     SlackHttpRequestError,
-    event_callback_id,
     event_callback_team_id,
     interactivity_team_id,
     parse_slack_interactivity_body,
@@ -83,12 +82,11 @@ def test_parses_slack_interactivity_body_exact_payload_field() -> None:
         parse_slack_interactivity_body(b"payload=%7B%7D&payload=%7B%7D")
 
 
-def test_extracts_documented_slack_team_and_event_ids() -> None:
-    event_payload = {"team_id": "T123", "event_id": "Ev123"}
+def test_extracts_documented_slack_team_ids() -> None:
+    event_payload = {"team_id": "T123"}
     action_payload = {"team": {"id": "T123"}}
 
     assert event_callback_team_id(event_payload) == "T123"
-    assert event_callback_id(event_payload) == "Ev123"
     assert interactivity_team_id(action_payload) == "T123"
     assert event_callback_team_id({"team": {"id": "T123"}}) is None
     assert interactivity_team_id({"team_id": "T123"}) is None

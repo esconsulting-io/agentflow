@@ -20,7 +20,6 @@ from framework.billing.execution_charges import (
 )
 from framework.llm.model_registry import get_canonical_model_id
 
-ProviderBillingScopeKind = Literal["platform", "byo"]
 ProviderPricingAuthorization = Literal["standard_list", "scope_bound"]
 _SUPPORTED_RATE_CARD_OPERATIONS = frozenset({"chat_completion", "embedding", "rerank", "tts", "image_generation"})
 DYNAMIC_PROVIDER_RATE_DIMENSIONS = frozenset({"cache_ttl", "long_context_tier"})
@@ -35,10 +34,6 @@ _PROVIDER_MODEL_ID_PREFIXES: Mapping[str, tuple[str, ...]] = MappingProxyType(
 
 class ProviderRateCardStoreError(RuntimeError):
     """Provider pricing metadata could not be persisted or loaded safely."""
-
-
-class ProviderRateCardConflictError(ProviderRateCardStoreError):
-    """An immutable provider billing identifier was reused for different facts."""
 
 
 class ProviderRateCardPricingError(RuntimeError):
@@ -77,52 +72,6 @@ def _exact_decimal(
 def _digest(payload: Mapping[str, Any]) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
-@dataclass(frozen=True, slots=True)
-class ProviderBillingScope:
-    """One provider account with an immutable, independently persisted pricing policy."""
-
-    billing_scope_id: str
-    provider: str
-    scope_kind: ProviderBillingScopeKind
-    pricing_authorization: ProviderPricingAuthorization
-
-    def __post_init__(self) -> None:
-        require_exact_string(self.billing_scope_id, field_name="billing_scope_id")
-        require_exact_string(self.provider, field_name="provider")
-        if self.provider != self.provider.lower():
-            raise ValueError("provider must be lowercase")
-        if self.scope_kind not in {"platform", "byo"}:
-            raise ValueError("scope_kind must be platform or byo")
-        if self.pricing_authorization not in {"standard_list", "scope_bound"}:
-            raise ValueError("pricing_authorization must be standard_list or scope_bound")
-
-    def to_record(self) -> dict[str, str]:
-        return {
-            "billing_scope_id": self.billing_scope_id,
-            "provider": self.provider,
-            "scope_kind": self.scope_kind,
-            "pricing_authorization": self.pricing_authorization,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class ProviderCredentialVersion:
-    """A non-secret identifier for one observed version of scope credentials."""
-
-    credential_version_id: str
-    billing_scope_id: str
-
-    def __post_init__(self) -> None:
-        require_exact_string(self.credential_version_id, field_name="credential_version_id")
-        require_exact_string(self.billing_scope_id, field_name="billing_scope_id")
-
-    def to_record(self) -> dict[str, str]:
-        return {
-            "credential_version_id": self.credential_version_id,
-            "billing_scope_id": self.billing_scope_id,
-        }
 
 
 @dataclass(frozen=True, slots=True)

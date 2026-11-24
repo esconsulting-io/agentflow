@@ -99,8 +99,6 @@ COMPOSE=(docker compose -p "${PROJECT_NAME}" -f "${COMPOSE_FILE}")
 "${COMPOSE[@]}" run --rm --no-deps test \
   /opt/venv/bin/pytest -q \
   tests/integration/test_budget_policy_store_postgres.py \
-  tests/integration/test_budget_redis_escrow_real_redis.py \
-  tests/integration/test_budget_reporting_postgres.py \
   tests/integration/test_runtime_session_generations_postgres.py \
   tests/integration/test_scoped_budget_override_postgres.py \
   tests/integration/test_outbox_llm_usage.py

@@ -83,11 +83,6 @@ def interactivity_team_id(payload: Mapping[str, Any]) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def event_callback_id(payload: Mapping[str, Any]) -> str | None:
-    value = payload.get("event_id")
-    return value if isinstance(value, str) and value else None
-
-
 def event_callback_type(payload: Mapping[str, Any]) -> str | None:
     event = payload.get("event")
     if not isinstance(event, Mapping):

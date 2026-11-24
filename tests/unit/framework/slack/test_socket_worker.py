@@ -138,33 +138,6 @@ async def test_socket_worker_acks_unsupported_events_without_processing() -> Non
     assert order == ["ack"]
 
 
-async def test_socket_worker_deduplicates_before_acceptance() -> None:
-    order: list[str] = []
-    seen: set[str] = set()
-
-    async def dedupe(turn) -> bool:
-        order.append(f"dedupe:{turn.event_id}")
-        if turn.event_id in seen:
-            return False
-        seen.add(turn.event_id)
-        return True
-
-    async def handle_turn(turn) -> None:
-        order.append(f"process:{turn.event_id}")
-
-    envelope = _message_im_envelope()
-    envelope["payload"]["event_id"] = "Ev123"
-    worker = SlackSocketWorker(handle_turn, deduper=dedupe)
-
-    await worker.handle_envelope(envelope, lambda: order.append("ack-1"))
-    await worker.handle_envelope(envelope, lambda: order.append("ack-2"))
-
-    assert order.count("dedupe:Ev123") == 2
-    assert order.count("process:Ev123") == 1
-    assert order.index("process:Ev123") < order.index("ack-1")
-    assert "ack-2" in order
-
-
 def _regenerate_payload() -> dict:
     target = SlackRegenerateRequest(
         team_id="T123",

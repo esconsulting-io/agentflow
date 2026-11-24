@@ -64,18 +64,6 @@ _FENCED_BLOCK_RE = re.compile(
     r"```(?P<lang>[A-Za-z0-9_-]*)[^\n]*\n(?P<payload>.*?)\n```",
     flags=re.DOTALL,
 )
-_POSSIBLE_BLOCK_PAYLOAD_PREFIXES = (
-    "<slack-block-kit",
-    "```agentflow-slack-block-kit",
-    "```slack-block-kit",
-    "```slack-blocks",
-    "```slack_block_kit",
-    "```slack_blocks",
-    "```json",
-    "```\n",
-    "{",
-    "[",
-)
 _EXPLICIT_BLOCK_PAYLOAD_PREFIXES = (
     "<slack-block-kit",
     "```agentflow-slack-block-kit",
@@ -116,15 +104,6 @@ def markdown_text_block(text: str) -> dict[str, str]:
         "type": "markdown",
         "text": apply_slack_broad_mention_policy(text, policy=settings.SLACK_BROAD_MENTION_POLICY),
     }
-
-
-def could_be_slack_block_kit_payload_prefix(text: str) -> bool:
-    """Return True while a streamed prefix could still become a renderable Block Kit payload."""
-    stripped = text.lstrip()
-    if not stripped:
-        return True
-    lower = stripped.lower()
-    return any(prefix.startswith(lower) or lower.startswith(prefix) for prefix in _POSSIBLE_BLOCK_PAYLOAD_PREFIXES)
 
 
 def should_buffer_slack_block_kit_payload_prefix(

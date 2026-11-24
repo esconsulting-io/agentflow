@@ -234,14 +234,22 @@ def test_frozen_legacy_identity_matches_the_framework_derivation() -> None:
     Subject and lineage keys must stay stable, and the current reader must
     understand the frozen snapshot without rewriting historical evidence.
     """
-    from framework.budget.activation import _legacy_context
-    from framework.budget.context import BudgetContext
+    from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
     from framework.budget.identity import canonical_budget_subject_key, canonical_reporting_lineage_key
 
     migration = _migration()
 
     for user_id in ("auth0|user-1", None):
-        context = _legacy_context("acme", user_id)
+        subject = BudgetSubject(provider="default", subjectType="tenant", subjectId="acme")
+        context = BudgetContext(
+            provider="default",
+            primarySubject=subject,
+            guardrailIdentity=(
+                BudgetGuardrailIdentity.resolved(subject, source_version="legacy-event-v1", user_id=user_id)
+                if user_id
+                else None
+            ),
+        )
         assert migration._legacy_subject_key("acme") == canonical_budget_subject_key(context)
         assert migration._legacy_lineage_key() == canonical_reporting_lineage_key(context)
         document = migration._legacy_context_document("acme", user_id)
