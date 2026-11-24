@@ -118,15 +118,6 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "dataset": None,
     },
     "model_council": {"question": "Should we?", "cast": [], "turns": []},
-    "model_election": {
-        "question": "Which path should win?",
-        "ballot_type": "single_choice",
-        "options": ["Ship", "Wait"],
-        "cast": [],
-        "turns": [],
-        "votes": [],
-        "tally": {"winners": ["Ship"], "cast_ballots": 1},
-    },
     "html_canvas": {"title": "HTML Canvas", "html": "<!doctype html><html><body><main>Canvas</main></body></html>"},
     "motion_html_canvas": {
         "title": "Motion Canvas",

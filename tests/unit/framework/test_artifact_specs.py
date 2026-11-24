@@ -43,7 +43,6 @@ _summarize_html_canvas = get_summarizer("html_canvas")
 _summarize_motion_html_canvas = get_summarizer("motion_html_canvas")
 _summarize_podcast_episode = get_summarizer("podcast_episode")
 _summarize_model_council = get_summarizer("model_council")
-_summarize_model_election = get_summarizer("model_election")
 
 
 def test_artifact_decorator_requires_exact_backend_route_ownership():
@@ -127,14 +126,6 @@ def test_model_council_is_tool_driven_not_xml_streamed():
     assert default.auto_open == "on_complete"
 
 
-def test_model_election_is_tool_driven_not_xml_streamed():
-    default = get_artifact_default("model_election")
-
-    assert default is not None
-    assert default.supports_streaming is False
-    assert default.auto_open == "on_complete"
-
-
 def test_model_council_summary_reports_real_round_count_only():
     preview = _summarize_model_council(
         {
@@ -163,10 +154,11 @@ def test_model_council_summary_reports_real_round_count_only():
     assert malformed_preview["rounds"] is None
 
 
-def test_model_election_summary_reports_tally_and_votes():
-    preview = _summarize_model_election(
+def test_model_council_vote_summary_reports_tally_and_votes():
+    preview = _summarize_model_council(
         {
             "question": "Which path wins?",
+            "judgment_type": ["vote"],
             "ballot_type": "single_choice",
             "options": ["Ship", "Wait"],
             "phase": "complete",
@@ -181,6 +173,7 @@ def test_model_election_summary_reports_tally_and_votes():
                 "winners": ["Ship"],
                 "tie": False,
             },
+            "answer": "Model Council vote result: Ship. Tally: Ship: 1, Wait: 0",
         }
     )
 
@@ -191,7 +184,7 @@ def test_model_election_summary_reports_tally_and_votes():
     assert preview["council_names"] == ["Socrates"]
     assert preview["turn_count"] == 1
     assert preview["vote_count"] == 1
-    assert preview["preview"] == ["Socrates: Ship after the staged pilot."]
+    assert preview["preview"] == "Model Council vote result: Ship. Tally: Ship: 1, Wait: 0"
 
 
 @pytest.mark.asyncio

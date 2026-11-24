@@ -31,7 +31,6 @@ _COMMON_PREVIEW_ARTIFACTS = {
     "html_canvas",
     "magazine",
     "model_council",
-    "model_election",
     "motion_html_canvas",
     "podcast_episode",
 }
@@ -188,7 +187,7 @@ def test_every_registered_artifact_produces_valid_preview(artifact_type: str):
     assert isinstance(preview["title"], str) and preview["title"].strip()
     if artifact_type in _COMMON_PREVIEW_ARTIFACTS:
         assert "preview" in preview
-        if artifact_type not in {"model_council", "model_election"}:
+        if artifact_type != "model_council":
             assert preview["preview"]
 
 

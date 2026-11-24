@@ -241,105 +241,6 @@ async def test_happy_path_council_size_2_rounds_1():
     assert any("STYLE BEHAVIOR: withhold easy agreement" in message for message in member_messages)
 
 
-async def test_run_panel_deliberation_yields_same_turn_shape_for_both_panels():
-    """The shared driver produces identical cast/turn/round structure regardless of
-    which tool's injected delta/progress fns it runs under, so council and election
-    stay in lockstep on the deliberation phase."""
-    from tools.internal import model_council as council_module
-    from tools.internal._model_panel_artifacts import PanelModelSeating
-    from tools.internal.model_council import run_panel_deliberation
-
-    casting = {
-        "cast": [
-            _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
-            _cast_member("Hypatia", "pragmatist", "openai/gpt-5.5", "pragmatic"),
-        ]
-    }
-
-    async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
-
-        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
-        yield Event(
-            type=EventType.END,
-            call_id="sub",
-            parent_call_id=_CALL_ID,
-            content={"result": f"{member_name} speaks."},
-            metadata=EventMetadata(),
-        )
-
-    async def _drive(progress_phases_out: list[str]) -> dict[str, Any]:
-        content: dict[str, Any] = {"cast": [], "turns": []}
-
-        def _progress(_aid, phase, **_extra):
-            progress_phases_out.append(phase)
-            return SimpleNamespace(type="artifact_progress", phase=phase)
-
-        def _delta(_aid, _content, **_extra):
-            return {"type": "artifact_result_delta"}
-
-        async def _update(_aid, _content, _mid):
-            return _make_artifact(content=dict(_content))
-
-        async for _ in run_panel_deliberation(
-            llm_service=_mock_llm_service(casting, []),
-            question="Should we ship?",
-            seating=PanelModelSeating(members=_SEATS[:2], moderator=_MODERATOR, moderator_config={}),
-            deliberation_style="balanced",
-            rounds=2,
-            max_turns=10,
-            orchestration_mode="round_robin",
-            content=content,
-            artifact_id=_ART_ID,
-            message_id=_MSG_ID,
-            conversation_id=_CONV_ID,
-            parent_call_id=_CALL_ID,
-            tenant_id=_TENANT,
-            cancellation_token=None,
-            memory_enabled=False,
-            update_artifact_fn=_update,
-            result_delta_fn=_delta,
-            progress_fn=_progress,
-            tool_name="t",
-            panel_label="P",
-            convene_destination="synthesis",
-            allow_independent=False,
-        ):
-            pass
-        return content
-
-    with (
-        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
-    ):
-        council_phases: list[str] = []
-        election_phases: list[str] = []
-        content_a = await _drive(council_phases)
-        content_b = await _drive(election_phases)
-
-    # The same constants/primitives drive both: identical cast, turn count, round
-    # spread, and per-turn key shape — only the injected fns differ.
-    assert [m["name"] for m in content_a["cast"]] == [m["name"] for m in content_b["cast"]]
-    assert len(content_a["turns"]) == len(content_b["turns"]) == 4  # 2 members × 2 rounds
-    assert [t["round"] for t in content_a["turns"]] == [t["round"] for t in content_b["turns"]] == [1, 1, 2, 2]
-    for ta, tb in zip(content_a["turns"], content_b["turns"], strict=True):
-        assert ta.keys() == tb.keys()
-        assert set(ta.keys()) == {
-            "round",
-            "speaker",
-            "pov",
-            "deliberation_style",
-            "model",
-            "argument",
-            "failed",
-            "streaming",
-        }
-        assert ta["failed"] is tb["failed"] is False
-    assert council_phases == election_phases
-    assert council_module is not None  # module import sanity
-
-
 async def test_member_turn_fallback_ignores_reasoning_deltas():
     from framework.models.executable import Event, EventMetadata, EventType
     from tools.internal.model_council import _run_member_model_turn
@@ -608,10 +509,11 @@ async def test_model_council_schema_states_which_orchestration_modes_use_rounds_
             "description": (
                 'Speaker scheduling mode. "round_robin" preserves the\n'
                 'fixed rounds behavior. "directed" uses a hidden Director to choose\n'
-                "only who speaks next and when to convene the panel for synthesis.\n"
-                '"independent" has each council member analyze the question alone, in\n'
-                "parallel, with no visibility into the others \u2014 a single pass \u2014 and\n"
-                "then synthesis reconciles their separate answers."
+                "only who speaks next and when to convene the panel for synthesis or\n"
+                'voting. "independent" has each council member analyze the question\n'
+                "alone, in parallel, with no visibility into the others \u2014 a single\n"
+                "pass \u2014 and then synthesis reconciles their separate answers (or, for\n"
+                "a vote, each member votes having read them)."
             ),
             "enum": ["round_robin", "directed", "independent"],
             "type": "string",
@@ -619,7 +521,7 @@ async def test_model_council_schema_states_which_orchestration_modes_use_rounds_
         "max_turns": {
             "default": 12,
             "description": (
-                "Maximum speaker turns before synthesis. Used only when\n"
+                "Maximum speaker turns before synthesis or voting. Used only when\n"
                 "orchestration_mode is 'directed'; 'round_robin' and 'independent' ignore it."
             ),
             "maximum": 20,
@@ -668,6 +570,7 @@ async def test_judgment_type_is_strict_tool_selection():
         "concurring_opinion",
         "dissenting_opinion",
         "rapporteur",
+        "vote",
     ]
 
     invalid_values = [

@@ -374,7 +374,7 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
         .scalars()
         .all()
     )
-    authored_main_only = [name for name in main_only if name not in {"model_council", "model_election"}]
+    authored_main_only = [name for name in main_only if name != "model_council"]
     assert authored_main_only
     unbound = authored_main_only[0]
     other_agent = _error(

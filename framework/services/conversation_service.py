@@ -2301,7 +2301,7 @@ class ConversationService:
         origin under ``created_by_part_id`` in one of three schemes:
           * streamed artifacts use ``artifact_creator_part_id(call_id)``;
           * tool/automation artifacts use the raw ``call_id``;
-          * internal-tool artifacts (html_canvas, model_council, model_election,
+          * internal-tool artifacts (html_canvas, model_council,
             podcast_episode) use the user-message part id, which IS one of the
             replaced part row ids.
         Match all three against the discarded turn's parts — and nothing else —

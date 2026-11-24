@@ -1,9 +1,10 @@
 """The models a ``model_council`` call seats, and the workspace default council models behind them.
 
 Real PostgreSQL tenant, bootstrap, tenant model policy, tool argument locks, filled-argument recording and the
-``/api/v1/llm/config`` endpoints. Two boundaries are substituted: the LLM service the tool calls for casting and
-synthesis (it records the model of every request) and ``ModelCouncilAgent.execute_as_tool``, one member turn (it
-records the model each member ran on). Platform keys exist for OpenAI and Anthropic only unless a test adds more.
+``/api/v1/llm/config`` endpoints. Two boundaries are substituted: the LLM service the tool calls for casting,
+synthesis and ballots (it records the model of every request) and ``ModelCouncilAgent.execute_as_tool``, one member
+turn (it records the model each member ran on). Platform keys exist for OpenAI and Anthropic only unless a test adds
+more.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig, background_reasoning_for_model
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
@@ -55,17 +56,31 @@ _SYNTHESIS = "The council recommends shipping."
 
 class _ScriptedLLM:
     """The tool's LLM service: casting answers with one roster persona per requested member, synthesis with one
-    chunk. ``fail`` names the call (``"casting"`` or ``"synthesis"``) whose request raises."""
+    chunk, and a ballot with the ``vote`` scripted for the voting model. ``fail`` names the call (``"casting"`` or
+    ``"synthesis"``) whose request raises."""
 
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.fail: str | None = None
+        # The ``vote`` each model's ballot call answers with; an exception is raised by the request instead.
+        self.ballots: dict[str, Any] = {}
 
     async def create_chat_completion(self, **kwargs: Any) -> Any:
-        call = "synthesis" if kwargs["stream"] else "casting"
+        response_format = kwargs.get("response_format") or {}
+        if response_format.get("json_schema", {}).get("name") == "model_council_vote":
+            call = "vote"
+        else:
+            call = "synthesis" if kwargs["stream"] else "casting"
         self.requests.append({"call": call, "model": kwargs["model"], "reasoning": kwargs["reasoning"]})
         if self.fail == call:
             raise RuntimeError(f"{call} provider outage")
+        if call == "vote":
+            ballot = self.ballots[kwargs["model"]]
+            if isinstance(ballot, Exception):
+                raise ballot
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"vote": ballot})))]
+            )
         if call == "casting":
             size = int(re.search(r"Pick exactly (\d+) council members", kwargs["messages"][0]["content"]).group(1))
             cast = [
@@ -89,6 +104,7 @@ class _Council:
         self.available = available
         self.llm = llm
         self.member_models: list[str] = []
+        self.member_messages: list[str] = []
 
     async def run(self, arguments: dict[str, Any]) -> list[Event]:
         turn = (self.conversation_id, RealTestDataFactory.create_unique_id("msg"))
@@ -128,6 +144,7 @@ async def council(processing_tenant, monkeypatch) -> AsyncIterator[_Council]:
 
     async def member_turn(_agent: Any, **kwargs: Any):
         runtime.member_models.append(kwargs["model"])
+        runtime.member_messages.append(kwargs["message"])
         yield Event(
             type=EventType.END,
             call_id=RealTestDataFactory.create_unique_id("member"),
@@ -191,6 +208,7 @@ async def test_agent_given_models_seat_one_member_each_and_the_agent_model_moder
     assert [member["model"] for member in artifact.content["cast"]] == models
     assert [turn["model"] for turn in artifact.content["turns"]] == models
     assert artifact.content["synthesis"] == _SYNTHESIS
+    assert not {"ballot_type", "options", "votes", "tally", "answer"} & set(artifact.content)
     assert _result(events)["type"] == "model_council_result"
     moderator = council.available[0]
     assert get_model_spec(moderator).reasoning.default_effort is not None
@@ -249,6 +267,176 @@ async def test_moderator_failure_names_its_model_and_tries_no_other(council: _Co
     )
     (artifact,) = await council.artifacts()
     assert artifact.state["stream_status"] == "error"
+
+
+@pytest.mark.parametrize(
+    ("ballot_type", "options", "ballots", "abstention_errors", "counts", "winners", "answer"),
+    [
+        pytest.param(
+            None,
+            ["Ship", "Wait"],
+            ["Ship", RuntimeError("ballot provider outage"), "Ship"],
+            {1: "ballot provider outage"},
+            [2, 0],
+            ["Ship"],
+            "Model Council vote result: Ship. Tally: Ship: 2, Wait: 0",
+            id="single_choice_by_default",
+        ),
+        pytest.param(
+            "single_choice",
+            ["Ship", "Wait"],
+            ["Ship", "Wait", "Maybe"],
+            {2: "vote must be one exact ballot option"},
+            [1, 1],
+            ["Ship", "Wait"],
+            "Model Council vote result: tie between Ship, Wait. Tally: Ship: 1, Wait: 1",
+            id="single_choice_tie",
+        ),
+        pytest.param(
+            "multi_choice",
+            ["Ship", "Wait", "Pilot"],
+            [["Ship", "Pilot"], ["Pilot"], ["Pilot", "Pilot"]],
+            {2: "vote contains duplicate options"},
+            [1, 0, 2],
+            ["Pilot"],
+            "Model Council vote result: Pilot. Tally: Ship: 1, Wait: 0, Pilot: 2",
+            id="multi_choice",
+        ),
+    ],
+)
+async def test_a_vote_collects_one_ballot_per_member_on_its_own_model_and_tallies_them(
+    council: _Council,
+    ballot_type: str | None,
+    options: list[str],
+    ballots: list[Any],
+    abstention_errors: dict[int, str],
+    counts: list[int],
+    winners: list[str],
+    answer: str,
+) -> None:
+    """Fails when a vote runs a synthesis, casts a ballot on anything but the voting member's seated model with
+    that model's background reasoning, counts a failed or off-ballot answer, miscounts a multi-choice ballot, or
+    stores or returns anything but the seat-ordered votes, the tally and the ballot it ran on."""
+    models = council.available[:3]
+    council.llm.ballots = dict(zip(models, ballots, strict=True))
+    arguments = {"question": "Which path?", "models": models, "rounds": 1, "judgment_type": ["vote"]}
+    if ballot_type is not None:
+        arguments["ballot_type"] = ballot_type
+
+    events = await council.run({**arguments, "options": options})
+
+    votes = [
+        {"speaker": COUNCIL_ROSTER[seat], "model": model, "vote": None, "status": "abstained", "error": error}
+        if (error := abstention_errors.get(seat))
+        else {"speaker": COUNCIL_ROSTER[seat], "model": model, "vote": ballots[seat], "status": "cast"}
+        for seat, model in enumerate(models)
+    ]
+    tally = {
+        "total_ballots": 3,
+        "cast_ballots": 2,
+        "abstentions": 1,
+        "options": [{"option": option, "votes": count} for option, count in zip(options, counts, strict=True)],
+        "winners": winners,
+        "tie": len(winners) > 1,
+    }
+    stored_ballot_type = ballot_type or "single_choice"
+    (artifact,) = await council.artifacts()
+    assert (artifact.artifact_type, artifact.state["stream_status"]) == ("model_council", "complete")
+    content = artifact.content
+    assert {key: content[key] for key in ("judgment_type", "ballot_type", "options", "votes", "tally", "answer")} == {
+        "judgment_type": ["vote"],
+        "ballot_type": stored_ballot_type,
+        "options": options,
+        "votes": votes,
+        "tally": tally,
+        "answer": answer,
+    }
+    assert (content["phase"], content["synthesis"], content["degraded"]) == ("complete", None, False)
+    assert len(content["turns"]) == 3
+    assert all(f"BALLOT TYPE: {stored_ballot_type}" in message for message in council.member_messages)
+    result = _result(events)
+    assert {key: result[key] for key in ("type", "answer", "ballot_type", "options", "votes", "tally")} == {
+        "type": "model_council_result",
+        "answer": answer,
+        "ballot_type": stored_ballot_type,
+        "options": options,
+        "votes": votes,
+        "tally": tally,
+    }
+    casting, *ballot_requests = council.llm.requests
+    assert (casting["call"], casting["model"]) == ("casting", council.available[0])
+    assert sorted(ballot_requests, key=lambda request: models.index(request["model"])) == [
+        {"call": "vote", "model": model, "reasoning": background_reasoning_for_model(model)} for model in models
+    ]
+
+
+async def test_a_vote_no_member_can_cast_fails_the_call_without_naming_a_winner(council: _Council) -> None:
+    """Fails when a vote in which every ballot failed reports a winner or completes the artifact."""
+    models = council.available[:2]
+    council.llm.ballots = dict.fromkeys(models, RuntimeError("ballot provider outage"))
+
+    events = await council.run(
+        {"question": "Q", "models": models, "rounds": 1, "judgment_type": ["vote"], "options": ["Ship", "Wait"]}
+    )
+
+    result = _result(events)
+    assert (result["type"], result["error"]) == (
+        "model_council_partial",
+        "Model Council voting failed: no member cast a valid vote.",
+    )
+    (artifact,) = await council.artifacts()
+    assert artifact.state["stream_status"] == "error"
+    assert artifact.content["tally"]["winners"] == []
+    assert "answer" not in artifact.content
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error_type", "message"),
+    [
+        (
+            {"judgment_type": ["vote"]},
+            "INVALID_BALLOT_OPTIONS",
+            "options is required when judgment_type is ['vote']: pass the exact option strings the council votes on.",
+        ),
+        (
+            {"options": ["Ship", "Wait"]},
+            "INVALID_BALLOT_OPTIONS",
+            "options is only valid when judgment_type is ['vote']; omit it.",
+        ),
+        (
+            {"judgment_type": ["rapporteur"], "ballot_type": "multi_choice"},
+            "INVALID_BALLOT_TYPE",
+            "ballot_type is only valid when judgment_type is ['vote']; omit it.",
+        ),
+        (
+            {"judgment_type": ["vote", "majority_opinion"], "options": ["Ship", "Wait"]},
+            "INVALID_JUDGMENT_TYPE",
+            "judgment_type 'vote' must be used alone; it cannot be combined with other sections.",
+        ),
+        (
+            {"judgment_type": ["vote"], "options": ["Ship"]},
+            "INVALID_BALLOT_OPTIONS",
+            "options must contain between 2 and 8 values.",
+        ),
+        (
+            {"judgment_type": ["vote"], "options": ["Ship", "Ship"]},
+            "INVALID_BALLOT_OPTIONS",
+            "options cannot contain duplicate values.",
+        ),
+    ],
+)
+async def test_vote_arguments_are_refused_outside_their_contract_before_anything_runs(
+    council: _Council, arguments: dict[str, Any], error_type: str, message: str
+) -> None:
+    """Fails when a vote without valid options, or options or ballot_type on a judgment that is not a vote, is
+    accepted, reaches an LLM, or leaves an artifact behind."""
+    refused = _terminal(
+        await council.run({"question": "Q", "models": council.available[:2], **arguments}), EventType.ERROR
+    )
+
+    assert (refused.content["error_type"], refused.content["error_message"]) == (error_type, message)
+    assert council.llm.requests == []
+    assert await council.artifacts() == []
 
 
 def _llm_config_client(tenant: str) -> httpx.AsyncClient:

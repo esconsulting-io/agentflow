@@ -65,7 +65,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "edit_settings",
         "get_url_context",
         "model_council",
-        "model_election",
         "planning",
         "python_analysis",
         "read_settings",

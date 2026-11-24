@@ -30,7 +30,6 @@ only when the source agent is entitled to them.
 | `motion_html_canvas` | Motion canvas skill, its template companion, creator, skill and spec loaders. Included by creator or skill. |
 | `podcast_episode` | Podcast production skill and creator. Included by creator or skill. Tool-produced. |
 | `model_council` | Model Council tool; selecting the tool includes its output. Tool-produced. |
-| `model_election` | Model Election tool; selecting the tool includes its output. Tool-produced. |
 | `draft_skill` | Skill authoring skill and loaders; included by its authoring skill. Admin-only. |
 | `draft_tool` | Tool authoring skill and loaders; included by its authoring skill. Admin-only. |
 | `draft_artifact_renderer` | Artifact authoring skill and loaders; included by its authoring skill. Admin-only. |

@@ -82,6 +82,7 @@ JUDGMENT_TYPES: list[str] = [
     "concurring_opinion",
     "dissenting_opinion",
     "rapporteur",
+    "vote",
 ]
 
 COURT_JUDGMENT_TYPES: list[str] = [
@@ -131,6 +132,8 @@ RAPPORTEUR_SYNTHESIS_STATUS: str = "The Rapporteur reconciles the independent fi
 COMPLETE_STATUS: str = "The Council has delivered its recommendation."
 COURT_COMPLETE_STATUS: str = "The Council has entered judgment."
 RAPPORTEUR_COMPLETE_STATUS: str = "The Rapporteur files the concordance."
+VOTING_STATUS: str = "Collecting the parchment ballots..."
+VOTE_COMPLETE_STATUS: str = "The abacus has spoken."
 COUNCIL_DEGRADED_STATUS: str = "The hall stayed empty — no member could take the floor."
 COUNCIL_ERROR_STATUS: str = "The Council drops its chalk and adjourns."
 COUNCIL_CANCELLED_STATUS: str = "The Council stands down."

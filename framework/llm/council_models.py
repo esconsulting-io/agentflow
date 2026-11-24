@@ -1,4 +1,4 @@
-"""Council models: the chat models a deliberation panel (``model_council``, ``model_election``) seats, one per member.
+"""Council models: the chat models the ``model_council`` deliberation panel seats, one per member.
 
 A call names its members' models in a ``models`` argument (:data:`CouncilModels`). A call that leaves ``models`` unset
 seats the workspace's default council models (:class:`WorkspaceDefaultCouncilModels`): all of them, or the first

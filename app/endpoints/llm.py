@@ -1094,7 +1094,7 @@ class LLMConfigListResponse(BaseModel):
     available_image_generation_models: list[str]
     default_council_models: list[str] = Field(
         description=(
-            "Workspace default council models, in seat order: a model_council or model_election call without "
+            "Workspace default council models, in seat order: a model_council call without "
             "models seats: all of them, or the first council_size when the call sets one."
         )
     )

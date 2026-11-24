@@ -61,7 +61,6 @@ def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> No
             _artifact("report", "Use when the user needs a polished report."),
             _artifact("draft_plan", "Produced by the planning tool."),
             _artifact("model_council", "Produced by the Model Council tool."),
-            _artifact("model_election", "Produced by the Model Election tool."),
             _artifact("podcast_episode", "Produced by the podcast tool."),
             _artifact("python_execution_result", "Dormant preview contract."),
         ]
@@ -71,7 +70,6 @@ def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> No
     for hidden_name in (
         "draft_plan",
         "model_council",
-        "model_election",
         "podcast_episode",
         "python_execution_result",
     ):
@@ -80,7 +78,7 @@ def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> No
 
 def test_available_artifacts_raises_empty_when_only_hidden_artifacts() -> None:
     with pytest.raises(PromptBlockEmpty):
-        render_artifact_catalog([_artifact("model_election", "Produced by the Model Election tool.")])
+        render_artifact_catalog([_artifact("model_council", "Produced by the Model Council tool.")])
 
 
 @pytest.mark.asyncio

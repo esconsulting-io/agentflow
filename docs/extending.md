@@ -434,7 +434,7 @@ independent attachment policies. New source tools need an explicit disposition b
 | Saved memory | `save_memory`, `forget_memory`, `recall_memory` | Optional, respecting saved-memory settings and ownership. |
 | Wiki | `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Optional; existence of wiki content does not grant write operations. |
 | Research/web | `search_web`, `get_url_context` | Optional; no automatic network capability from an input URL. |
-| Creation/models | `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, `generate_image`, `model_council`, `model_election` | Optional, retaining artifact and delegation contracts. |
+| Creation/models | `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, `generate_image`, `model_council` | Optional, retaining artifact and delegation contracts. |
 | Data analysis | `python_analysis`, `python_stats`, `forecast_timeseries` | Optional; `python_analysis` and `python_stats` code runs on Pyodide in the Deno sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
 | General utilities | `calculator`, `get_user_location`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
 

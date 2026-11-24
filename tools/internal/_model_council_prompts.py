@@ -1,11 +1,12 @@
 """
 Prompt builders for the Model Council tool.
 
-Four distinct prompts:
+Five distinct prompts:
 1. Casting — one LLM call that returns structured JSON (cast roster)
 2. Debater turn — per-member, per-round prompt rendered with the transcript so far
 3. Director — optional hidden scheduler that decides who speaks next
 4. Synthesis — one final LLM call that consolidates the deliberation
+5. Vote — per-member ballot on fixed options, cast instead of a synthesis
 
 Kept separate from the orchestration loop so copy changes don't require touching
 the control flow. All prompts are plain functions returning strings.
@@ -158,9 +159,8 @@ def render_persona_header(member: dict[str, str]) -> str:
 
     Carries the member's distinct voice (name, deliberation style + its behavior
     guidance, and assigned POV) even though the underlying agent role is shared
-    across all invocations. Shared by the council debate/independent prompts and
-    the election vote prompt so the persona framing — including the style-behavior
-    line — stays identical across both panels.
+    across all invocations. Shared by the debate, independent and vote prompts so
+    the persona framing — including the style-behavior line — stays identical.
     """
     style_guidance = DELIBERATION_STYLE_GUIDANCE[member["deliberation_style"]]
     return (
@@ -401,3 +401,71 @@ RAPPORTEUR_RESPONSE_FORMAT: dict[str, Any] = strict_json_schema(
     },
     required=["fused_answer", "analysis"],
 )
+
+
+# ---------------------------------------------------------------------------
+# Vote
+# ---------------------------------------------------------------------------
+
+
+def render_ballot_question(question: str, ballot_type: str, options: list[str]) -> str:
+    """The question the council deliberates and votes on, with its ballot type and exact option strings."""
+    options_text = "\n".join(f"  - {option}" for option in options)
+    return (
+        f"BALLOT QUESTION:\n{question}\n\n"
+        f"BALLOT TYPE: {ballot_type}\n\n"
+        "VALID BALLOT OPTIONS:\n"
+        f"{options_text}\n\n"
+        "The panel may discuss tradeoffs, but every final vote must use only the listed option text."
+    )
+
+
+def build_vote_prompt(
+    *,
+    question: str,
+    ballot_type: str,
+    options: list[str],
+    cast: list[dict[str, str]],
+    transcript: list[dict[str, Any]],
+    member: dict[str, str],
+) -> str:
+    """One member's ballot prompt: a single option, or for ``multi_choice`` every option the member approves."""
+    answer_shape = (
+        "an array of one or more selected option strings"
+        if ballot_type == "multi_choice"
+        else "one selected option string"
+    )
+    return (
+        f"{render_persona_header(member)}\n"
+        "You have finished deliberating with the Model Council. Cast your final vote now.\n\n"
+        f"{render_ballot_question(question, ballot_type, options)}\n\n"
+        "COUNCIL MEMBERS:\n"
+        f"{_render_cast_list(cast)}\n\n"
+        "DELIBERATION TRANSCRIPT:\n"
+        f"{_render_transcript(transcript)}\n\n"
+        "Rules:\n"
+        f"- vote must be {answer_shape}.\n"
+        "- Use exact option text from VALID BALLOT OPTIONS.\n"
+        "- Do not include rationale, commentary, confidence, or extra fields.\n\n"
+        "Return ONLY valid JSON matching the requested schema."
+    )
+
+
+def build_vote_response_format(ballot_type: str, options: list[str]) -> dict[str, Any]:
+    """Strict JSON schema for one ballot, constrained to the exact option strings."""
+    vote_schema: dict[str, Any]
+    if ballot_type == "multi_choice":
+        vote_schema = {
+            "type": "array",
+            "items": {"type": "string", "enum": options},
+            "minItems": 1,
+            "maxItems": len(options),
+        }
+    else:
+        vote_schema = {"type": "string", "enum": options}
+
+    return strict_json_schema(
+        "model_council_vote",
+        properties={"vote": vote_schema},
+        required=["vote"],
+    )

@@ -10,6 +10,7 @@ from tools.internal._model_panel_artifacts import (
     mark_model_panel_state,
     update_model_panel_artifact,
 )
+from tools.internal.model_council import model_council
 
 
 @pytest.mark.unit
@@ -49,7 +50,6 @@ async def test_mark_model_panel_state_requires_persisted_state() -> None:
         )
 
 
-@pytest.mark.parametrize("tool_name", ["model_council", "model_election"])
 @pytest.mark.parametrize(
     ("invalid_values", "message", "error_type"),
     [
@@ -59,25 +59,12 @@ async def test_mark_model_panel_state_requires_persisted_state() -> None:
 )
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_panel_tools_validate_shared_parameters_at_the_tool_boundary(
-    tool_name: str,
+async def test_model_council_validates_panel_parameters_at_the_tool_boundary(
     invalid_values: dict[str, object],
     message: str,
     error_type: str,
 ) -> None:
-    """Both public tools must reject the same invalid shared parameters before I/O."""
-    if tool_name == "model_council":
-        from tools.internal.model_council import model_council
-
-        panel_tool = model_council
-        base_values: dict[str, object] = {"question": "Should we ship?"}
-    else:
-        from tools.internal.model_election import model_election
-
-        panel_tool = model_election
-        base_values = {"question": "Should we ship?", "ballot_type": "true_false"}
-
-    base_values.update(invalid_values)
+    """The tool must reject an invalid question or deliberation style before I/O."""
     runtime = build_tool_runtime_context(
         call_id="call_validation",
         conversation_id="conversation_validation",
@@ -86,8 +73,8 @@ async def test_panel_tools_validate_shared_parameters_at_the_tool_boundary(
     )
 
     with pytest.raises(ToolError, match=message) as exc_info:
-        async for _ in panel_tool(**base_values, runtime=runtime):
+        async for _ in model_council(**{"question": "Should we ship?", **invalid_values}, runtime=runtime):
             pass
 
-    assert exc_info.value.tool_name == tool_name
+    assert exc_info.value.tool_name == "model_council"
     assert exc_info.value.error_type == error_type
