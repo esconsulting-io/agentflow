@@ -412,7 +412,8 @@ def _patched_service_dependencies(handler, *, model: str):
 
 
 @pytest.mark.asyncio
-async def test_create_response_forwards_service_tier_and_store():
+async def test_create_response_forwards_service_tier_and_store(monkeypatch):
+    monkeypatch.setenv("LLM_RESPONSES_STORE", "true")
     svc = _make_service()
 
     captured_params: dict = {}
@@ -426,7 +427,6 @@ async def test_create_response_forwards_service_tier_and_store():
             stream=True,
             context=context,
             service_tier="priority",
-            store=True,
         )
 
     assert captured_params.get("service_tier") == "priority"
@@ -721,6 +721,30 @@ async def test_create_response_omits_service_tier_and_store_when_none(monkeypatc
     assert "service_tier" not in captured_params
     assert captured_params["previous_response_id"] == "resp_prev"
     assert "store" not in captured_params
+
+
+@pytest.mark.asyncio
+async def test_create_response_rejects_chain_pointer_when_responses_are_not_stored(monkeypatch):
+    monkeypatch.setenv("LLM_RESPONSES_STORE", "false")
+    svc = _make_service()
+
+    captured_params: dict = {}
+    context = ExecutionContext(call_id="c1", conversation_id="conv-1")
+
+    with (
+        _patched_response_call(captured_params),
+        pytest.raises(ValueError, match="previous_response_id cannot be sent while LLM_RESPONSES_STORE"),
+    ):
+        await svc.create_response(
+            messages=[{"role": "user", "content": "follow-up"}],
+            model="openai/gpt-5.4",
+            temperature=1.0,
+            stream=True,
+            context=context,
+            response_metadata={"previous_response_id": "resp_prev"},
+        )
+
+    assert captured_params == {}
 
 
 # ---------------------------------------------------------------------------

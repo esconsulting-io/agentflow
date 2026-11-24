@@ -13,7 +13,7 @@ import contextlib
 from functools import cached_property
 from typing import Any, Literal
 
-from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
+from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider, responses_store_setting
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService, validate_last_response_model
@@ -36,12 +36,17 @@ _CHAIN_FALLBACK_REASON_METRIC = "response_chain_fallback_reason"
 def _resolve_provider(model: str | None) -> str | None:
     """Extract the provider prefix from a model string.
 
-    Returns the provider name if it supports response chaining, else None.
+    Returns the provider name if it supports response chaining and responses
+    are stored, else None. An unstored response cannot be continued, so with
+    ``store`` disabled every request sends full history and no response id is
+    recorded or persisted.
     """
     if not isinstance(model, str):
         return None
     provider = extract_provider(model)
-    return provider if provider in RESPONSE_CHAINING_PROVIDERS else None
+    if provider not in RESPONSE_CHAINING_PROVIDERS or responses_store_setting() is False:
+        return None
+    return provider
 
 
 class ResponseChainManager:

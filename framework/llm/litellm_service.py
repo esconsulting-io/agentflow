@@ -203,7 +203,7 @@ from framework.llm.usage_helpers import (
     usage_field,
     usage_int,
 )
-from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
+from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider, responses_store_setting
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import render_child_notice_message
 from framework.models.enums import (
@@ -388,14 +388,16 @@ class ResponseMetadata(TypedDict, total=False):
     keys are written as the stream is consumed.
 
     - ``previous_response_id`` (input): server-side continuation pointer for
-      providers that manage Responses-API state (OpenAI, xAI).
+      providers that manage Responses-API state (OpenAI, xAI). Only valid when
+      responses are stored (``responses_store_setting()`` is not ``False``).
     - ``response_id`` (output): provider-assigned id of the completed response.
     - ``service_tier`` (output): provider-reported or effective service tier used
       for pricing attribution.
     - ``reasoning_summary`` (output): provider reasoning summary text, if any.
     - ``reasoning_items`` (output): encrypted reasoning payload captured from
       ``response.completed`` output items when the request asked for
-      ``include=["reasoning.encrypted_content"]`` (OpenAI only). Shape:
+      ``include=["reasoning.encrypted_content"]``, or from a model that returns
+      it unasked (xAI ``grok-4.7``). Shape:
       ``{"model": <target_model>, "items": [{"id", "encrypted_content",
       "summary", "next_call_id"}]}``. The agent persists this alongside the
       turn so a later non-chained rebuild can replay reasoning items next to
@@ -8489,7 +8491,7 @@ class LiteLLMService:
         """Extract replayable encrypted reasoning items from response output.
 
         Only present when the request included ``reasoning.encrypted_content``
-        (OpenAI). Each entry records ``next_call_id`` — the ``call_id`` of the
+        or the model returns it unasked (xAI ``grok-4.7``). Each entry records ``next_call_id`` — the ``call_id`` of the
         first function_call item following the reasoning item in the output —
         so the replay path can restore the original adjacency. The Responses
         API rejects a replayed reasoning item that is not immediately followed
@@ -8957,7 +8959,6 @@ class LiteLLMService:
         tenant_id: str | None = None,
         response_metadata: ResponseMetadata | None = None,
         service_tier: str | None = None,
-        store: bool | None = None,
         usage_event_key: str | None = None,
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
@@ -9174,6 +9175,11 @@ class LiteLLMService:
             if not normalized_messages:
                 raise ValueError("LLM request contains no messages with a provider payload")
 
+            store_setting = responses_store_setting()
+            if previous_response_id and store_setting is False:
+                raise ValueError(
+                    "previous_response_id cannot be sent while LLM_RESPONSES_STORE disables response storage"
+                )
             # Build input: minimal continuation for server-side state, full history otherwise
             use_previous = previous_response_id and self._supports_previous_response_id(target_model)
             if use_previous:
@@ -9321,23 +9327,29 @@ class LiteLLMService:
             if effective_service_tier is not None:
                 params["service_tier"] = effective_service_tier
 
-            # ``store`` controls whether OpenAI retains the response for
-            # ``previous_response_id`` chaining. Omit it by default so provider
-            # default behavior is preserved; set LLM_RESPONSES_STORE explicitly when
-            # a deployment needs to force retention on or off.
-            if store is not None:
-                params["store"] = store
-            elif (env_store := os.getenv("LLM_RESPONSES_STORE")) is not None and env_store.strip():
-                params["store"] = env_store.strip().lower() in {"1", "true", "yes", "on"}
+            # ``store`` controls whether the provider retains the response for
+            # ``previous_response_id`` chaining; ``None`` omits it so the
+            # provider default (stored) applies.
+            if store_setting is not None:
+                params["store"] = store_setting
 
-            # Ask OpenAI for the opaque encrypted reasoning blob on every
-            # response so the agent can persist it per turn and replay it on a
-            # later non-chained rebuild (stale previous_response_id, interrupted
-            # turn). Chained continuations never replay — the server already
-            # holds the reasoning state. xAI also chains via
-            # previous_response_id but does not document encrypted reasoning
-            # round-trip, so it is gated out.
-            if extract_provider(target_model) == "openai":
+            # Encrypted reasoning items let a full-history request carry the
+            # model's earlier reasoning: the agent persists them per tool turn
+            # and ``_messages_to_responses_input`` replays them. Chained
+            # continuations never replay; the provider holds that state.
+            # OpenAI keeps reasoning in its stored chain while returning the
+            # ciphertext, so every OpenAI request asks for it. On xAI an explicit
+            # ``include`` stops the provider keeping the thinking trace for
+            # ``previous_response_id`` rehydration, so xAI asks only when the
+            # response is not stored (and so never chained), and only for
+            # reasoning models.
+            provider = extract_provider(target_model)
+            if provider == "openai" or (
+                provider == "xai"
+                and store_setting is False
+                and spec is not None
+                and spec.reasoning.state in {"supported", "mandatory"}
+            ):
                 params["include"] = ["reasoning.encrypted_content"]
 
             prompt_cache_key = _openai_prompt_cache_key(

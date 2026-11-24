@@ -2,10 +2,28 @@
 
 from __future__ import annotations
 
+import os
+
 # Providers whose Responses API manages conversation state server-side:
 # requests may send ``previous_response_id`` instead of replaying the full
 # message history, and response IDs are persisted for cross-turn chaining.
+# Chaining additionally requires stored responses; see ``responses_store_setting``.
 RESPONSE_CHAINING_PROVIDERS: frozenset[str] = frozenset({"openai", "xai"})
+
+
+def responses_store_setting() -> bool | None:
+    """The ``store`` value every native Responses API request carries.
+
+    ``LLM_RESPONSES_STORE`` forces retention on or off. Unset or blank returns
+    ``None``: the field is omitted and the provider default applies (OpenAI and
+    xAI both store responses by default). ``False`` means no response can be
+    continued with ``previous_response_id``, so the request builder and the
+    response-chain bookkeeping both read this one value.
+    """
+    raw = os.getenv("LLM_RESPONSES_STORE")
+    if raw is None or not raw.strip():
+        return None
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 class RequiredProvider:
