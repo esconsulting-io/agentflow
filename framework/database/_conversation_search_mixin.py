@@ -63,88 +63,83 @@ class _ConversationSearchMixin:
         applies to the part-level ``ts_rank``; title-only matches are not
         score-gated.
         """
-        try:
-            async with self.async_session_factory() as session:
-                scoped_user_id = _validate_optional_scope_filter(user_id, "user_id")
-                scoped_agent_id = _validate_optional_scope_filter(agent_id, "agent_id")
-                search_text = query.strip()
-                if not search_text:
-                    return []
+        async with self.async_session_factory() as session:
+            scoped_user_id = _validate_optional_scope_filter(user_id, "user_id")
+            scoped_agent_id = _validate_optional_scope_filter(agent_id, "agent_id")
+            search_text = query.strip()
+            if not search_text:
+                return []
 
-                ranked = await self._fts_rank_conversation_parts(
-                    session,
-                    search_text,
-                    limit=limit * 2,
-                    user_id=scoped_user_id,
-                    agent_id=scoped_agent_id,
-                    min_score=min_score,
-                    exclude_origin_type=exclude_origin_type,
-                    scope_partition_key=scope_partition_key,
+            ranked = await self._fts_rank_conversation_parts(
+                session,
+                search_text,
+                limit=limit * 2,
+                user_id=scoped_user_id,
+                agent_id=scoped_agent_id,
+                min_score=min_score,
+                exclude_origin_type=exclude_origin_type,
+                scope_partition_key=scope_partition_key,
+            )
+            ranked_ids = [row["conversation_id"] for row in ranked]
+
+            scope_filters = self._conversation_list_filters(
+                user_id=scoped_user_id,
+                agent_id=scoped_agent_id,
+                exclude_origin_type=exclude_origin_type,
+                scope_partition_key=scope_partition_key,
+            )
+
+            escaped_title = search_text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            title_match = Conversation.title.ilike(f"%{escaped_title}%", escape="\\")
+
+            # Score-ranked path: hydrate every FTS-ranked conversation that
+            # passes scope, then walk ``ranked`` in score-DESC order. The
+            # outer LIMIT lives in Python so a high-score row with an old
+            # ``updated_at`` cannot be evicted by a low-score recent row.
+            ranked_by_id: dict[str, Conversation] = {}
+            if ranked_ids:
+                ranked_stmt = select(Conversation).where(and_(*scope_filters, Conversation.id.in_(ranked_ids)))
+                ranked_result = await session.execute(ranked_stmt)
+                ranked_by_id = {row.id: row for row in ranked_result.scalars().all()}
+
+            ordered: list[Conversation] = []
+            for row in ranked:
+                conv = ranked_by_id.get(row["conversation_id"])
+                if conv is None:
+                    # Filtered out by scope (user/agent/origin) — skip.
+                    continue
+                ordered.append(conv)
+                if len(ordered) >= limit:
+                    break
+
+            # Title-only fallback for renamed conversations whose parts
+            # never cleared ``min_score``. Backfills remaining slots in
+            # ``updated_at`` order, score=0. Exclude the ids already in
+            # ``ordered`` so a conversation that both FTS-ranked AND
+            # title-matched can't appear twice — using ``ordered`` (not
+            # ``ranked_ids``) means a row dropped by scope at hydration
+            # still has a chance to come back via the title path.
+            if len(ordered) < limit:
+                remaining = limit - len(ordered)
+                ordered_ids = [conv.id for conv in ordered]
+                title_only_filter = (
+                    and_(title_match, Conversation.id.notin_(ordered_ids)) if ordered_ids else title_match
                 )
-                ranked_ids = [row["conversation_id"] for row in ranked]
-
-                scope_filters = self._conversation_list_filters(
-                    user_id=scoped_user_id,
-                    agent_id=scoped_agent_id,
-                    exclude_origin_type=exclude_origin_type,
-                    scope_partition_key=scope_partition_key,
+                title_stmt = (
+                    select(Conversation)
+                    .where(and_(*scope_filters, title_only_filter))
+                    .order_by(desc(Conversation.updated_at))
+                    .limit(remaining)
                 )
+                title_result = await session.execute(title_stmt)
+                ordered.extend(title_result.scalars().all())
 
-                escaped_title = search_text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                title_match = Conversation.title.ilike(f"%{escaped_title}%", escape="\\")
-
-                # Score-ranked path: hydrate every FTS-ranked conversation that
-                # passes scope, then walk ``ranked`` in score-DESC order. The
-                # outer LIMIT lives in Python so a high-score row with an old
-                # ``updated_at`` cannot be evicted by a low-score recent row.
-                ranked_by_id: dict[str, Conversation] = {}
-                if ranked_ids:
-                    ranked_stmt = select(Conversation).where(and_(*scope_filters, Conversation.id.in_(ranked_ids)))
-                    ranked_result = await session.execute(ranked_stmt)
-                    ranked_by_id = {row.id: row for row in ranked_result.scalars().all()}
-
-                ordered: list[Conversation] = []
-                for row in ranked:
-                    conv = ranked_by_id.get(row["conversation_id"])
-                    if conv is None:
-                        # Filtered out by scope (user/agent/origin) — skip.
-                        continue
-                    ordered.append(conv)
-                    if len(ordered) >= limit:
-                        break
-
-                # Title-only fallback for renamed conversations whose parts
-                # never cleared ``min_score``. Backfills remaining slots in
-                # ``updated_at`` order, score=0. Exclude the ids already in
-                # ``ordered`` so a conversation that both FTS-ranked AND
-                # title-matched can't appear twice — using ``ordered`` (not
-                # ``ranked_ids``) means a row dropped by scope at hydration
-                # still has a chance to come back via the title path.
-                if len(ordered) < limit:
-                    remaining = limit - len(ordered)
-                    ordered_ids = [conv.id for conv in ordered]
-                    title_only_filter = (
-                        and_(title_match, Conversation.id.notin_(ordered_ids)) if ordered_ids else title_match
-                    )
-                    title_stmt = (
-                        select(Conversation)
-                        .where(and_(*scope_filters, title_only_filter))
-                        .order_by(desc(Conversation.updated_at))
-                        .limit(remaining)
-                    )
-                    title_result = await session.execute(title_stmt)
-                    ordered.extend(title_result.scalars().all())
-
-                return await self._list_conversation_data_with_run_flags(
-                    session,
-                    ordered,
-                    include_message_counts=False,
-                    attention_user_id=attention_user_id,
-                )
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to search conversations: {e}")
-            raise
+            return await self._list_conversation_data_with_run_flags(
+                session,
+                ordered,
+                include_message_counts=False,
+                attention_user_id=attention_user_id,
+            )
 
     async def search_conversations_for_recall(
         self,

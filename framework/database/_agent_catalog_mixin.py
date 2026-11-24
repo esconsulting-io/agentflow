@@ -491,12 +491,10 @@ class _AgentCatalogMixin:
             )
             return [(row.id, row.name) for row in rows]
 
-    async def list_agents(
-        self, limit: int | None = 50, offset: int = 0, active_only: bool = True, *, session: AsyncSession | None = None
-    ) -> list[AgentConfig]:
-        """List agents with pagination."""
+    async def list_agents(self, limit: int | None = 50, active_only: bool = True) -> list[AgentConfig]:
+        """List the most recently updated agents, up to ``limit``."""
         try:
-            async with session_scope(self, session) as scoped_session:
+            async with self.async_session_factory() as scoped_session:
                 stmt = select(Agent)
 
                 if active_only:
@@ -504,7 +502,7 @@ class _AgentCatalogMixin:
 
                 stmt = stmt.order_by(desc(Agent.updated_at))
                 if limit is not None:
-                    stmt = stmt.limit(limit).offset(offset)
+                    stmt = stmt.limit(limit)
                 result = await scoped_session.execute(stmt)
                 agents = result.scalars().all()
 
@@ -964,9 +962,6 @@ class _AgentCatalogMixin:
     async def assign_skill(self, agent_id: str, skill_id: str, *, session: AsyncSession | None = None) -> bool:
         return await self._assign_resource("agent_skills", "skill_id", agent_id, skill_id, session=session)
 
-    async def assign_skill_if_absent(self, agent_id: str, skill_id: str) -> bool:
-        return await self._assign_resource_if_absent("agent_skills", "skill_id", agent_id, skill_id)
-
     async def assign_default_resources_if_absent(
         self,
         *,
@@ -1057,15 +1052,6 @@ class _AgentCatalogMixin:
             artifact_id,
             assignment_source=USER_ASSIGNMENT_SOURCE,
             session=session,
-        )
-
-    async def assign_artifact_if_absent(self, agent_id: str, artifact_id: str) -> bool:
-        return await self._assign_resource_if_absent(
-            "agent_artifacts",
-            "artifact_id",
-            agent_id,
-            artifact_id,
-            assignment_source=SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
         )
 
     async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
@@ -1322,12 +1308,10 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to list guardrail instances for agent {agent_id}: {e}")
             raise
 
-    async def get_agent_guardrail_instance(
-        self, agent_id: str, guardrail_slug: str, *, session: AsyncSession | None = None
-    ) -> dict[str, Any] | None:
+    async def get_agent_guardrail_instance(self, agent_id: str, guardrail_slug: str) -> dict[str, Any] | None:
         """Return one active, agent-owned guardrail instance by its guardrail's slug."""
         try:
-            async with session_scope(self, session) as scoped_session:
+            async with self.async_session_factory() as scoped_session:
                 result = await scoped_session.execute(
                     text(
                         f"""
@@ -1440,45 +1424,6 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to assign {resource_col}={resource_id!r} to agent {agent_id}: {e}")
             raise
 
-    async def _assign_resource_if_absent(
-        self,
-        table: str,
-        resource_col: str,
-        agent_id: str,
-        resource_id: str,
-        *,
-        assignment_source: str | None = None,
-    ) -> bool:
-        source_column = ", assignment_source" if assignment_source is not None else ""
-        source_value = ", :assignment_source" if assignment_source is not None else ""
-        try:
-            async with self.async_session_factory() as session:
-                await lock_catalog_resource_assignments(
-                    session,
-                    knowledge_base_ids=[resource_id] if table == "agent_knowledge_bases" else None,
-                    skill_ids=[resource_id] if table == "agent_skills" else None,
-                    artifact_ids=[resource_id] if table == "agent_artifacts" else None,
-                )
-                await acquire_locks(session, [agent_lock_key(agent_id)])
-                result = await session.execute(
-                    text(
-                        f"INSERT INTO {table} (agent_id, {resource_col}, is_active{source_column}) "
-                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), true{source_value}) "
-                        f"ON CONFLICT (agent_id, {resource_col}) DO NOTHING"
-                    ),
-                    {
-                        "agent_id": agent_id,
-                        "resource_id": resource_id,
-                        **({"assignment_source": assignment_source} if assignment_source is not None else {}),
-                    },
-                )
-                await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
-                await session.commit()
-                return result.rowcount > 0
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to assign missing {resource_col}={resource_id!r} to agent {agent_id}: {e}")
-            raise
-
     async def _unassign_resource(
         self,
         table: str,
@@ -1564,12 +1509,8 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to get {resource_col}s for agents {agent_ids!r}: {e}")
             raise
 
-    async def get_agent_refs_by_kb(
-        self, kb_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[AgentRef]]:
-        return await self._get_agent_refs_by_resource(
-            "agent_knowledge_bases", "knowledge_base_id", kb_ids, session=session
-        )
+    async def get_agent_refs_by_kb(self, kb_ids: list[str]) -> dict[str, list[AgentRef]]:
+        return await self._get_agent_refs_by_resource("agent_knowledge_bases", "knowledge_base_id", kb_ids)
 
     async def get_agent_refs_by_tool(
         self, tool_ids: list[str], *, session: AsyncSession | None = None
@@ -1580,31 +1521,6 @@ class _AgentCatalogMixin:
         self, skill_ids: list[str], *, session: AsyncSession | None = None
     ) -> dict[str, list[AgentRef]]:
         return await self._get_agent_refs_by_resource("agent_skills", "skill_id", skill_ids, session=session)
-
-    async def get_agent_ids_by_skill(self, skill_ids: list[str]) -> list[str]:
-        """Distinct active agent DB ids holding any of ``skill_ids``.
-
-        Used to re-converge required tools when a skill's ``required_tools``
-        change: every agent already bound to the skill must pick up any
-        newly-required tool or the skill silently drops from its catalog.
-        """
-        if not skill_ids:
-            return []
-        try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
-                    text(
-                        "SELECT DISTINCT j.agent_id::text "
-                        "FROM agent_skills j JOIN agents a ON a.id = j.agent_id "
-                        "WHERE j.is_active = true AND a.is_active = true "
-                        "AND j.skill_id = ANY(:ids)"
-                    ),
-                    {"ids": [uuid.UUID(sid) for sid in skill_ids]},
-                )
-                return [row[0] for row in result.fetchall()]
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get agent ids for skills {skill_ids!r}: {e}")
-            raise
 
     async def get_agent_refs_by_guardrail(
         self, guardrail_slugs: list[str], *, session: AsyncSession | None = None

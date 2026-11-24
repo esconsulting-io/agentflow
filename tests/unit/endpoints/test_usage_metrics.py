@@ -28,7 +28,7 @@ from app.endpoints.usage import (
     get_usage_metrics,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.database import DatabaseInterface
+from framework.database import PostgreSQLDatabase
 from framework.database.connection import set_current_tenant
 from framework.database.migration_models import ConversationPart
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
@@ -137,8 +137,8 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
     async def allow_admin(_user: AuthenticatedPrincipal, *, detail: str) -> None:
         pass
 
-    async def get_db() -> DatabaseInterface:
-        return cast(DatabaseInterface, db)
+    async def get_db() -> PostgreSQLDatabase:
+        return cast(PostgreSQLDatabase, db)
 
     async def verified_principal():
         set_current_tenant(principal.tenant_name)
@@ -230,7 +230,7 @@ async def test_usage_metrics_overlapping_requests_share_database_capacity(
         specs.append((name, sa.text("SELECT 1"), {"name": name}, "one" if idx % 2 == 0 else "all"))
 
     batches = [
-        asyncio.create_task(_execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs))
+        asyncio.create_task(_execute_usage_metric_query_batch(cast(PostgreSQLDatabase, fake_db), specs))
         for _ in range(request_count)
     ]
     try:
@@ -266,11 +266,11 @@ async def test_usage_metrics_report_is_not_queued_behind_another_report_by_defau
         while fake_db.active != count:
             await asyncio.sleep(0)
 
-    slow = asyncio.create_task(_execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs))
+    slow = asyncio.create_task(_execute_usage_metric_query_batch(cast(PostgreSQLDatabase, fake_db), specs))
     try:
         await asyncio.wait_for(fake_db.at_concurrency_limit.wait(), timeout=5)
         # The first report holds four queries that do not finish.
-        second = asyncio.create_task(_execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs))
+        second = asyncio.create_task(_execute_usage_metric_query_batch(cast(PostgreSQLDatabase, fake_db), specs))
         try:
             if shared_gate:
                 with pytest.raises(asyncio.TimeoutError):
@@ -316,7 +316,7 @@ async def test_usage_metrics_slow_overlapping_reports_fail_only_with_a_configure
         monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_DEADLINE_SECONDS", configured_deadline)
 
     batches = [
-        asyncio.create_task(_execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs))
+        asyncio.create_task(_execute_usage_metric_query_batch(cast(PostgreSQLDatabase, fake_db), specs))
         for _ in range(5)
     ]
     try:
@@ -396,7 +396,7 @@ async def test_usage_metrics_report_holds_a_managed_lease_for_one_query_and_a_po
         specs.append((name, sa.text("SELECT 1"), {"name": name}, "one"))
 
     try:
-        rows = await _execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs)
+        rows = await _execute_usage_metric_query_batch(cast(PostgreSQLDatabase, fake_db), specs)
     finally:
         await registry.shutdown()
 
@@ -422,7 +422,7 @@ async def test_usage_metrics_busy_tenant_does_not_block_another_database() -> No
         batches.append(
             asyncio.create_task(
                 _execute_usage_metric_query_batch(
-                    cast(DatabaseInterface, db),
+                    cast(PostgreSQLDatabase, db),
                     [("metric", sa.text("SELECT 1"), {"name": "metric"}, "one")] * _USAGE_METRICS_QUERY_CONCURRENCY,
                 )
             )
@@ -556,7 +556,7 @@ async def test_usage_metrics_query_batch_includes_query_name_on_sql_errors() -> 
 
     with pytest.raises(RuntimeError, match="Usage metric query 'broken_metric' failed"):
         await _execute_usage_metric_query_batch(
-            cast(DatabaseInterface, fake_db),
+            cast(PostgreSQLDatabase, fake_db),
             [
                 ("broken_metric", sa.text("SELECT 1"), {"name": "broken_metric"}, "one"),
                 ("waiting_metric", sa.text("SELECT 1"), {"name": "waiting_metric"}, "one"),
@@ -575,7 +575,7 @@ async def test_usage_metrics_query_batch_does_not_report_driver_timeout_as_repor
     # Not HTTPException(504): no reporting deadline has expired.
     with pytest.raises(TimeoutError, match="driver connect timed out"):
         await _execute_usage_metric_query_batch(
-            cast(DatabaseInterface, fake_db),
+            cast(PostgreSQLDatabase, fake_db),
             [
                 ("unreachable_metric", sa.text("SELECT 1"), {"name": "unreachable_metric"}, "one"),
                 ("waiting_metric", sa.text("SELECT 1"), {"name": "waiting_metric"}, "one"),
@@ -594,8 +594,8 @@ async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails
     async def allow_admin(_current_user: AuthenticatedPrincipal, *, detail: str) -> None:
         assert detail == "Tenant admin permission required for usage metrics."
 
-    async def fake_get_database() -> DatabaseInterface:
-        return cast(DatabaseInterface, object())
+    async def fake_get_database() -> PostgreSQLDatabase:
+        return cast(PostgreSQLDatabase, object())
 
     async def fail_batch(_db: object, specs: list[tuple[str, object, object, object]]) -> dict[str, object]:
         statements = {name: str(statement) for name, statement, _params, _mode in specs}

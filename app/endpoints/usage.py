@@ -76,7 +76,7 @@ from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_a
 from framework.budget.principals import has_individual_budget, is_chat_bot_principal
 from framework.budget.providers import tenant_budget_context
 from framework.budget.user_admission import user_caps_in_session
-from framework.database import DatabaseInterface
+from framework.database import PostgreSQLDatabase
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_registry import sessions_are_admission_leases
@@ -117,7 +117,7 @@ _USAGE_METRICS_QUERIES_PER_SESSION = 2
 _USAGE_METRICS_SHARED_GATE: bool = USAGE_METRICS_SHARED_GATE
 # The database object owns one tenant pool in this process. Weak keys release
 # the shared reporting gate when the tenant registry evicts that database instance.
-_usage_metric_query_gates: WeakKeyDictionary[DatabaseInterface, asyncio.Semaphore] = WeakKeyDictionary()
+_usage_metric_query_gates: WeakKeyDictionary[PostgreSQLDatabase, asyncio.Semaphore] = WeakKeyDictionary()
 _active_usage_metric_deadline: ContextVar[asyncio.Timeout | None] = ContextVar("usage_metric_deadline", default=None)
 _UsageMetricQueryMode = Literal["one", "all"]
 _UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
@@ -135,10 +135,10 @@ class _UsageStageRead:
     waiters: int = 0
 
 
-_usage_stage_reads: WeakKeyDictionary[DatabaseInterface, dict[datetime, _UsageStageRead]] = WeakKeyDictionary()
+_usage_stage_reads: WeakKeyDictionary[PostgreSQLDatabase, dict[datetime, _UsageStageRead]] = WeakKeyDictionary()
 
 
-async def _read_usage_latency_stages(db: DatabaseInterface, sql: sa.TextClause, since: datetime) -> Any:
+async def _read_usage_latency_stages(db: PostgreSQLDatabase, sql: sa.TextClause, since: datetime) -> Any:
     """Share only unfinished equal reads; completed results are never cached."""
     reads = _usage_stage_reads.setdefault(db, {})
     read = reads.get(since)
@@ -256,7 +256,7 @@ def _bounded_usage_metric_read(
     return bounded
 
 
-def _usage_metric_query_gate(db: DatabaseInterface) -> asyncio.Semaphore:
+def _usage_metric_query_gate(db: PostgreSQLDatabase) -> asyncio.Semaphore:
     # A per-request gate lets R concurrent dashboards take 4R connections, and
     # is the default for unmanaged pools: behind a gate shared across requests a
     # fast report waits for every slow report ahead of it, without bound when no
@@ -276,7 +276,7 @@ def _usage_metric_query_gate(db: DatabaseInterface) -> asyncio.Semaphore:
 
 
 async def _execute_usage_metric_query_batch(
-    db: DatabaseInterface,
+    db: PostgreSQLDatabase,
     specs: list[_UsageMetricQuerySpec],
 ) -> dict[str, Any]:
     semaphore = _usage_metric_query_gate(db)

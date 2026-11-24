@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from framework.database._postgresql_helpers import _attachment_link_conflicts
 from framework.database.migration_models import Attachment
-from framework.database.postgresql import _attachment_link_conflicts
 
 pytestmark = pytest.mark.unit
 

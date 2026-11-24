@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import (
-    PostgreSQLDatabase,
+from framework.database._postgresql_helpers import (
     _escape_like_pattern,
     _validate_agent_name,
     _validate_optional_scope_filter,
     _validate_positive_query_limit,
 )
+from framework.database.base import DatabaseConfig
+from framework.database.postgresql import PostgreSQLDatabase
 
 pytestmark = pytest.mark.unit
 

@@ -30,11 +30,8 @@ from framework.database.connection import (
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_provisioning import TenantProvisioner, provision_tenant_handler
 
-DatabaseInterface = PostgreSQLDatabase
-
 __all__ = [
     # Base classes
-    "DatabaseInterface",
     "DatabaseConfig",
     # Data models
     "ConversationData",

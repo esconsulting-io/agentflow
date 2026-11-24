@@ -453,7 +453,6 @@ async def test_update_prompt_block_raises_conflict_with_current_revision() -> No
             {"body": "New body"},
             owner_agent_id="agent-a",
             expected_revision=5,
-            require_revision_on_update=True,
         )
 
     assert (exc_info.value.resource_id, exc_info.value.current_revision) == ("role", 6)

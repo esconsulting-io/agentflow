@@ -1212,38 +1212,34 @@ class _ConversationPartsMixin:
         if content_limit < 1:
             raise ValueError("content_limit must be positive")
 
-        try:
-            async with self.async_session_factory() as session:
-                ranked_parts = (
-                    select(
-                        ConversationPart.conversation_id.label("conversation_id"),
-                        func.left(ConversationPart.content, content_limit).label("content"),
-                        func.row_number()
-                        .over(
-                            partition_by=ConversationPart.conversation_id,
-                            order_by=(
-                                ConversationPart.seq,
-                                ConversationPart.started_at,
-                                ConversationPart.id,
-                            ),
-                        )
-                        .label("part_rank"),
+        async with self.async_session_factory() as session:
+            ranked_parts = (
+                select(
+                    ConversationPart.conversation_id.label("conversation_id"),
+                    func.left(ConversationPart.content, content_limit).label("content"),
+                    func.row_number()
+                    .over(
+                        partition_by=ConversationPart.conversation_id,
+                        order_by=(
+                            ConversationPart.seq,
+                            ConversationPart.started_at,
+                            ConversationPart.id,
+                        ),
                     )
-                    .where(
-                        ConversationPart.conversation_id.in_(conversation_ids),
-                        active_parts_filter(),
-                        ConversationPart.part_type == part_type,
-                        ConversationPart.extra_metadata.contains(extra_metadata_contains),
-                    )
-                    .subquery("first_conversation_parts")
+                    .label("part_rank"),
                 )
-                result = await session.execute(
-                    select(ranked_parts.c.conversation_id, ranked_parts.c.content).where(ranked_parts.c.part_rank == 1)
+                .where(
+                    ConversationPart.conversation_id.in_(conversation_ids),
+                    active_parts_filter(),
+                    ConversationPart.part_type == part_type,
+                    ConversationPart.extra_metadata.contains(extra_metadata_contains),
                 )
-                return {str(conversation_id): content for conversation_id, content in result.all()}
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get first conversation part contents: {e}")
-            raise
+                .subquery("first_conversation_parts")
+            )
+            result = await session.execute(
+                select(ranked_parts.c.conversation_id, ranked_parts.c.content).where(ranked_parts.c.part_rank == 1)
+            )
+            return {str(conversation_id): content for conversation_id, content in result.all()}
 
     async def get_conversation_parts_around_seqs(
         self,
@@ -1601,42 +1597,19 @@ class _ConversationPartsMixin:
             logger.error(f"Failed to get parts by call_id {call_id}: {e}")
             raise
 
-    async def get_execution_request_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
-        """Get the active execution request part for a call_id scoped to one conversation.
-
-        The executor emits one request per tool_call_id. The deterministic order
-        keeps legacy duplicate active rows from returning an arbitrary match.
-        """
-        try:
-            async with self.async_session_factory() as session:
-                stmt = (
-                    select(ConversationPart)
-                    .where(
-                        ConversationPart.conversation_id == conversation_id,
-                        active_parts_filter(),
-                        ConversationPart.call_id == call_id,
-                        ConversationPart.part_type.in_(tuple(EXECUTION_REQUEST_PART_TYPES)),
-                    )
-                    .order_by(
-                        ConversationPart.seq,
-                        ConversationPart.started_at,
-                        ConversationPart.id,
-                    )
-                    .limit(1)
-                )
-                result = await session.execute(stmt)
-                part = result.scalar_one_or_none()
-                return self._conversation_part_to_data(part) if part is not None else None
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get execution request by call_id {call_id} conversation {conversation_id}: {e}")
-            raise
-
-    async def get_execution_response_by_call_id(
-        self, conversation_id: str, call_id: str, *, include_replaced: bool = False
+    async def get_execution_part_by_call_id(
+        self,
+        conversation_id: str,
+        call_id: str,
+        part_types: Collection[str],
+        *,
+        include_replaced: bool = False,
     ) -> ConversationPartData | None:
-        """Get the active execution response part for a call_id scoped to one conversation.
+        """Get the part of one of ``part_types`` for a call_id scoped to one conversation.
 
-        The executor emits at most one terminal response per tool_call_id. The
+        Only active parts match unless ``include_replaced`` is set, in which case
+        an active part still wins over a replaced one. The executor emits one
+        request and at most one terminal response per tool_call_id; the
         deterministic order keeps legacy duplicate active rows from returning an
         arbitrary match.
         """
@@ -1648,7 +1621,7 @@ class _ConversationPartsMixin:
                         ConversationPart.conversation_id == conversation_id,
                         *(() if include_replaced else (active_parts_filter(),)),
                         ConversationPart.call_id == call_id,
-                        ConversationPart.part_type.in_(tuple(EXECUTION_RESPONSE_PART_TYPES)),
+                        ConversationPart.part_type.in_(tuple(part_types)),
                     )
                     .order_by(
                         ConversationPart.replaced_at.is_(None).desc(),
@@ -1662,7 +1635,10 @@ class _ConversationPartsMixin:
                 part = result.scalar_one_or_none()
                 return self._conversation_part_to_data(part) if part is not None else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get execution response by call_id {call_id} conversation {conversation_id}: {e}")
+            logger.error(
+                f"Failed to get execution part by call_id {call_id} conversation {conversation_id} "
+                f"part_types {sorted(part_types)}: {e}"
+            )
             raise
 
     async def get_execution_responses_by_cache_id(
@@ -1691,32 +1667,6 @@ class _ConversationPartsMixin:
                 .limit(2)
             )
             return [self._conversation_part_to_data(part) for part in result.scalars()]
-
-    async def get_tool_response_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
-        """Get the active tool_response part for a call_id scoped to one conversation."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = (
-                    select(ConversationPart)
-                    .where(
-                        ConversationPart.conversation_id == conversation_id,
-                        active_parts_filter(),
-                        ConversationPart.call_id == call_id,
-                        ConversationPart.part_type == "tool_response",
-                    )
-                    .order_by(
-                        ConversationPart.seq,
-                        ConversationPart.started_at,
-                        ConversationPart.id,
-                    )
-                    .limit(1)
-                )
-                result = await session.execute(stmt)
-                part = result.scalar_one_or_none()
-                return self._conversation_part_to_data(part) if part is not None else None
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get tool_response by call_id {call_id} conversation {conversation_id}: {e}")
-            raise
 
     @staticmethod
     def _finished_sub_agent_invocations_stmt(
@@ -1770,7 +1720,6 @@ class _ConversationPartsMixin:
         tool_name: str,
         before_seq: int,
         *,
-        limit: int | None = None,
         min_seq: int | None = None,
     ) -> list[ConversationPartData]:
         """Get parts from finished previous invocations of a named sub-agent in a conversation.
@@ -1801,8 +1750,6 @@ class _ConversationPartsMixin:
                 )
                 if min_seq is not None:
                     children_stmt = children_stmt.where(ConversationPart.seq > min_seq)
-                if limit is not None:
-                    children_stmt = children_stmt.limit(limit)
                 result = await session.execute(children_stmt)
                 parts = result.scalars().all()
                 return [self._conversation_part_to_data(p) for p in parts]
@@ -1898,8 +1845,6 @@ class _ConversationPartsMixin:
         self,
         conversation_id: str,
         id_prefix: str,
-        *,
-        session: AsyncSession | None = None,
     ) -> ConversationPartData | None:
         """Newest part in a conversation whose id starts with ``id_prefix``.
 
@@ -1919,11 +1864,8 @@ class _ConversationPartsMixin:
             .limit(1)
         )
         try:
-            if session is not None:
+            async with self.async_session_factory() as session:
                 db_part = (await session.execute(statement)).scalars().first()
-            else:
-                async with self.async_session_factory() as db_session:
-                    db_part = (await db_session.execute(statement)).scalars().first()
         except SQLAlchemyError as e:
             logger.error(f"Failed to read latest conversation part with prefix {id_prefix!r}: {e}")
             raise

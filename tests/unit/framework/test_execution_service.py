@@ -1,6 +1,6 @@
 """Unit tests for ``framework.services.execution_service.ExecutionService``.
 
-The service is a thin orchestration layer over ``DatabaseInterface`` —
+The service is a thin orchestration layer over ``PostgreSQLDatabase`` —
 these tests mock the DB surface and pin each public method's behavior:
 what it persists, what it reads, and (for ``complete_execution_part``)
 that it delegates to the atomic helper rather than racing the request
@@ -103,7 +103,7 @@ def _seq_collision_error() -> IntegrityError:
 
 @pytest.fixture
 def mock_db():
-    """Return a fresh AsyncMock standing in for ``DatabaseInterface``."""
+    """Return a fresh AsyncMock standing in for ``PostgreSQLDatabase``."""
     db = AsyncMock()
     db.async_session_factory = _SessionFactory()
     notify = AsyncMock()

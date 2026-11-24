@@ -124,7 +124,6 @@ class _MemoryAttachmentDB:
         content_hash: str | None = None,
         filename: str | None = None,
         content_type: str | None = None,
-        uploaded_before: datetime | None = None,  # noqa: ARG002 - matches real signature
     ) -> list[Any]:
         matches = [
             row

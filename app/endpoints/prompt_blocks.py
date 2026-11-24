@@ -391,7 +391,6 @@ async def _update_prompt_block_or_conflict(
             block_name,
             updates,
             expected_revision=expected_revision,
-            require_revision_on_update=True,
         )
     except PromptRevisionConflict as exc:
         raise _prompt_block_revision_conflict(

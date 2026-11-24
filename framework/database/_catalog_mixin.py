@@ -386,23 +386,6 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get skill ({id=}, {name=}): {e}")
             raise
 
-    async def list_db_skills(self, *, include_unavailable: bool = False) -> list[dict[str, Any]]:
-        try:
-            async with self.async_session_factory() as session:
-                availability_filter = "" if include_unavailable else " AND available = true"
-                result = await session.execute(
-                    text(
-                        "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
-                        "required_skills, available, created_by_user_id, is_system_skill, created_at, updated_at, "
-                        "revision "
-                        "FROM skills WHERE is_active = true" + availability_filter + " ORDER BY name"
-                    )
-                )
-                return [dict(row._mapping) for row in result.fetchall()]
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to list skills: {e}")
-            raise
-
     async def create_db_skill(
         self,
         *,
@@ -1079,28 +1062,6 @@ class _ContentCatalogMixin:
                 return dict(row._mapping) if row else None
         except SQLAlchemyError as e:
             logger.error(f"Failed to get artifact ({id=}, {name=}): {e}")
-            raise
-
-    async def list_db_artifacts(
-        self,
-        *,
-        include_unavailable: bool = False,
-        include_archived: bool = False,
-    ) -> list[dict[str, Any]]:
-        try:
-            async with self.async_session_factory() as session:
-                filters: list[str] = []
-                if not include_archived:
-                    filters.append("is_active = true")
-                if not include_unavailable:
-                    filters.append("available = true")
-                where_clause = f" WHERE {' AND '.join(filters)}" if filters else ""
-                result = await session.execute(
-                    text(f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts{where_clause} ORDER BY name")
-                )
-                return [dict(row._mapping) for row in result.fetchall()]
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to list artifacts: {e}")
             raise
 
     async def create_db_artifact(

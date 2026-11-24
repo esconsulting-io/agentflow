@@ -54,13 +54,7 @@ from framework.database._conversation_search_mixin import _ConversationSearchMix
 from framework.database._conversation_timeline_mixin import _ConversationTimelineMixin
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database._memory_mixin import _MemoryMixin
-from framework.database._postgresql_helpers import (
-    _attachment_link_conflicts as _attachment_link_conflicts,
-    _escape_like_pattern as _escape_like_pattern,
-    _validate_agent_name as _validate_agent_name,
-    _validate_optional_scope_filter as _validate_optional_scope_filter,
-    _validate_positive_query_limit as _validate_positive_query_limit,
-)
+from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
 from framework.database._wiki_mixin import _WikiMixin
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.asyncpg_dialect import pooled_asyncpg_url
@@ -1523,46 +1517,41 @@ class PostgreSQLDatabase(
         session: AsyncSession | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by grant-visible user."""
-        try:
-            async with session_scope(self, session) as scoped_session:
-                stmt = select(Conversation).where(
-                    *self._conversation_list_filters(
-                        user_id=user_id,
-                        owner_user_id=owner_user_id,
-                        owner_user_ids=owner_user_ids,
-                        agent_id=agent_id,
-                        feedback=feedback,
-                        topic_id=topic_id,
-                        created_from=created_from,
-                        created_before=created_before,
-                        origin_type=origin_type,
-                        metadata_key=metadata_key,
-                        metadata_contains=metadata_contains,
-                        context_ref_filter=context_ref_filter,
-                        exclude_origin_type=exclude_origin_type,
-                        attention_status=attention_status,
-                        attention_user_id=attention_user_id,
-                        access_level=access_level,
-                        unread=unread,
-                        viewer_user_id=viewer_user_id,
-                        scope_partition_key=scope_partition_key,
-                        scope_partition_keys=scope_partition_keys,
-                    )
-                )
-
-                stmt = stmt.order_by(desc(Conversation.updated_at), desc(Conversation.id)).limit(limit).offset(offset)
-                result = await scoped_session.execute(stmt)
-                conversations = result.scalars().all()
-
-                return await self._list_conversation_data_with_run_flags(
-                    scoped_session,
-                    conversations,
+        async with session_scope(self, session) as scoped_session:
+            stmt = select(Conversation).where(
+                *self._conversation_list_filters(
+                    user_id=user_id,
+                    owner_user_id=owner_user_id,
+                    owner_user_ids=owner_user_ids,
+                    agent_id=agent_id,
+                    feedback=feedback,
+                    topic_id=topic_id,
+                    created_from=created_from,
+                    created_before=created_before,
+                    origin_type=origin_type,
+                    metadata_key=metadata_key,
+                    metadata_contains=metadata_contains,
+                    context_ref_filter=context_ref_filter,
+                    exclude_origin_type=exclude_origin_type,
+                    attention_status=attention_status,
                     attention_user_id=attention_user_id,
+                    access_level=access_level,
+                    unread=unread,
+                    viewer_user_id=viewer_user_id,
+                    scope_partition_key=scope_partition_key,
+                    scope_partition_keys=scope_partition_keys,
                 )
+            )
 
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to list conversations: {e}")
-            raise
+            stmt = stmt.order_by(desc(Conversation.updated_at), desc(Conversation.id)).limit(limit).offset(offset)
+            result = await scoped_session.execute(stmt)
+            conversations = result.scalars().all()
+
+            return await self._list_conversation_data_with_run_flags(
+                scoped_session,
+                conversations,
+                attention_user_id=attention_user_id,
+            )
 
     async def count_conversations(
         self,
@@ -1754,16 +1743,12 @@ class PostgreSQLDatabase(
         """Return priority active attention statuses for conversations."""
         if not conversation_ids:
             return {}
-        try:
-            async with self.async_session_factory() as session:
-                return await self._conversation_attention_statuses(
-                    session,
-                    list(dict.fromkeys(conversation_ids)),
-                    user_id=user_id,
-                )
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to load conversation attention statuses: {e}")
-            raise
+        async with self.async_session_factory() as session:
+            return await self._conversation_attention_statuses(
+                session,
+                list(dict.fromkeys(conversation_ids)),
+                user_id=user_id,
+            )
 
     async def delete_conversation(self, conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
@@ -1880,8 +1865,6 @@ class PostgreSQLDatabase(
     async def repair_conversation_part_seq_counter(
         self,
         conversation_id: str,
-        *,
-        session: AsyncSession | None = None,
     ) -> int:
         """Advance a conversation's seq counter past the persisted high-water mark."""
         stmt = text(
@@ -1900,20 +1883,14 @@ class PostgreSQLDatabase(
             """
         )
 
-        async def _repair(active_session: AsyncSession, *, commit: bool) -> int:
-            result = await active_session.execute(stmt, {"conversation_id": conversation_id})
-            row = result.first()
-            if row is None:
-                raise ValueError(f"Conversation not found: {conversation_id}")
-            if commit:
-                await active_session.commit()
-            return int(row.next_conversation_part_seq)
-
         try:
-            if session is not None:
-                return await _repair(session, commit=False)
             async with self.async_session_factory() as session:
-                return await _repair(session, commit=True)
+                result = await session.execute(stmt, {"conversation_id": conversation_id})
+                row = result.first()
+                if row is None:
+                    raise ValueError(f"Conversation not found: {conversation_id}")
+                await session.commit()
+                return int(row.next_conversation_part_seq)
         except SQLAlchemyError as e:
             logger.error(f"Failed to repair seq counter for conversation {conversation_id}: {e}")
             raise
@@ -2454,18 +2431,14 @@ class PostgreSQLDatabase(
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs across tenant conversations, newest first."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(ConversationRun).order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
-                if status:
-                    stmt = stmt.where(ConversationRun.status == status)
-                if since is not None:
-                    stmt = stmt.where(ConversationRun.started_at >= since)
-                result = await session.execute(stmt)
-                return [self._conversation_run_to_data(run) for run in result.scalars().all()]
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to list tenant conversation runs: {e}")
-            raise
+        async with self.async_session_factory() as session:
+            stmt = select(ConversationRun).order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
+            if status:
+                stmt = stmt.where(ConversationRun.status == status)
+            if since is not None:
+                stmt = stmt.where(ConversationRun.started_at >= since)
+            result = await session.execute(stmt)
+            return [self._conversation_run_to_data(run) for run in result.scalars().all()]
 
     async def count_all_conversation_runs(
         self,
@@ -2474,17 +2447,13 @@ class PostgreSQLDatabase(
         since: datetime | None = None,
     ) -> int:
         """Count runs across tenant conversations."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(func.count()).select_from(ConversationRun)
-                if status:
-                    stmt = stmt.where(ConversationRun.status == status)
-                if since is not None:
-                    stmt = stmt.where(ConversationRun.started_at >= since)
-                return int((await session.execute(stmt)).scalar_one())
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to count tenant conversation runs: {e}")
-            raise
+        async with self.async_session_factory() as session:
+            stmt = select(func.count()).select_from(ConversationRun)
+            if status:
+                stmt = stmt.where(ConversationRun.status == status)
+            if since is not None:
+                stmt = stmt.where(ConversationRun.started_at >= since)
+            return int((await session.execute(stmt)).scalar_one())
 
     # Conversation marker operations
     async def create_conversation_marker(self, marker: ConversationMarkerData) -> ConversationMarkerData:
@@ -3253,31 +3222,25 @@ class PostgreSQLDatabase(
         return await self._delete_by_id(Attachment, attachment_id, "attachment")
 
     @staticmethod
-    def _conversation_attachments_query(
-        conversation_id: str, *, file_type: str | None = None, limit: int = 100
-    ) -> Select[tuple[Attachment]]:
-        stmt = select(Attachment).where(
-            Attachment.conversation_id == conversation_id,
-            _attachment_not_held_by_draft(),
+    def _conversation_attachments_query(conversation_id: str) -> Select[tuple[Attachment]]:
+        return (
+            select(Attachment)
+            .where(
+                Attachment.conversation_id == conversation_id,
+                _attachment_not_held_by_draft(),
+            )
+            .order_by(Attachment.uploaded_at.desc())
+            .limit(100)
         )
-
-        if file_type:
-            stmt = stmt.where(Attachment.file_type == file_type)
-
-        stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
-
-        return stmt
 
     async def get_conversation_attachments(
         self,
         conversation_id: str,
-        file_type: str | None = None,
-        limit: int = 100,
     ) -> list[AttachmentData]:
-        """Get attachments for a conversation with optional filtering."""
+        """Get the newest attachments for a conversation."""
         try:
             async with self.async_session_factory() as session:
-                stmt = self._conversation_attachments_query(conversation_id, file_type=file_type, limit=limit)
+                stmt = self._conversation_attachments_query(conversation_id)
                 result = await session.execute(stmt)
                 attachments = result.scalars().all()
 
@@ -3303,7 +3266,6 @@ class PostgreSQLDatabase(
         content_hash: str | None = None,
         filename: str | None = None,
         content_type: str | None = None,
-        uploaded_before: datetime | None = None,
         *,
         session: AsyncSession | None = None,
     ) -> list[AttachmentData]:
@@ -3324,7 +3286,6 @@ class PostgreSQLDatabase(
                         content_hash=content_hash,
                         filename=filename,
                         content_type=content_type,
-                        uploaded_before=uploaded_before,
                     )
                 )
                 stmt = stmt.order_by(Attachment.uploaded_at.desc(), Attachment.id.desc()).offset(offset).limit(limit)
@@ -3403,26 +3364,22 @@ class PostgreSQLDatabase(
         session: AsyncSession | None = None,
     ) -> int:
         """Count attachments using the same filters as ``search_attachments``."""
-        try:
-            async with session_scope(self, session) as scoped:
-                stmt = select(func.count(Attachment.id)).where(
-                    *self._attachment_search_filters(
-                        query=query,
-                        file_type=file_type,
-                        file_types=file_types,
-                        size_category=size_category,
-                        conversation_id=conversation_id,
-                        agent_id=agent_id,
-                        viewer_user_id=viewer_user_id,
-                        scope_partition_key=scope_partition_key,
-                    )
+        async with session_scope(self, session) as scoped:
+            stmt = select(func.count(Attachment.id)).where(
+                *self._attachment_search_filters(
+                    query=query,
+                    file_type=file_type,
+                    file_types=file_types,
+                    size_category=size_category,
+                    conversation_id=conversation_id,
+                    agent_id=agent_id,
+                    viewer_user_id=viewer_user_id,
+                    scope_partition_key=scope_partition_key,
                 )
+            )
 
-                result = await scoped.execute(stmt)
-                return int(result.scalar_one())
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to count attachments: {e}")
-            raise
+            result = await scoped.execute(stmt)
+            return int(result.scalar_one())
 
     def _attachment_search_filters(
         self,
@@ -3439,7 +3396,6 @@ class PostgreSQLDatabase(
         content_hash: str | None = None,
         filename: str | None = None,
         content_type: str | None = None,
-        uploaded_before: datetime | None = None,
     ) -> list[Any]:
         filters: list[Any] = [_attachment_not_held_by_draft()]
         if query:
@@ -3466,8 +3422,6 @@ class PostgreSQLDatabase(
             filters.append(Attachment.filename == filename)
         if content_type is not None:
             filters.append(Attachment.content_type == content_type)
-        if uploaded_before is not None:
-            filters.append(Attachment.uploaded_at < uploaded_before)
         if viewer_user_id is not None:
             scope_filter = (
                 true() if scope_partition_key is None else Conversation.scope_partition_key == scope_partition_key
@@ -4567,7 +4521,6 @@ class PostgreSQLDatabase(
         state: dict[str, Any],
         updated_by_part_id: str,
         system_events: Sequence[dict[str, Any]] = (),
-        expected_version: int | None = None,
         *,
         expected_content_hash: str | None = None,
         content_transformer: Callable[[ArtifactData], dict[str, Any]] | None = None,
@@ -4628,8 +4581,6 @@ class PostgreSQLDatabase(
                         or typing_cast(str, db_artifact.artifact_type) != selected_draft.artifact_type
                     ):
                         raise ArtifactContentConflict("The published artifact no longer matches the selected draft")
-
-                self._raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
 
                 previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
                 current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
@@ -5078,30 +5029,6 @@ class PostgreSQLDatabase(
                 else None
             ),
         )
-
-    # ==========================================================================
-    # Agent-Tool assignment operations (agent_tools table)
-    # ==========================================================================
-
-    # --- Agent-resource junctions (knowledge_bases, skills, artifacts) ---
-    # Same shape for all three: assign/unassign/get. Membership is the
-    # whole contract — no per-assignment config is stored.
-
-    # Inverse of ``_get_resource_ids``: starts from a resource id list and
-    # returns the agent names bound to each. Powers the ``agents`` chip column
-    # on the SPA's KB / Skills / Artifact-Types settings tables.
-
-    # ==========================================================================
-    # Skill catalog CRUD (skills + skill_files tables).
-    # ==========================================================================
-
-    # ==========================================================================
-    # Artifact catalog CRUD (artifacts table — distinct from artifact_instances).
-    # ==========================================================================
-
-    # ==========================================================================
-    # Mention type catalog CRUD (mention_types table).
-    # ==========================================================================
 
     async def get_user_settings(self, user_id: str, *, session: AsyncSession | None = None) -> UserSettingsData | None:
         """Get user settings by Auth0 user ID."""
@@ -5710,12 +5637,11 @@ class PostgreSQLDatabase(
         updates: dict[str, Any],
         *,
         owner_agent_id: str | None = None,
-        expected_revision: int | None = None,
-        require_revision_on_update: bool = False,
+        expected_revision: int | None,
     ) -> PromptBlockData | None:
         """Update a block row. ``None`` means the row does not exist.
 
-        A revision mismatch raises ``PromptRevisionConflict`` carrying the
+        A missing or mismatched revision raises ``PromptRevisionConflict`` carrying the
         actual current revision instead of forcing callers to re-fetch.
         """
         column_updates = {
@@ -5743,9 +5669,7 @@ class PostgreSQLDatabase(
                 db_block = result.scalar_one_or_none()
                 if db_block is None:
                     return None
-                if (require_revision_on_update and expected_revision is None) or (
-                    expected_revision is not None and typing_cast(int, db_block.revision) != expected_revision
-                ):
+                if typing_cast(int, db_block.revision) != expected_revision:
                     raise PromptRevisionConflict(
                         resource_id=name,
                         current_revision=db_block.revision,

@@ -234,9 +234,6 @@ _tenant_database_registry = TenantDatabaseRegistry(
     max_instances=MAX_TENANT_DATABASE_INSTANCES,
     settings=TenantDatabaseRegistrySettings.from_env(),
 )
-# Compatibility for diagnostics/tests that inspect the process cache directly.
-_tenant_database_instances = _tenant_database_registry.instances
-_tenant_init_locks = _tenant_database_registry._creation_locks
 
 
 def _reset_tenant_registry_for_testing() -> None:
@@ -306,9 +303,6 @@ async def get_database() -> PostgreSQLDatabase:
     tenant_name = validate_tenant_name(tenant_name)
 
     try:
-        # Preserve the established test/operator override surface while the
-        # registry remains the single owner of capacity enforcement.
-        _tenant_database_registry._max_instances = MAX_TENANT_DATABASE_INSTANCES
         return cast(PostgreSQLDatabase, await _tenant_database_registry.get_or_create(tenant_name))
     except Exception as e:
         logger.error(f"Failed to initialize database for tenant {tenant_name}: {e}")

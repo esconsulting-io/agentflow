@@ -187,9 +187,8 @@ def test_attachment_search_with_empty_viewer_id_fails_closed() -> None:
     assert "attachments.extra_metadata ->> 'uploaded_by_user_id') AS VARCHAR) = ''" in sql
 
 
-def test_attachment_search_supports_exact_metadata_and_age_filters() -> None:
+def test_attachment_search_supports_exact_metadata_filters() -> None:
     db = make_postgresql_db()
-    cutoff = datetime(2026, 1, 1, 0, 0, 0)
     stmt = select(Attachment.id).where(
         *db._attachment_search_filters(
             query="",
@@ -202,7 +201,6 @@ def test_attachment_search_supports_exact_metadata_and_age_filters() -> None:
             scope_partition_key=None,
             source="report_pdf",
             content_hash="hash-1",
-            uploaded_before=cutoff,
         )
     )
 
@@ -210,7 +208,6 @@ def test_attachment_search_supports_exact_metadata_and_age_filters() -> None:
 
     assert "attachments.extra_metadata ->> 'source'" in sql
     assert "attachments.extra_metadata ->> 'content_hash'" in sql
-    assert "attachments.uploaded_at < '2026-01-01 00:00:00'" in sql
 
 
 @pytest.mark.asyncio

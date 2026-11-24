@@ -64,7 +64,11 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_CONVERSATION_ID_KEY,
     AGENT_LAB_METADATA_KEY,
 )
-from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
+from framework.services.execution_contract import (
+    EXECUTION_REQUEST_PART_TYPES,
+    EXECUTION_RESPONSE_PART_TYPES,
+    TERMINAL_OUTCOME_INCOMPLETE,
+)
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -2202,7 +2206,7 @@ class ConversationService:
     ) -> ConversationPartData | None:
         """Return the execution request part for ``call_id`` scoped to the conversation."""
         db = await get_database()
-        return await db.get_execution_request_by_call_id(conversation_id, call_id)
+        return await db.get_execution_part_by_call_id(conversation_id, call_id, EXECUTION_REQUEST_PART_TYPES)
 
     @staticmethod
     async def get_execution_response_by_call_id(
@@ -2211,7 +2215,7 @@ class ConversationService:
     ) -> ConversationPartData | None:
         """Return the execution response part for ``call_id`` scoped to the conversation."""
         db = await get_database()
-        return await db.get_execution_response_by_call_id(conversation_id, call_id)
+        return await db.get_execution_part_by_call_id(conversation_id, call_id, EXECUTION_RESPONSE_PART_TYPES)
 
     @staticmethod
     async def get_execution_response_including_replaced(
@@ -2219,7 +2223,9 @@ class ConversationService:
     ) -> ConversationPartData | None:
         """Inspect source provenance without mistaking a replaced response for a pending one."""
         db = await get_database()
-        return await db.get_execution_response_by_call_id(conversation_id, call_id, include_replaced=True)
+        return await db.get_execution_part_by_call_id(
+            conversation_id, call_id, EXECUTION_RESPONSE_PART_TYPES, include_replaced=True
+        )
 
     @staticmethod
     async def get_execution_responses_by_cache_id(conversation_id: str, cache_id: str) -> list[ConversationPartData]:

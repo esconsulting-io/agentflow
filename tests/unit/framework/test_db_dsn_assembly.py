@@ -300,7 +300,7 @@ async def test_get_database_canonicalizes_tenant_before_cache_key(monkeypatch):
     first = await connection_module.get_database()
     monkeypatch.setenv("TENANT", "ACME")
     second = await connection_module.get_database()
-    cache_keys = list(connection_module._tenant_database_instances.keys())
+    cache_keys = list(connection_module._tenant_database_registry.instances.keys())
 
     assert first is second
     assert first.initialized is True
@@ -314,7 +314,7 @@ async def test_get_database_enforces_capacity_across_concurrent_new_tenants(monk
     monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
     monkeypatch.setenv("AURORA_USERNAME", "admin")
     monkeypatch.setenv("AURORA_PASSWORD", "plain")
-    monkeypatch.setattr(connection_module, "MAX_TENANT_DATABASE_INSTANCES", 1)
+    monkeypatch.setattr(connection_module._tenant_database_registry, "_max_instances", 1)
     created_configs = []
 
     class FakeDatabase:

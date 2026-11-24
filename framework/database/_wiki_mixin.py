@@ -605,47 +605,43 @@ class _WikiMixin:
         ``(recorded_at, id)`` keyset position of the previous page's last entry.
         """
         limit = _validate_positive_query_limit("list_wiki_page_versions", limit)
-        try:
-            storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
-            stmt = (
-                select(
-                    WikiPageVersion.id,
-                    WikiPageVersion.path,
-                    WikiPageVersion.op,
-                    func.char_length(WikiPageVersion.content).label("size_chars"),
-                    WikiPageVersion.created_at,
-                    WikiPageVersion.updated_at,
-                    WikiPageVersion.recorded_at,
-                    WikiPageVersion.agent_id,
-                )
-                .where(
-                    WikiPageVersion.owner_user_id == owner_user_id,
-                    WikiPageVersion.scope_partition_key == storage_partition_key,
-                )
-                .order_by(WikiPageVersion.recorded_at.desc(), WikiPageVersion.id.desc())
-                .limit(limit)
+        storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
+        stmt = (
+            select(
+                WikiPageVersion.id,
+                WikiPageVersion.path,
+                WikiPageVersion.op,
+                func.char_length(WikiPageVersion.content).label("size_chars"),
+                WikiPageVersion.created_at,
+                WikiPageVersion.updated_at,
+                WikiPageVersion.recorded_at,
+                WikiPageVersion.agent_id,
             )
-            if path is not None:
-                stmt = stmt.where(WikiPageVersion.path == path)
-            if deleted_only:
-                stmt = stmt.where(WikiPageVersion.op == "deleted")
-            if before is not None:
-                before_recorded_at, before_id = before
-                stmt = stmt.where(
-                    or_(
-                        WikiPageVersion.recorded_at < before_recorded_at,
-                        and_(
-                            WikiPageVersion.recorded_at == before_recorded_at,
-                            WikiPageVersion.id < uuid.UUID(before_id),
-                        ),
-                    )
+            .where(
+                WikiPageVersion.owner_user_id == owner_user_id,
+                WikiPageVersion.scope_partition_key == storage_partition_key,
+            )
+            .order_by(WikiPageVersion.recorded_at.desc(), WikiPageVersion.id.desc())
+            .limit(limit)
+        )
+        if path is not None:
+            stmt = stmt.where(WikiPageVersion.path == path)
+        if deleted_only:
+            stmt = stmt.where(WikiPageVersion.op == "deleted")
+        if before is not None:
+            before_recorded_at, before_id = before
+            stmt = stmt.where(
+                or_(
+                    WikiPageVersion.recorded_at < before_recorded_at,
+                    and_(
+                        WikiPageVersion.recorded_at == before_recorded_at,
+                        WikiPageVersion.id < uuid.UUID(before_id),
+                    ),
                 )
-            async with self.async_session_factory() as session:
-                result = await session.execute(stmt)
-                return [_wiki_page_version_summary(row) for row in result.all()]
-        except SQLAlchemyError as e:
-            _log_wiki_db_error("list_page_versions", e)
-            raise
+            )
+        async with self.async_session_factory() as session:
+            result = await session.execute(stmt)
+            return [_wiki_page_version_summary(row) for row in result.all()]
 
     async def get_wiki_page_version(
         self,
@@ -655,33 +651,29 @@ class _WikiMixin:
         scope_partition_key: str | None,
     ) -> WikiPageVersionData | None:
         """Get one recorded version, only when it belongs to this user and partition."""
-        try:
-            storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
-            async with self.async_session_factory() as session:
-                result = await session.execute(
-                    select(WikiPageVersion).where(
-                        WikiPageVersion.id == uuid.UUID(version_id),
-                        WikiPageVersion.owner_user_id == owner_user_id,
-                        WikiPageVersion.scope_partition_key == storage_partition_key,
-                    )
+        storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                select(WikiPageVersion).where(
+                    WikiPageVersion.id == uuid.UUID(version_id),
+                    WikiPageVersion.owner_user_id == owner_user_id,
+                    WikiPageVersion.scope_partition_key == storage_partition_key,
                 )
-                row = result.scalar_one_or_none()
-                if row is None:
-                    return None
-                return WikiPageVersionData(
-                    id=str(row.id),
-                    path=row.path,
-                    op=row.op,
-                    size_chars=len(row.content),
-                    content=row.content,
-                    created_at=row.created_at,
-                    updated_at=row.updated_at,
-                    recorded_at=row.recorded_at,
-                    agent_id=row.agent_id,
-                )
-        except SQLAlchemyError as e:
-            _log_wiki_db_error("get_page_version", e)
-            raise
+            )
+            row = result.scalar_one_or_none()
+            if row is None:
+                return None
+            return WikiPageVersionData(
+                id=str(row.id),
+                path=row.path,
+                op=row.op,
+                size_chars=len(row.content),
+                content=row.content,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+                recorded_at=row.recorded_at,
+                agent_id=row.agent_id,
+            )
 
     async def restore_wiki_page_version(
         self,
@@ -751,9 +743,6 @@ class _WikiMixin:
         except IntegrityError:
             if expected_updated_at is None:
                 return "exists", None
-            raise
-        except SQLAlchemyError as e:
-            _log_wiki_db_error("restore_page_version", e)
             raise
 
     async def purge_expired_wiki_page_versions(self, *, retention_days: int) -> int:
