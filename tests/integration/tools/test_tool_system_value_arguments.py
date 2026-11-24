@@ -43,7 +43,7 @@ from framework.integrations.custom_api_service import CustomApiRuntimeDefinition
 from framework.mcp import client as mcp_client
 from framework.mcp.service import McpService
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
-from framework.models.executable import EventType, ExecutionContext
+from framework.models.executable import EventType, ExecutionContext, adopt_owned_seq_block
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
@@ -506,6 +506,7 @@ async def test_javascript_and_mcp_tools_receive_bound_system_values(owned_agent_
                     verbose=True,
                 )
                 context.root_call_id = context.call_id
+                await adopt_owned_seq_block(context)
                 executor = ToolExecutor(
                     tool_manager=manager, memory_manager=ConversationMemoryManager(), agent_name="MainAgent"
                 )

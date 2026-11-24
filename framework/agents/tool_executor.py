@@ -908,6 +908,7 @@ async def _consume_runner_events(
     emit_synthetic_progress: bool,
     event_timeout: float | None,
     persist_foreground_interaction: Callable[[Event, ExecutionContext], None],
+    tool_request_seq: int | None = None,
     runner_start_phase: TracePhase | None = None,
 ) -> _RunnerConsumptionResult:
     result = _RunnerConsumptionResult()
@@ -999,10 +1000,15 @@ async def _consume_runner_events(
 
             _close_runner_start_phase(result={"started": True})
 
-            # Reassign seq from parent context to ensure global ordering. Tools/sub-agents
-            # create their own ExecutionContext with seq starting at 0, which would cause
-            # their events to appear before the parent's text deltas.
-            event_with_seq = dataclasses.replace(event, seq=context.next_seq())
+            # Persisted children already own disjoint sequence blocks, including their
+            # nested tools and interactions. Restamping here changes only the live stream,
+            # leaving replay at the child's original positions.
+            if event.type == EventType.START and event.call_id == tool_call_id and tool_request_seq is not None:
+                event_with_seq = dataclasses.replace(event, seq=tool_request_seq)
+            elif is_sub_agent and context.conversation_id:
+                event_with_seq = event
+            else:
+                event_with_seq = dataclasses.replace(event, seq=context.next_seq())
             if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
                 tool_result_artifact_ids(event_with_seq.content.get("result"))
 
@@ -4079,6 +4085,7 @@ class ToolExecutor:
                     "emit_synthetic_progress": emit_synthetic_progress,
                     "event_timeout": _event_timeout,
                     "persist_foreground_interaction": self._persist_foreground_interaction,
+                    "tool_request_seq": tool_request_seq,
                 }
                 if is_sub_agent and batch.trace_parent_call_id is not None:
                     runner_start_phase = TracePhase.start(
