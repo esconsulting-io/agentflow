@@ -5,7 +5,7 @@ All block metadata lives in the global PromptBlockRegistry (block_registry.py).
 PromptBuilder consumes the registry to assemble prompts.
 
 Core API (re-exported here):
-    build_prompt, PromptBuilder, PromptResult — static prompt assembly
+    build_prompt, PromptBuilder — static prompt assembly
     get_agent_blocks — agent-to-blocks mapping
 
 Everything else is imported from its specific submodule:
@@ -23,17 +23,11 @@ from framework.prompts.block_registry import PromptContext
 # Imported for its side effects: discovers prompt content and imports artifact
 # prompt registrations before any caller renders.
 import framework.prompts.blocks  # noqa: F401
-from framework.prompts.builder import PromptBuilder, PromptResult, build_prompt
-from framework.prompts.templates import QUERY_REWRITE_PROMPT, REFINEMENT_PROMPT
-from framework.prompts.utils import format_conversation_history
+from framework.prompts.builder import PromptBuilder, build_prompt
 
 __all__ = [
     "PromptBuilder",
     "PromptContext",
-    "PromptResult",
-    "QUERY_REWRITE_PROMPT",
-    "REFINEMENT_PROMPT",
     "build_prompt",
-    "format_conversation_history",
     "get_agent_blocks",
 ]

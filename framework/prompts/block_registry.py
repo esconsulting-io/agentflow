@@ -119,10 +119,6 @@ class PromptContext:
             available_tool_names=get_tools(),
         )
 
-    def has_tool(self, tool_name: str) -> bool:
-        """Return whether ``tool_name`` is allowed by the resolved request catalog."""
-        return self.available_tool_names is not None and tool_name in self.available_tool_names
-
 
 def default_prompt_block_message(scope: PromptScope) -> PromptMessage:
     """Return the default message placement for a validated prompt-block scope."""

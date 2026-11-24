@@ -366,7 +366,6 @@ AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "")
 WEB_SEARCH_PROVIDER = os.getenv("WEB_SEARCH_PROVIDER", "").strip() or None
 # Web app origin for conversation deep links (``<origin>/agent/c/<id>``); None when links are not configured.
 WEB_BASE_URL = _web_base_url_env()
-AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 
 # Background MCP OAuth token refresh worker. Proactively refreshes active,
 # refreshable oauth credentials before they expire so the request path rarely
@@ -669,21 +668,10 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # API Keys
-    OPENAI_API_KEY: str | None = None
-    OPENROUTER_API_KEY: str | None = None
-    OPENROUTER_API_BASE: str | None = None
-    OR_SITE_URL: str | None = None
-    OR_APP_NAME: str | None = None
-    OPENWEATHER_API_KEY: str | None = None
-
     # Auth0 Configuration (for multi-tenant settings)
     AUTH0_DOMAIN: str | None = None
-    AUTH0_AUDIENCE: str | None = None
     AUTH0_ISSUER: str | None = None
     AUTH0_ALGORITHMS: Annotated[list[str], NoDecode] = ["RS256"]
-    AUTH0_M2M_AUDIENCE: str | None = None
-    AUTH0_M2M_ISSUER: str | None = None
     AUTH0_USER_TRUSTED_ISSUER_AUDIENCES: str | None = None
     AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES: str | None = None
     AUTH0_M2M_REQUIRED_SCOPE: str | None = None
@@ -723,27 +711,11 @@ class Settings(BaseSettings):
     # Environment (dev, staging, prod) - used for S3 bucket naming
     ENVIRONMENT: str = "dev"
 
-    # CORS — extra explicit origins (comma-separated). "*" permits all (dev only).
-    # Deployment domain patterns are configured in app/asgi.py; this is only for
-    # additional exact-origin overrides.
-    CORS_ALLOWED_ORIGINS: str = ""
-
-    # Logging
-    LOG_LEVEL: str = "INFO"
-
     # Datadog
-    DATADOG_API_KEY: str | None = None
     DD_TRACE_ENABLED: bool = False
-    DD_SERVICE: str = "agentflow"
-    DD_ENV: str = "dev"
-    DD_AGENT_HOST: str = "localhost"
     DD_DOGSTATSD_PORT: int = 8125
     DD_LLMOBS_ENABLED: bool = False
-    DD_LLMOBS_ML_APP: str | None = None
     DD_LLMOBS_CAPTURE_CONTENT: bool = False
-
-    # NewsAPI
-    NEWSAPI_API_KEY: str | None = None
 
     # Slack Agent OAuth / Events API. Tenant Slack app credentials are stored
     # encrypted per binding in slack_bots; SLACK_SIGNING_SECRET is only for the
@@ -799,10 +771,6 @@ class Settings(BaseSettings):
     # even an actively-emitting detached run is cancelled once wall-clock
     # since run start exceeds this ceiling.
     DETACHED_RUN_HARD_CEILING_SECONDS: float = 21600
-
-    # These use the constants as defaults but can be overridden by env vars
-    # For LLM configs, individual components are defined above and used to build the dicts.
-    MAIN_AGENT_NAME: str = MAIN_AGENT_NAME
 
     @field_validator("AUTH0_ALGORITHMS", mode="before")
     @classmethod
@@ -921,98 +889,3 @@ def _validate_production_security_config() -> None:
 
 
 _validate_production_security_config()
-
-# Export what's needed
-__all__ = [
-    # Concurrency defaults
-    "DEFAULT_CONCURRENCY_LIMIT",
-    "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT",
-    "AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS",
-    "TOOL_THREADPOOL_MAX_WORKERS",
-    "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS",
-    "DEFAULT_LLM_CONCURRENCY_LIMIT",
-    "DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY",
-    "LLM_RATE_LIMIT_RPM_PER_TENANT",
-    "LLM_RATE_LIMIT_RPM_PER_USER",
-    "USAGE_METRICS_DEADLINE_SECONDS",
-    "USAGE_METRICS_SHARED_GATE",
-    "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
-    "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
-    "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
-    "AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS",
-    "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
-    "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS",
-    "AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS",
-    # LLM calls
-    "DEFAULT_AGENT_MAX_TOKENS",
-    # Capability configurations
-    "DEFAULT_ENABLE_REFLECTION",
-    "DEFAULT_MAX_REFLECTION_ATTEMPTS",
-    "REFLECTION_CRITERIA_MAX_CHARS",
-    "REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS",
-    "DEFAULT_MAX_TURNS",
-    "TURN_BUDGET_WARNING_REMAINING_TURNS",
-    # Conversation history management
-    "HISTORY_COMPACTION_THRESHOLD_PCT",
-    "HISTORY_KEEP_MESSAGES",
-    "HISTORY_RECENT_TAIL_PCT",
-    "HISTORY_SUMMARY_MAX_TOKENS",
-    "HISTORY_SUMMARY_TIMEOUT_SECONDS",
-    # Retrieval configuration
-    "DEFAULT_RETRIEVAL_TOP_K",
-    "DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD",
-    "DEFAULT_RETRIEVAL_SEARCH_TYPE",
-    "RETRIEVAL_QUERY_CAPTION_MAX_IMAGES",
-    "RETRIEVAL_QUERY_CAPTION_MAX_CHARS",
-    # Guardrail timeouts
-    "DEFAULT_GUARDRAIL_REQUEST_TIMEOUT",
-    "DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT",
-    "GOAL_FEATURE_TENANT_ALLOWLIST",
-    "GOAL_ATTENTION_NUDGE_AFTER_SECONDS",
-    "GOAL_ATTENTION_REMINDER_AFTER_SECONDS",
-    "GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS",
-    "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS",
-    "GOAL_JUDGE_MODE",
-    "GOAL_JUDGE_SAMPLE_RATE",
-    "GOAL_CONTINUATION_RECONCILE_LIMIT",
-    "GOAL_CONTINUATION_STALE_AFTER_SECONDS",
-    "GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS",
-    "GOAL_MAX_BACKGROUND_TURNS_PER_DAY",
-    "GOAL_MAX_BACKGROUND_TURNS_TOTAL",
-    "GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS",
-    "GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS",
-    # Timeout and retry configurations
-    "DEFAULT_EXECUTABLE_TIMEOUT",
-    "DEFAULT_TOOL_TIMEOUT",
-    "DEFAULT_LLM_TIMEOUT",
-    # Content packs
-    "AGENTFLOW_BASE_CONTENT_PATHS",
-    "AGENTFLOW_EXTENSION_MODULES",
-    "AGENTFLOW_RUNTIME_DIR",
-    "AGENTFLOW_CONTROL_DATABASE_URL",
-    "AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED",
-    "AGENTFLOW_ALLOW_NO_DATABASE",
-    "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
-    "AGENTFLOW_ADMIN_AUTH_PROVIDER",
-    "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED",
-    "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
-    "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",
-    "AGENTFLOW_SCOPE_RESOLVER_PROVIDER",
-    "AGENTFLOW_TENANT_MAPPING_PROVIDER",
-    "RUNTIME_SCOPE_PARTITIONING_ENABLED",
-    "RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED",
-    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE",
-    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT",
-    "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
-    "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED",
-    "AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL",
-    "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED",
-    "AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS",
-    # Main agent name
-    "MAIN_AGENT_NAME",
-    "LOCAL_DEVELOPMENT_ENVIRONMENTS",
-    # Settings instance
-    "local_development_features_enabled",
-    "production_like_environment",
-    "settings",
-]

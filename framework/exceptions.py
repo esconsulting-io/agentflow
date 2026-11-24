@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field
-
 from framework.security.redaction import redact_text, redact_value
 
 # Avoid importing framework modules at import time to prevent circular imports.
@@ -162,49 +160,6 @@ class ToolExecutionError(ToolError):
         )
 
 
-class ToolRetryFailedError(ToolExecutionError):
-    """Error indicating all retry attempts for a tool have failed."""
-
-    def __init__(
-        self,
-        message: str,
-        tool_name: str | None = None,
-        attempts: int = 0,
-        last_exception: Exception | None = None,
-        details: dict[str, Any] | None = None,
-        execution_id: str | None = None,
-        error_type: str | None = None,
-        inputs: dict[str, Any] | None = None,
-    ):
-        final_message = (
-            f"Tool '{tool_name}' failed after {attempts} attempt(s). "
-            f"Last error: {last_exception}. Original Message: {message}"
-        )
-        base_details = {"attempts": attempts, "last_exception": str(last_exception)}
-        if details:
-            base_details.update(details)
-
-        final_inputs = inputs
-        if final_inputs is None and hasattr(last_exception, "inputs"):
-            final_inputs = getattr(last_exception, "inputs", None)
-
-        final_error_type = error_type
-        if final_error_type is None and hasattr(last_exception, "error_type"):
-            final_error_type = getattr(last_exception, "error_type", None)
-
-        super().__init__(
-            message=final_message,
-            tool_name=tool_name,
-            details=base_details,
-            is_retryable=False,
-            execution_id=execution_id,
-            error_type=final_error_type,
-            inputs=final_inputs,
-        )
-        self.attempts = attempts
-        self.last_exception = last_exception
-
-
 class ToolNotFoundError(ToolError):
     """Error when a requested tool is not registered."""
 
@@ -222,17 +177,3 @@ class ToolNotFoundError(ToolError):
             is_retryable=False,
             execution_id=execution_id,
         )
-
-
-class ToolErrorData(BaseModel):
-    """Pydantic model for structured data representation of a tool error in responses/chunks."""
-
-    tool_name: str | None = Field(None, description="Name of the tool that failed")
-    error_type: str = Field(
-        description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', 'ToolNotFoundError')"
-    )
-    message: str = Field(description="Detailed error message")
-    retryable: bool | None = Field(None, description="Whether the error may be retried")
-    details: dict[str, Any] | None = Field(None, description="Additional context payload")
-    inputs: dict[str, Any] | None = Field(None, description="Inputs associated with failure")
-    execution_id: str | None = Field(None, description="Execution identifier for tracing")
