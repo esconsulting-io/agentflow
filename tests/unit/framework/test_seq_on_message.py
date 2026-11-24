@@ -51,7 +51,6 @@ async def test_pruning_preserves_message_seq_with_zero_remap():
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             keep_messages=2,
-            enable_summarization=False,
         ),
         llm_service=None,
     )

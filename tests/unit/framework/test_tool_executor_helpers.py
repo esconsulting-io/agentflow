@@ -37,7 +37,6 @@ from framework.agents.tool_executor import (
     _record_background_task,
     _record_context_error,
     _remember_failed_tool_call,
-    _response_part_type_for_dispatch_role,
     _runner_agent_context,
     _should_persist_interaction_event,
     _sub_agent_scoped_history_known_empty,
@@ -822,16 +821,6 @@ def test_tool_result_retrieval_source_missing_is_silent(monkeypatch):
 
     assert _tool_result_retrieval_source_or_none("call_missing_source", {"result": {"ok": True}}) is None
     assert warnings == []
-
-
-@pytest.mark.parametrize(("role", "source"), [("tool", "tool_response"), ("sub_agent", "sub_agent_response")])
-def test_dispatch_role_maps_to_retrieval_response_source(role, source):
-    assert _response_part_type_for_dispatch_role(role) == source
-
-
-def test_dispatch_role_rejects_unknown_role():
-    with pytest.raises(ValueError, match="Unsupported dispatch role"):
-        _response_part_type_for_dispatch_role("agent")
 
 
 # ---------------------------------------------------------------------------
@@ -2696,7 +2685,7 @@ async def test_read_kb_document_result_fits_the_real_recent_history_budget(monke
             _TerminalResultTool(name="read_kb_document", result=source_text)
         ),
         memory_manager=ConversationMemoryManager(
-            config=MemoryConfig(enable_summarization=False, recent_tail_pct=0.40),
+            config=MemoryConfig(recent_tail_pct=0.40),
         ),
         agent_name="TestAgent",
     )

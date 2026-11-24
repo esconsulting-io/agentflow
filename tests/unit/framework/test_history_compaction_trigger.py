@@ -69,7 +69,6 @@ class _CapturingMemoryManager:
         conversation_id: str | None = None,
         persist_checkpoint: bool = True,
         checkpoint_scope_key: str | None = None,
-        force_refresh_summary: bool = False,
         allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
         allow_background_checkpoint_refresh: bool = True,
@@ -88,7 +87,6 @@ class _CapturingMemoryManager:
                 "seqs": [message_seq(m) for m in history],
                 "persist_checkpoint": persist_checkpoint,
                 "checkpoint_scope_key": checkpoint_scope_key,
-                "force_refresh_summary": force_refresh_summary,
                 "allow_background_cold_start": allow_background_cold_start,
                 "parent_call_id": parent_call_id,
                 "root_call_id": root_call_id,
@@ -227,7 +225,6 @@ async def test_over_threshold_uses_background_compaction_in_single_pass():
 
     assert len(memory.calls) == 1, "history-management must run exactly once per tool turn"
     call = memory.calls[0]
-    assert call["force_refresh_summary"] is False
     assert call["allow_background_cold_start"] is True
     assert call["trigger_reason"] == "context_usage_threshold"
     progress_events = [
@@ -285,7 +282,6 @@ async def test_under_threshold_stays_count_based_single_pass():
 
     assert len(memory.calls) == 1
     call = memory.calls[0]
-    assert call["force_refresh_summary"] is False
     assert call["allow_background_cold_start"] is False
     assert call["trigger_reason"] is None
     assert not [
@@ -309,7 +305,6 @@ async def test_no_usage_metric_stays_count_based_single_pass():
 
     assert len(memory.calls) == 1
     call = memory.calls[0]
-    assert call["force_refresh_summary"] is False
     assert call["allow_background_cold_start"] is False
     assert call["trigger_reason"] is None
 
@@ -350,7 +345,6 @@ async def test_sub_agent_scoping_preserved_over_threshold():
 
     assert len(memory.calls) == 1
     call = memory.calls[0]
-    assert call["force_refresh_summary"] is False
     assert call["allow_background_cold_start"] is True
     assert call["persist_checkpoint"] is True
     assert call["checkpoint_scope_key"] == "scope_sub_agent"
@@ -379,7 +373,6 @@ async def test_history_budget_exceeded_emits_error_event_and_reraises():
     assert "exceeds" in err_ev.content.get("error_message", "").lower()
     # The threshold pass still ran exactly once before failing.
     assert len(memory.calls) == 1
-    assert memory.calls[0]["force_refresh_summary"] is False
     assert memory.calls[0]["allow_background_cold_start"] is True
 
 
@@ -398,7 +391,6 @@ async def test_history_budget_exceeded_from_count_prune_emits_error_event_and_re
     assert error_events, "expected a user-facing Event.error before re-raise"
     assert error_events[-1].content.get("error_type") == "HistoryBudgetExceeded"
     assert len(memory.calls) == 1
-    assert memory.calls[0]["force_refresh_summary"] is False
 
 
 @pytest.mark.asyncio

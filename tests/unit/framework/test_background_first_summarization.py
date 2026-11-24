@@ -276,24 +276,6 @@ async def test_cold_start_background_noop_without_seqs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cold_start_background_noop_when_force_refresh(monkeypatch):
-    """force_refresh_summary=True bypasses the deferred path."""
-    _install_checkpoint_store(monkeypatch)
-    manager, llm = _build_manager()
-
-    history = _long_history()
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_force",
-        allow_background_cold_start=True,
-        force_refresh_summary=True,
-    )
-
-    assert len(llm.prompts) == 1
-    _assert_conversation_summary_event(pruned[1])
-
-
-@pytest.mark.asyncio
 async def test_background_summarize_uses_copied_contextvars_and_conversation_context(monkeypatch):
     """The created task keeps the request contextvars it needs, while the
     explicit usage context carries only the conversation for rollup recovery."""

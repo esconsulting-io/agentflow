@@ -1314,7 +1314,7 @@ async def _compaction_requests() -> list[list[dict[str, Any]]]:
 
     manager = ConversationMemoryManager(
         llm_service=_StubSummarizer(),
-        config=MemoryConfig(keep_messages=4, enable_summarization=True),
+        config=MemoryConfig(keep_messages=4),
     )
     # ``conversation_id=None`` + ``persist_checkpoint=False`` runs the real
     # compaction shaping with no checkpoint or system-event database I/O; the

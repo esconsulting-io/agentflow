@@ -324,55 +324,6 @@ async def test_manage_conversation_history_traces_compaction_subphases(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_force_refresh_summary_rebuilds_checkpoint(monkeypatch):
-    checkpoint_store: dict[str, dict] = {}
-
-    async def _get_checkpoint(conversation_id: str):
-        return checkpoint_store.get(conversation_id)
-
-    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
-        current = checkpoint_store.get(conversation_id)
-        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
-        if expected_updated_at is not None and current_updated_at != expected_updated_at:
-            return False
-        checkpoint_store[conversation_id] = checkpoint
-        return True
-
-    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
-    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(
-            keep_messages=2,
-        ),
-        llm_service=llm,
-    )
-    conv_id = "conv_force_refresh"
-    history = _history(
-        ("user", "u1"),
-        ("assistant", "a1"),
-        ("user", "u2"),
-        ("assistant", "a2"),
-        ("user", "u3"),
-    )
-    await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
-    )
-    assert len(llm.prompts) == 1
-
-    await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        force_refresh_summary=True,
-    )
-    assert len(llm.prompts) == 2
-    assert "Existing summary:" not in llm.prompts[1]
-
-
-@pytest.mark.asyncio
 async def test_explicit_summary_under_threshold_reuses_checkpoint(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
@@ -1301,7 +1252,7 @@ async def test_irreducible_summary_turn_raises_terminal_sizing_error(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_force_refresh_passes_prior_summary_when_old_msgs_starts_with_summary(monkeypatch):
+async def test_fresh_summary_passes_prior_summary_when_old_msgs_starts_with_summary(monkeypatch):
     """When ``old_msgs[0]`` is a ``<conversation_summary>`` event message, the
     summarizer is called with ``prior_summary`` set and the summary message
     excluded from the LLM input — re-summarizing the summary blob would waste
@@ -1345,7 +1296,7 @@ async def test_force_refresh_passes_prior_summary_when_old_msgs_starts_with_summ
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_n9",
-        force_refresh_summary=True,
+        summarize_even_if_under_limit=True,
     )
 
     # The summarizer received prior_summary set to the inner text (markers stripped)

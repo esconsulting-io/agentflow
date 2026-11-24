@@ -151,7 +151,6 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
         assert agent_id == "MainAgent"
         config = SimpleNamespace(
             keep_messages=30,
-            enable_summarization=True,
             llm_config={"model": "openai/gpt-5.4"},
         )
         return SimpleNamespace(
@@ -266,7 +265,6 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
 
     assert captured_kwargs["summarize_even_if_under_limit"] is True
     assert captured_kwargs["allow_background_checkpoint_refresh"] is False
-    assert captured_kwargs["force_refresh_summary"] is False
     assert captured_kwargs["active_model"] == "openai/gpt-5.4-mini"
     assert any(
         event.type == EventType.DELTA and isinstance(event.content, dict) and event.content.get("status") == "running"
@@ -456,7 +454,6 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     async def _get_agent_by_id(_agent_id: str):
         config = SimpleNamespace(
             keep_messages=30,
-            enable_summarization=True,
             llm_config={"model": "openai/gpt-5.4"},
         )
         return SimpleNamespace(

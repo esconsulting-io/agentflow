@@ -188,7 +188,6 @@ async def test_background_checkpoint_requires_same_canonical_prefix_and_commits_
                     conversation_id=conversation_id,
                     persist_checkpoint=True,
                     checkpoint_scope_key=None,
-                    force_refresh_summary=False,
                     allow_background_cold_start=True,
                     summarize_even_if_under_limit=True,
                     root_call_id=root,

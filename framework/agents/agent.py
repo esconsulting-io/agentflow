@@ -2080,13 +2080,7 @@ class Agent(PromptMixin, Executable):
                     artifact_history_facts.extend(facts)
                     if projected != content:
                         finalized[index] = {**message, "content": projected}
-            if system_messages and (
-                not finalized
-                or (
-                    finalized[0].get("role") not in (MessageRole.SYSTEM, "system")
-                    and getattr(finalized[0].get("role"), "value", None) != "system"
-                )
-            ):
+            if system_messages and (not finalized or finalized[0].get("role") != MessageRole.SYSTEM):
                 finalized[0:0] = system_messages
             if artifact_history_facts:
                 context_index = next(
@@ -2397,7 +2391,7 @@ class Agent(PromptMixin, Executable):
                     message = working_messages[message_index]
                     if not isinstance(message, dict):
                         continue
-                    if message.get("role") not in {MessageRole.USER, "user"}:
+                    if message.get("role") != MessageRole.USER:
                         continue
                     updated_content, changed = defer_next_attached_document(message.get("content"))
                     if not changed:
@@ -4726,7 +4720,7 @@ class Agent(PromptMixin, Executable):
             deferred_count = 0
 
             async def fit_message(message: dict[str, Any]) -> dict[str, Any]:
-                if message.get("role") not in {MessageRole.USER, "user"}:
+                if message.get("role") != MessageRole.USER:
                     return message
                 nonlocal deferred_count
                 while (
@@ -6373,8 +6367,7 @@ class Agent(PromptMixin, Executable):
         history = context.conversation_history
 
         def _matches_warning_message(message: dict[str, Any]) -> bool:
-            role = message.get("role")
-            is_system = role == MessageRole.SYSTEM or role == "system" or getattr(role, "value", None) == "system"
+            is_system = message.get("role") == MessageRole.SYSTEM
             return message is warning_message or (
                 is_system and message.get("content") == _TURN_BUDGET_WARNING_CONTENT and SEQ_KEY not in message
             )

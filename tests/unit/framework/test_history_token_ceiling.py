@@ -514,19 +514,10 @@ async def test_manage_core_small_window_completes_with_nonzero_tail_and_summary(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("enable_summarization", "with_llm_service"),
-    [
-        (False, True),  # summarization disabled → no real summary prepended
-        (True, False),  # no llm_service → no real summary prepended
-    ],
-)
-async def test_manage_core_small_window_no_summary_path_keeps_full_tail(
-    monkeypatch, enable_summarization, with_llm_service
-):
+async def test_manage_core_small_window_no_summary_path_keeps_full_tail(monkeypatch):
     """Regression guard (complements the summary-present case above): when older
     messages exist (``target_covered_count > 0``) but NO real summary will be
-    prepended this pass — because summarization is disabled or there is no
+    prepended this pass — because there is no
     ``llm_service`` — the tail budget must NOT reserve ``summary_max_tokens``.
 
     A large system prefix (~6400) on a 16,385 window leaves
@@ -541,15 +532,13 @@ async def test_manage_core_small_window_no_summary_path_keeps_full_tail(
     window = 16_385
     monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: window)
 
-    llm = _FakeLLMService() if with_llm_service else None
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             keep_messages=2,
             recent_tail_pct=0.40,
             summary_max_tokens=10_000,
-            enable_summarization=enable_summarization,
         ),
-        llm_service=llm,
+        llm_service=None,
     )
 
     # Prefix large enough that reserving the 10k summary cap would leave the
@@ -583,9 +572,6 @@ async def test_manage_core_small_window_no_summary_path_keeps_full_tail(
     )
     assert "Some earlier messages in this chat" in drop_notice
     assert HISTORY_GAP_RETRIEVAL_DIRECTIVE in drop_notice
-    # The summarizer LLM was never invoked on the no-summary path.
-    if with_llm_service:
-        assert not llm.prompts
 
 
 # ---------------------------------------------------------------------------

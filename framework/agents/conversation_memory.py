@@ -406,7 +406,6 @@ class MemoryConfig(BaseModel):
     """Configuration for conversation memory management."""
 
     keep_messages: int = HISTORY_KEEP_MESSAGES
-    enable_summarization: bool = True
     summary_max_tokens: int = HISTORY_SUMMARY_MAX_TOKENS
     summary_timeout_seconds: float = HISTORY_SUMMARY_TIMEOUT_SECONDS
     compaction_threshold_pct: float = HISTORY_COMPACTION_THRESHOLD_PCT
@@ -418,8 +417,6 @@ class MemoryConfig(BaseModel):
         cfg = agent.config
         return cls(
             keep_messages=cfg.keep_messages,
-            enable_summarization=getattr(cfg, "enable_summarization", True),
-            summary_max_tokens=getattr(cfg, "summary_max_tokens", HISTORY_SUMMARY_MAX_TOKENS),
         )
 
     def max_history_tokens_for(self, model: str, *, prefix_tokens: int = 0, summary_reserve_tokens: int = 0) -> int:
@@ -736,7 +733,6 @@ class ConversationMemoryManager:
         conversation_id: str | None = None,
         persist_checkpoint: bool = True,
         checkpoint_scope_key: str | None = None,
-        force_refresh_summary: bool = False,
         allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
         allow_background_checkpoint_refresh: bool = True,
@@ -765,11 +761,10 @@ class ConversationMemoryManager:
             checkpoint_scope_key: Optional scoped checkpoint key. Sub-agent
                 callers pass this so their compacted histories do not overwrite
                 the parent conversation's root checkpoint.
-            force_refresh_summary: Rebuild summary from scratch.
             allow_background_cold_start: Opt-in flag for the background-first
                 summarization path. When True AND we have a persistable
-                conversation AND there is no existing checkpoint AND the caller
-                did not request a forced rebuild, the manager returns the tail
+                conversation AND there is no existing checkpoint, the manager
+                returns the tail
                 with a "being summarized" notice immediately and schedules the
                 first summary off the critical path. The next turn will hit
                 the checkpoint fast path. Defaults to False so existing call
@@ -807,44 +802,25 @@ class ConversationMemoryManager:
 
         # Checkpoint persistence needs at least one message with a real DB seq.
         has_real_seq = any(message_seq(msg) is not None for msg in history)
-        if conversation_id and has_real_seq and persist_checkpoint:
-            lock_key = f"{conversation_id}:{checkpoint_scope_key}" if checkpoint_scope_key else conversation_id
-            async with self._get_conversation_lock(lock_key):
-                return await self._manage_history_core(
-                    history=history,
-                    conversation_id=conversation_id,
-                    persist_checkpoint=True,
-                    checkpoint_scope_key=checkpoint_scope_key,
-                    force_refresh_summary=force_refresh_summary,
-                    allow_background_cold_start=allow_background_cold_start,
-                    summarize_even_if_under_limit=summarize_even_if_under_limit,
-                    allow_background_checkpoint_refresh=allow_background_checkpoint_refresh,
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    active_model=active_model,
-                    trigger_reason=trigger_reason,
-                    on_background_summarization_scheduled=on_background_summarization_scheduled,
-                    trace_recorder=trace_recorder,
-                    trace_parent_call_id=trace_parent_call_id,
-                )
-
-        return await self._manage_history_core(
-            history=history,
-            conversation_id=conversation_id,
-            persist_checkpoint=persist_checkpoint,
-            checkpoint_scope_key=checkpoint_scope_key,
-            force_refresh_summary=force_refresh_summary,
-            allow_background_cold_start=allow_background_cold_start,
-            summarize_even_if_under_limit=summarize_even_if_under_limit,
-            allow_background_checkpoint_refresh=allow_background_checkpoint_refresh,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            active_model=active_model,
-            trigger_reason=trigger_reason,
-            on_background_summarization_scheduled=on_background_summarization_scheduled,
-            trace_recorder=trace_recorder,
-            trace_parent_call_id=trace_parent_call_id,
-        )
+        needs_lock = bool(conversation_id and has_real_seq and persist_checkpoint)
+        lock_key = f"{conversation_id}:{checkpoint_scope_key}" if checkpoint_scope_key else conversation_id
+        async with self._get_conversation_lock(lock_key) if needs_lock else contextlib.nullcontext():
+            return await self._manage_history_core(
+                history=history,
+                conversation_id=conversation_id,
+                persist_checkpoint=persist_checkpoint,
+                checkpoint_scope_key=checkpoint_scope_key,
+                allow_background_cold_start=allow_background_cold_start,
+                summarize_even_if_under_limit=summarize_even_if_under_limit,
+                allow_background_checkpoint_refresh=allow_background_checkpoint_refresh,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                active_model=active_model,
+                trigger_reason=trigger_reason,
+                on_background_summarization_scheduled=on_background_summarization_scheduled,
+                trace_recorder=trace_recorder,
+                trace_parent_call_id=trace_parent_call_id,
+            )
 
     async def reactive_recovery(
         self,
@@ -878,7 +854,6 @@ class ConversationMemoryManager:
             conversation_id=conversation_id,
             persist_checkpoint=False,
             checkpoint_scope_key=None,
-            force_refresh_summary=False,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             active_model=model,
@@ -893,7 +868,6 @@ class ConversationMemoryManager:
         conversation_id: str | None,
         persist_checkpoint: bool,
         checkpoint_scope_key: str | None,
-        force_refresh_summary: bool,
         allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
         allow_background_checkpoint_refresh: bool = True,
@@ -910,12 +884,13 @@ class ConversationMemoryManager:
         # aggressively to the last ``keep_messages`` and never touches the
         # checkpoint — the proactive trigger owns durable checkpoint state.
         # Outside recovery, skip work while the projected history is still
-        # below the active model's compaction window (and no explicit refresh
-        # was requested). Direct callers that omit ``active_model`` use the
+        # below the active model's compaction window (unless the caller asked
+        # to summarize under the limit). Direct callers that omit
+        # ``active_model`` use the
         # default summarizer model for this local trigger; message count is not
         # a compaction gate in Phase A.
         sizing_history: list[dict[str, Any]] | None = None
-        if not recovery_mode and not force_refresh_summary and not summarize_even_if_under_limit:
+        if not recovery_mode and not summarize_even_if_under_limit:
             trigger_model = active_model or await self._resolve_summary_model()
             _context_window, trigger_tokens = self.config.compaction_limit_for(trigger_model)
             sizing_history = await self.fit_tool_messages_to_model(history, model=trigger_model)
@@ -980,15 +955,14 @@ class ConversationMemoryManager:
         target_covered_count = max(0, recent_first_idx)
 
         # A real (LLM-produced) summary message is prepended this pass exactly
-        # when there are older messages to cover AND summarization is enabled AND
-        # a usable LLM service is present. With summarization disabled or no
-        # ``llm_service``, the older-message paths below return a small notice
+        # when there are older messages to cover AND a usable LLM service is
+        # present. With no ``llm_service``, the older-message paths below return a small notice
         # (or just the tail in recovery) — NOT a ``summary_max_tokens``-sized
         # summary — so the summary reserve must be zero in those cases or it
         # would shrink the tail budget to nothing on small-window models. This
         # boolean is the single source of truth for both the budget reserve and
         # the prepend decision so the two cannot drift.
-        will_prepend_summary = bool(target_covered_count > 0 and self.config.enable_summarization and self.llm_service)
+        will_prepend_summary = bool(target_covered_count > 0 and self.llm_service)
 
         if active_model is not None:
             # The system prefix shares the model window with the summary and the
@@ -1181,7 +1155,6 @@ class ConversationMemoryManager:
                 existing_checkpoint, keep_messages=self.config.keep_messages, summary_model=None
             )
             and existing_checkpoint.summary_text.strip()
-            and not force_refresh_summary
         ):
             # Check if checkpoint is stale (doesn't cover all old messages)
             covered_count = self._count_messages_covered_by_seq(
@@ -1243,7 +1216,7 @@ class ConversationMemoryManager:
         # compaction window. The next turn will hit the checkpoint
         # fast path. When the caller has not opted in (default), fall through
         # to the synchronous summarization path below.
-        if allow_background_cold_start and can_persist and not force_refresh_summary and existing_checkpoint is None:
+        if allow_background_cold_start and can_persist and existing_checkpoint is None:
             await self._schedule_background_summarization(
                 old_msgs=old_msgs,
                 conversation_seqs=body_seqs,
@@ -1269,7 +1242,7 @@ class ConversationMemoryManager:
             summary_result: dict[str, Any] = {
                 "old_message_count": len(old_msgs),
                 "has_checkpoint": existing_checkpoint is not None,
-                "force_refresh": force_refresh_summary,
+                "force_refresh": False,
             }
             with self._trace_capture(
                 trace_recorder,
@@ -1287,7 +1260,6 @@ class ConversationMemoryManager:
                     target_covered_count=target_covered_count,
                     target_covered_seq=target_covered_seq,
                     existing_checkpoint=existing_checkpoint,
-                    force_refresh_summary=force_refresh_summary,
                 )
                 summary_result["summary_chars"] = len(summary_text)
         except HistoryBudgetExceeded:
@@ -1535,7 +1507,6 @@ class ConversationMemoryManager:
                     target_covered_count=target_covered_count,
                     target_covered_seq=target_covered_seq,
                     existing_checkpoint=captured_previous_checkpoint,
-                    force_refresh_summary=False,
                     usage_context=usage_context,
                     material_sink=summary_material,
                 )
@@ -1657,7 +1628,6 @@ class ConversationMemoryManager:
         target_covered_count: int,
         target_covered_seq: int,
         existing_checkpoint: MemoryCheckpoint | None,
-        force_refresh_summary: bool,
         usage_context: LLMUsageContext | None = None,
         material_sink: dict[str, Any] | None = None,
     ) -> str:
@@ -1681,7 +1651,7 @@ class ConversationMemoryManager:
                 material_sink=material_sink,
             )
 
-        if force_refresh_summary or not existing_checkpoint:
+        if not existing_checkpoint:
             return await _rebuild_summary("Building fresh conversation summary")
 
         if not is_memory_checkpoint_compatible(

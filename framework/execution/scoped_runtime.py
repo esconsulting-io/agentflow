@@ -668,17 +668,6 @@ def _model_access_document(effective_config: dict[str, Any]) -> dict[str, Any]:
     return copy.deepcopy(effective_config)
 
 
-def _string_set_field(document: dict[str, Any], *keys: str) -> set[str] | None:
-    for key in keys:
-        value = document.get(key)
-        if value is None:
-            continue
-        if not isinstance(value, list):
-            return set()
-        return {item for item in value if isinstance(item, str) and item and item == item.strip()}
-    return None
-
-
 def _resources_document(effective_config: dict[str, Any]) -> ScopedRuntimeResources:
     resources = effective_config.get(_RESOURCES_KEY)
     if not isinstance(resources, dict):

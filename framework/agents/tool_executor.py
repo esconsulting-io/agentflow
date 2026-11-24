@@ -399,16 +399,6 @@ def _response_part_type_for_dispatch(is_sub_agent: bool) -> str:
     return response_part_type_for_kind(_execution_kind_for_dispatch(is_sub_agent))
 
 
-def _validate_dispatch_role(role: str) -> Literal["tool", "sub_agent"]:
-    if role not in {"tool", "sub_agent"}:
-        raise ValueError(f"Unsupported dispatch role: {role}")
-    return cast(Literal["tool", "sub_agent"], role)
-
-
-def _response_part_type_for_dispatch_role(role: str) -> str:
-    return response_part_type_for_kind(_validate_dispatch_role(role))
-
-
 def _tool_result_retrieval_source_or_none(tool_call_id: str, result: dict[str, Any]) -> str | None:
     if "retrieval_source" not in result:
         return None
@@ -2551,7 +2541,6 @@ class ToolExecutor:
                     conversation_id=context.conversation_id,
                     persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
                     checkpoint_scope_key=checkpoint_scope_key,
-                    force_refresh_summary=False,
                     allow_background_cold_start=proactive_compaction,
                     parent_call_id=context.call_id if is_sub_agent else None,
                     root_call_id=context.root_call_id,

@@ -286,11 +286,6 @@ class Plan(BaseModel):
     conversation_id: str | None = None
     original_query: str | None = None
 
-    def update_version(self) -> None:
-        """Update the version and timestamp."""
-        self.updated_at = datetime.now()
-        self.version += 1
-
 
 class LocationResult(BaseModel):
     """Model for user location detection results."""
