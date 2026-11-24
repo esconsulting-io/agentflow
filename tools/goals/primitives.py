@@ -25,7 +25,7 @@ from framework.services.goal_workflow_primitives import (
 from framework.tools.clean_validation import AppliesWhen, ToolArgumentModel
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.validation import validate_exact_string
-from tools.goals._tool_helpers import _runtime_id, _tool_error
+from tools.goals._tool_helpers import _active_goal_context, _json_object, _tool_error
 from tools.workflows.events import load_workflow_event_catalog
 
 DurationUnit = Literal["seconds", "minutes", "hours", "days"]
@@ -173,14 +173,6 @@ def _event_id_pair(value: str, *, field_name: str, tool_name: str) -> tuple[str,
     return parts[0], parts[1]
 
 
-def _json_object(value: dict[str, Any] | None, field_name: str, tool_name: str) -> dict[str, Any]:
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise _tool_error(tool_name, f"{field_name} must be a JSON object")
-    return dict(value)
-
-
 def _non_empty_json_object(value: dict[str, Any] | None, field_name: str, tool_name: str) -> dict[str, Any]:
     payload = _json_object(value, field_name, tool_name)
     if not payload:
@@ -230,13 +222,8 @@ def _iter_filter_rules(
             yield from _iter_filter_rules(item, path=item_path, tool_name=tool_name)
 
 
-async def _active_goal_context(runtime: ToolRuntimeContext, *, tool_name: str) -> tuple[str, str, str, Any]:
-    conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
-    user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)
-    call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
-    snapshot = await GoalService.get_active_goal(conversation_id)
-    if snapshot is None:
-        raise _tool_error(tool_name, f"{tool_name} requires an active goal in this conversation")
+async def _running_goal_context(runtime: ToolRuntimeContext, *, tool_name: str) -> tuple[str, str, str, Any]:
+    user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     if snapshot.goal.status not in GOAL_ACTIVE_STATUSES:
         raise _tool_error(tool_name, f"Cannot use {tool_name} while the active goal is {snapshot.goal.status!r}")
     return user_id, call_id, conversation_id, snapshot
@@ -707,7 +694,7 @@ async def delay(
         metadata: Optional JSON object with semantic context for the wait.
     """
     tool_name = "delay"
-    user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
+    user_id, call_id, conversation_id, snapshot = await _running_goal_context(runtime, tool_name=tool_name)
     duration_ms = _duration_ms(duration_value, duration_unit, field_name="duration", tool_name=tool_name)
     return await _request_primitive(
         primitive="delay",
@@ -752,7 +739,7 @@ async def wait_until(
 ) -> dict[str, Any]:
     """Wait for one timer, date, or catalogued event signal, then resume the active goal."""
     tool_name = "wait_until"
-    user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
+    user_id, call_id, conversation_id, snapshot = await _running_goal_context(runtime, tool_name=tool_name)
     config = _wait_config(
         wait_type=wait_type,
         duration_value=duration_value,
@@ -819,7 +806,7 @@ async def wait_for_any(
 ) -> dict[str, Any]:
     """Wait for whichever branch happens first, then resume the active goal."""
     tool_name = "wait_for_any"
-    user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
+    user_id, call_id, conversation_id, snapshot = await _running_goal_context(runtime, tool_name=tool_name)
     branch_configs = [_branch_config(branch, index=index, tool_name=tool_name) for index, branch in enumerate(branches)]
     if len({branch["id"] for branch in branch_configs}) != len(branch_configs):
         raise _tool_error(tool_name, "branch ids must be unique")

@@ -13,8 +13,6 @@ from framework.agents.access import agent_is_accessible
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_knowledge_bases
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.models.agent_models import AgentConfig
-from framework.models.prompt_chips import effective_prompt_chips, prompt_chip_source
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
@@ -25,6 +23,7 @@ from framework.services.settings_service import (
     get_settings_service,
 )
 from framework.tools.clean_validation import AppliesWhen
+from tools.settings._agent_values import agent_base_values
 
 _TOOL_NAME = "read_settings"
 _MAX_SECTION_SELECTORS = 3
@@ -359,27 +358,6 @@ def _build_user_values_result(settings: SettingsDocument, paths: tuple[str, ...]
     return ReadUserSettingsValuesResult(values=values)
 
 
-def _agent_base_values(agent: AgentConfig) -> dict[str, JsonValue]:
-    return {
-        "profile.description": agent.description,
-        "profile.icon": agent.icon,
-        "profile.iconColor": agent.icon_color,
-        "response.voice": agent.voice,
-        "response.style": agent.style,
-        "response.verbosity": agent.verbosity,
-        "model.llmConfig": agent.llm_config,
-        "model.memoryPolicy": agent.memory_policy.model_dump(mode="json", by_alias=True),
-        "model.maxTurns": agent.max_turns,
-        "model.keepMessages": agent.keep_messages,
-        "model.enableReflection": agent.enable_reflection,
-        "model.maxReflectionAttempts": agent.max_reflection_attempts,
-        "model.reflectionModel": agent.reflection_model,
-        "context.additionalContext": agent.additional_context,
-        "prompts.promptChips": [chip.model_dump(mode="json") for chip in effective_prompt_chips(agent.prompt_chips)],
-        "prompts.promptChipsSource": prompt_chip_source(agent.prompt_chips),
-    }
-
-
 async def _load_agent_resource_values(db: object, agent_id: str, paths: tuple[str, ...]) -> dict[str, JsonValue]:
     loaders: dict[str, Awaitable[object]] = {}
     if "resources.toolIds" in paths:
@@ -434,7 +412,7 @@ async def _read_agent_values(agent_id: str, paths: tuple[str, ...]) -> ReadAgent
         if agent is None or not agent.is_active or not agent_is_accessible(agent.name, get_auth_principal()):
             raise ToolError("Agent not found or unavailable.", tool_name=_TOOL_NAME)
 
-        values_by_path = _agent_base_values(agent)
+        values_by_path = agent_base_values(agent)
         resource_values, prompt_values = await asyncio.gather(
             _load_agent_resource_values(db, agent_id, paths),
             _load_agent_prompt_values(agent_id, paths),

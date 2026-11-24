@@ -32,7 +32,7 @@ from framework.llm.model_registry import JsonSchemaModelId
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import MemoryPolicy
-from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, effective_prompt_chips
+from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
 from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.catalog import project_prompt_block_ids
@@ -62,6 +62,7 @@ from framework.services.prompt_config_service import (
 from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
 from framework.services.subagent_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
 from framework.tools.clean_validation import AppliesWhen
+from tools.settings._agent_values import agent_base_values
 
 _TOOL_NAME = "edit_settings"
 _MAX_CHANGES = 8
@@ -406,25 +407,6 @@ async def _update_settings(
         raise _error("Unable to update current settings.", "SETTINGS_UPDATE_FAILED", retryable=True) from exc
 
 
-def _agent_base_values(agent: AgentConfig) -> dict[str, JsonValue]:
-    return {
-        "profile.description": agent.description,
-        "profile.icon": agent.icon,
-        "profile.iconColor": agent.icon_color,
-        "response.voice": agent.voice,
-        "response.style": agent.style,
-        "response.verbosity": agent.verbosity,
-        "model.llmConfig": agent.llm_config,
-        "model.memoryPolicy": agent.memory_policy.model_dump(mode="json", by_alias=True),
-        "model.maxTurns": agent.max_turns,
-        "model.enableReflection": agent.enable_reflection,
-        "model.maxReflectionAttempts": agent.max_reflection_attempts,
-        "model.reflectionModel": agent.reflection_model,
-        "context.additionalContext": agent.additional_context,
-        "prompts.promptChips": [chip.model_dump(mode="json") for chip in effective_prompt_chips(agent.prompt_chips)],
-    }
-
-
 async def _load_agent_resource_values(db: Any, agent_id: str, paths: set[str]) -> dict[str, JsonValue]:
     loaders: dict[str, Awaitable[Any]] = {}
     if "resources.toolIds" in paths:
@@ -717,7 +699,7 @@ async def _update_agent_settings(
         db = await get_database()
         validated_resources = dict(edit.resources)
         resource_paths = set(paths) & set(_RESOURCE_FIELD_BY_PATH)
-        before_values = _agent_base_values(agent)
+        before_values = agent_base_values(agent)
         before_values.update(await _load_agent_resource_values(db, agent_id, resource_paths))
 
         async with db.async_session_factory() as session:
@@ -750,7 +732,7 @@ async def _update_agent_settings(
                 raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
             await session.commit()
 
-        after_values = _agent_base_values(updated_agent)
+        after_values = agent_base_values(updated_agent)
         if "tool_ids" in validated_resources:
             after_values.update(await _load_agent_resource_values(db, agent_id, {"resources.toolIds"}))
         if "kb_ids" in validated_resources:

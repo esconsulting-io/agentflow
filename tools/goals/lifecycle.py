@@ -36,7 +36,7 @@ from framework.goals.models import (
 from framework.goals.outbound_actions import DEFAULT_GOAL_AUTONOMY, GOAL_AUTONOMY_METADATA_KEY
 from framework.services.goal_service import ActiveGoalConflictError, GoalNotFoundError, GoalService, GoalServiceError
 from framework.tools.clean_validation import AppliesWhen
-from tools.goals._tool_helpers import _runtime_id, _tool_error
+from tools.goals._tool_helpers import _active_goal_context, _json_object, _runtime_id, _tool_error
 
 ObjectiveInput = Annotated[str, Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)]
 OptionalObjectiveInput = Annotated[str | None, Field(default=None, min_length=1, max_length=OBJECTIVE_MAX_CHARS)]
@@ -208,14 +208,6 @@ def _checkpoint_criterion_updates(
     return updates
 
 
-def _json_object(value: dict[str, Any] | None, *, tool_name: str) -> dict[str, Any]:
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise _tool_error(tool_name, "metadata must be a JSON object")
-    return dict(value)
-
-
 def _optional_summary(value: str | None, *, field_name: str, tool_name: str) -> str | None:
     if value is None:
         return None
@@ -236,16 +228,6 @@ def _goal_deadline(value: datetime | None, *, tool_name: str) -> datetime | None
             "use delay, wait_until, or wait_for_any after the goal is active.",
         )
     return value
-
-
-async def _active_goal_context(runtime: ToolRuntimeContext, *, tool_name: str) -> tuple[str, str, str, Any]:
-    conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
-    user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)
-    call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
-    snapshot = await GoalService.get_active_goal(conversation_id)
-    if snapshot is None:
-        raise _tool_error(tool_name, f"{tool_name} requires an active goal in this conversation")
-    return conversation_id, user_id, call_id, snapshot
 
 
 def _snapshot_response(snapshot: Any) -> dict[str, Any]:
@@ -418,7 +400,7 @@ async def update_goal(
         operating_boundaries: Replacement operating boundaries.
     """
     tool_name = "update_goal"
-    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
+    _user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
     metadata: dict[str, Any] = {}
     boundaries = _optional_summary(operating_boundaries, field_name="operating_boundaries", tool_name=tool_name)
@@ -474,7 +456,7 @@ async def update_goal_journal(
         journal: The complete new journal text (replaces the previous journal).
     """
     tool_name = "update_goal_journal"
-    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
+    _user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
     try:
         updated = await GoalService.update_goal_journal(
@@ -519,7 +501,7 @@ async def cancel_wait(
         metadata: Optional JSON object echoed back in the result.
     """
     tool_name = "cancel_wait"
-    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
+    _user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
     try:
         active_continuations = [
@@ -549,7 +531,7 @@ async def cancel_wait(
         **_snapshot_response(snapshot),
     }
     response["conversation_id"] = conversation_id
-    response["metadata"] = _json_object(metadata, tool_name=tool_name)
+    response["metadata"] = _json_object(metadata, "metadata", tool_name)
     response["triggered_by_id"] = call_id
     return response
 
@@ -659,7 +641,7 @@ async def _record_checkpoint_tool(
     metadata: dict[str, Any] | None,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
+    _user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
     try:
         if outcome == "continue" and snapshot.goal.status == "waiting":
@@ -685,7 +667,7 @@ async def _record_checkpoint_tool(
             evidence=_evidence_inputs(evidence, tool_name=tool_name),
             idempotency_key=f"goal_checkpoint:{tool_name}:{snapshot.goal.id}:{call_id}",
             attention_marker_kind=attention_marker_kind,
-            metadata=_json_object(metadata, tool_name=tool_name),
+            metadata=_json_object(metadata, "metadata", tool_name),
         )
         updated = await GoalService.record_checkpoint(snapshot.goal.id, checkpoint)
     except (ValueError, GoalNotFoundError, GoalServiceError) as exc:
