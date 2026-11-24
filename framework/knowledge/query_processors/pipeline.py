@@ -54,24 +54,6 @@ class QueryPipeline:
         self.processors.append(processor)
         self._processor_names.add(processor_name)
 
-    def remove_processor(self, processor_type: str) -> bool:
-        """
-        Remove a processor by type name.
-
-        Args:
-            processor_type: Name of the processor class to remove
-
-        Returns:
-            True if processor was removed, False if not found
-        """
-        for i, processor in enumerate(self.processors):
-            if processor.__class__.__name__ == processor_type:
-                self.processors.pop(i)
-                self._processor_names.remove(processor_type)
-                return True
-
-        return False
-
     def get_enabled_processors(self) -> list[BaseQueryProcessor]:
         """Get list of enabled processors sorted by priority."""
         enabled = [p for p in self.processors if p.is_enabled()]
@@ -210,24 +192,6 @@ class QueryPipeline:
                     unique_queries.append(query)
 
         return unique_queries
-
-    def get_processor_summary(self) -> dict[str, Any]:
-        """Get a summary of all processors in the pipeline."""
-        return {
-            "total_processors": len(self.processors),
-            "enabled_processors": len(self.get_enabled_processors()),
-            "parallel_processors": len(self.get_parallel_processors()),
-            "sequential_processors": len(self.get_sequential_processors()),
-            "processors": [
-                {
-                    "name": p.__class__.__name__,
-                    "enabled": p.is_enabled(),
-                    "priority": p.get_priority(),
-                    "parallel": p.can_run_parallel(),
-                }
-                for p in self.processors
-            ],
-        }
 
     def __repr__(self) -> str:
         enabled_count = len(self.get_enabled_processors())

@@ -127,9 +127,9 @@ def test_search_timeout_ladder_is_coherent():
     inside a 30s ``KnowledgeBase.search`` ceiling — unreachable layers whose
     failures always surfaced as the generic outer timeout.
     """
-    from framework.knowledge.search_config import get_search_defaults
+    from framework.knowledge.search_config import _load_search_config
 
-    performance = get_search_defaults()["performance"]
+    performance = _load_search_config().performance
 
     query_processing = float(performance["query_processing_llm_timeout"])
     per_query = float(performance["per_query_search_timeout"])
@@ -154,9 +154,9 @@ def test_retrieval_tool_outer_timeout_resolves_from_the_ladder():
     the layer-specific error the ladder documents.
     """
     from framework.knowledge.internals.timeout_utils import TimeoutConfig
-    from framework.knowledge.search_config import get_search_defaults
+    from framework.knowledge.search_config import _load_search_config
 
-    performance = get_search_defaults()["performance"]
+    performance = _load_search_config().performance
     resolved = TimeoutConfig().get_timeout()
 
     assert resolved == float(performance["retrieval_tool_timeout"])

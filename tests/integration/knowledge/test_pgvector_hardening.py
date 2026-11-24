@@ -169,8 +169,6 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows(local_kb_storage):
     await kb.save_to_database()
     await kb_registry.register(kb, auto_initialize=True)
     try:
-        await kb.embedder.initialize()
-
         # First pass: 5 chunks.
         first_chunks = [
             Document(id=f"c{i}", content=f"chunk number {i}", metadata={"chunk_index": i}) for i in range(5)

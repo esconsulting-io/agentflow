@@ -14,8 +14,9 @@ import tempfile
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import tenant_asyncpg_connection
-from framework.knowledge import KnowledgeBase, kb_registry
+from framework.knowledge import kb_registry
 from framework.knowledge.kb_config import KnowledgeBaseSettings
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
 from framework.llm.litellm_service import LiteLLMService
 from framework.services import ServiceRegistry

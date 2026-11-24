@@ -329,9 +329,6 @@ async def test_keyword_search_with_default_mmr_does_not_embed_for_mmr(monkeypatc
     async def _keyword_response(_self, params):
         return SearchResponse(
             results=[Document(id="doc", content="content", metadata={"score": 1.0})],
-            total_found=1,
-            search_time_ms=1.0,
-            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
             query_embedding=None,
         )
 
@@ -360,9 +357,6 @@ async def test_kb_search_filters_managed_files_before_returning_chat_evidence(mo
     async def _keyword_response(_self, params):
         return SearchResponse(
             results=[blocked, allowed],
-            total_found=2,
-            search_time_ms=1.0,
-            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
             query_embedding=None,
         )
 
@@ -397,9 +391,6 @@ async def test_kb_search_pushes_canonical_managed_file_denial_before_top_k(monke
                     metadata={"score": 0.9, "document_id": "doc-allowed"},
                 )
             ],
-            total_found=1,
-            search_time_ms=1.0,
-            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
             query_embedding=None,
         )
 
@@ -435,9 +426,6 @@ async def test_kb_search_pushes_legacy_file_alias_denial_before_top_k(monkeypatc
         captured_denials = params.denied_resource_ids
         return SearchResponse(
             results=[Document(id="chunk-allowed", content="allowed", metadata={"document_id": "doc-allowed"})],
-            total_found=1,
-            search_time_ms=1.0,
-            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
             query_embedding=None,
         )
 
@@ -486,9 +474,6 @@ async def test_hybrid_search_does_not_reorder_branch_fused_results_with_mmr(monk
     async def _hybrid_response(_self, params):
         return SearchResponse(
             results=[exact_lexical, semantic],
-            total_found=2,
-            search_time_ms=1.0,
-            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
             query_embedding=[1.0, 0.0],
         )
 

@@ -39,7 +39,6 @@ from framework.billing.provider_receipts import (
     requires_exact_provider_cost_receipt,
 )
 from framework.context.tool_context import get_tenant_id
-from framework.knowledge.base import BaseEmbedder
 from framework.knowledge.internals.concurrency import semaphore_gather
 from framework.llm.embedding_dimensions import embedding_model_accepts_dimensions, embedding_model_dimension
 from framework.llm.litellm_errors import is_litellm_exception
@@ -157,7 +156,7 @@ async def aembedding_with_exact_provider_receipt(*, single_attempt: bool, **kwar
     return response
 
 
-class LiteLLMEmbedder(BaseEmbedder):
+class LiteLLMEmbedder:
     """
     Embedder using LiteLLM for multi-provider support.
 
@@ -406,9 +405,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 event="embedding.usage_recording_failed",
                 data={"model": resolved_model, "tenant": tenant_id},
             )
-
-    async def initialize(self) -> None:
-        """Initialize embedder (no-op — dimension is resolved from model metadata)."""
 
     async def embed_documents(self, documents: list[str], batch_size: int = 256) -> list[list[float]]:
         """

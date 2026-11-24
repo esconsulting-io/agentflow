@@ -125,15 +125,3 @@ class QueryProcessorError(Exception):
         self.processor_type = processor_type
         self.original_query = original_query
         super().__init__(f"{processor_type}: {message} (query: '{original_query}')")
-
-
-class QueryProcessorTimeout(QueryProcessorError):
-    """Exception raised when query processing times out."""
-
-    pass
-
-
-class QueryProcessorValidationError(QueryProcessorError):
-    """Exception raised when query processing input validation fails."""
-
-    pass

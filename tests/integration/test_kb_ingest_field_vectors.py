@@ -21,7 +21,7 @@ from framework.database.connection import get_async_session
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processors import ContextualChunkProcessor
+from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor
 from framework.knowledge.source_files import (
     SourceFileInput,
     SourceProcessingFailure,

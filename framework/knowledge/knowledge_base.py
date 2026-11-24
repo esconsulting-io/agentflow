@@ -52,7 +52,7 @@ from framework.execution.scoped_runtime import (
 # Import knowledge base components
 from framework.knowledge.base import (
     BaseKnowledgeSource,
-    Document as BaseDocument,
+    Document,
     SourceDocumentUnavailableError,
 )
 from framework.knowledge.chunking import ChunkingStrategy, resolve_chunking_config
@@ -80,8 +80,8 @@ from framework.knowledge.kb_persistence import (
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.processing_status import with_processing_status
-from framework.knowledge.processors import ContextualChunkProcessor, ContextualConfig
-from framework.knowledge.query_rewriters import LLMQueryRewriter
+from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
+from framework.knowledge.query_rewriters.llm_rewriter import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
 from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.knowledge.search_config import get_performance_constant
@@ -133,9 +133,6 @@ _T = TypeVar("_T")
 
 _shared_embedders: dict[tuple[str, str, int], LiteLLMEmbedder] = {}
 
-# Use the Document class from the base module
-Document = BaseDocument
-
 
 def _source_path_is_represented(path: str, indexed_source_files: set[str]) -> bool:
     """True when a configured source path has at least one indexed document.
@@ -154,7 +151,7 @@ def _source_path_is_represented(path: str, indexed_source_files: set[str]) -> bo
 class _ChunkVectors:
     """Contextualized chunks with their content, title, and per-field embeddings, index-aligned."""
 
-    chunks: list[BaseDocument]
+    chunks: list[Document]
     embeddings: list[list[float]]
     title_embeddings: list[list[float] | None] | None
     field_embeddings: dict[str, list[list[float] | None]]
@@ -259,7 +256,6 @@ class KnowledgeBase:
         self._contextual_processor = None
         self._initialized = False
         self._force_rebuild_after_failure = False
-        self._last_rebuild_deleted_chunks = 0
         self._last_build_chunk_count: int | None = None
         self._init_lock = asyncio.Lock()
 
@@ -485,7 +481,7 @@ class KnowledgeBase:
         )
         return False
 
-    def _stamp_cache_fingerprint(self, documents: list[BaseDocument]) -> None:
+    def _stamp_cache_fingerprint(self, documents: list[Document]) -> None:
         cache_fingerprint = build_kb_cache_fingerprint(self)
         for document in documents:
             if isinstance(document.metadata, dict):
@@ -495,7 +491,7 @@ class KnowledgeBase:
     async def _persist_extracted_source_text(
         self,
         source: BaseKnowledgeSource,
-        chunks: list[BaseDocument],
+        chunks: list[Document],
         *,
         source_file: str,
         document_id: str,
@@ -579,7 +575,7 @@ class KnowledgeBase:
 
         return self._embedder
 
-    async def _attach_stored_embeddings(self, documents: list[BaseDocument]) -> None:
+    async def _attach_stored_embeddings(self, documents: list[Document]) -> None:
         """Attach stored vector embeddings for final MMR candidates."""
         if not documents:
             return
@@ -659,8 +655,6 @@ class KnowledgeBase:
                 return
             if not self._db_backed:
                 raise RuntimeError(f"KnowledgeBase '{self.name}' must be persisted before it is initialized")
-
-            await self.embedder.initialize()  # type: ignore[attr-defined]
 
             # The stored chunks' fingerprints are compared with the current settings.
             self._vector_db = self._create_vector_db()
@@ -748,7 +742,7 @@ class KnowledgeBase:
                 return set()
 
             indexed_document_ids: set[str] = set()
-            docs_to_embed: list[BaseDocument] = []
+            docs_to_embed: list[Document] = []
             self._source = (
                 FileKnowledgeSource(
                     paths=list(managed_sources),
@@ -920,7 +914,7 @@ class KnowledgeBase:
                         if crawl_error_count
                         else self.vector_db.replace_all_document_chunks
                     )
-                    self._last_rebuild_deleted_chunks = await publish(document_batches)
+                    await publish(document_batches)
                 elif managed_sources is None:
                     for batch in document_batches:
                         await self.vector_db.add_document_chunks(
@@ -1126,7 +1120,6 @@ class KnowledgeBase:
         self,
         s3_key: str,
         force_reprocess: bool = False,
-        skip_if_exists: bool = False,
         source_file: str | None = None,
         source_record: SourceFileRecord | None = None,
         job_ownership: BatchJobOwnership | None = None,
@@ -1170,22 +1163,14 @@ class KnowledgeBase:
             if not force_reprocess and source_record is None:
                 existing_info = await self.vector_db.get_document_info(document_id)
 
-                should_skip = False
-                if skip_if_exists and existing_info:
-                    should_skip = True
-                    reason = "document exists"
-                elif existing_info and existing_info.get("file_hash") == file_hash:
-                    should_skip = True
-                    reason = "file unchanged (hash match)"
-
-                if should_skip:
+                if existing_info and existing_info.get("file_hash") == file_hash:
                     os.remove(local_path)
                     return {
                         "status": "skipped",
                         "document_id": document_id,
                         "file_hash": file_hash,
-                        "chunk_count": existing_info.get("chunk_count") if existing_info else 0,
-                        "reason": reason,
+                        "chunk_count": existing_info.get("chunk_count"),
+                        "reason": "file unchanged (hash match)",
                     }
 
             source = FileKnowledgeSource(
@@ -1249,7 +1234,7 @@ class KnowledgeBase:
             existing = (
                 source_record.published_generation is not None
                 if source_record
-                else await self.vector_db.document_exists(document_id)
+                else await self.vector_db.get_document_info(document_id) is not None
             )
             status = "updated" if existing else "added"
 
@@ -1311,7 +1296,7 @@ class KnowledgeBase:
         if self._db_backed:
             await self._write_source_paths()
 
-    async def _embed_chunks(self, documents: list[BaseDocument], source_text: Callable[[str], str]) -> _ChunkVectors:
+    async def _embed_chunks(self, documents: list[Document], source_text: Callable[[str], str]) -> _ChunkVectors:
         """Contextualize chunks, then embed their content and every configured field vector.
 
         ``source_text`` returns the extracted document text for a chunk's ``source_file``.
@@ -1324,8 +1309,6 @@ class KnowledgeBase:
         """
         await self._apply_contextual_retrieval(documents, source_text)
         contents = [doc.content.replace("\x00", "\ufffd") for doc in documents]
-
-        await self.embedder.initialize()  # type: ignore[attr-defined]
 
         texts_to_embed = list(contents)
         optional_field_positions: dict[str, list[tuple[int, int]]] = {}
@@ -1391,9 +1374,7 @@ class KnowledgeBase:
             field_embeddings=field_embeddings,
         )
 
-    async def _apply_contextual_retrieval(
-        self, documents: list[BaseDocument], source_text: Callable[[str], str]
-    ) -> None:
+    async def _apply_contextual_retrieval(self, documents: list[Document], source_text: Callable[[str], str]) -> None:
         """Write each chunk's ``context`` field, generated from the extracted document the chunk was cut from.
 
         ``source_text`` returns the extracted document text the source loader published for a ``source_file``.
@@ -1402,7 +1383,7 @@ class KnowledgeBase:
         if processor is None:
             return
 
-        chunks_by_source: dict[str, list[BaseDocument]] = defaultdict(list)
+        chunks_by_source: dict[str, list[Document]] = defaultdict(list)
         for doc in documents:
             source_file = doc.metadata.get("source_file")
             if not isinstance(source_file, str) or not source_file:

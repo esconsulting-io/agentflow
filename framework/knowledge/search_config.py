@@ -6,7 +6,7 @@ This module provides the same YAML-based configuration approach you suggested,
 extending your existing configuration system for search constants.
 """
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from enum import Enum
 import os
 from typing import Any
@@ -56,7 +56,6 @@ class SearchConfig:
     fusion_algorithms: dict[str, FusionConfig]
     scoring: dict[str, float]
     performance: dict[str, float]
-    tokenization: dict[str, Any]
     global_defaults: dict[str, Any]
 
 
@@ -96,7 +95,6 @@ def _load_search_config() -> SearchConfig:
         # Parse other sections
         scoring = yaml_config.get("scoring", {})
         performance = yaml_config.get("performance", {})
-        tokenization = yaml_config.get("tokenization", {})
         global_defaults = yaml_config.get("global_search_defaults", {})
 
         config = SearchConfig(
@@ -104,7 +102,6 @@ def _load_search_config() -> SearchConfig:
             fusion_algorithms=fusion_algorithms,
             scoring=scoring,
             performance=performance,
-            tokenization=tokenization,
             global_defaults=global_defaults,
         )
 
@@ -131,7 +128,6 @@ def _create_fallback_config() -> SearchConfig:
         fusion_algorithms={"reciprocal_rank_fusion": FusionConfig(k_parameter=60)},
         scoring={"context_score_decay": 0.8},
         performance={"default_search_timeout": 25.0, "max_concurrent_searches": 1},
-        tokenization={"min_token_length": 2, "default_case_conversion": True},
         global_defaults={
             "similarity_threshold": 0.45,
             "top_k": 5,
@@ -181,24 +177,6 @@ def get_global_mmr_lambda(default: float = 0.5) -> float:
     """Get global default for MMR lambda."""
     config = _load_search_config()
     return float(config.global_defaults.get("mmr_lambda", default))
-
-
-def get_search_defaults() -> dict[str, Any]:
-    """
-    Return the loaded search defaults as a JSON-serializable dict.
-
-    This is intentionally a small "read-only config" surface to support an API endpoint
-    and reduce duplicated defaulting logic across clients.
-    """
-    config = _load_search_config()
-    return {
-        "search_quality_presets": {k: asdict(v) for k, v in (config.quality_presets or {}).items()},
-        "fusion_algorithms": {k: asdict(v) for k, v in (config.fusion_algorithms or {}).items()},
-        "scoring": dict(config.scoring or {}),
-        "performance": dict(config.performance or {}),
-        "tokenization": dict(config.tokenization or {}),
-        "global_search_defaults": dict(config.global_defaults or {}),
-    }
 
 
 # ============ UTILITY FUNCTIONS ============

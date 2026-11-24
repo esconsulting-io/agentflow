@@ -6,7 +6,6 @@ smaller, focused components that each handle a specific responsibility.
 """
 
 import asyncio
-import time
 from typing import TYPE_CHECKING, Any, cast
 
 from framework.knowledge.base import Document
@@ -80,8 +79,7 @@ class QueryProcessor:
         if request.enable_query_rewrite and not self.kb.query_rewriter:
             # User opted in but the LLM service isn't registered. Don't fail
             # the search — surface the no-op so the caller can see what
-            # happened in `processing_metadata`/`SearchResponse.debug_info`
-            # and (for multi-KB) `advanced_features.query_rewrite_skipped`.
+            # happened in `processing_metadata` and (for multi-KB) `advanced_features.query_rewrite_skipped`.
             logger.warning(
                 "enable_query_rewrite=True but no llm_service is registered; "
                 "skipping query rewrite. Register an LLM service via "
@@ -148,12 +146,10 @@ class QueryProcessor:
         This method builds a temporary pipeline with processors enabled based on
         the request flags (`enable_hyde`, `enable_query_expansion`).
         """
-        from framework.knowledge.query_processors import (
-            HyDEProcessor,
-            MultiQueryProcessor,
-            QueryPipeline,
-            QueryProcessorConfig,
-        )
+        from framework.knowledge.query_processors.base import QueryProcessorConfig
+        from framework.knowledge.query_processors.hyde import HyDEProcessor
+        from framework.knowledge.query_processors.multi_query import MultiQueryProcessor
+        from framework.knowledge.query_processors.pipeline import QueryPipeline
         from framework.services.service_registry import ServiceRegistry
 
         # Build a pipeline with processors based on request flags
@@ -481,7 +477,7 @@ class SearchExecutor:
                     threshold=threshold,
                     query=query,
                     search_type=search_type.value,
-                    metadata_filters=request.get_enhanced_filters(),
+                    metadata_filters=request.metadata_filters,
                     denied_resource_ids=request.denied_resource_ids,
                     alpha=request.alpha,
                     rrf_k=request.rrf_k,
@@ -690,8 +686,6 @@ class SearchOrchestrator:
         Raises:
             SearchError: If search fails critically
         """
-        start_time = time.monotonic()
-
         self._validate_rerank_request(request)
         await self._ensure_initialized()
 
@@ -711,32 +705,7 @@ class SearchOrchestrator:
 
         final_documents = await self.result_processor.process_results(search_results, request, processed_query)
 
-        search_time = (time.monotonic() - start_time) * 1000
-
-        response = SearchResponse(
-            results=final_documents,
-            total_found=len(search_results),
-            search_time_ms=search_time,
-            query_processing=processed_query,
-            query_embedding=primary_embedding,
-            processing_steps=processed_query.processing_steps,
-        )
-
-        response.add_debug_info("search_queries_count", len(search_queries))
-        response.add_debug_info("raw_results_count", len(search_results))
-        response.add_debug_info("kb_name", self.kb.name)
-
-        # Surface skip reasons (if any) so callers can detect silent no-ops
-        # without having to inspect processing_metadata.
-        rewrite_skip_meta = processed_query.processing_metadata.get("query_rewrite_skipped")
-        if rewrite_skip_meta:
-            response.add_debug_info("query_rewrite_skipped", rewrite_skip_meta.get("reason"))
-
-        pipeline_skip_meta = processed_query.processing_metadata.get("pipeline_processing_skipped")
-        if pipeline_skip_meta:
-            response.add_debug_info("pipeline_processing_skipped", pipeline_skip_meta)
-
-        return response
+        return SearchResponse(results=final_documents, query_embedding=primary_embedding)
 
     def _validate_rerank_request(self, request: SearchParams) -> None:
         if request.rerank is not True or self.kb.reranker:

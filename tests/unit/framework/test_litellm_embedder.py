@@ -21,25 +21,21 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
         ("custom/unknown-embedder", None),
     ],
 )
-async def test_initialize_uses_static_model_dimension_without_probe(
+async def test_construction_uses_static_model_dimension_without_probe(
     monkeypatch, model: str, expected_dimension: int | None
 ):
-    embedder = LiteLLMEmbedder(model=model)
-    probe_mock = AsyncMock(side_effect=AssertionError("initialize() must not call external embedding API"))
+    probe_mock = AsyncMock(side_effect=AssertionError("dimension resolution must not call the external embedding API"))
     monkeypatch.setattr("framework.knowledge.embedders.litellm_embedder.litellm.aembedding", probe_mock)
-
-    await embedder.initialize()
+    embedder = LiteLLMEmbedder(model=model)
 
     probe_mock.assert_not_awaited()
     assert embedder.get_embedding_dimension() == expected_dimension
 
 
 async def test_explicit_dimensions_override_model_default_without_probe(monkeypatch):
-    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-large", dimensions=256)
-    probe_mock = AsyncMock(side_effect=AssertionError("initialize() must not call external embedding API"))
+    probe_mock = AsyncMock(side_effect=AssertionError("dimension resolution must not call the external embedding API"))
     monkeypatch.setattr("framework.knowledge.embedders.litellm_embedder.litellm.aembedding", probe_mock)
-
-    await embedder.initialize()
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-large", dimensions=256)
 
     probe_mock.assert_not_awaited()
     assert embedder.get_embedding_dimension() == 256

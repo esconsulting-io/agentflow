@@ -687,19 +687,6 @@ class PGVectorDB:
                 "updated_at": row["updated_at"],
             }
 
-    async def document_exists(self, document_id: str) -> bool:
-        """
-        Check if a document is already indexed.
-
-        Args:
-            document_id: Document identifier
-
-        Returns:
-            True if document has chunks in the database
-        """
-        info = await self.get_document_info(document_id)
-        return info is not None
-
     async def list_documents(self) -> list[dict[str, Any]]:
         """
         List all documents in this KB with their metadata.

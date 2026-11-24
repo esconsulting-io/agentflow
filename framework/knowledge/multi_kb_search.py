@@ -294,8 +294,7 @@ async def search_multiple_kbs(
     # Surface LLM-dependent processor skips so callers see silent no-ops.
     # The orchestrator skips query_rewrite/hyde/query_expansion when
     # ServiceRegistry has no "llm_service" registered; check here so the
-    # signal is visible in the multi-KB response without inspecting each
-    # underlying SearchResponse.debug_info.
+    # signal is visible in the multi-KB response.
     from framework.services.service_registry import ServiceRegistry
 
     if not ServiceRegistry.has("llm_service"):

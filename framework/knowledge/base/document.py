@@ -18,26 +18,6 @@ class Document(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for serialization."""
-        return self.model_dump() if hasattr(self, "model_dump") else self.dict()
-
-    @classmethod
-    def from_document_like(cls, document_like: Any) -> "Document":
-        """
-        Convert from a document-like object.
-
-        Args:
-            document_like: Document-like object with id, content, metadata attributes
-
-        Returns:
-            Document instance
-        """
-        doc_id = getattr(document_like, "id", str(uuid.uuid4()))
-        content = getattr(document_like, "content", "")
-        metadata = dict(getattr(document_like, "metadata", {}) or {})
-        return cls(id=doc_id, content=content, metadata=metadata)
-
     def __str__(self) -> str:
         """String representation showing a content preview."""
         content_preview = self.content[:100] + "..." if len(self.content) > 100 else self.content

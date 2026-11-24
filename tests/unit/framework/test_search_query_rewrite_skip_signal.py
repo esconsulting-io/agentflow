@@ -6,7 +6,7 @@ but the ``ServiceRegistry`` had no ``llm_service`` registered,
 ``QueryProcessor._should_use_query_rewrite`` returned ``False`` and the search
 proceeded without rewriting — with no signal back to the caller. The fix logs
 a warning, records ``query_rewrite_skipped`` in the orchestrator's processing
-metadata + ``SearchResponse.debug_info``, and surfaces an
+metadata, and surfaces an
 ``llm_processors_skipped`` block in ``multi_kb_search`` advanced_features.
 """
 
@@ -58,28 +58,6 @@ async def test_query_rewrite_skipped_recorded_in_processing_metadata():
     # Query should still pass through unchanged — search must not fail.
     assert queries == ["hello"]
     assert processed.processed_query == "hello"
-
-
-@pytest.mark.asyncio
-async def test_query_rewrite_skip_surfaces_in_search_response_debug_info():
-    """SearchOrchestrator.search() must expose query_rewrite_skipped in debug_info."""
-    from framework.knowledge.search_orchestrator import SearchOrchestrator
-
-    kb = _build_kb_without_llm_service()
-    kb._initialized = True
-
-    # Stub out the executor + result processor: we don't care about ranking
-    # here, just that the skip is surfaced in the SearchResponse metadata.
-    fake_doc = Document(id="d1", content="x", metadata={"score": 0.5, "source": "semantic"})
-
-    orchestrator = SearchOrchestrator(kb)
-    orchestrator.search_executor.execute_searches = AsyncMock(return_value=([], None))
-    orchestrator.result_processor.process_results = AsyncMock(return_value=[fake_doc])
-
-    request = SearchParams(query="hello", enable_query_rewrite=True)
-    response = await orchestrator.search(request)
-
-    assert response.debug_info.get("query_rewrite_skipped") == "no_llm_service"
 
 
 def test_query_rewrite_still_runs_when_llm_service_registered():

@@ -180,10 +180,6 @@ class SearchParams:
         object.__setattr__(self, "top_k", validated["top_k"])
         object.__setattr__(self, "neighboring_chunks_count", validated["context_window"])
 
-    def get_enhanced_filters(self) -> dict[str, Any] | None:
-        """Get metadata filters for the search."""
-        return self.metadata_filters
-
     def get_expanded_top_k(self, expansion_factor: int | None = None) -> int:
         """Get top_k with expansion factor for processing."""
         from framework.knowledge.search_config import SearchQuality, get_search_preset
@@ -192,28 +188,6 @@ class SearchParams:
             preset = get_search_preset(SearchQuality.BALANCED)
             expansion_factor = preset.top_k_expansion_factor
         return self.top_k * expansion_factor
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for logging and debugging."""
-        query_preview = self.query[:100] + "..." if len(self.query) > 100 else self.query
-        return {
-            "query": query_preview,
-            "top_k": self.top_k,
-            "similarity_threshold": self.similarity_threshold,
-            "search_type": str(self.search_type.value)
-            if isinstance(self.search_type, SearchType)
-            else str(self.search_type),
-            "enable_query_expansion": self.enable_query_expansion,
-            "enable_hyde": self.enable_hyde,
-            "enable_surrounding_chunks": self.enable_surrounding_chunks,
-            "neighboring_chunks_count": self.neighboring_chunks_count,
-            "enable_mmr": self.enable_mmr,
-            "has_metadata_filters": bool(self.get_enhanced_filters()),
-        }
-
-
-# Backwards compatibility alias
-SearchRequest = SearchParams
 
 
 @dataclass
@@ -284,46 +258,7 @@ class SearchResult:
 
 @dataclass
 class SearchResponse:
-    """
-    Complete search response with results and metadata.
-    """
+    """Search results plus the primary query embedding, which MMR reuses."""
 
     results: list[Document]
-    total_found: int
-    search_time_ms: float
-    query_processing: ProcessedQuery
-    query_embedding: list[float] | None = None  # Cached for MMR reuse
-    processing_steps: list[str] = field(default_factory=list)
-    warning_messages: list[str] = field(default_factory=list)
-    debug_info: dict[str, Any] = field(default_factory=dict)
-
-    def add_warning(self, message: str):
-        """Add a warning message to the response."""
-        self.warning_messages.append(message)
-
-    def add_debug_info(self, key: str, value: Any):
-        """Add debug information to the response."""
-        self.debug_info[key] = value
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for API responses."""
-        return {
-            "results": [
-                {
-                    "id": doc.id,
-                    "content": (doc.content[:200] + "..." if len(doc.content) > 200 else doc.content),
-                    "score": doc.metadata.get("score"),
-                    "source_type": doc.metadata.get("source_type", "unknown"),
-                }
-                for doc in self.results
-            ],
-            "total_found": self.total_found,
-            "search_time_ms": self.search_time_ms,
-            "processing_steps": self.processing_steps,
-            "warnings": self.warning_messages,
-            "query_info": {
-                "original": self.query_processing.original_query,
-                "processed": self.query_processing.processed_query,
-                "processing_steps": self.query_processing.processing_steps,
-            },
-        }
+    query_embedding: list[float] | None = None
