@@ -241,15 +241,6 @@ async def _write_distributed_active_call(
     return True
 
 
-async def _renew_distributed_active_call(call_id: str, generation: str) -> bool:
-    redis = await _get_redis()
-    if redis is None:
-        raise ConnectionError("Active-call lease renewal is unavailable")
-    key = _active_key(call_id)
-    renewed = await redis.eval(_RENEW_ACTIVE_LUA, 1, key, generation, _DISTRIBUTED_ACTIVE_LEASE_SECONDS)
-    return renewed == 1
-
-
 async def _retire_distributed_active_call(call_id: str, generation: str | None) -> None:
     """Delete only this registration's activity key, never a replacement's."""
     redis = await _get_redis()
@@ -866,29 +857,6 @@ async def wait_for_call_inactive(
                 raise OperationCancelled(call_id, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
             return False
         await asyncio.sleep(min(float(poll_interval), remaining))
-
-
-async def is_call_cancelled(call_id: str) -> bool:
-    """Check if a call has been cancelled."""
-    async with _ACTIVE_CALLS_LOCK:
-        active = ACTIVE_CALLS.get(call_id)
-        locally_cancelled = active is not None and active.token.is_set()
-        generation = active.generation if active is not None else None
-    if locally_cancelled:
-        return True
-    try:
-        return (
-            await _distributed_cancel_outcome(
-                call_id,
-                generation,
-                tenant=active.tenant if active is not None else None,
-                user_id=active.user_id if active is not None else None,
-            )
-            is not None
-        )
-    except Exception as exc:  # noqa: BLE001 — Redis cancellation visibility is best-effort
-        logger.debug(f"Distributed cancellation lookup failed for {call_id}: {exc}")
-        return False
 
 
 async def cleanup_stale_calls(max_age_seconds: int = DEFAULT_STALE_CALL_MAX_AGE_SECONDS) -> list[str]:

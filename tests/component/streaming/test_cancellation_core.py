@@ -22,7 +22,6 @@ from framework.cancellation import (
     cancel_call,
     deregister_call,
     get_active_calls,
-    is_call_cancelled,
     queue_call_cancellation,
     register_call,
     wait_for_call_inactive,
@@ -197,20 +196,17 @@ class TestCancellationCore:
 
     @pytest.mark.asyncio
     async def test_cancel_call(self):
-        """Test call cancellation sets the token and is_call_cancelled returns True."""
+        """Test call cancellation sets the token."""
         call_id = "test-call-789"
 
         token = await register_call(call_id)
         assert not token.is_set()
-        assert await is_call_cancelled(call_id) is False
 
         result = await cancel_call(call_id)
         assert result is True
         assert token.is_set()
-        assert await is_call_cancelled(call_id) is True
 
         assert await cancel_call("non-existent-call") is False
-        assert await is_call_cancelled("non-existent") is False
 
     @pytest.mark.asyncio
     async def test_cancel_all_calls(self):
@@ -226,7 +222,6 @@ class TestCancellationCore:
 
         for call_id in call_ids:
             assert tokens[call_id].is_set()
-            assert await is_call_cancelled(call_id) is True
 
         # Deregister (not a local-only ``ACTIVE_CALLS.clear()``) so the
         # distributed active-call keys are removed too — otherwise
@@ -255,7 +250,7 @@ class TestCancellationCore:
         assert await cancel_call("remote-call", tenant="tenant-b", user_id="user-a") is False
 
         assert await cancel_call("remote-call", tenant="tenant-a", user_id="user-a") is True
-        assert await is_call_cancelled("remote-call") is True
+        assert await redis.get(cancellation_module._cancel_key("remote-call")) is not None
 
     @pytest.mark.asyncio
     async def test_wait_for_call_inactive_keeps_waiting_for_distributed_settlement(self, monkeypatch):
@@ -592,7 +587,6 @@ class TestCancellationCore:
         try:
             await asyncio.sleep(0)
             assert token.is_set() is False
-            assert await is_call_cancelled("call-reused") is False
         finally:
             await deregister_call("call-reused")
 

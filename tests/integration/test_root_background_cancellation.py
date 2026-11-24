@@ -196,7 +196,7 @@ async def test_real_redis_activity_lease_is_generation_fenced_and_keeps_stop_tom
         assert 0 < await redis.ttl(active_key) <= lease
         assert await cancellation.queue_call_cancellation(call_id, **owner)
         await redis.expire(active_key, 0)
-        assert await cancellation._renew_distributed_active_call(call_id, "old") is False
+        assert await redis.eval(cancellation._RENEW_ACTIVE_LUA, 1, active_key, "old", lease) == 0
         assert await redis.get(active_key) is None
 
         assert await cancellation._write_distributed_active_call(
@@ -204,7 +204,7 @@ async def test_real_redis_activity_lease_is_generation_fenced_and_keeps_stop_tom
         )
         await cancellation._retire_distributed_active_call(call_id, "old")
         assert await redis.get(active_key) is not None
-        assert await cancellation._renew_distributed_active_call(call_id, "replacement") is True
+        assert await redis.eval(cancellation._RENEW_ACTIVE_LUA, 1, active_key, "replacement", lease) == 1
         await cancellation._retire_distributed_active_call(call_id, "replacement")
         assert await redis.get(active_key) is None
         assert await redis.get(cancel_key) is not None
