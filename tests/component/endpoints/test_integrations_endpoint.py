@@ -499,8 +499,8 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch, _stub_native_i
         ],
     }
     assert {integration_id for integration_id, item in by_id.items() if not item["testable"]} == set()
-    assert (by_id["openweather"]["capabilities"], by_id["youtube"]["capabilities"]) == (
-        ["current_weather", "weather_forecast"],
+    assert (by_id["perplexity"]["capabilities"], by_id["youtube"]["capabilities"]) == (
+        ["web_search"],
         ["video_search", "video_details"],
     )
     service.list_integration_status.assert_awaited_once_with("tenant-a")

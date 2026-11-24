@@ -363,11 +363,11 @@ class TestToolDecorator:
                 """Fixture invalid integration dependency tool."""
                 return "ok"
 
-        with pytest.raises(ValueError, match="Integration 'openweather' does not declare capability 'weather'"):
+        with pytest.raises(ValueError, match="Integration 'youtube' does not declare capability 'weather'"):
 
             @tool(
                 name="undeclared_capability_dependency_tool",
-                integration_dependencies=({"provider_id": "openweather", "capability": "weather"},),
+                integration_dependencies=({"provider_id": "youtube", "capability": "weather"},),
             )
             async def undeclared_capability_dependency_tool() -> str:
                 """Fixture dependency on a capability its integration does not declare."""

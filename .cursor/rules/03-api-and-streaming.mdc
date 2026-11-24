@@ -379,7 +379,7 @@ Every customer-facing route lives under **`/api/v1`**.
 ## LLM & External API Key Configuration
 - `/api/v1/llm/config` is a single CRUD endpoint that handles both BYO LLM provider keys and tenant-scoped external
   tool API keys (Perplexity, Exa, Parallel, NewsAPI, X bearer token, Reddit (`reddit_client_id` / `reddit_client_secret` /
-  `reddit_user_agent`), TheirStack, TechnologyChecker, OpenCorporates, OpenWeather, YouTube). The request
+  `reddit_user_agent`), TheirStack, TechnologyChecker, OpenCorporates, YouTube). The request
   `provider` field is normalized; external providers route through
   `framework/services/tenant_external_api_key_service.py`, while LLM providers continue through
   `framework/services/tenant_llm_service.py`. Configuration responses include `provider_type` of `"llm"` or

@@ -180,7 +180,7 @@ When a tool should remain inline below a domain-specific row count, pass a stric
 Retrieval and `get_cached_result` remain `cache="never"` so cache reads are never recursively cached.
 
 External-API-key-aware tools (Perplexity, Exa, Parallel, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
-OpenCorporates, OpenWeather, YouTube) resolve credentials through
+OpenCorporates, YouTube) resolve credentials through
 `framework/services/tenant_external_api_key_service.py` so a tenant-supplied override stored via
 `/api/v1/llm/config` (provider type `external`) takes precedence over the process-level `*_API_KEY` env vars;
 tools fall back to the platform key when no tenant override is set.

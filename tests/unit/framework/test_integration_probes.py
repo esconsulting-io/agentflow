@@ -185,7 +185,6 @@ def test_integration_probes_registry_covers_every_probe():
         "theirstack",
         "technologychecker",
         "opencorporates",
-        "openweather",
         "youtube",
         "alpaca",
     }
@@ -229,7 +228,6 @@ _SIMPLE_PROBE_CASES = [
     ("newsapi", {"api_key": _SECRET_MARKER}),
     ("x_bearer_token", {"api_key": _SECRET_MARKER}),
     ("theirstack", {"api_key": _SECRET_MARKER}),
-    ("openweather", {"api_key": _SECRET_MARKER}),
 ]
 
 
@@ -539,7 +537,6 @@ _CREDS_BY_INTEGRATION: dict[str, dict[str, str]] = {
     "theirstack": {"api_key": _SECRET_MARKER},
     "technologychecker": {"api_key": _SECRET_MARKER},
     "opencorporates": {"api_key": _SECRET_MARKER},
-    "openweather": {"api_key": _SECRET_MARKER},
     "youtube": {"api_key": _SECRET_MARKER},
 }
 

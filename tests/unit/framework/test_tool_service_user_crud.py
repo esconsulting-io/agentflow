@@ -259,7 +259,7 @@ async def test_update_tool_persists_integration_dependencies(monkeypatch: pytest
     result = await ToolService.update_tool(
         "tool-1",
         configuration_patch={
-            "integration_dependencies": [{"provider_id": "openweather", "capability": "current_weather"}],
+            "integration_dependencies": [{"provider_id": "youtube", "capability": "video_search"}],
         },
         expected_version=3,
     )
@@ -270,10 +270,10 @@ async def test_update_tool_persists_integration_dependencies(monkeypatch: pytest
     )
     assert json.loads(params["configuration"])["integration_dependencies"] == [
         {
-            "provider_id": "openweather",
+            "provider_id": "youtube",
             "required": True,
             "visibility": "catalog",
-            "capability": "current_weather",
+            "capability": "video_search",
         }
     ]
 

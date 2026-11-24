@@ -401,24 +401,6 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
             ),
         ),
     ),
-    "openweather": IntegrationManifest(
-        provider_id="openweather",
-        display_name="OpenWeather",
-        category="weather",
-        description="Current weather and forecast tools.",
-        auth_scheme="api_key",
-        docs_url="https://openweathermap.org/api",
-        probe=_probe("openweather"),
-        capabilities=("current_weather", "weather_forecast"),
-        fields=(
-            _field(
-                key_id="openweather",
-                display_name="API key",
-                env_vars=("OPENWEATHER_API_KEY",),
-                description="The API key from your OpenWeather account.",
-            ),
-        ),
-    ),
     "perplexity": IntegrationManifest(
         provider_id="perplexity",
         display_name="Perplexity",
@@ -731,7 +713,6 @@ _PROVIDER_ALIASES = {
     "technology_checker": "technologychecker",
     "technologychecker_api_key": "technologychecker",
     "opencorporates_api_key": "opencorporates",
-    "openweather_api_key": "openweather",
     "google_api_key": "youtube",
     "youtube_api_key": "youtube",
     "alpaca": "alpaca_api_key_id",

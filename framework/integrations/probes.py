@@ -320,29 +320,6 @@ async def _probe_opencorporates(credentials: dict[str, str]) -> ProbeResult:
     return _classify("OpenCorporates", response.status_code)
 
 
-async def _probe_openweather(credentials: dict[str, str]) -> ProbeResult:
-    """Validate an OpenWeather key via a single current-weather lookup.
-
-    Sends the key as the ``appid`` query param to
-    ``https://api.openweathermap.org/data/2.5/weather``. A bad key returns 401.
-    """
-    if "api_key" not in credentials:
-        return _missing_field("OpenWeather", "api_key")
-    api_key = credentials["api_key"]
-    params = {"q": "London", "appid": api_key}
-    headers = {"User-Agent": "AgentFlow-Weather-Tool/1.0"}
-    try:
-        async with _new_client() as client:
-            response = await client.get(
-                "https://api.openweathermap.org/data/2.5/weather",
-                params=params,
-                headers=headers,
-            )
-    except _PROBE_TRANSPORT_ERRORS:
-        return _unreachable("OpenWeather")
-    return _classify("OpenWeather", response.status_code)
-
-
 # YouTube 403 reasons that mean "the key authenticated but the request was
 # throttled/over quota", not "the key is invalid". Google surfaces these in the
 # JSON error body's ``errors[].reason``.
@@ -437,7 +414,6 @@ INTEGRATION_PROBES: dict[str, ProbeFn] = {
     "theirstack": _probe_theirstack,
     "technologychecker": _probe_technologychecker,
     "opencorporates": _probe_opencorporates,
-    "openweather": _probe_openweather,
     "youtube": _probe_youtube,
 }
 
