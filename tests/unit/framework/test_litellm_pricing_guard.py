@@ -370,7 +370,6 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
     svc.request_timeout = 60
     svc.enable_cost_tracking = False
     svc.enable_token_counting = False
-    svc.enable_overhead_monitoring = False
     svc._llm_semaphore = asyncio.BoundedSemaphore(1)
     secret = "provider-test-secret"
     span_context = FakeSpanContext()
@@ -396,7 +395,7 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
         patch("framework.llm.litellm_service.start_span", return_value=span_context),
-        patch("framework.llm.litellm_service._record_failed_provider_attempt", new=AsyncMock()) as failed_attempt,
+        patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
         patch(
             "framework.llm.litellm_service.litellm.acompletion",
             new=AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}")),
@@ -421,7 +420,6 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
     payload = failed_attempt.await_args.kwargs
     assert payload["provider_started"] is True
     assert payload["error_type"] == "RuntimeError"
-    assert payload["provider_request_id"].startswith("agentflow-")
     assert dispatches == [None]
 
 
@@ -434,7 +432,6 @@ async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_s
     svc.request_timeout = 60
     svc.enable_cost_tracking = False
     svc.enable_token_counting = False
-    svc.enable_overhead_monitoring = False
     svc._llm_semaphore = asyncio.BoundedSemaphore(1)
     dispatches = []
     credential_result = AsyncMock(return_value=_resolved_credentials())
@@ -509,7 +506,6 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
     svc.request_timeout = 60
     svc.enable_cost_tracking = False
     svc.enable_token_counting = False
-    svc.enable_overhead_monitoring = False
     svc._llm_semaphore = asyncio.BoundedSemaphore(1)
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
@@ -528,7 +524,7 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.llm.litellm_service._record_failed_provider_attempt", new=AsyncMock()) as failed_attempt,
+        patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
         patch("framework.llm.litellm_service.install_shared_http_client"),
         patch("framework.llm.litellm_service.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
@@ -558,7 +554,6 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
     payload = failed_attempt.await_args.kwargs
     assert payload["error_type"] == "StreamNotConsumed"
     assert payload["provider_started"] is True
-    assert payload["provider_request_id"].startswith("agentflow-")
     assert raw_stream.closed is True
     assert span_context.exited is True
     finish_span.assert_called_once()
@@ -596,7 +591,6 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
     svc.request_timeout = 60
     svc.enable_cost_tracking = False
     svc.enable_token_counting = False
-    svc.enable_overhead_monitoring = False
     svc._llm_semaphore = asyncio.BoundedSemaphore(1)
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
@@ -616,7 +610,7 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.litellm_service._record_failed_provider_attempt",
+            "framework.llm.litellm_service.record_provider_attempt_failure",
             new=AsyncMock(side_effect=RuntimeError("settlement failed")),
         ),
         patch("framework.llm.litellm_service.install_shared_http_client"),
@@ -680,7 +674,6 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
     svc.request_timeout = 60
     svc.enable_cost_tracking = False
     svc.enable_token_counting = False
-    svc.enable_overhead_monitoring = False
     svc._llm_semaphore = asyncio.BoundedSemaphore(1)
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
@@ -699,7 +692,7 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.llm.litellm_service._record_failed_provider_attempt", new=AsyncMock()) as failed_attempt,
+        patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
         patch("framework.llm.litellm_service.install_shared_http_client"),
         patch("framework.llm.litellm_service.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
@@ -727,7 +720,6 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
     payload = failed_attempt.await_args.kwargs
     assert payload["error_type"] == "StreamNotConsumed"
     assert payload["provider_started"] is True
-    assert payload["provider_request_id"].startswith("agentflow-")
     assert raw_stream.closed is True
     assert span_context.exited is True
     finish_span.assert_called_once()
@@ -1053,7 +1045,7 @@ async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
     }
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         await svc._record_stream_usage_accounting(

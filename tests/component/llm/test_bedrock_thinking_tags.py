@@ -24,7 +24,7 @@ async def _collect_wrapped_chunks(
     visible_text = ""
     reasoning_text = ""
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for chunk in service._wrap_stream_with_metrics(
@@ -72,7 +72,6 @@ async def _run_non_stream_completion_message(message: SimpleNamespace) -> Simple
     service = LiteLLMService()
     service.enable_cost_tracking = False
     service.enable_token_counting = False
-    service.enable_overhead_monitoring = False
 
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
@@ -88,7 +87,7 @@ async def _run_non_stream_completion_message(message: SimpleNamespace) -> Simple
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
@@ -207,7 +206,7 @@ async def test_bedrock_streaming_reasoning_tags_are_annotated_to_llmobs() -> Non
     service.enable_token_counting = False
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         patch("framework.llm.litellm_service.annotate_llmobs_span", side_effect=capture_llmobs_output),
         patch("framework.observability.llmobs.llmobs_capture_content_enabled", return_value=True),
@@ -372,7 +371,7 @@ async def test_bedrock_partial_tag_buffering_does_not_emit_empty_chunks() -> Non
 
     visible_text = ""
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for chunk in service._wrap_stream_with_metrics(

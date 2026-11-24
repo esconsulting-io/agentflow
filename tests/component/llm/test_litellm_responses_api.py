@@ -93,7 +93,7 @@ def mocked_non_stream_responses(
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
@@ -1373,7 +1373,7 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service.finish_llm_span"),
             patch("framework.llm.litellm_service.annotate_llmobs_span"),
             patch("framework.llm.litellm_service.start_span"),
-            patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
             patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
@@ -1449,7 +1449,7 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service.finish_llm_span"),
             patch("framework.llm.litellm_service.annotate_llmobs_span"),
             patch("framework.llm.litellm_service.start_span"),
-            patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
             patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
@@ -2653,7 +2653,7 @@ class TestCreateResponse:
 
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
-            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+            patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         ):
             mock_litellm.aresponses = AsyncMock(side_effect=previous_response_not_found_error(provider_error_message))
             mock_litellm.num_retries = 3
@@ -2689,7 +2689,7 @@ class TestCreateResponse:
 
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
-            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+            patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         ):
             mock_litellm.aresponses = AsyncMock(
                 side_effect=previous_response_not_found_error(
@@ -2757,7 +2757,7 @@ class TestCreateResponse:
                 new=AsyncMock(return_value=None),
             ),
             patch("framework.llm.litellm_service.service_tier_for_model", return_value="flex"),
-            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+            patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
             patch("framework.llm.litellm_service.annotate_llmobs_span"),
@@ -2884,7 +2884,7 @@ class TestCreateResponse:
                 "framework.llm.litellm_service.admit_llm_request",
                 new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
             ),
-            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+            patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
             patch("framework.llm.litellm_service.annotate_llmobs_span"),
@@ -3760,7 +3760,7 @@ class TestCreateResponseLLMObs:
             patch("framework.llm.litellm_service.annotate_llmobs_span"),
             patch("framework.llm.litellm_service.finish_llm_span"),
             patch("framework.llm.litellm_service.start_span", side_effect=fake_resp_span),
-            patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
             patch("framework.llm.litellm_service._emit_llm_histograms_async"),
             patch("framework.observability.metrics.MetricsClient.get"),
             patch(
@@ -3921,7 +3921,7 @@ class TestCreateResponseLLMObs:
                 "framework.llm.litellm_service._cost_breakdown_for_exact_model",
                 return_value=(exact_breakdown, False),
             ),
-            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+            patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock),
             patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
             patch("framework.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
         ):
@@ -4136,7 +4136,7 @@ class TestCreateResponseLLMObs:
             patch("framework.llm.litellm_service.annotate_llmobs_span"),
             patch("framework.llm.litellm_service.finish_llm_span"),
             patch("framework.llm.litellm_service.start_span", return_value=span_context),
-            patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.aresponses = AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}"))
 

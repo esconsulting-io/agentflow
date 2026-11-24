@@ -1059,17 +1059,6 @@ class _CacheTokenUsage:
     cache_write_1h_tokens: int = 0
     ttl_breakdown_present: bool = False
 
-    def __iter__(self):
-        yield self.cache_read_tokens
-        yield self.cache_creation_tokens
-
-    def __eq__(self, other: object) -> bool:
-        if isinstance(other, _CacheTokenUsage):
-            return self.__dict__ == other.__dict__
-        if isinstance(other, tuple):
-            return (self.cache_read_tokens, self.cache_creation_tokens) == other
-        return False
-
 
 @dataclass(frozen=True)
 class _StreamUsageTokens:
@@ -2313,7 +2302,7 @@ def provider_rejection_proves_no_spend(error: BaseException) -> bool:
     return False
 
 
-async def _record_failed_provider_attempt(
+async def record_provider_attempt_failure(
     *,
     tenant_id: str | None,
     context: Any | None,
@@ -2322,17 +2311,17 @@ async def _record_failed_provider_attempt(
     duration_ms: int,
     error_type: str,
     operation: str,
-    stream: bool,
-    reasoning_effort: str | None,
-    provider_started: bool,
+    stream: bool = False,
+    reasoning_effort: str | None = None,
+    provider_started: bool = True,
     no_spend_proven: bool,
-    provider_request_id: str | None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
     billing_provider: str | None = None,
     requested_model_name: str | None = None,
     resolved_model_name: str | None = None,
     served_model_name: str | None = None,
 ) -> bool:
+    """Durably retain an attempted provider call as uncertain spend."""
     if not provider_started and provider_dispatch_attempt is None:
         # Preparation/admission failed before the caller obtained an attempt.
         # There is no provider receipt to persist. Admission owns any prepared
@@ -2350,9 +2339,8 @@ async def _record_failed_provider_attempt(
         # or erasing the attempt would both misstate exact execution spend.
         if provider_dispatch_attempt is not None:
             await record_provider_dispatch_unknown(provider_dispatch_attempt, reason=error_type)
-        del provider_request_id
         return False
-    return await _record_llm_usage_event(
+    return await record_llm_usage_event(
         tenant_id=tenant_id,
         context=context,
         model=model,
@@ -2763,10 +2751,6 @@ def _pricing_basis_with_service_tier_audit(
     }
 
 
-def _is_openrouter_model(model: str) -> bool:
-    return provider_for_model(model) == OPENROUTER_PROVIDER_ID
-
-
 CostAmount = Decimal | int | float
 
 
@@ -2779,10 +2763,6 @@ def _decimal_cost(amount: CostAmount) -> Decimal:
 def _sum_costs(*amounts: CostAmount) -> Decimal:
     """Add cost components without a binary-float round trip."""
     return sum((_decimal_cost(amount) for amount in amounts), Decimal(0))
-
-
-def _openrouter_generation_id(result: Any | None = None) -> str | None:
-    return openrouter_generation_id(result)
 
 
 def _provider_cost_receipt_or_none(
@@ -2839,7 +2819,7 @@ def _annotate_openrouter_pricing_basis(
     usage: Any | None = None,
     receipt: ProviderCostReceipt | None = None,
 ) -> dict[str, Any]:
-    if not _is_openrouter_model(requested_model_name):
+    if provider_for_model(requested_model_name) != OPENROUTER_PROVIDER_ID:
         return pricing_basis
     annotated = dict(pricing_basis)
     annotated["router_provider"] = OPENROUTER_PROVIDER_ID
@@ -2853,7 +2833,7 @@ def _annotate_openrouter_pricing_basis(
         annotated["openrouter_reported_cost_usd"] = str(provider_cost.total_cost_usd)
         annotated["provider_reported_cost"] = True
         annotated["provider_reported_cost_source"] = provider_cost.source
-    generation_id = _openrouter_generation_id(result=result)
+    generation_id = openrouter_generation_id(result)
     if generation_id is not None:
         annotated["openrouter_generation_id"] = generation_id
     return annotated
@@ -3716,7 +3696,7 @@ async def record_llm_usage_event(
             else datetime.now(timezone.utc)
         ),
         tenant_name=tenant_id,
-        user_id=resolve_usage_user_id(context),
+        user_id=get_usage_principal_id(),
         principal_type=get_usage_principal_type(),
         agent_id=_resolve_usage_agent_id(context),
         agent_name=_resolve_usage_agent_name(context),
@@ -4109,7 +4089,6 @@ async def _enqueue_llm_usage_event_payload(
 
 async def admit_llm_request(
     tenant_id: str | None,
-    context: Any | None = None,
     *,
     response_metadata: dict[str, Any] | None = None,
 ) -> None:
@@ -4122,7 +4101,7 @@ async def admit_llm_request(
     """
     if not tenant_id:
         return
-    user_id = _resolve_usage_user_id(context)
+    user_id = get_usage_principal_id()
     rate_limit_result: dict[str, Any] = {
         "has_user_id": bool(user_id),
         "tenant_limit_enabled": LLM_RATE_LIMIT_RPM_PER_TENANT > 0,
@@ -4205,7 +4184,6 @@ async def record_raw_chat_completion_usage(
     duration_ms: int,
     usage_event_key: str | None = None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
-    credential_version_reference: str | None = None,
     charge_plan: ProviderChargePlan | None = None,
     success: bool = True,
     error_type: str | None = None,
@@ -4228,14 +4206,14 @@ async def record_raw_chat_completion_usage(
     # shared helper: the service copy interleaves these steps with
     # ``_record_context_metrics``, LLMObs span annotation, ``effective_service_tier``
     # and ``enable_cost_tracking`` gating that this probe path has no use for.
-    del credential_version_reference
     if tenant_id is not None and charge_plan is None:
         raise LLMUsageAccountingError("Successful raw chat usage requires a captured provider charge plan")
     usage = getattr(response, "usage", None)
     input_tokens = usage_int(usage, "prompt_tokens", "input_tokens")
     output_tokens = usage_int(usage, "completion_tokens", "output_tokens")
     cache_usage = _extract_cache_tokens(usage)
-    cache_read_tokens, cache_creation_tokens = cache_usage
+    cache_read_tokens = cache_usage.cache_read_tokens
+    cache_creation_tokens = cache_usage.cache_creation_tokens
     reasoning_tokens = _extract_reasoning_tokens(usage)
     usage_input_cost = 0.0
     output_cost = 0.0
@@ -4334,7 +4312,6 @@ async def record_raw_embedding_usage(
     duration_ms: int,
     usage_event_key: str | None = None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
-    credential_version_reference: str | None = None,
     charge_plan: ProviderChargePlan | None = None,
     metadata: dict[str, Any] | None = None,
     requested_model_name: str | None = None,
@@ -4346,7 +4323,6 @@ async def record_raw_embedding_usage(
     Direct providers use the request-time embedding rate card with Decimal
     arithmetic. Receipt-authoritative providers must return their exact charge
     in the completed response or accounting fails closed."""
-    del credential_version_reference
     if tenant_id is not None and charge_plan is None:
         raise LLMUsageAccountingError("Successful raw embedding usage requires a captured provider charge plan")
     usage = getattr(response, "usage", None)
@@ -4531,47 +4507,6 @@ async def record_raw_embedding_usage(
         raise LLMUsageAccountingError("Embedding usage could not be durably recorded")
 
 
-async def record_provider_attempt_failure(
-    *,
-    tenant_id: str | None,
-    context: Any | None,
-    model: str,
-    operation: str,
-    usage_event_key: str,
-    provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
-    provider_started: bool = True,
-    no_spend_proven: bool,
-    provider_request_id: str | None = None,
-    duration_ms: int,
-    error_type: str,
-    billing_provider: str | None = None,
-    requested_model_name: str | None = None,
-    resolved_model_name: str | None = None,
-    served_model_name: str | None = None,
-) -> bool:
-    """Durably retain an attempted provider call as uncertain spend."""
-
-    return await _record_failed_provider_attempt(
-        tenant_id=tenant_id,
-        context=context,
-        model=model,
-        usage_event_key=usage_event_key,
-        duration_ms=duration_ms,
-        error_type=error_type,
-        operation=operation,
-        stream=False,
-        reasoning_effort=None,
-        provider_started=provider_started,
-        no_spend_proven=no_spend_proven,
-        provider_request_id=provider_request_id,
-        provider_dispatch_attempt=provider_dispatch_attempt,
-        billing_provider=billing_provider,
-        requested_model_name=requested_model_name,
-        resolved_model_name=resolved_model_name,
-        served_model_name=served_model_name,
-    )
-
-
 async def settle_unknown_attempt_from_receipt(
     attempt: ProviderDispatchAttempt,
     *,
@@ -4632,14 +4567,6 @@ async def settle_unknown_attempt_from_receipt(
     )
 
 
-def resolve_usage_user_id(context: Any | None = None) -> str | None:
-    _ = context
-    return get_usage_principal_id()
-
-
-_resolve_usage_user_id = resolve_usage_user_id
-
-
 def _resolve_usage_conversation_id(context: Any | None) -> str | None:
     """Link an attempt and its usage row to the same conversation, the key evaluation reports read spend by."""
     conversation_id = getattr(context, "conversation_id", None)
@@ -4683,9 +4610,6 @@ def _resolve_usage_agent_name(context: Any | None = None) -> str | None:
     # contextvar Agent.run sets at turn entry so sub-agent calls attribute
     # to the right agent in the cost dashboard.
     return get_agent_name()
-
-
-_record_llm_usage_event = record_llm_usage_event
 
 
 def normalize_llm_parameters(model_name: str, **params: Any) -> dict[str, Any]:
@@ -5258,9 +5182,7 @@ def _extract_cache_tokens(usage: Any) -> _CacheTokenUsage:
     present, it must reconcile exactly to the aggregate write count.
 
     Missing fields return zero values; present malformed fields raise because
-    cache counters feed billable token math. Iteration retains the historical
-    ``(cache_read_tokens, cache_creation_tokens)`` interface for non-pricing
-    callers.
+    cache counters feed billable token math.
     """
     if usage is None:
         return _CacheTokenUsage(0, 0)
@@ -5408,7 +5330,6 @@ class LiteLLMService:
         enable_token_counting: bool = True,
         enable_cost_tracking: bool = True,
         request_timeout: int = 60,
-        enable_overhead_monitoring: bool = True,
     ):
         """
         Initialize LiteLLM service.
@@ -5418,7 +5339,6 @@ class LiteLLMService:
             enable_token_counting: Enable token counting
             enable_cost_tracking: Enable cost tracking
             request_timeout: Request timeout in seconds
-            enable_overhead_monitoring: Enable monitoring of LiteLLM processing overhead
         """
         self.request_timeout = request_timeout
 
@@ -5462,7 +5382,6 @@ class LiteLLMService:
 
         self.enable_token_counting = enable_token_counting
         self.enable_cost_tracking = enable_cost_tracking
-        self.enable_overhead_monitoring = enable_overhead_monitoring
 
         # LiteLLM exact-match (hash-based) request cache. Embeddings and
         # rerank calls are deterministic on their inputs and benefit;
@@ -5503,18 +5422,6 @@ class LiteLLMService:
                 logger.warning(f"Failed to enable LiteLLM request cache: {e}")
 
         logger.info("LiteLLMService initialized")
-
-    def _wrap_stream_with_llm_slot(self, stream):
-        """Release the LLM concurrency slot only after a provider stream is closed."""
-        return _LLMSlotStream(stream, self._llm_semaphore)
-
-    @staticmethod
-    def _managed_stream_response(
-        stream: Any,
-        cleanup: Any,
-        on_unstarted_close: Callable[[], Awaitable[None] | None] | None = None,
-    ) -> _ManagedStream:
-        return _ManagedStream(stream, cleanup, on_unstarted_close=on_unstarted_close)
 
     @contextlib.asynccontextmanager
     async def _llm_stream_slot(
@@ -5661,7 +5568,8 @@ class LiteLLMService:
             )
         if last_chunk_usage:
             cache_usage = _extract_cache_tokens(last_chunk_usage)
-            cache_read_tokens, cache_creation_tokens = cache_usage
+            cache_read_tokens = cache_usage.cache_read_tokens
+            cache_creation_tokens = cache_usage.cache_creation_tokens
             return _StreamUsageTokens(
                 input_tokens=getattr(last_chunk_usage, "prompt_tokens", 0),
                 output_tokens=getattr(last_chunk_usage, "completion_tokens", 0),
@@ -5895,7 +5803,7 @@ class LiteLLMService:
                     provider_dispatch_attempt, reason="stream_ended_without_charge_evidence"
                 )
             elif not completed or self.enable_cost_tracking:
-                await _record_llm_usage_event(
+                await record_llm_usage_event(
                     tenant_id=tenant_id,
                     context=context,
                     model=accounting_model,
@@ -6273,7 +6181,7 @@ class LiteLLMService:
                 response_metadata["_provider_cost_receipt"] = receipt
                 if _stream_chunk_has_terminal_provider_evidence(chunk, usage):
                     provider_charge_final = True
-            generation_id = _openrouter_generation_id(chunk)
+            generation_id = openrouter_generation_id(chunk)
             if generation_id is not None:
                 response_metadata["_provider_generation_id"] = generation_id
                 if provider_dispatch_attempt is not None:
@@ -6897,7 +6805,6 @@ class LiteLLMService:
         request_timeout: int | float | None = None,
         usage_event_key: str | None = None,
         _resolved_model: ResolvedTenantModel | None = None,
-        _model_pricing_checked: bool = False,
         response_metadata: ResponseMetadata | None = None,
         _on_provider_dispatch: Callable[[], None] | None = None,
         show_reasoning: bool | None = None,
@@ -7550,7 +7457,6 @@ class LiteLLMService:
             try:
                 await admit_llm_request(
                     tenant_id,
-                    context=context,
                     response_metadata=response_metadata,
                 )
                 with annotation_context(prompt=_cc_llmobs_prompt):
@@ -7628,7 +7534,7 @@ class LiteLLMService:
                                 except (asyncio.CancelledError, Exception) as exc:
                                     provider_failure_recorded = True
                                     await await_cancellation_safe(
-                                        _record_failed_provider_attempt(
+                                        record_provider_attempt_failure(
                                             tenant_id=tenant_id,
                                             context=context,
                                             model=target_model,
@@ -7640,7 +7546,6 @@ class LiteLLMService:
                                             reasoning_effort=_sent_reasoning_effort(attempt_params),
                                             provider_started=provider_started,
                                             no_spend_proven=provider_rejection_proves_no_spend(exc),
-                                            provider_request_id=provider_request_id,
                                             provider_dispatch_attempt=provider_dispatch_attempt,
                                         )
                                     )
@@ -7654,7 +7559,7 @@ class LiteLLMService:
                                 histograms={"llm.stream_open_seconds": request_duration},
                                 counters={"llm.calls": 1},
                             )
-                            _slot.slot_stream = self._wrap_stream_with_llm_slot(result)
+                            _slot.slot_stream = _LLMSlotStream(result, self._llm_semaphore)
                             metrics_stream = self._wrap_stream_with_metrics(
                                 _slot.slot_stream,
                                 messages,
@@ -7689,7 +7594,7 @@ class LiteLLMService:
                                             pass
                                         return
                                     await await_cancellation_safe(
-                                        _record_failed_provider_attempt(
+                                        record_provider_attempt_failure(
                                             tenant_id=tenant_id,
                                             context=context,
                                             model=target_model,
@@ -7701,7 +7606,6 @@ class LiteLLMService:
                                             reasoning_effort=_sent_reasoning_effort(attempt_params),
                                             provider_started=True,
                                             no_spend_proven=False,
-                                            provider_request_id=provider_request_id,
                                             provider_dispatch_attempt=provider_dispatch_attempt,
                                         )
                                     )
@@ -7713,7 +7617,7 @@ class LiteLLMService:
                                     if _cc_llmobs_span_handle is not None:
                                         finish_llm_span(_cc_llmobs_span_handle)
 
-                            return self._managed_stream_response(
+                            return _ManagedStream(
                                 metrics_stream,
                                 _slot.slot_stream,
                                 on_unstarted_close=_cleanup_unstarted_chat_stream,
@@ -7735,7 +7639,7 @@ class LiteLLMService:
                 if _cc_llmobs_span_handle is not None:
                     finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
                 if not provider_failure_recorded:
-                    await _record_llm_usage_event(
+                    await record_llm_usage_event(
                         tenant_id=tenant_id,
                         context=context,
                         model=target_model,
@@ -7767,7 +7671,6 @@ class LiteLLMService:
                 try:
                     await admit_llm_request(
                         tenant_id,
-                        context=context,
                         response_metadata=response_metadata,
                     )
                     with annotation_context(prompt=_cc_llmobs_prompt):
@@ -7811,7 +7714,7 @@ class LiteLLMService:
                                 **chat_client_kwargs,
                             )
 
-                    generation_id = _openrouter_generation_id(result)
+                    generation_id = openrouter_generation_id(result)
                     if provider_dispatch_attempt is not None and generation_id is not None:
                         provider_dispatch_attempt.observe_provider_generation(generation_id)
                     result = _fold_encoded_thought_signatures(result)
@@ -7866,7 +7769,8 @@ class LiteLLMService:
                     output_tokens = usage_int(usage, "completion_tokens", "output_tokens") if usage else 0
                     total_tokens = input_tokens + output_tokens
                     cache_usage = _extract_cache_tokens(usage)
-                    cache_read_tokens, cache_creation_tokens = cache_usage
+                    cache_read_tokens = cache_usage.cache_read_tokens
+                    cache_creation_tokens = cache_usage.cache_creation_tokens
                     reasoning_tokens = _extract_reasoning_tokens(usage)
                     provider_reported_service_tier = _provider_reported_service_tier(result)
 
@@ -7950,7 +7854,7 @@ class LiteLLMService:
                     if self.enable_cost_tracking and not usage_committed:
                         usage_committed = True
                         await await_cancellation_safe(
-                            _record_llm_usage_event(
+                            record_llm_usage_event(
                                 tenant_id=tenant_id,
                                 context=context,
                                 model=cost_model,
@@ -8100,10 +8004,6 @@ class LiteLLMService:
                     if _supports_anthropic_prompt_cache(target_model):
                         _emit_anthropic_cache_metric(target_model, cache_read_tokens, cache_creation_tokens)
 
-                    # Monitor LiteLLM overhead from headers (conditionally)
-                    if self.enable_overhead_monitoring:
-                        self._monitor_overhead_header(result)
-
                     return result
 
                 except LLMUsageAccountingError as e:
@@ -8137,7 +8037,7 @@ class LiteLLMService:
                         usage_committed = True
                     if not usage_committed:
                         await await_cancellation_safe(
-                            _record_failed_provider_attempt(
+                            record_provider_attempt_failure(
                                 tenant_id=tenant_id,
                                 context=context,
                                 model=target_model,
@@ -8149,7 +8049,6 @@ class LiteLLMService:
                                 reasoning_effort=_sent_reasoning_effort(litellm_params),
                                 provider_started=provider_started,
                                 no_spend_proven=provider_rejection_proves_no_spend(e),
-                                provider_request_id=provider_request_id,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                             )
                         )
@@ -8272,31 +8171,6 @@ class LiteLLMService:
             context.add_custom_metric("primary_pricing_basis", dict(pricing_basis))
         if reasoning_effort is not None:
             context.add_custom_metric("primary_reasoning_effort", reasoning_effort)
-
-    def _monitor_overhead_header(self, result: Any):
-        """Monitor and log LiteLLM overhead duration from response headers."""
-        try:
-            overhead_ms = None
-
-            # Try to access overhead header from response
-            if hasattr(result, "headers"):
-                overhead_ms = result.headers.get("x-litellm-overhead-duration-ms")
-            elif hasattr(result, "_response") and hasattr(result._response, "headers"):
-                overhead_ms = result._response.headers.get("x-litellm-overhead-duration-ms")
-
-            if overhead_ms is not None:
-                logger.debug(f"LiteLLM overhead: {float(overhead_ms):.1f}ms")
-        except (ConnectionError, TimeoutError, ValueError, RuntimeError):
-            pass  # Don't fail the request if monitoring fails
-
-    def get_cache_stats(self) -> dict[str, Any]:
-        """Get cache statistics."""
-        return {
-            "overhead_monitoring": {
-                "status": "enabled" if self.enable_overhead_monitoring else "disabled",
-                "description": "Basic overhead tracking via response headers",
-            }
-        }
 
     # ========================================================================
     # RESPONSES API
@@ -8666,7 +8540,7 @@ class LiteLLMService:
     ) -> None:
         response_metadata["response_id"] = usage_field(response, "id")
         response_metadata.setdefault("_provider_response_metadata", {}).update(_provider_response_metadata(response))
-        generation_id = _openrouter_generation_id(response)
+        generation_id = openrouter_generation_id(response)
         if generation_id is not None:
             response_metadata["_provider_generation_id"] = generation_id
         request_id = openrouter_request_id(response)
@@ -8717,7 +8591,8 @@ class LiteLLMService:
                 response_metadata["_provider_cost_receipt"] = receipt
             provider_usage = _json_safe_provider_usage(usage)
             cache_usage = _extract_cache_tokens(usage)
-            cache_read, cache_create = cache_usage
+            cache_read = cache_usage.cache_read_tokens
+            cache_create = cache_usage.cache_creation_tokens
             input_tokens = usage_int(usage, "input_tokens", "prompt_tokens")
             output_tokens = usage_int(usage, "output_tokens", "completion_tokens")
             response_metadata["_usage"] = {  # type: ignore[misc]
@@ -9241,7 +9116,6 @@ class LiteLLMService:
                 require_vision_model=False,
                 request_timeout=effective_request_timeout,
                 _resolved_model=resolved_model,
-                _model_pricing_checked=bool(self.enable_cost_tracking),
                 response_metadata=response_metadata,
             )
 
@@ -9677,7 +9551,6 @@ class LiteLLMService:
                 try:
                     await admit_llm_request(
                         tenant_id,
-                        context=context,
                         response_metadata=response_metadata,
                     )
                     with annotation_context(prompt=llmobs_prompt):
@@ -9755,7 +9628,8 @@ class LiteLLMService:
                     input_tokens = usage_int(usage, "input_tokens", "prompt_tokens") if usage else 0
                     output_tokens = usage_int(usage, "output_tokens", "completion_tokens") if usage else 0
                     cache_usage = _extract_cache_tokens(usage)
-                    cache_read_tokens, cache_creation_tokens = cache_usage
+                    cache_read_tokens = cache_usage.cache_read_tokens
+                    cache_creation_tokens = cache_usage.cache_creation_tokens
                     reasoning_tokens = _extract_reasoning_tokens(usage)
                     total_tokens = input_tokens + output_tokens
 
@@ -9837,7 +9711,7 @@ class LiteLLMService:
                     if self.enable_cost_tracking and not usage_committed:
                         usage_committed = True
                         await await_cancellation_safe(
-                            _record_llm_usage_event(
+                            record_llm_usage_event(
                                 tenant_id=tenant_id,
                                 context=context,
                                 model=cost_model,
@@ -10000,7 +9874,7 @@ class LiteLLMService:
                         if not usage_committed:
                             usage_committed = True
                             await await_cancellation_safe(
-                                _record_llm_usage_event(
+                                record_llm_usage_event(
                                     tenant_id=tenant_id,
                                     context=context,
                                     model=target_model,
@@ -10029,7 +9903,7 @@ class LiteLLMService:
                     if not usage_committed:
                         usage_committed = True
                         await await_cancellation_safe(
-                            _record_failed_provider_attempt(
+                            record_provider_attempt_failure(
                                 tenant_id=tenant_id,
                                 context=context,
                                 model=target_model,
@@ -10041,7 +9915,6 @@ class LiteLLMService:
                                 reasoning_effort=sent_reasoning_effort,
                                 provider_started=provider_started,
                                 no_spend_proven=provider_rejection_proves_no_spend(e),
-                                provider_request_id=provider_request_id,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                             )
                         )
@@ -10052,11 +9925,9 @@ class LiteLLMService:
         provider_attempt_number = 0
         provider_failure_recorded = False
         provider_dispatch_attempt_for_failure: ProviderDispatchAttempt | None = None
-        provider_request_id_for_failure: str | None = None
         try:
             await admit_llm_request(
                 tenant_id,
-                context=context,
                 response_metadata=response_metadata,
             )
             _resp_span_cm = start_span(
@@ -10094,7 +9965,7 @@ class LiteLLMService:
 
                 async def _open_responses_stream() -> Any:
                     nonlocal provider_attempt_number, provider_failure_recorded
-                    nonlocal provider_dispatch_attempt_for_failure, provider_request_id_for_failure
+                    nonlocal provider_dispatch_attempt_for_failure
                     provider_attempt_number += 1
                     provider_event_key = (
                         usage_event_key
@@ -10130,7 +10001,6 @@ class LiteLLMService:
                             try:
                                 request_params = dict(params)
                                 provider_request_id = attach_provider_request_correlation(request_params, target_model)
-                                provider_request_id_for_failure = provider_request_id
                                 provider_dispatch_attempt = await arm_provider_dispatch_accounting(
                                     context=context,
                                     tenant_id=tenant_id,
@@ -10164,7 +10034,7 @@ class LiteLLMService:
                                     raise
                                 provider_failure_recorded = True
                                 await await_cancellation_safe(
-                                    _record_failed_provider_attempt(
+                                    record_provider_attempt_failure(
                                         tenant_id=tenant_id,
                                         context=context,
                                         model=target_model,
@@ -10176,7 +10046,6 @@ class LiteLLMService:
                                         reasoning_effort=sent_reasoning_effort,
                                         provider_started=provider_started,
                                         no_spend_proven=provider_rejection_proves_no_spend(exc),
-                                        provider_request_id=provider_request_id,
                                         provider_dispatch_attempt=provider_dispatch_attempt,
                                     )
                                 )
@@ -10195,7 +10064,7 @@ class LiteLLMService:
                             counters={"llm.calls": 1},
                         )
 
-                        _slot.slot_stream = self._wrap_stream_with_llm_slot(raw_stream)
+                        _slot.slot_stream = _LLMSlotStream(raw_stream, self._llm_semaphore)
                         expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
                         responses_event_heartbeat = _ResponsesEventHeartbeat()
                         request_tools = request_params.get("tools")
@@ -10245,7 +10114,7 @@ class LiteLLMService:
                                         pass
                                     return
                                 await await_cancellation_safe(
-                                    _record_failed_provider_attempt(
+                                    record_provider_attempt_failure(
                                         tenant_id=tenant_id,
                                         context=context,
                                         model=target_model,
@@ -10257,7 +10126,6 @@ class LiteLLMService:
                                         reasoning_effort=sent_reasoning_effort,
                                         provider_started=True,
                                         no_spend_proven=False,
-                                        provider_request_id=provider_request_id,
                                         provider_dispatch_attempt=provider_dispatch_attempt,
                                     )
                                 )
@@ -10269,7 +10137,7 @@ class LiteLLMService:
                                 if llmobs_span_handle is not None:
                                     finish_llm_span(llmobs_span_handle)
 
-                        return self._managed_stream_response(
+                        return _ManagedStream(
                             metrics_stream,
                             _slot.slot_stream,
                             on_unstarted_close=_cleanup_unstarted_responses_stream,
@@ -10295,7 +10163,7 @@ class LiteLLMService:
                 if not provider_failure_recorded:
                     provider_failure_recorded = True
                     await await_cancellation_safe(
-                        _record_llm_usage_event(
+                        record_llm_usage_event(
                             tenant_id=tenant_id,
                             context=context,
                             model=target_model,
@@ -10327,7 +10195,7 @@ class LiteLLMService:
             if not provider_failure_recorded:
                 provider_failure_recorded = True
                 await await_cancellation_safe(
-                    _record_failed_provider_attempt(
+                    record_provider_attempt_failure(
                         tenant_id=tenant_id,
                         context=context,
                         model=target_model,
@@ -10339,7 +10207,6 @@ class LiteLLMService:
                         reasoning_effort=sent_reasoning_effort,
                         provider_started=provider_dispatch_attempt_for_failure is not None,
                         no_spend_proven=provider_rejection_proves_no_spend(e),
-                        provider_request_id=provider_request_id_for_failure,
                         provider_dispatch_attempt=provider_dispatch_attempt_for_failure,
                     )
                 )

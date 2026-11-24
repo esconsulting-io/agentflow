@@ -104,7 +104,7 @@ async def canvas(processing_tenant, funded_processing_tenant, monkeypatch) -> As
             usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
         )
 
-    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm.LiteLLMService(enable_overhead_monitoring=False))
+    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm.LiteLLMService())
     monkeypatch.setattr(llm.litellm, "acompletion", provider)
     try:
         yield runtime

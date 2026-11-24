@@ -165,7 +165,7 @@ async def test_stream_accounting_records_catalog_only_bare_served_model_canonica
     service.enable_token_counting = True
     service._extract_stream_usage_tokens = AsyncMock(return_value=_StreamUsageTokens(10, 5, 0, 0, 0, 0, False, 0, True))
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as record_usage,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as record_usage,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         await service._record_stream_usage_accounting(
@@ -546,7 +546,6 @@ async def test_raw_exact_receipt_completion_without_receipt_fails_without_record
             response=response,
             duration_ms=12,
             usage_event_key="usage-raw-missing-receipt",
-            credential_version_reference="sha256:credential-version-1",
             charge_plan=_receipt_charge_plan(model),
         )
 
@@ -568,7 +567,7 @@ async def test_streaming_exact_receipt_completion_without_receipt_is_an_unknown_
     service._extract_stream_usage_tokens = AsyncMock(return_value=_StreamUsageTokens(0, 0, 0, 0, 0, 0, False, 0))
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as record_usage,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as record_usage,
         pytest.raises(ProviderChargeUnknownError),
     ):
         await service._record_stream_usage_accounting(
@@ -609,7 +608,8 @@ def test_openrouter_cache_write_tokens_are_extracted_from_prompt_details():
         prompt_tokens_details=SimpleNamespace(cached_tokens=11, cache_write_tokens=7),
     )
 
-    assert _extract_cache_tokens(usage) == (11, 7)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (11, 7)
 
 
 def test_auto_service_tier_requires_provider_report_for_exact_rate_card_accounting():

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from framework.context.tool_context import clear_context, set_auth_principal
@@ -67,7 +65,7 @@ async def test_preflight_uses_authenticated_user_id(monkeypatch):
     set_auth_principal(authenticated_principal_fixture(user_id="auth0|subject-user", tenant_name="tenant-a"))
     monkeypatch.setattr(litellm_service, "_check_llm_rate_limit_for_user", rate_limit)
 
-    await admit_llm_request("tenant-a", context=SimpleNamespace(user_id="stale-user"))
+    await admit_llm_request("tenant-a")
 
     expected = canonical_test_user_id("auth0|subject-user")
     # Monetary admission happens at dispatch arming, not RPM preflight.
@@ -80,13 +78,13 @@ async def test_rate_limit_blocks_and_rolls_back_user_capacity(monkeypatch):
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_USER", 2)
 
-    await admit_llm_request("tenant-a", context=SimpleNamespace(user_id="auth0|alice"))
+    await admit_llm_request("tenant-a")
     with pytest.raises(LLMRateLimitExceeded) as exc_info:
-        await admit_llm_request("tenant-a", context=SimpleNamespace(user_id="auth0|alice"))
+        await admit_llm_request("tenant-a")
 
     assert exc_info.value.scope == "tenant"
     with pytest.raises(LLMRateLimitExceeded):
-        await admit_llm_request("tenant-a", context=SimpleNamespace(user_id="auth0|bob"))
+        await admit_llm_request("tenant-a")
 
 
 async def test_configured_rate_limit_requires_shared_redis(monkeypatch):

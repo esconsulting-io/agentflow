@@ -193,7 +193,6 @@ async def test_openrouter_embedding_without_lossless_receipt_fails_without_usage
             model="openrouter/openai/text-embedding-3-small",
             response=response,
             duration_ms=12,
-            credential_version_reference="sha256:credential-version",
             metadata={"embedding_input_count": 1},
             charge_plan=_raw_embedding_charge_plan(
                 "openrouter/openai/text-embedding-3-small",

@@ -243,7 +243,7 @@ async def test_only_a_provider_refusal_status_releases_a_dispatched_hold_at_zero
             error = await provider_error(base_url, model, stream=stream)
             attempt = await admitted(sessions, authority, fence, context)
             before = (await authority.read(fence)).reserved_usd
-            await llm._record_failed_provider_attempt(
+            await llm.record_provider_attempt_failure(
                 tenant_id=attempt.tenant_id,
                 context=None,
                 model="openai/gpt-5.4-mini",
@@ -255,7 +255,6 @@ async def test_only_a_provider_refusal_status_releases_a_dispatched_hold_at_zero
                 reasoning_effort=None,
                 provider_started=True,
                 no_spend_proven=llm.provider_rejection_proves_no_spend(error),
-                provider_request_id=None,
                 provider_dispatch_attempt=attempt,
             )
             async with sessions() as session:

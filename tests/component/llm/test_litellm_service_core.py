@@ -196,7 +196,6 @@ def service():
         svc.request_timeout = 60
         svc.enable_token_counting = True
         svc.enable_cost_tracking = True
-        svc.enable_overhead_monitoring = False
         svc._tenant_llm_service = None
         svc._llm_semaphore = asyncio.BoundedSemaphore(1)
         return svc
@@ -365,7 +364,6 @@ async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(
                 model="anthropic/claude-sonnet-4-6",
                 policy=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
             ),
-            _model_pricing_checked=True,
             response_metadata=response_metadata,
         )
 
@@ -716,7 +714,7 @@ async def test_streaming_tool_call_deltas_join_once_for_llmobs(service):
     )
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         patch("framework.llm.litellm_service.build_output_data", build_output_data),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
@@ -758,7 +756,7 @@ async def test_streaming_unknown_served_model_records_a_ceiling_and_returns(serv
 
     with (
         patch(
-            "framework.llm.litellm_service._record_llm_usage_event",
+            "framework.llm.litellm_service.record_llm_usage_event",
             new_callable=AsyncMock,
         ) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
@@ -817,7 +815,7 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
     )
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for _ in wrapped:
@@ -880,7 +878,7 @@ async def test_terminal_provider_receipt_is_booked_when_consumer_closes_after_fi
     )
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         terminal_chunk = await anext(wrapped)
@@ -913,7 +911,7 @@ async def test_production_rate_card_stream_rejects_locally_counted_tokens(servic
     )
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         pytest.raises(ProviderBillableUsageMissingError),
     ):
@@ -946,7 +944,7 @@ async def test_streaming_fallback_token_counting_failure_surfaces_on_completed_t
 
     with (
         patch("framework.llm.litellm_service._litellm_token_counter", side_effect=_boom),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         pytest.raises(StreamTokenCountingError),
     ):
@@ -985,7 +983,7 @@ async def test_stream_wrapper_closes_underlying_iterator_on_early_close(service)
     )
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         chunk = await anext(wrapped)
@@ -1082,7 +1080,7 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
         patch("framework.llm.litellm_service.annotation_context"),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
@@ -1104,7 +1102,6 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
             temperature=0.7,
             stream=False,
             _resolved_model=SimpleNamespace(model=model),
-            _model_pricing_checked=True,
         )
 
     dispatched_messages = mock_litellm.acompletion.call_args.kwargs["messages"]
@@ -1148,7 +1145,6 @@ async def test_normalization_converts_enum_roles():
     svc.request_timeout = 60
     svc.enable_token_counting = True
     svc.enable_cost_tracking = True
-    svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
     svc._llm_semaphore = asyncio.BoundedSemaphore(1)
 
@@ -1206,7 +1202,6 @@ async def test_normalization_strips_name_from_non_user_roles():
     svc.request_timeout = 60
     svc.enable_token_counting = True
     svc.enable_cost_tracking = True
-    svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
     svc._llm_semaphore = asyncio.BoundedSemaphore(1)
 
@@ -2281,7 +2276,6 @@ async def test_temperature_normalization_applied():
     svc.request_timeout = 60
     svc.enable_token_counting = True
     svc.enable_cost_tracking = True
-    svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
     svc._llm_semaphore = asyncio.BoundedSemaphore(1)
 
@@ -2842,7 +2836,7 @@ async def test_non_stream_exact_receipt_provider_without_receipt_raises_and_reco
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
@@ -3504,7 +3498,7 @@ async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admissi
         patch("framework.llm.litellm_service.litellm") as chat_provider,
         patch("framework.llm.litellm_service._litellm_any") as responses_provider,
         patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
-        patch("framework.llm.litellm_service._record_failed_provider_attempt", new=failed_attempt),
+        patch("framework.llm.litellm_service.record_provider_attempt_failure", new=failed_attempt),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
@@ -4159,7 +4153,7 @@ async def test_create_chat_completion_stream_records_response_diagnostics(servic
 
     with (
         _optb_boundary(_side_effect) as mock_litellm,
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         response_metadata: dict[str, object] = {}
@@ -4363,7 +4357,7 @@ async def test_interrupted_terminal_drain_still_records_accounting(service, drai
     )
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service.record_provider_dispatch_unknown", new_callable=AsyncMock) as unknown,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
@@ -4429,7 +4423,7 @@ async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(servi
         provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-1", tenant_id="tenant-123"),
     )
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service.logger.error") as errors,
     ):
         assert len([chunk async for chunk in wrapped]) == 1
@@ -4475,7 +4469,7 @@ async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
 
     with (
         _optb_boundary(_side_effect) as mock_litellm,
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
     ):
@@ -4546,7 +4540,7 @@ async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provi
 
     wrapped = _ManagedStream(metrics_stream, cleanup=slot, on_unstarted_close=close_unstarted)
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         patch("framework.llm.litellm_service.logger.error") as errors,
     ):

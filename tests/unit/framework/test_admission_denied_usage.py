@@ -36,7 +36,7 @@ async def test_predispatch_database_failure_does_not_enqueue_provider_usage(monk
     monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", enqueue)
     monkeypatch.setattr(litellm_service, "record_provider_dispatch_unknown", unknown)
     attempt = object() if provider_started else None
-    await litellm_service._record_failed_provider_attempt(
+    await litellm_service.record_provider_attempt_failure(
         tenant_id="tenant-a",
         context=None,
         model="openai/gpt-5.4-mini",
@@ -48,7 +48,6 @@ async def test_predispatch_database_failure_does_not_enqueue_provider_usage(monk
         reasoning_effort=None,
         provider_started=provider_started,
         no_spend_proven=False,
-        provider_request_id=None,
         provider_dispatch_attempt=attempt,
     )
     enqueue.assert_not_awaited()

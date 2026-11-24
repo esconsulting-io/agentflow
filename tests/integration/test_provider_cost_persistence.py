@@ -140,7 +140,7 @@ async def _close_runtime_redis_after_test():
 
 
 def _runtime_service() -> LiteLLMService:
-    return LiteLLMService(enable_overhead_monitoring=False)
+    return LiteLLMService()
 
 
 async def _create_conversation(*, conversation_id: str, owner_user_id: str, title: str) -> None:
@@ -1119,7 +1119,7 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
     )
     try:
         with pytest.raises(MidStreamFallbackError, match="controlled partial provider disconnect"):
-            stream = await LiteLLMService(enable_overhead_monitoring=False).create_chat_completion(
+            stream = await LiteLLMService().create_chat_completion(
                 messages=[{"role": "user", "content": "Explain the accounting invariant."}],
                 model=model,
                 temperature=0.0,

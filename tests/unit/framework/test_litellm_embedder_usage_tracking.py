@@ -120,7 +120,6 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
     assert payload["response"] is response
     assert payload["provider_dispatch_attempt"] is dispatch_attempt
     assert payload["charge_plan"].billing_scope_id == "billing-scope-test"
-    assert payload["credential_version_reference"] == "credential-version-test"
 
 
 async def test_embed_documents_sends_its_own_model_after_the_tenant_policy_check():
@@ -406,9 +405,7 @@ async def test_embed_query_cancellation_durably_parks_uncertain_provider_attempt
 
     payload = settlement.await_args.kwargs
     assert payload["error_type"] == "CancelledError"
-    request_id = provider_kwargs["extra_headers"]["X-Client-Request-Id"]
-    assert request_id.startswith("agentflow-")
-    assert payload["provider_request_id"] == request_id
+    assert provider_kwargs["extra_headers"]["X-Client-Request-Id"].startswith("agentflow-")
 
 
 async def test_embed_query_cancellation_after_provider_success_waits_for_exact_accounting():

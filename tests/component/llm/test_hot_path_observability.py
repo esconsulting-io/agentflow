@@ -225,7 +225,7 @@ async def test_stream_observability_failure_does_not_mask_completed_stream():
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
         patch.object(service, "_finalize_stream_llmobs", side_effect=RuntimeError("llmobs unavailable")),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
@@ -336,7 +336,7 @@ async def test_stream_processing_closes_when_teardown_is_cancelled(cancel_at):
     span_cm = MagicMock()
 
     with (
-        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
         patch.object(
             service, "_record_stream_usage_accounting", wraps=service._record_stream_usage_accounting
         ) as accounting,
@@ -424,7 +424,7 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -791,7 +791,7 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -860,7 +860,7 @@ async def test_post_answer_generation_starts_at_visible_text_before_tool_argumen
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -921,7 +921,7 @@ async def test_post_answer_generation_is_not_charged_to_our_drain():
     response_metadata: dict[str, Any] = {}
 
     with (
-        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch.object(litellm_service, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(

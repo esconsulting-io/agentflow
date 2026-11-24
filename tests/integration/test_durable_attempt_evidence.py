@@ -470,7 +470,7 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
         semaphore = asyncio.BoundedSemaphore(1)
         await semaphore.acquire()
         provider = ProviderStream()
-        service = llm.LiteLLMService(enable_overhead_monitoring=False)
+        service = llm.LiteLLMService()
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=llm._LLMSlotStream(provider, semaphore),
             messages=[],

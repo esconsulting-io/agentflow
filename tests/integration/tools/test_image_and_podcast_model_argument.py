@@ -152,7 +152,7 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
     storage = SimpleNamespace(upload_file=AsyncMock(return_value="attachments/test-output"), delete_file=AsyncMock())
     monkeypatch.setattr("framework.attachments.ingestion.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr(image_tool, "generate_image_bytes", image_provider)
-    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm.LiteLLMService(enable_overhead_monitoring=False))
+    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm.LiteLLMService())
     monkeypatch.setattr(llm.litellm, "acompletion", script_provider)
     monkeypatch.setattr(podcast_tool, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
     monkeypatch.setattr(podcast_tool, "_resolve_xai_tts_execution_plan", AsyncMock(return_value=SimpleNamespace()))

@@ -240,7 +240,6 @@ def service():
         svc.request_timeout = 60
         svc.enable_token_counting = True
         svc.enable_cost_tracking = True
-        svc.enable_overhead_monitoring = False
         svc._tenant_llm_service = None
         svc._llm_semaphore = asyncio.BoundedSemaphore(1)
         return svc

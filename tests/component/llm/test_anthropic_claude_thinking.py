@@ -112,7 +112,6 @@ def service(monkeypatch):
         svc.request_timeout = 60
         svc.enable_token_counting = True
         svc.enable_cost_tracking = True
-        svc.enable_overhead_monitoring = False
         svc._tenant_llm_service = None
         svc._llm_semaphore = asyncio.BoundedSemaphore(1)
         return svc
@@ -131,7 +130,7 @@ async def _complete_and_capture_params(service, *, model: str, **kwargs) -> dict
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),

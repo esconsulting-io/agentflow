@@ -354,7 +354,6 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
     service.request_timeout = 60
     service.enable_token_counting = True
     service.enable_cost_tracking = True
-    service.enable_overhead_monitoring = False
     service._tenant_llm_service = None
     service._llm_semaphore = asyncio.BoundedSemaphore(1)
 
@@ -364,7 +363,7 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
             new=AsyncMock(return_value=SimpleNamespace(model=model)),
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
-        patch("framework.llm.litellm_service._record_failed_provider_attempt", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()),
         patch("framework.llm.litellm_service.litellm") as provider,
         pytest.raises(litellm_service.ModelPricingMissingError),
     ):

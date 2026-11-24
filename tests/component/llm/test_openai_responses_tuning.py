@@ -256,7 +256,6 @@ def _make_service() -> LiteLLMService:
     svc.request_timeout = 60
     svc.enable_token_counting = True
     svc.enable_cost_tracking = False
-    svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
     svc._llm_semaphore = asyncio.Semaphore(1)
     return svc
@@ -398,7 +397,7 @@ def _patched_service_dependencies(handler, *, model: str):
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),

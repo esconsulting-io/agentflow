@@ -121,7 +121,7 @@ async def _run_turn(
         authenticated_principal_fixture(user_id=user_id, tenant_name=tenant, runtime_budget_context=budget_context)
     )
     try:
-        result = await LiteLLMService(enable_overhead_monitoring=False).create_chat_completion(
+        result = await LiteLLMService().create_chat_completion(
             messages=[{"role": "user", "content": "What is the weather in Paris? Use the tool."}],
             model=model,
             temperature=0.0,

@@ -211,7 +211,8 @@ def test_tool_cache_skips_non_dict_last_entry():
 
 
 def test_extract_cache_tokens_handles_none():
-    assert _extract_cache_tokens(None) == (0, 0)
+    cache_usage = _extract_cache_tokens(None)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (0, 0)
 
 
 def test_extract_cache_tokens_anthropic_flat_attrs():
@@ -221,7 +222,8 @@ def test_extract_cache_tokens_anthropic_flat_attrs():
         cache_read_input_tokens=800,
         cache_creation_input_tokens=50,
     )
-    assert _extract_cache_tokens(usage) == (800, 50)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (800, 50)
 
 
 def test_extract_cache_tokens_anthropic_flat_dict():
@@ -231,7 +233,8 @@ def test_extract_cache_tokens_anthropic_flat_dict():
         "cache_read_input_tokens": 900,
         "cache_creation_input_tokens": 100,
     }
-    assert _extract_cache_tokens(usage) == (900, 100)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (900, 100)
 
 
 def test_extract_cache_tokens_openai_nested_prompt_tokens_details():
@@ -240,7 +243,8 @@ def test_extract_cache_tokens_openai_nested_prompt_tokens_details():
         completion_tokens=200,
         prompt_tokens_details=SimpleNamespace(cached_tokens=400),
     )
-    assert _extract_cache_tokens(usage) == (400, 0)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (400, 0)
 
 
 def test_extract_cache_tokens_openai_nested_dict_shape():
@@ -249,7 +253,8 @@ def test_extract_cache_tokens_openai_nested_dict_shape():
         "completion_tokens": 200,
         "prompt_tokens_details": {"cached_tokens": 320},
     }
-    assert _extract_cache_tokens(usage) == (320, 0)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (320, 0)
 
 
 def test_extract_cache_tokens_openai_responses_input_tokens_details():
@@ -261,12 +266,14 @@ def test_extract_cache_tokens_openai_responses_input_tokens_details():
         output_tokens=200,
         input_tokens_details=SimpleNamespace(cached_tokens=410),
     )
-    assert _extract_cache_tokens(usage) == (410, 0)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (410, 0)
 
 
 def test_extract_cache_tokens_no_cache_fields():
     usage = SimpleNamespace(input_tokens=100, output_tokens=50)
-    assert _extract_cache_tokens(usage) == (0, 0)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (0, 0)
 
 
 def test_extract_cache_tokens_invalid_types_raise():
@@ -288,7 +295,8 @@ def test_extract_cache_tokens_prefers_anthropic_over_openai_when_both_present():
         cache_creation_input_tokens=100,
         prompt_tokens_details=SimpleNamespace(cached_tokens=111),
     )
-    assert _extract_cache_tokens(usage) == (900, 100)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (900, 100)
 
 
 def test_extract_cache_tokens_anthropic_chat_completions_real_litellm_usage():
@@ -316,9 +324,9 @@ def test_extract_cache_tokens_anthropic_chat_completions_real_litellm_usage():
         speed=None,
     )
 
-    cache_read, cache_creation = _extract_cache_tokens(usage)
-    assert cache_read == 512
-    assert cache_creation == 1024
+    cache_usage = _extract_cache_tokens(usage)
+    assert cache_usage.cache_read_tokens == 512
+    assert cache_usage.cache_creation_tokens == 1024
 
 
 def test_extract_cache_tokens_anthropic_real_litellm_usage_preserves_ttl_breakdown():
@@ -396,7 +404,8 @@ def test_extract_cache_tokens_anthropic_nested_creation_when_flat_attr_absent():
             cache_creation_tokens=1024,
         ),
     )
-    assert _extract_cache_tokens(usage) == (512, 1024)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (512, 1024)
 
 
 def test_extract_cache_tokens_anthropic_responses_nested_creation():
@@ -411,7 +420,8 @@ def test_extract_cache_tokens_anthropic_responses_nested_creation():
             cache_creation_tokens=600,
         ),
     )
-    assert _extract_cache_tokens(usage) == (300, 600)
+    cache_usage = _extract_cache_tokens(usage)
+    assert (cache_usage.cache_read_tokens, cache_usage.cache_creation_tokens) == (300, 600)
 
 
 # ---------------------------------------------------------------------------
@@ -431,7 +441,6 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic():
     svc.request_timeout = 60
     svc.enable_token_counting = True
     svc.enable_cost_tracking = False
-    svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
     svc._llm_semaphore = asyncio.Semaphore(1)
 
@@ -531,7 +540,6 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
     svc.request_timeout = 60
     svc.enable_token_counting = True
     svc.enable_cost_tracking = False
-    svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
     svc._llm_semaphore = asyncio.Semaphore(1)
 

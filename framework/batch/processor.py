@@ -405,7 +405,8 @@ def _provider_batch_usage_items(
 
 def _batch_usage_tokens(usage: dict[str, Any]) -> dict[str, int]:
     cache_usage = _extract_cache_tokens(usage)
-    cache_read, cache_create = cache_usage
+    cache_read = cache_usage.cache_read_tokens
+    cache_create = cache_usage.cache_creation_tokens
     return {
         "input_tokens": usage_int(usage, "prompt_tokens", "input_tokens"),
         "output_tokens": usage_int(usage, "completion_tokens", "output_tokens"),

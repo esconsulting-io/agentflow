@@ -93,7 +93,7 @@ def _non_stream_dispatch():
             new=AsyncMock(return_value=None),
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()) as usage_event,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()) as usage_event,
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -114,7 +114,6 @@ def service() -> LiteLLMService:
     svc.request_timeout = 60
     svc.enable_token_counting = True
     svc.enable_cost_tracking = True
-    svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
     svc._llm_semaphore = asyncio.BoundedSemaphore(1)
     return svc
@@ -173,7 +172,7 @@ async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
         yield SimpleNamespace(model="gemini-3.5-flash-lite", choices=[], usage=usage)
 
     with (
-        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()) as usage_event,
+        patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock()) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for _ in service._wrap_stream_with_metrics(
