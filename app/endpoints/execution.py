@@ -1700,17 +1700,6 @@ def _variant_runtime_kwargs(
     return variant_kwargs
 
 
-def _clone_runtime_context_for_variant(request_context: RuntimeContext) -> RuntimeContext:
-    """Give a variant its own RuntimeContext.
-
-    ``RuntimeContext`` is documented as per-run and is mutated during the run
-    (the resolved model is pinned onto it, response preferences and timings are
-    written). Concurrent variants sharing one instance would race, so each gets
-    a deep copy of the prepared context rather than a reference to it.
-    """
-    return copy.deepcopy(request_context)
-
-
 def _tag_compare_variant_event(
     event: Any,
     *,
@@ -1945,7 +1934,8 @@ async def _allocate_compare_variant_slots(
         else:
             await _ensure_runtime_call_id_available(variant_root_call_id)
             variant_initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
-            variant_request_context = _clone_runtime_context_for_variant(base_request_context)
+            # RuntimeContext is mutated during a run, so concurrent variants each get their own copy.
+            variant_request_context = copy.deepcopy(base_request_context)
         # The public primary ID remains the whole-turn Stop handle.
         cancellation_handle = build_call_id("compare_response") if variant_index == 0 else variant_root_call_id
         response_token = await register_call(cancellation_handle, require_distributed=True)
@@ -2609,7 +2599,6 @@ async def _execute_non_stream_run(
     schedule_memory: bool,
     lock_lease: RequestLockLease | None,
     persist_error_on_failure: bool,
-    cancelled_message: str,
     build_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     include_trace_phases: bool = False,
     active_goal_id: str | None = None,
@@ -2750,7 +2739,6 @@ async def _execute_prepared_run(
     event_generator: Any,
     schedule_memory: bool,
     persist_error_on_failure: bool,
-    cancelled_message: str,
     build_non_stream_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     detached_description: str,
     build_in_progress_response: Callable[[], Awaitable[dict[str, Any]]] | None = None,
@@ -2836,7 +2824,6 @@ async def _execute_prepared_run(
             execution_resources=lifecycle.execution_resources,
             lock_lease=lifecycle.lock_lease,
             persist_error_on_failure=persist_error_on_failure,
-            cancelled_message=cancelled_message,
             build_response=build_non_stream_response,
             include_trace_phases=include_trace_phases,
         ),
@@ -4122,7 +4109,6 @@ async def _chat_with_agent_impl(
             ),
             schedule_memory=prepared_run.schedule_memory,
             persist_error_on_failure=True,
-            cancelled_message="Agent chat request was cancelled.",
             build_non_stream_response=_build_chat_response,
             detached_description=f"detached chat execution {conversation_id}",
             build_in_progress_response=(

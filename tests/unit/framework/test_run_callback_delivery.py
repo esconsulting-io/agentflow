@@ -820,7 +820,6 @@ async def test_a_registered_callback_returns_202_without_waiting_for_the_run(
         event_generator=None,
         schedule_memory=False,
         persist_error_on_failure=True,
-        cancelled_message="cancelled",
         build_non_stream_response=AsyncMock(),
         detached_description="test detached chat",
         build_accepted_response=execution_mod._accepted_chat_response_builder(
@@ -865,7 +864,6 @@ async def test_the_accepted_path_wins_over_the_automated_in_progress_payload(
         event_generator=None,
         schedule_memory=False,
         persist_error_on_failure=True,
-        cancelled_message="cancelled",
         build_non_stream_response=AsyncMock(),
         detached_description="test detached chat",
         build_in_progress_response=in_progress,
@@ -906,7 +904,6 @@ async def test_a_turn_without_a_callback_still_blocks_for_its_answer(
         event_generator=None,
         schedule_memory=False,
         persist_error_on_failure=True,
-        cancelled_message="cancelled",
         build_non_stream_response=AsyncMock(),
         detached_description="test detached chat",
     )

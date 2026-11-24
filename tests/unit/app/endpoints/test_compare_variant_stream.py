@@ -17,7 +17,6 @@ import pytest
 
 from app.endpoints.execution import (
     _build_runtime_kwargs,
-    _clone_runtime_context_for_variant,
     _compare_group_id,
     _compare_variant_root_call_id,
     _merged_compare_variant_stream,
@@ -25,7 +24,6 @@ from app.endpoints.execution import (
 )
 from app.endpoints.shared import BaseAgentRequest, ChatResponseVariant
 from framework.database.base import compare_variant_group, compare_variant_index
-from framework.execution.runtime_context import RuntimeContext
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.agent_chat_runtime import is_root_error_event
@@ -356,14 +354,3 @@ def test_building_variant_kwargs_does_not_mutate_the_shared_base():
     )
 
     assert base == {"model": "openai/gpt-5.5", "temperature": 0.2}
-
-
-def test_variant_context_is_isolated_from_the_prepared_context():
-    prepared = RuntimeContext(memory_enabled=True, user_name="Ada", agent_response_preferences={"voice": "warm"})
-
-    clone = _clone_runtime_context_for_variant(prepared)
-    clone.agent_response_preferences["voice"] = "terse"
-    clone.user_name = "Grace"
-
-    assert prepared.agent_response_preferences == {"voice": "warm"}
-    assert prepared.user_name == "Ada"

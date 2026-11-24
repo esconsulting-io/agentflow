@@ -4741,7 +4741,6 @@ async def test_prepared_automated_run_returns_conversation_before_first_agent_ev
             surface="chat",
             schedule_memory=False,
             persist_error_on_failure=True,
-            cancelled_message="cancelled",
             build_non_stream_response=AsyncMock(return_value={"run_status": "completed"}),
             build_in_progress_response=response_builder,
             detached_description="detached chat execution conv-started",
@@ -4803,7 +4802,6 @@ async def test_prepared_experiment_run_adopts_detached_execution_on_request_time
             surface="chat",
             schedule_memory=False,
             persist_error_on_failure=True,
-            cancelled_message="cancelled",
             build_non_stream_response=AsyncMock(return_value={"run_status": "completed"}),
             detached_description="detached chat execution conv-experiment",
             cancel_on_request_cancel=cancel_callback,
@@ -4896,7 +4894,6 @@ async def test_non_stream_run_closes_source_when_marker_projection_is_cancelled(
             schedule_memory=False,
             lock_lease=None,
             persist_error_on_failure=True,
-            cancelled_message="cancelled",
             build_response=AsyncMock(),
         )
     )
@@ -4983,7 +4980,6 @@ async def test_non_stream_run_response_build_failure_after_finalize_does_not_cor
             schedule_memory=True,
             lock_lease=None,
             persist_error_on_failure=True,
-            cancelled_message="cancelled",
             build_response=_failing_build_response,
         )
 
@@ -5046,7 +5042,6 @@ async def test_non_stream_run_event_finalized_failure_persists_error_message(mon
         schedule_memory=True,
         lock_lease=None,
         persist_error_on_failure=True,
-        cancelled_message="cancelled",
         build_response=_build_response,
     )
 

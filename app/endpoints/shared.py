@@ -17,7 +17,6 @@ from pydantic import (
     Field,
     StrictBool,
     StrictStr,
-    StringConstraints,
     ValidationError,
     ValidationInfo,
     field_validator,
@@ -210,12 +209,6 @@ JSON_MAX_STRING_CHARS = 8_000
 REASONING_SUMMARY_VALUES = frozenset({"auto", "concise", "detailed"})
 
 
-# Reusable Pydantic field type: required string that auto-strips whitespace and
-# rejects empty / whitespace-only values. Used across artifact-action request
-# models and the email mutation base.
-NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
 def extract_graphql_result(data: Any, key: str) -> Any:
     """Return ``data[key]`` when ``data`` is a dict, else ``None``.
 
@@ -226,38 +219,6 @@ def extract_graphql_result(data: Any, key: str) -> Any:
     if not isinstance(data, dict):
         return None
     return data.get(key)
-
-
-def _validate_session_context_value(value: Any, *, depth: int = 0, path: str = "session_context") -> None:
-    if depth > SESSION_CONTEXT_MAX_DEPTH:
-        raise ValueError(f"'{path}' cannot be nested deeper than {SESSION_CONTEXT_MAX_DEPTH} levels")
-    if isinstance(value, dict):
-        if len(value) > SESSION_CONTEXT_MAX_ITEMS:
-            raise ValueError(f"'{path}' cannot contain more than {SESSION_CONTEXT_MAX_ITEMS} keys")
-        for raw_key, child in value.items():
-            if not isinstance(raw_key, str):
-                raise ValueError(f"'{path}' keys must be strings")
-            if not raw_key:
-                raise ValueError(f"'{path}' cannot contain empty keys")
-            if raw_key != raw_key.strip():
-                raise ValueError(f"'{path}' keys cannot include leading or trailing whitespace")
-            if len(raw_key) > SESSION_CONTEXT_MAX_KEY_CHARS:
-                raise ValueError(f"'{path}' keys cannot exceed {SESSION_CONTEXT_MAX_KEY_CHARS} characters")
-            _validate_session_context_value(child, depth=depth + 1, path=f"{path}.{raw_key}")
-        return
-    if isinstance(value, list):
-        if len(value) > SESSION_CONTEXT_MAX_ITEMS:
-            raise ValueError(f"'{path}' cannot contain more than {SESSION_CONTEXT_MAX_ITEMS} items")
-        for index, child in enumerate(value):
-            _validate_session_context_value(child, depth=depth + 1, path=f"{path}[{index}]")
-        return
-    if isinstance(value, str):
-        if len(value) > SESSION_CONTEXT_MAX_STRING_CHARS:
-            raise ValueError(f"'{path}' strings cannot exceed {SESSION_CONTEXT_MAX_STRING_CHARS} characters")
-        return
-    if value is None or isinstance(value, (bool, int, float)):
-        return
-    raise ValueError(f"'{path}' values must be JSON primitives, objects, or arrays")
 
 
 def _validate_optional_id_list(
@@ -516,7 +477,13 @@ def conversation_access_policy_to_grants(
 def _validate_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None:
     if v is None:
         return None
-    _validate_session_context_value(v)
+    _validate_json_payload_value(
+        v,
+        path="session_context",
+        max_depth=SESSION_CONTEXT_MAX_DEPTH,
+        max_items=SESSION_CONTEXT_MAX_ITEMS,
+        max_string_chars=SESSION_CONTEXT_MAX_STRING_CHARS,
+    )
     try:
         encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -526,12 +493,20 @@ def _validate_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None
     return v
 
 
-def _validate_json_payload_value(value: Any, *, path: str, depth: int = 0) -> None:
-    if depth > JSON_MAX_DEPTH:
-        raise ValueError(f"'{path}' cannot be nested deeper than {JSON_MAX_DEPTH} levels")
+def _validate_json_payload_value(
+    value: Any,
+    *,
+    path: str,
+    max_depth: int,
+    max_items: int,
+    max_string_chars: int,
+    depth: int = 0,
+) -> None:
+    if depth > max_depth:
+        raise ValueError(f"'{path}' cannot be nested deeper than {max_depth} levels")
     if isinstance(value, dict):
-        if len(value) > JSON_MAX_ITEMS:
-            raise ValueError(f"'{path}' cannot contain more than {JSON_MAX_ITEMS} keys")
+        if len(value) > max_items:
+            raise ValueError(f"'{path}' cannot contain more than {max_items} keys")
         for raw_key, child in value.items():
             if not isinstance(raw_key, str):
                 raise ValueError(f"'{path}' keys must be strings")
@@ -541,17 +516,31 @@ def _validate_json_payload_value(value: Any, *, path: str, depth: int = 0) -> No
                 raise ValueError(f"'{path}' keys cannot include leading or trailing whitespace")
             if len(raw_key) > SESSION_CONTEXT_MAX_KEY_CHARS:
                 raise ValueError(f"'{path}' keys cannot exceed {SESSION_CONTEXT_MAX_KEY_CHARS} characters")
-            _validate_json_payload_value(child, path=f"{path}.{raw_key}", depth=depth + 1)
+            _validate_json_payload_value(
+                child,
+                path=f"{path}.{raw_key}",
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string_chars=max_string_chars,
+                depth=depth + 1,
+            )
         return
     if isinstance(value, list):
-        if len(value) > JSON_MAX_ITEMS:
-            raise ValueError(f"'{path}' cannot contain more than {JSON_MAX_ITEMS} items")
+        if len(value) > max_items:
+            raise ValueError(f"'{path}' cannot contain more than {max_items} items")
         for index, child in enumerate(value):
-            _validate_json_payload_value(child, path=f"{path}[{index}]", depth=depth + 1)
+            _validate_json_payload_value(
+                child,
+                path=f"{path}[{index}]",
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string_chars=max_string_chars,
+                depth=depth + 1,
+            )
         return
     if isinstance(value, str):
-        if len(value) > JSON_MAX_STRING_CHARS:
-            raise ValueError(f"'{path}' strings cannot exceed {JSON_MAX_STRING_CHARS} characters")
+        if len(value) > max_string_chars:
+            raise ValueError(f"'{path}' strings cannot exceed {max_string_chars} characters")
         return
     if value is None or isinstance(value, (bool, int, float)):
         return
@@ -608,7 +597,13 @@ def _validate_prompt_blocks_payload(v: list[Any] | None) -> list[Any] | None:
 def _validate_json_payload(v: Any, field_name: str, max_bytes: int) -> Any:
     if v is None:
         return None
-    _validate_json_payload_value(v, path=field_name)
+    _validate_json_payload_value(
+        v,
+        path=field_name,
+        max_depth=JSON_MAX_DEPTH,
+        max_items=JSON_MAX_ITEMS,
+        max_string_chars=JSON_MAX_STRING_CHARS,
+    )
     try:
         encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -694,16 +689,6 @@ class DeleteResponse(BaseModel):
 
 
 # -- Domain models -----------------------------------------------------------
-
-
-class ResourceAvailabilityUpdate(BaseModel):
-    """Shared body for setting catalog or relationship availability.
-
-    The endpoint path owns the scope: tenant catalog rows for global resource
-    routes, agent-resource relationships for per-agent routes.
-    """
-
-    enabled: StrictBool
 
 
 def _resolve_agent_db_id(agent: Any, fallback_id: str) -> str:

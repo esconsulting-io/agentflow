@@ -1031,12 +1031,6 @@ async def _enter_goal_mode_for_turn(
     it repairs a transition whose best-effort write was lost, and when the goal
     has been quiet for ``GOAL_REMINDER_USER_TURN_INTERVAL`` visible messages it
     appends a re-anchor carrying the current state.
-
-    That re-anchor used to be a ``<system_reminders>`` block on the live user
-    turn. Reminders are not persisted into replay input, so the next rebuild of
-    that same turn dropped it: the live request and its own replay rendered
-    different bytes, which is the exact prompt-cache divergence the goal
-    redesign existed to remove.
     """
     reminder_interval = GOAL_REMINDER_USER_TURN_INTERVAL
     if reminder_interval > 0:
