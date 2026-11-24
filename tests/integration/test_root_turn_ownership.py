@@ -674,6 +674,7 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
     )
     async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run_id) as lease:
         with bind_root_turn(lease):
+            monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", no_goal_review)
             result = await consume_agent_chat_stream(
                 event_generator=completed_turn(),
                 sink=sink,
@@ -685,7 +686,6 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
                 lock_lease=None,
                 conversation_run_id=run_id,
                 error_event_factory=lambda call_id, info: {"type": "error", "call_id": call_id, "content": info},
-                review_goal_after_run_func=no_goal_review,
             )
 
     assert result.status == "failed"

@@ -22,12 +22,7 @@ import unicodedata
 from urllib.parse import urlparse
 
 import boto3
-from botocore.exceptions import (
-    BotoCoreError,
-    ClientError,
-    ConnectionError as BotoCoreConnectionError,
-    HTTPClientError,
-)
+from botocore.exceptions import ClientError
 
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
@@ -40,23 +35,6 @@ _S3_BUCKET_MAX_LENGTH = 63
 _S3_BUCKET_HASH_LENGTH = 8
 _S3_OBJECT_MISSING_ERROR_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 _S3_BUCKET_MISSING_ERROR_CODES = frozenset({"404", "NoSuchBucket", "NotFound"})
-_S3_RETRYABLE_ERROR_CODES = frozenset(
-    {
-        "408",
-        "429",
-        "500",
-        "502",
-        "503",
-        "504",
-        "InternalError",
-        "RequestTimeout",
-        "RequestTimeoutException",
-        "ServiceUnavailable",
-        "SlowDown",
-        "Throttling",
-        "ThrottlingException",
-    }
-)
 _S3_DELETE_BATCH_SIZE = 1000
 _TENANT_BUCKET_DELETE_TIMEOUT_SECONDS = 600
 _DEFAULT_BUCKET_PREFIX = "agentflow"
@@ -109,26 +87,6 @@ def is_s3_object_missing_error(error: Exception) -> bool:
         return False
     error_code = str(error.response.get("Error", {}).get("Code", ""))
     return error_code in _S3_OBJECT_MISSING_ERROR_CODES
-
-
-def is_s3_bucket_missing_error(error: Exception) -> bool:
-    """Return whether an S3 operation failed because its tenant bucket is absent."""
-    if not isinstance(error, ClientError):
-        return False
-    error_code = str(error.response.get("Error", {}).get("Code", ""))
-    return error_code in _S3_BUCKET_MISSING_ERROR_CODES
-
-
-def is_s3_transport_error(error: BotoCoreError) -> bool:
-    """Return whether a botocore failure represents transient network transport."""
-    return isinstance(error, (BotoCoreConnectionError, HTTPClientError))
-
-
-def is_s3_error_retryable(error: ClientError) -> bool:
-    """Classify S3 failures without encouraging retries for operator faults."""
-    error_code = str(error.response.get("Error", {}).get("Code", ""))
-    status_code = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-    return error_code in _S3_RETRYABLE_ERROR_CODES or status_code in {408, 429, 500, 502, 503, 504}
 
 
 def _s3_bucket_tenant_segment(tenant: str, *, reserved_length: int) -> str:

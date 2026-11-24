@@ -67,24 +67,9 @@ def _tool_authority_fingerprint(row: Any) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-class MissingActiveAgentToolAssignmentsError(RuntimeError):
-    """An active agent disappeared before its tool snapshot was loaded."""
-
-
 def active_tool_authority(assignments: ActiveAgentToolAssignments) -> tuple[frozenset[str], dict[str, str]]:
     """Project one assignment snapshot to tool names and policy fingerprints."""
     return frozenset(assignments.tool_names), dict(assignments.tool_fingerprints)
-
-
-def require_active_agent_tool_assignments(
-    assignments_by_agent_id: Mapping[str, ActiveAgentToolAssignments],
-    agent_id: str,
-) -> ActiveAgentToolAssignments:
-    """Return one live snapshot or fail when the active-agent invariant broke."""
-    assignments = assignments_by_agent_id.get(agent_id)
-    if assignments is None:
-        raise MissingActiveAgentToolAssignmentsError(f"Active tool assignment snapshot missing for agent '{agent_id}'")
-    return assignments
 
 
 async def get_active_agent_tool_assignments(

@@ -210,12 +210,6 @@ class ExecutionService:
         db = await get_database()
         return await db.get_conversation_metrics(conversation_id)
 
-    @staticmethod
-    async def get_conversation_metrics_summary(conversation_id: str) -> dict[str, Any]:
-        """Get aggregated metrics summary for a conversation."""
-        db = await get_database()
-        return await db.get_metrics_summary(conversation_id)
-
     # ── conversation_parts write methods ──
 
     @staticmethod
@@ -257,16 +251,6 @@ class ExecutionService:
             ),
             operation="start_execution_part",
         )
-
-    @staticmethod
-    async def update_execution_part_status(
-        part_id: str,
-        status: str,
-    ) -> ConversationPartData | None:
-        """Update only the lifecycle status for an existing execution part."""
-        validate_execution_status(status)
-        db = await get_database()
-        return await db.update_conversation_part(part_id, {"status": status}, bump_conversation_activity=True)
 
     @staticmethod
     async def begin_queued_execution_part(

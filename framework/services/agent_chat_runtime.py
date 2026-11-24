@@ -517,39 +517,6 @@ async def start_conversation_run(
     return run.id
 
 
-async def start_conversation_run_best_effort(
-    *,
-    conversation_id: str,
-    message_id: str,
-    root_call_id: str,
-    user_id: str,
-    agent_id: str,
-    stream: bool,
-    origin_type: str,
-    execution_kind: ExecutionKind,
-    client_call_id: str | None = None,
-) -> str | None:
-    """Persist the root run without blocking chat on lifecycle bookkeeping failures."""
-    _require_conversation_run_user_id(user_id)
-    try:
-        return await start_conversation_run(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            root_call_id=root_call_id,
-            user_id=user_id,
-            agent_id=agent_id,
-            stream=stream,
-            origin_type=origin_type,
-            execution_kind=execution_kind,
-            client_call_id=client_call_id,
-        )
-    except Exception as e:  # noqa: BLE001
-        logger.warning(
-            f"Failed to create conversation run for conversation_id={conversation_id} root_call_id={root_call_id}: {e}"
-        )
-        return None
-
-
 async def settle_conversation_run(
     *,
     run_id: str | None,
@@ -836,9 +803,6 @@ async def consume_agent_chat_stream(
     note_progress_func: Callable[[str], Awaitable[None]] | None = None,
     finish_watchdog: Any | None = None,
     error_event_factory: Callable[[str, dict[str, Any]], Any] | None = None,
-    finish_run_func: Callable[..., Any] | None = None,
-    record_markers_func: Callable[..., Any] | None = None,
-    review_goal_after_run_func: Callable[..., Any] | None = None,
     budget_warning_func: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
 ) -> AgentChatConsumptionResult:
     """Consume an agent stream while preserving durable run cleanup.
@@ -852,9 +816,6 @@ async def consume_agent_chat_stream(
     compare_roots = lease.response_root_call_ids if lease is not None else ()
     sink_failed = False
     root_error_published = False
-    finish_run = finish_run_func or settle_conversation_run
-    record_markers = record_markers_func or record_conversation_run_event_markers
-    review_goal_after_run = review_goal_after_run_func or review_goal_after_run_best_effort
     budget_warning_attached = False
     run_freshness_stop = asyncio.Event()
     run_freshness_task: asyncio.Task[None] | None = None
@@ -903,7 +864,7 @@ async def consume_agent_chat_stream(
             async for event in guarded:
                 if progress_heartbeat is not None:
                     progress_heartbeat.observe(event)
-                await record_markers(
+                await record_conversation_run_event_markers(
                     event=event,
                     conversation_id=conversation_id,
                     user_id=user_id,
@@ -1026,7 +987,7 @@ async def consume_agent_chat_stream(
                     stop_event=run_freshness_stop,
                     run_id=conversation_run_id,
                 )
-                settlement_failure = await finish_run(
+                settlement_failure = await settle_conversation_run(
                     run_id=conversation_run_id,
                     status=final_status,
                     error_info=error_info,
@@ -1090,7 +1051,7 @@ async def consume_agent_chat_stream(
                     if active_goal_target is not None
                     else active_goal_version
                 )
-                await review_goal_after_run(
+                await review_goal_after_run_best_effort(
                     conversation_id=conversation_id,
                     root_call_id=root_call_id,
                     status=final_status,

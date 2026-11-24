@@ -941,11 +941,11 @@ async def test_sealed_intent_cannot_restore_a_discarded_response(protected_write
     async with protected_writer() as writer:
         row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
         await ConversationService.finalize_run(writer.run_id, status="completed")
-    await ConversationService.mark_parts_replaced_by_root_call_ids(writer.conversation_id, [writer.call_id])
+    db = await get_database()
+    await db.mark_conversation_parts_replaced_by_root_call_ids(writer.conversation_id, [writer.call_id])
     assert await drain_outbox(limit=1) == 0
     row = await _get_row(row_id)
     assert row is not None and row["last_error"]
-    db = await get_database()
     async with db.async_session_factory() as session:
         assert (
             await session.scalar(

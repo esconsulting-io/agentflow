@@ -2609,29 +2609,6 @@ class GoalService:
             )
 
     @staticmethod
-    async def list_events(goal_id: str, *, after_sequence: int | None = None, limit: int = 100) -> list[GoalEventData]:
-        if limit <= 0 or limit > 500:
-            raise ValueError("limit must be between 1 and 500")
-        if after_sequence is not None and after_sequence < 0:
-            raise ValueError("after_sequence must be non-negative")
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.text(
-                    """
-                    SELECT *
-                    FROM goal_events
-                    WHERE goal_id = :goal_id
-                      AND (:after_sequence IS NULL OR sequence > :after_sequence)
-                    ORDER BY sequence ASC
-                    LIMIT :limit
-                    """
-                ),
-                {"goal_id": goal_id, "after_sequence": after_sequence, "limit": limit},
-            )
-            return [GoalService._event_from_row(row) for row in result.mappings().all()]
-
-    @staticmethod
     async def list_recent_events(
         goal_id: str,
         *,

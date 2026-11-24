@@ -644,7 +644,7 @@ async def test_invalidate_memory_checkpoint_clears_active_summary():
             "summary_model": "gpt-4o-mini",
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
-        await ConversationService.set_memory_checkpoint(conversation_id, checkpoint)
+        assert await ConversationService.compare_and_set_memory_checkpoint(conversation_id, checkpoint, None)
         loaded = await ConversationService.get_memory_checkpoint(conversation_id)
         assert loaded is not None and loaded["covered_until_seq"] == 10
 

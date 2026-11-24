@@ -22,11 +22,6 @@ class TeamsChannelMessage:
     def thread_key(self) -> tuple[UUID, str, str, str, str]:
         return self.tenant_id, self.bot_account_id, self.team_id, self.channel_id, self.root_message_id
 
-    def should_route(self, *, has_thread_binding: bool, thread_replies_enabled: bool) -> bool:
-        return self.mentions_bot or (
-            thread_replies_enabled and has_thread_binding and self.activity_id != self.root_message_id
-        )
-
 
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}

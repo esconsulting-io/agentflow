@@ -143,6 +143,7 @@ from framework.context.tool_context import (
 )
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
+    COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     EXPERIMENT_ORIGIN_TYPE,
     ConversationData,
@@ -224,10 +225,7 @@ from framework.services.conversation_root_turn_service import (
     current_root_turn,
     detached_root_turn,
 )
-from framework.services.conversation_service import (
-    COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
-    ConversationService,
-)
+from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn, check_failed_turn_retry
 from framework.services.goal_turn_review import review_goal_after_run_best_effort

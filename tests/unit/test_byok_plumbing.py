@@ -1,8 +1,8 @@
 """
 Unit tests for BYOK (Bring Your Own Key) tenant_id plumbing.
 
-Covers the full chain: extract_provider utility, TenantLLMService.resolve_api_key,
-module-level resolve_tenant_api_key, key caching with TTL and invalidation,
+Covers the full chain: extract_provider utility, LiteLLM credential resolution,
+key caching with TTL and invalidation,
 auto-resolve tenant_id from ContextVar in LLM service methods, RuntimeError
 propagation through embedder/reranker, and budget gating.
 
@@ -67,109 +67,6 @@ class TestExtractProvider:
     def test_slash_only(self):
         # "/"  -> split("/", 1)[0] == ""
         assert extract_provider("/model-name") == ""
-
-
-# ============================================================================
-# B. TenantLLMService.resolve_api_key()
-# ============================================================================
-
-
-class TestResolveApiKey:
-    """Test resolve_api_key on TenantLLMService."""
-
-    @pytest.fixture
-    def service(self):
-        from framework.services.tenant_llm_service import TenantLLMService
-
-        svc = TenantLLMService()
-        svc.secrets_manager = MagicMock()
-        return svc
-
-    async def test_none_tenant_returns_none(self, service):
-        result = await service.resolve_api_key(None, "openai/gpt-4o")
-        assert result is None
-
-    async def test_empty_tenant_returns_none(self, service):
-        result = await service.resolve_api_key("", "openai/gpt-4o")
-        assert result is None
-
-    async def test_non_byok_tenant_returns_platform_key(self, service):
-        """Non-BYOK tenant (uses platform keys) -> returns the Contoso default key."""
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform-key")
-
-        result = await service.resolve_api_key("tenant-abc", "openai/gpt-4o")
-        assert result == "sk-platform-key"
-
-    async def test_non_byok_tenant_no_platform_key_returns_none(self, service, monkeypatch):
-        """Non-BYOK tenant but no platform key available -> returns None."""
-        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
-
-        result = await service.resolve_api_key("tenant-abc", "openai/gpt-4o")
-        assert result is None
-
-    async def test_non_byok_google_uses_gemini_env_key_when_platform_key_missing(self, service):
-        """Google platform calls use GEMINI_API_KEY when no platform secret is configured."""
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
-
-        with patch.dict("os.environ", {"GEMINI_API_KEY": "AIza-local-gemini"}):
-            result = await service.resolve_api_key("tenant-abc", "gemini/gemini-3.5-flash-lite")
-
-        assert result == "AIza-local-gemini"
-
-    async def test_non_byok_openrouter_uses_env_key_when_platform_key_missing(self, service, monkeypatch):
-        """OpenRouter platform calls use OPENROUTER_API_KEY when no platform secret is configured."""
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
-
-        with patch.dict("os.environ", {"OPENROUTER_API_KEY": "sk-or-local"}):
-            result = await service.resolve_api_key("tenant-abc", "openrouter/openai/gpt-5.4-nano")
-
-        assert result == "sk-or-local"
-
-    async def test_byok_tenant_with_key_returns_key(self, service):
-        """BYOK tenant with configured key -> returns the decrypted key."""
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._get_tenant_key = AsyncMock(return_value="sk-tenant-decrypted")
-
-        result = await service.resolve_api_key("tenant-byok", "anthropic/claude-sonnet-4-6")
-        assert result == "sk-tenant-decrypted"
-        service._get_tenant_key.assert_awaited_once_with("tenant-byok", "anthropic")
-
-    async def test_byok_tenant_missing_key_raises_runtime_error(self, service):
-        """BYOK tenant missing provider key -> raises RuntimeError."""
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._get_tenant_key = AsyncMock(return_value=None)
-
-        with pytest.raises(RuntimeError, match="no key was found for provider 'openai'"):
-            await service.resolve_api_key("tenant-byok", "openai/gpt-4o")
-
-    async def test_unsupported_provider_for_contoso_returns_none(self, service):
-        """Unsupported provider (ValueError from SecretsManager) -> returns None."""
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(side_effect=ValueError("Invalid provider"))
-
-        result = await service.resolve_api_key("tenant-abc", "cohere/rerank-english-v3.0")
-        assert result is None
-
-    async def test_provider_resolved_from_supported_model_string(self, service):
-        """Gemini LiteLLM routes still resolve the tenant key provider as Google."""
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._get_tenant_key = AsyncMock(return_value="sk-key")
-
-        await service.resolve_api_key("t1", "gemini/gemini-3.5-flash-lite")
-        service._get_tenant_key.assert_awaited_with("t1", "google")
-
-    async def test_unknown_model_without_provider_prefix_is_rejected(self, service):
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._get_tenant_key = AsyncMock(return_value="sk-key")
-
-        with pytest.raises(ValueError, match="'gpt-4o': it has no provider prefix"):
-            await service.resolve_api_key("t1", "gpt-4o")
-        service._get_tenant_key.assert_not_awaited()
 
 
 class TestResolveLiteLLMCredentials:
@@ -980,32 +877,12 @@ class TestResolveLiteLLMCredentials:
 
 
 # ============================================================================
-# C. resolve_tenant_api_key() module-level helper
+# C. resolve_tenant_litellm_credentials() module-level helper
 # ============================================================================
 
 
 class TestResolveTenantApiKeyModuleLevel:
-    """Test the module-level resolve_tenant_api_key() function."""
-
-    async def test_none_tenant_returns_none_without_singleton(self):
-        """None tenant_id -> returns None immediately, never touches the service."""
-        from framework.services.tenant_llm_service import resolve_tenant_api_key
-
-        result = await resolve_tenant_api_key(None, "openai/gpt-4o")
-        assert result is None
-
-    async def test_delegates_to_singleton(self):
-        """Non-None tenant_id delegates to get_tenant_llm_service().resolve_api_key()."""
-        from framework.services.tenant_llm_service import resolve_tenant_api_key
-
-        mock_service = MagicMock()
-        mock_service.resolve_api_key = AsyncMock(return_value="sk-resolved")
-
-        with patch("framework.services.tenant_llm_service.get_tenant_llm_service", return_value=mock_service):
-            result = await resolve_tenant_api_key("tenant-123", "anthropic/claude-sonnet-4-6")
-
-        assert result == "sk-resolved"
-        mock_service.resolve_api_key.assert_awaited_once_with("tenant-123", "anthropic/claude-sonnet-4-6")
+    """Test the module-level resolve_tenant_litellm_credentials() function."""
 
     async def test_litellm_credentials_forwards_explicit_credential_mode(self):
         from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
@@ -1615,7 +1492,7 @@ class TestEmbedderErrorPropagation:
 
 
 class TestRerankerErrorPropagation:
-    """RuntimeError from resolve_tenant_api_key must propagate through the reranker."""
+    """RuntimeError from tenant credential resolution must propagate through the reranker."""
 
     @pytest.fixture(autouse=True)
     def _clear_ctx(self):

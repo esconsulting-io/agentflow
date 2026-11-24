@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from config.settings import MAIN_AGENT_NAME, settings
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, constraint_name, sqlstate
-from framework.database.base import SLACK_THREAD_ORIGIN_TYPE, json_object_arg
+from framework.database.base import json_object_arg
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import (
     Agent,
@@ -200,10 +200,6 @@ class SlackInstallationDisabledError(SlackIntegrationError):
     """Raised when a Slack workspace installation exists but is disabled."""
 
 
-class SlackUserEmailMismatchError(SlackIntegrationError):
-    """Raised when a Slack user email does not match the AgentFlow user email."""
-
-
 class SlackUserLinkAssignmentConflictError(SlackIntegrationError):
     """Raised when an admin link would violate one-to-one workspace ownership."""
 
@@ -248,27 +244,6 @@ class SlackAppCredentials:
     client_secret: str
     signing_secret: str
     app_token: str | None = None
-
-
-@dataclass(frozen=True)
-class SlackThreadIdentity:
-    """Canonical Slack thread identity used for origin ids and bindings."""
-
-    slack_team_id: str
-    slack_channel_id: str
-    slack_thread_ts: str
-
-    @property
-    def origin_type(self) -> str:
-        return SLACK_THREAD_ORIGIN_TYPE
-
-    @property
-    def origin_id(self) -> str:
-        return slack_thread_origin_id(
-            slack_team_id=self.slack_team_id,
-            slack_channel_id=self.slack_channel_id,
-            slack_thread_ts=self.slack_thread_ts,
-        )
 
 
 @dataclass(frozen=True)
@@ -331,20 +306,6 @@ def _resolve_oauth_redirect_uri(redirect_uri: str | None) -> str | None:
     if parsed.scheme == "http" and parsed.hostname.lower() not in _LOCAL_HTTP_REDIRECT_HOSTS:
         raise SlackOAuthRedirectUriError("redirect_uri must use https; http is allowed only for localhost")
     return normalized
-
-
-def slack_user_emails_match(slack_email: str | None, agentflow_email: str | None) -> bool:
-    """Return true when Slack and AgentFlow emails are both present and equal."""
-    normalized_slack = _normalize_email(slack_email)
-    normalized_agentflow = _normalize_email(agentflow_email)
-    return normalized_slack is not None and normalized_slack == normalized_agentflow
-
-
-def slack_thread_origin_id(*, slack_team_id: str, slack_channel_id: str, slack_thread_ts: str) -> str:
-    team = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
-    channel = _normalize_non_empty(slack_channel_id, field_name="slack_channel_id", max_length=64)
-    thread_ts = _normalize_non_empty(slack_thread_ts, field_name="slack_thread_ts", max_length=64)
-    return f"slack:{team}:{channel}:{thread_ts}"
 
 
 def _normalize_scopes(scopes: str | Iterable[str] | None) -> list[str]:
@@ -776,32 +737,6 @@ class SlackIntegrationService:
                 raise ValueError("Invalid or expired Slack OAuth state.")
             oauth_state.consumed_at = now
             await session.commit()
-
-    async def validate_oauth_state(
-        self,
-        *,
-        tenant_id: str,
-        admin_user_id: str,
-        state: str,
-        redirect_uri: str | None = None,
-    ) -> None:
-        tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
-        admin = _normalize_non_empty(admin_user_id, field_name="admin_user_id", max_length=255)
-        normalized_state = _normalize_non_empty(state, field_name="state", max_length=512)
-        expected_redirect_uri = _resolve_oauth_redirect_uri(redirect_uri)
-        now = utc_now_aware()
-
-        async with self._database_for_tenant(tenant) as db, db.async_session_factory() as session:
-            result = await session.execute(self._valid_oauth_state_query(normalized_state))
-            oauth_state = result.scalar_one_or_none()
-            if self._oauth_state_is_invalid(
-                oauth_state,
-                tenant=tenant,
-                admin=admin,
-                expected_redirect_uri=expected_redirect_uri,
-                now=now,
-            ):
-                raise ValueError("Invalid or expired Slack OAuth state.")
 
     def _valid_oauth_state_query(self, state: str):
         return (
@@ -1275,29 +1210,6 @@ class SlackIntegrationService:
             matched = result.scalar_one_or_none() is not None
             await session.commit()
             return matched
-
-    async def link_user_from_matching_email(
-        self,
-        *,
-        tenant_id: str,
-        slack_team_id: str,
-        slack_user_id: str,
-        slack_email: str | None,
-        principal_id: str,
-        auth0_email: str | None,
-        display_name: str | None = None,
-    ) -> SlackUserLink:
-        if not slack_user_emails_match(slack_email, auth0_email):
-            raise SlackUserEmailMismatchError("Slack user email does not match the AgentFlow user email.")
-        return await self.upsert_user_link(
-            tenant_id=tenant_id,
-            slack_team_id=slack_team_id,
-            slack_user_id=slack_user_id,
-            principal_id=principal_id,
-            email=auth0_email,
-            display_name=display_name,
-            linked_by_user_id=principal_id,
-        )
 
     async def find_user_link_by_slack_user(
         self,

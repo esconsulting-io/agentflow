@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
@@ -21,10 +21,7 @@ import pytest
 from app.endpoints import conversations
 from app.endpoints.execution import _compare_variant_root_call_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.services.conversation_service import (
-    COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
-    ConversationService,
-)
+from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -47,60 +44,6 @@ def test_variant_handles_share_one_resolvable_base():
     assert handles == [base, f"{base}__v1", f"{base}__v2"]
     for handle in handles:
         assert handle.split(COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR, 1)[0] == base
-
-
-@pytest.mark.asyncio
-async def test_group_lookup_resolves_the_base_from_any_member():
-    """Selecting variant 2 must still find variant 0 and 1."""
-    listed: dict[str, object] = {}
-
-    async def fake_list(*, conversation_id, base_root_call_id, variant_separator):
-        listed.update(base=base_root_call_id, separator=variant_separator)
-        return ["agent_root", "agent_root__v1", "agent_root__v2"]
-
-    db = AsyncMock()
-    db.list_conversation_root_call_ids_with_prefix = fake_list
-    with patch("framework.services.conversation_service.get_database", AsyncMock(return_value=db)):
-        members = await ConversationService.list_compare_variant_root_call_ids(
-            conversation_id="conv_x",
-            root_call_id="agent_root__v2",
-        )
-
-    assert listed["base"] == "agent_root"
-    assert members == ["agent_root", "agent_root__v1", "agent_root__v2"]
-
-
-@pytest.mark.asyncio
-async def test_replacing_no_variants_is_a_no_op():
-    """A single-variant group leaves nothing to discard and must not touch the DB."""
-    db = AsyncMock()
-    with patch("framework.services.conversation_service.get_database", AsyncMock(return_value=db)):
-        replaced = await ConversationService.mark_parts_replaced_by_root_call_ids("conv_x", [])
-
-    assert replaced == 0
-    db.mark_conversation_parts_replaced_by_root_call_ids.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_discarded_variant_artifacts_are_superseded():
-    """A rejected variant must not leave live artifact rows behind."""
-    db = AsyncMock()
-    db.mark_conversation_parts_replaced_by_root_call_ids = AsyncMock(
-        return_value=[("part_a", "call_a"), ("part_b", None)]
-    )
-    supersede = AsyncMock()
-    with (
-        patch("framework.services.conversation_service.get_database", AsyncMock(return_value=db)),
-        patch.object(ConversationService, "_supersede_replaced_part_artifacts", supersede),
-    ):
-        replaced = await ConversationService.mark_parts_replaced_by_root_call_ids("conv_x", ["agent_root__v1"])
-
-    assert replaced == 2
-    supersede.assert_awaited_once()
-    _conversation_id, part_ids, call_ids = supersede.await_args.args
-    assert part_ids == {"part_a", "part_b"}
-    # ``None`` call_ids (user/system rows) carry no artifacts and must not be passed through.
-    assert call_ids == {"call_a"}
 
 
 class _FakeCompareVariantRuns:

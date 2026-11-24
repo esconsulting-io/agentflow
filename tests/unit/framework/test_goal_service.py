@@ -3067,21 +3067,6 @@ class _ListEventsSession(_Session):
         return _ListEventsResult(self.rows)
 
 
-async def test_list_events_uses_sequence_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = _ListEventsSession()
-
-    async def _get_database() -> _Db:
-        return _Db(session)
-
-    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-
-    assert await GoalService.list_events("goal_1", after_sequence=12, limit=20) == []
-    assert session.sql is not None
-    assert "sequence > :after_sequence" in session.sql
-    assert "ORDER BY sequence ASC" in session.sql
-    assert session.params == {"goal_id": "goal_1", "after_sequence": 12, "limit": 20}
-
-
 async def test_list_recent_events_reads_latest_events_before_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [
         {

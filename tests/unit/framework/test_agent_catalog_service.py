@@ -191,36 +191,6 @@ async def test_listing_reports_database_failure_as_registry_unavailable(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_agent_lookup_reports_database_failure_as_registry_unavailable(monkeypatch):
-    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
-
-    async def pool_exhausted(_agent_id, **_kwargs):
-        raise PoolTimeout("QueuePool limit reached")
-
-    monkeypatch.setattr(db, "get_agent", pool_exhausted, raising=False)
-    with pytest.raises(AgentRegistryUnavailable) as raised:
-        await catalog.get_active_agent_config(MAIN_ID, session=object())
-    assert raised.value.operation == "get_agent_by_id"
-    assert raised.value.agent_id == MAIN_ID
-
-
-@pytest.mark.asyncio
-async def test_agent_lookup_reports_invalid_metadata_as_registry_unavailable(monkeypatch):
-    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
-
-    async def invalid_parent(agent_id, **_kwargs):
-        return AgentConfig(
-            id=agent_id, name="custom_parent", is_system_agent=False, metadata={"require_approval": "yes"}
-        )
-
-    monkeypatch.setattr(db, "get_agent", invalid_parent, raising=False)
-    with pytest.raises(AgentRegistryUnavailable) as raised:
-        await catalog.get_active_agent_config(MAIN_ID, session=object())
-    assert raised.value.operation == "get_agent_by_id"
-    assert isinstance(raised.value.__cause__, ValueError)
-
-
-@pytest.mark.asyncio
 async def test_listing_skips_only_the_parent_whose_child_availability_check_fails(monkeypatch, caplog):
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     db.rows = [
@@ -282,7 +252,7 @@ async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(mo
     monkeypatch.setattr(db, "get_agent", get_agent, raising=False)
     # The execution build never read require_approval from a system agent's
     # metadata, so the row neither hides the agent nor fails its lookup.
-    assert (await catalog.get_active_agent_config(MAIN_ID, session=object())).id == MAIN_ID
+    assert (await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())).config.id == MAIN_ID
     assert [entry.name for entry, _payload in await catalog.list_agent_catalog(_ReadyRegistry())] == ["MainAgent"]
 
 

@@ -26,12 +26,8 @@ def test_channel_reply_uses_opening_thread_identity_without_requiring_another_me
     )
     assert start is not None and reply is not None
     assert start.text == "Remember teal and otter."
-    assert start.should_route(has_thread_binding=False, thread_replies_enabled=False)
     assert reply.thread_key == start.thread_key
     assert reply.activity_id == "102"
-    assert reply.should_route(has_thread_binding=True, thread_replies_enabled=True)
-    assert not reply.should_route(has_thread_binding=False, thread_replies_enabled=True)
-    assert not reply.should_route(has_thread_binding=True, thread_replies_enabled=False)
     assert normalize_teams_channel_message(activity, tenant_id=UUID(int=1), bot_account_id=bot_id) is None
 
     other_bot = "28:other-bot"
@@ -41,4 +37,3 @@ def test_channel_reply_uses_opening_thread_identity_without_requiring_another_me
     )
     assert other_delivery is not None
     assert other_delivery.thread_key != start.thread_key
-    assert not other_delivery.should_route(has_thread_binding=True, thread_replies_enabled=True)

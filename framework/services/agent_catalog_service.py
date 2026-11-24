@@ -1,7 +1,7 @@
 """Read-only agent metadata; executable graphs belong to execution loading."""
 
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -148,44 +148,6 @@ async def get_active_agent_catalog_entry(agent_id: str, *, session: AsyncSession
             operation="get_agent_by_id",
             agent_id=validated_id,
         ) from exc
-
-
-async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig:
-    return (await get_active_agent_catalog_entry(agent_id, session=session)).config
-
-
-@contextmanager
-def registry_error_contract(agent_id: str) -> Iterator[None]:
-    """Report failures of a metadata read as the registry lookup it replaced did (503)."""
-    try:
-        yield
-    except AgentRegistryUnavailable:
-        raise
-    except ValueError as exc:
-        raise AgentRegistryUnavailable(
-            "Agent registry could not build the requested agent.",
-            operation="get_agent_by_id",
-            agent_id=agent_id,
-        ) from exc
-    except DATABASE_UNAVAILABLE_ERRORS as exc:
-        raise AgentRegistryUnavailable(
-            "Agent registry could not load the requested agent.",
-            operation="get_agent_by_id",
-            agent_id=agent_id,
-        ) from exc
-
-
-@asynccontextmanager
-async def agent_metadata_lease(db: Any, agent_id: str) -> AsyncIterator[AsyncSession]:
-    """Hold one metadata lease and report its failures as the registry lookup did.
-
-    The reads that follow the identity lookup on the same lease (assignments,
-    relationships, overrides) used to run inside the registry build, which
-    reported database and invariant failures as a retryable 503.
-    """
-    with registry_error_contract(agent_id):
-        async with agent_metadata_read_session(db, agent_id=agent_id) as session:
-            yield session
 
 
 def _skip_reason(exc: Exception) -> str:

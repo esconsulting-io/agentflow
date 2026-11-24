@@ -51,17 +51,10 @@ async def test_embed_query_cache_miss_emits_miss_metric(admitted_budget_context,
     async def _fake_aembedding(**_kwargs):
         return MagicMock(data=[{"embedding": [0.1, 0.2, 0.3]}])
 
-    async def _noop_resolve(_tenant, _model):
-        return None
-
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.litellm.aembedding",
             side_effect=_fake_aembedding,
-        ),
-        patch(
-            "framework.services.tenant_llm_service.resolve_tenant_api_key",
-            side_effect=_noop_resolve,
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",

@@ -204,7 +204,6 @@ __all__ = [
     "resolve_reflection_model_from_policy",
     "resolve_chat_model_from_policy",
     "resolved_agent_llm_config",
-    "resolve_tenant_api_key",
     "validate_tenant_embedding_model",
     "resolve_tenant_litellm_credentials",
     "resolve_task_model",
@@ -608,9 +607,7 @@ def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
 
 # Process-wide cache of resolved LiteLLM credentials for the LLM hot path.
 # Credential resolution runs on the critical path before every model call and
-# costs up to two tenant-DB round trips (``get_llm_key_mode`` is read once by
-# ``get_api_key`` and, when that finds no key, again by ``resolve_api_key`` to
-# decide whether the miss is an error). Those round trips queue on
+# costs up to two tenant-DB round trips. Those round trips queue on
 # the tenant connection pool alongside the concurrent budget read, which is
 # where the observed hundreds of milliseconds per agent turn come from — the
 # SQL itself is single-digit milliseconds and the platform key already sits in
@@ -1721,38 +1718,6 @@ class TenantLLMService:
     async def _get_platform_api_key(self, provider: str) -> str | None:
         """Resolve a platform-managed key without consulting tenant state."""
         return await resolve_platform_provider_api_key(provider, secrets_manager=self.secrets_manager)
-
-    async def resolve_api_key(self, tenant_id: str | None, model: str) -> str | None:
-        """
-        Resolve the API key for a tenant + model string.
-
-        Returns the key if found, None if no tenant or tenant uses platform-default keys.
-        Raises RuntimeError if tenant opted into BYOK but has no key for the provider.
-        """
-        if not tenant_id:
-            return None
-        provider = get_model_provider(model)
-        if provider is None:
-            return None
-        if provider == BEDROCK_PROVIDER_ID and await self._tenant_uses_custom_keys(tenant_id):
-            credentials = await self._get_tenant_bedrock_credentials(tenant_id)
-            if credentials and credentials.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
-                return credentials.api_key
-            if credentials and credentials.auth_mode == BEDROCK_AUTH_MODE_AWS_CREDENTIALS:
-                return None
-            raise RuntimeError(
-                f"Tenant '{tenant_id}' is configured to use custom API keys but no Bedrock credentials were found. "
-                "Please configure Bedrock credentials in Settings → LLM Configuration."
-            )
-        api_key = await self.get_api_key(tenant_id, provider)
-        if api_key:
-            return api_key
-        if await self._tenant_uses_custom_keys(tenant_id):
-            raise RuntimeError(
-                f"Tenant '{tenant_id}' is configured to use custom API keys but no key was found "
-                f"for provider '{provider}'. Please configure your API key in Settings → LLM Configuration."
-            )
-        return None
 
     async def _tenant_uses_custom_keys(self, tenant_id: str) -> bool:
         """Read the current tenant LLM key mode."""
@@ -3441,18 +3406,6 @@ def get_tenant_llm_service() -> TenantLLMService:
     ``get_tenant_llm_service.cache_clear()``.
     """
     return TenantLLMService()
-
-
-async def resolve_tenant_api_key(tenant_id: str | None, model: str) -> str | None:
-    """Resolve the tenant-specific API key for a model, if applicable.
-
-    Returns None when no tenant-specific key applies (no tenant_id,
-    non-BYOK tenant, or unsupported provider).  Raises RuntimeError
-    when a BYOK tenant is missing a required provider key.
-    """
-    if not tenant_id:
-        return None
-    return await get_tenant_llm_service().resolve_api_key(tenant_id, model)
 
 
 async def resolve_tenant_litellm_credentials(

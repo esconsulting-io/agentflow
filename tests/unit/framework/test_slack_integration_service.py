@@ -19,12 +19,9 @@ from framework.services.slack_integration_service import (
     SlackInstallationTokens,
     SlackIntegrationService,
     SlackOAuthRedirectUriError,
-    SlackUserEmailMismatchError,
     _resolve_oauth_redirect_uri,
     resolve_slack_dependency_availability,
     resolve_slack_integration_availability,
-    slack_thread_origin_id,
-    slack_user_emails_match,
 )
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.utils.encryption import get_encryption_service
@@ -589,9 +586,6 @@ async def test_require_enabled_installation_blocks_disabled_install() -> None:
 async def test_slack_thread_origin_type_is_valid_for_conversations() -> None:
     assert SLACK_THREAD_ORIGIN_TYPE == "slack_thread"
     assert SLACK_THREAD_ORIGIN_TYPE in CONVERSATION_ORIGIN_TYPES
-    assert slack_thread_origin_id(slack_team_id="T123", slack_channel_id="C123", slack_thread_ts="171.123") == (
-        "slack:T123:C123:171.123"
-    )
 
     db = AsyncMock()
     db.create_conversation.side_effect = lambda conversation: conversation
@@ -626,28 +620,6 @@ async def test_slack_optional_team_filters_reject_blank_values() -> None:
 
     with pytest.raises(ValueError, match="slack_team_id is required"):
         await service.get_latest_event_receipt(tenant_id="tenant-a", slack_team_id=" ")
-
-
-@pytest.mark.asyncio
-async def test_slack_user_email_matching_is_case_and_whitespace_insensitive() -> None:
-    assert slack_user_emails_match(" Alice@Example.com ", "alice@example.com")
-    assert not slack_user_emails_match("alice@example.com", "bob@example.com")
-    assert not slack_user_emails_match(None, "alice@example.com")
-
-    service = SlackIntegrationService()
-    service.upsert_user_link = AsyncMock()
-
-    with pytest.raises(SlackUserEmailMismatchError):
-        await service.link_user_from_matching_email(
-            tenant_id="tenant-a",
-            slack_team_id="T123",
-            slack_user_id="U123",
-            slack_email="alice@example.com",
-            principal_id="not-a-canonical-principal",
-            auth0_email="bob@example.com",
-        )
-
-    service.upsert_user_link.assert_not_called()
 
 
 @pytest.mark.asyncio

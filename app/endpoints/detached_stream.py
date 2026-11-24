@@ -450,8 +450,6 @@ async def _consume_detached_chat_stream(
             note_progress_func=detached_run_note_progress,
             finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
             error_event_factory=_detached_stream_error_payload,
-            finish_run_func=agent_chat_runtime.settle_conversation_run,
-            record_markers_func=agent_chat_runtime.record_conversation_run_event_markers,
             budget_warning_func=_project_budget_warning,
         )
     finally:

@@ -186,12 +186,6 @@ class TestPostgreSQLIntegration:
             assert updated_conv is not None
             assert updated_conv.title == "Updated Test Conversation"
 
-            # Get conversation stats
-            stats = await ConversationService.get_conversation_stats(conversation_id)
-            assert stats["message_count"] == 2
-            assert "user" in stats["role_counts"]
-            assert "agent_text" in stats["role_counts"]
-
             # Cleanup
             deleted = await ConversationService.delete_conversation(conversation_id)
             conversation_id = None
@@ -302,11 +296,6 @@ class TestPostgreSQLIntegration:
             call_metrics = await ExecutionService.get_execution_metrics(call_id)
             assert len(call_metrics) == 1
             assert call_metrics[0].total_tokens == 100
-
-            # Get conversation metrics summary
-            summary = await ExecutionService.get_conversation_metrics_summary(conversation_id)
-            assert summary["total_tokens"] == 100
-            assert summary["total_cost"] == 0.01
 
         # Cleanup
         await ConversationService.delete_conversation(conversation_id)

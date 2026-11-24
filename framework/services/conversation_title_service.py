@@ -268,10 +268,3 @@ class ConversationTitleService:
         """Read the current persisted title, including renames from other replicas."""
         current = await conversation_title_store.read_state(conversation_id)
         return current[0] if current is not None else None
-
-    async def set_title(self, conversation_id: str, title: str) -> None:
-        """Manually set a title for a conversation (database-backed)."""
-        # Persist to database
-        from framework.services.conversation_service import ConversationService
-
-        await ConversationService.update_conversation(conversation_id, title=title)

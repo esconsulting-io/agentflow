@@ -642,11 +642,6 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
-        "start_conversation_run_best_effort",
-        AsyncMock(return_value="run-chat-test"),
-    )
-    monkeypatch.setattr(
-        exec_mod.agent_chat_runtime,
         "start_conversation_run",
         AsyncMock(return_value="run-chat-test"),
     )
@@ -1774,7 +1769,6 @@ async def test_chat_preserves_request_lock_unavailability_and_releases_prior_loc
         "msg-lock",
         owner_token=TEST_LOCK_OWNER,
     )
-    exec_mod.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
     assert _patch_common_chat_dependencies.last_agent.call_ids == []
 
 
@@ -1884,7 +1878,6 @@ async def test_chat_reports_artifact_prime_failure_without_generated_write_for_u
         status="failed",
         error_info=ANY,
     )
-    exec_mod.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -3248,7 +3241,6 @@ async def test_internal_eval_chat_skips_title_generation_and_memory_side_effects
         run_status="running",
     )
     exec_mod.agent_chat_runtime.start_conversation_run.assert_awaited_once()
-    exec_mod.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
     assert scheduled == ["in-progress non-stream chat execution conv-lock"]
     schedule_memory_mock.assert_not_called()
     create_conversation.assert_awaited_once()

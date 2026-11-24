@@ -338,11 +338,6 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(execution_module, "try_acquire_request_lock", _stub_try_acquire_request_lock)
     monkeypatch.setattr(request_dedup_module, "_release_lock", _stub_release_request_lock)
-    monkeypatch.setattr(
-        execution_module.agent_chat_runtime,
-        "start_conversation_run_best_effort",
-        _stub_start_conversation_run,
-    )
     monkeypatch.setattr(execution_module.agent_chat_runtime, "start_conversation_run", _stub_start_conversation_run)
     patch_root_turn_ownership(monkeypatch, execution_module)
     monkeypatch.setattr(

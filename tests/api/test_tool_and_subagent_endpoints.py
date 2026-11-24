@@ -259,11 +259,6 @@ def test_registry(monkeypatch):
     )
     monkeypatch.setattr(
         execution_endpoints.agent_chat_runtime,
-        "start_conversation_run_best_effort",
-        AsyncMock(return_value="run-api-test"),
-    )
-    monkeypatch.setattr(
-        execution_endpoints.agent_chat_runtime,
         "start_conversation_run",
         AsyncMock(return_value="run-api-test"),
     )
@@ -2601,7 +2596,6 @@ async def test_chat_request_lock_unavailability_reaches_registered_asgi_contract
         "retry_after_seconds": 37,
         "detail": "Request coordination is temporarily unavailable. Retry shortly.",
     }
-    execution_endpoints.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2723,7 +2717,6 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
         execution_endpoints.agent_chat_runtime.start_conversation_run.return_value
     )
     assert settlement.await_args.kwargs["status"] == "failed"
-    execution_endpoints.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
     release_lock_mock.assert_any_await(
         "test-tenant",
         f"conv_prompt_timeout_{stream}",

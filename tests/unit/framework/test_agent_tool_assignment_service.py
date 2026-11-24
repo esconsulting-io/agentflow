@@ -16,7 +16,6 @@ from framework.services.agent_relationship_authority_service import (
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     get_active_agent_tool_assignments,
-    require_active_agent_tool_assignments,
     require_active_agent_tools,
 )
 
@@ -193,11 +192,6 @@ async def test_reader_rejects_falsey_non_object_catalog_configuration() -> None:
 
     with pytest.raises(ValueError, match="tools.configuration.*object or null"):
         await get_active_agent_tool_assignments(db, ["agent-a"])
-
-
-def test_required_snapshot_fails_loudly_when_live_agent_is_missing() -> None:
-    with pytest.raises(RuntimeError, match="snapshot missing for agent 'agent-a'"):
-        require_active_agent_tool_assignments({}, "agent-a")
 
 
 @pytest.mark.asyncio

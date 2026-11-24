@@ -253,14 +253,6 @@ def decode_bedrock_payload(value: str) -> BedrockCredentialPayload:
     )
 
 
-def bedrock_secret_metadata(payload: BedrockCredentialPayload) -> tuple[str, str]:
-    if payload.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
-        secret = validate_bedrock_secret_value(payload.api_key, "api_key")
-    else:
-        secret = validate_bedrock_secret_value(payload.aws_access_key_id, "aws_access_key_id")
-    return secret[-4:] if len(secret) >= 4 else secret, credential_fingerprint(secret)
-
-
 def bedrock_discovered_model_id_set(models: list[BedrockDiscoveredModel]) -> set[str]:
     return {model.id for model in models}
 

@@ -7,7 +7,7 @@ from framework.services import agent_chat_runtime
 
 
 @pytest.mark.asyncio
-async def test_completed_root_terminal_event_carries_budget_warning() -> None:
+async def test_completed_root_terminal_event_carries_budget_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     event = Event.end(call_id="root", root_call_id="root", result="answer")
 
     class Sink:
@@ -21,6 +21,9 @@ async def test_completed_root_terminal_event_carries_budget_warning() -> None:
             return None
 
     sink = Sink()
+    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", AsyncMock())
+    monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock())
+    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", AsyncMock())
     await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=_events(event),
         sink=sink,
@@ -32,9 +35,6 @@ async def test_completed_root_terminal_event_carries_budget_warning() -> None:
         lock_lease=None,
         conversation_run_id=None,
         schedule_memory=False,
-        finish_run_func=AsyncMock(),
-        record_markers_func=AsyncMock(),
-        review_goal_after_run_func=AsyncMock(),
         budget_warning_func=AsyncMock(
             return_value={
                 "scope": "tenant",

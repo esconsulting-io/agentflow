@@ -2,7 +2,6 @@
 Conversation service for managing conversations, messages, and chat history.
 """
 
-import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -23,7 +22,6 @@ from framework.conversation_visibility import ConversationReadVisibility
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
-    COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_LEVELS,
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -2198,21 +2196,6 @@ class ConversationService:
         return await db.get_latest_conversation_part_by_id_prefix(conversation_id, id_prefix)
 
     @staticmethod
-    async def get_tool_response_by_call_id(
-        conversation_id: str,
-        call_id: str,
-    ) -> ConversationPartData | None:
-        """Return the ``tool_response`` part for ``call_id`` scoped to the conversation.
-
-        ``conversation_id`` filtering is enforced in the database query so a
-        call_id from another conversation is never loaded only to be discarded
-        in application code. Returns ``None`` when no matching tool_response
-        exists.
-        """
-        db = await get_database()
-        return await db.get_tool_response_by_call_id(conversation_id, call_id)
-
-    @staticmethod
     async def get_execution_request_by_call_id(
         conversation_id: str,
         call_id: str,
@@ -2307,59 +2290,6 @@ class ConversationService:
         return roots, len(replaced_parts), writer
 
     @staticmethod
-    async def list_compare_variant_root_call_ids(
-        *,
-        conversation_id: str,
-        root_call_id: str,
-    ) -> list[str]:
-        """Return every root execution in the same compare group, sorted.
-
-        Variants of one turn share a base handle: variant 0 keeps the turn's
-        ``root_call_id`` and the rest are suffixed ``__v1``, ``__v2`` (see
-        ``_compare_variant_root_call_id``). Given any member, this resolves the
-        base and returns the group members that actually exist as active parts,
-        so a caller can never discard a sibling that was never generated.
-        """
-        base_root_call_id = root_call_id.split(COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR, 1)[0]
-        db = await get_database()
-        return await db.list_conversation_root_call_ids_with_prefix(
-            conversation_id=conversation_id,
-            base_root_call_id=base_root_call_id,
-            variant_separator=COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
-        )
-
-    @staticmethod
-    async def mark_parts_replaced_by_root_call_ids(
-        conversation_id: str,
-        root_call_ids: Sequence[str],
-    ) -> int:
-        """Discard whole root executions — the compare-variant select path.
-
-        Selecting one variant supersedes its siblings. Unlike regenerate, the
-        discarded parts are interleaved with the kept ones by ``seq``, so this
-        keys on ``root_call_id`` instead of cascading from a seq.
-
-        Artifacts the discarded variants produced are driven to a terminal
-        status, mirroring the regenerate cleanup, so a rejected variant never
-        leaves live ``complete``/actionable artifact rows behind. Returns the
-        count of parts replaced.
-        """
-        if not root_call_ids:
-            return 0
-        db = await get_database()
-        replaced_parts = await db.mark_conversation_parts_replaced_by_root_call_ids(
-            conversation_id,
-            root_call_ids,
-        )
-        if replaced_parts:
-            replaced_part_ids = {part_id for part_id, _call_id in replaced_parts}
-            replaced_call_ids = {call_id for _part_id, call_id in replaced_parts if call_id}
-            await ConversationService._supersede_replaced_part_artifacts(
-                conversation_id, replaced_part_ids, replaced_call_ids
-            )
-        return len(replaced_parts)
-
-    @staticmethod
     async def _supersede_replaced_part_artifacts(
         conversation_id: str, replaced_part_ids: set[str], replaced_call_ids: set[str]
     ) -> None:
@@ -2407,32 +2337,6 @@ class ConversationService:
         )
 
     @staticmethod
-    async def get_conversation_stats(conversation_id: str) -> dict[str, Any]:
-        """Get statistics for a conversation."""
-        db = await get_database()
-        conversation = await db.get_conversation(conversation_id)
-        if not conversation:
-            return {}
-
-        parts_stats, metrics = await asyncio.gather(
-            db.get_conversation_parts_stats(conversation_id),
-            db.get_metrics_summary(conversation_id),
-        )
-        latest_time = parts_stats["latest_time"]
-
-        return {
-            "conversation_id": conversation_id,
-            "title": conversation.title,
-            "created_at": conversation.created_at.isoformat(),
-            "updated_at": conversation.updated_at.isoformat(),
-            "message_count": parts_stats["total"],
-            "role_counts": parts_stats["type_counts"],
-            "latest_message_time": latest_time.isoformat() if latest_time else None,
-            "metrics": metrics,
-            "is_active": conversation.is_active,
-        }
-
-    @staticmethod
     async def get_memory_checkpoint(conversation_id: str) -> dict[str, Any] | None:
         """Get the persisted LLM memory checkpoint for a conversation."""
         conversation = await ConversationService.get_conversation(conversation_id)
@@ -2454,17 +2358,6 @@ class ConversationService:
             scope_key,
         )
         return checkpoint if isinstance(checkpoint, dict) else None
-
-    @staticmethod
-    async def set_memory_checkpoint(conversation_id: str, checkpoint: dict[str, Any]) -> None:
-        """Persist the LLM memory checkpoint for a conversation."""
-        await ConversationService.update_conversation(
-            conversation_id,
-            metadata={
-                ConversationService.MEMORY_CHECKPOINT_METADATA_KEY: checkpoint,
-            },
-            return_updated=False,
-        )
 
     @staticmethod
     async def compare_and_set_memory_checkpoint(

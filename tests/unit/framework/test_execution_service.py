@@ -211,13 +211,6 @@ async def test_get_conversation_metrics_delegates(mock_db):
     mock_db.get_conversation_metrics.assert_awaited_once_with("conv_1")
 
 
-@pytest.mark.asyncio
-async def test_get_conversation_metrics_summary_delegates(mock_db):
-    mock_db.get_metrics_summary.return_value = {"total": 5}
-    assert await ExecutionService.get_conversation_metrics_summary("conv_1") == {"total": 5}
-    mock_db.get_metrics_summary.assert_awaited_once_with("conv_1")
-
-
 # ---------------------------------------------------------------------------
 # start_execution_part
 # ---------------------------------------------------------------------------
@@ -319,22 +312,6 @@ async def test_start_execution_part_rejects_terminal_status(mock_db):
             status="completed",
         )
     mock_db.create_conversation_part.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# update_execution_part_status
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_update_execution_part_status_touches_parent_conversation(mock_db):
-    await ExecutionService.update_execution_part_status("call_1", "running")
-
-    mock_db.update_conversation_part.assert_awaited_once_with(
-        "call_1",
-        {"status": "running"},
-        bump_conversation_activity=True,
-    )
 
 
 # ---------------------------------------------------------------------------

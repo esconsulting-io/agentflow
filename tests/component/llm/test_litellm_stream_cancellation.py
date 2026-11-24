@@ -135,6 +135,7 @@ async def test_stop_returns_before_silent_receipt_without_losing_billing_or_disp
 @pytest.mark.asyncio
 async def test_stop_during_usage_write_finishes_run_before_accounting(monkeypatch):
     from framework.models.executable import Event, Executable, ExecutionType
+    from framework.services import agent_chat_runtime
     from framework.services.agent_chat_runtime import consume_agent_chat_stream
 
     writing_usage = asyncio.Event()
@@ -180,6 +181,9 @@ async def test_stop_during_usage_write_finishes_run_before_accounting(monkeypatc
     monkeypatch.setattr(service, "_record_stream_usage_accounting", write_usage)
     monkeypatch.setattr(service, "_finalize_stream_observability", lambda **_kwargs: None)
     turn = ChatTurn(name="CancellationTest")
+    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
+    monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock())
+    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", AsyncMock())
     task = asyncio.create_task(
         consume_agent_chat_stream(
             event_generator=turn.run("go", call_id="root", cancellation_token=token),
@@ -192,9 +196,6 @@ async def test_stop_during_usage_write_finishes_run_before_accounting(monkeypatc
             lock_lease=None,
             conversation_run_id=None,
             schedule_memory=False,
-            finish_run_func=finish_run,
-            record_markers_func=AsyncMock(),
-            review_goal_after_run_func=AsyncMock(),
         )
     )
     await asyncio.wait_for(writing_usage.wait(), 2)
