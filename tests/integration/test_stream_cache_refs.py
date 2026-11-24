@@ -153,7 +153,7 @@ async def test_view_ref_split_across_deltas_is_resolved_whole_and_never_leaked(c
     assert await _stream(middleware, chunks) == "Here are the records:\n\n"
     feedback = _feedback(middleware)
     assert "ref is not a dataset issued in this conversation" in feedback
-    assert '<table ref="cr_0123456789ab" />' in feedback
+    assert middleware.rejected_output == '<table ref="cr_0123456789ab" />'
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
 
 
@@ -175,7 +175,7 @@ async def test_view_ref_is_held_across_real_token_boundaries(conversation_id, ta
     assert await _stream(middleware, chunks) == "Trend:\n\n"
     feedback = _feedback(middleware)
     assert "ref is not a dataset issued in this conversation" in feedback
-    assert f'<{tag} ref="cr_0123456789ab" />' in feedback
+    assert middleware.rejected_output == f'<{tag} ref="cr_0123456789ab" />'
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
 
 

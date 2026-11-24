@@ -7,7 +7,6 @@ from datetime import datetime
 import enum
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from framework.artifacts.generation_errors import ArtifactRepairMode
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.reasoning import ReasoningConfig
 
@@ -68,10 +67,9 @@ class ChatTurnResult:
     # the normal agent trace.
     stream_diagnostics: dict[str, Any] | None = None
     turn_completion_phase: "TracePhase | None" = None
+    # Validation result for an artifact or tag this turn authored and the server rejected. The turn's
+    # response is withdrawn and this text is the persisted conversation message that follows it.
     generation_feedback: str | None = None
-    generation_repair_mode: ArtifactRepairMode = ArtifactRepairMode.PRIVATE
-    # User-facing explanation the turn ends with when its repairs run out (set for rejected view tags).
-    generation_failure_explanation: str | None = None
 
 
 @dataclasses.dataclass
@@ -94,8 +92,7 @@ class ChatTurnPayload:
     stream_diagnostics: dict[str, Any] | None = None
     turn_completion_phase: "TracePhase | None" = None
     generation_feedback: str | None = None
-    generation_repair_mode: ArtifactRepairMode = ArtifactRepairMode.PRIVATE
-    generation_failure_explanation: str | None = None
+    rejected_output: str | None = None
 
 
 @dataclasses.dataclass
@@ -197,8 +194,8 @@ class TurnState:
     completed: bool = False
     reflection_attempts: int = 0
     response_guardrail_attempts: int = 0
+    # Response-format corrections granted this run.
     generation_repair_attempts: int = 0
-    generated_artifact_repair_pending: bool = False
     # Transient empty-LLM-response retries. Tracked separately from ``turn``
     # so a model that returns nothing (no content, no tool calls) does not
     # burn the user's ``max_turns`` budget for zero progress. Reset to 0 on
@@ -401,7 +398,6 @@ _TURN_CHECKPOINT_STATE_FIELDS = {
     "reflection_attempts": int,
     "response_guardrail_attempts": int,
     "generation_repair_attempts": int,
-    "generated_artifact_repair_pending": bool,
     "empty_response_retries": int,
     "turn_stream_retries": int,
     "total_turn_stream_retries": int,
@@ -488,7 +484,7 @@ class _RunState:
     def capture_turn_budget_checkpoint(self) -> dict[str, int | bool]:
         """Actual consumed/current rounds and bounded policy counters, never transcript-derived."""
         return {
-            "version": 2,
+            "version": 3,
             "effective_reflection": self.effective_reflection,
             **self.turn_budget.to_audit_dict(turn=self.turn_state.turn),
             **{name: getattr(self.turn_state, name) for name in _TURN_CHECKPOINT_STATE_FIELDS},
@@ -499,12 +495,14 @@ class _RunState:
         budget_fields = {item.name for item in dataclasses.fields(TurnBudget)}
         audit_fields = budget_fields | {"effective_max_turns", "remaining_turns", "parent_reply_extension_limit"}
         state_fields = _TURN_CHECKPOINT_STATE_FIELDS
-        if isinstance(checkpoint, Mapping) and checkpoint.get("version") == 1:
-            state_fields = {
-                name: kind for name, kind in state_fields.items() if name != "generated_artifact_repair_pending"
-            }
+        # Version 2 checkpoints also stored a private artifact-repair flag; it is validated and not restored.
+        stored_fields = (
+            {**state_fields, "generated_artifact_repair_pending": bool}
+            if isinstance(checkpoint, Mapping) and checkpoint.get("version") == 2
+            else state_fields
+        )
         if not isinstance(checkpoint, Mapping) or set(checkpoint) != (
-            audit_fields | set(state_fields) | {"version", "effective_reflection"}
+            audit_fields | set(stored_fields) | {"version", "effective_reflection"}
         ):
             raise ValueError("Invalid native turn-budget checkpoint fields")
         if type(checkpoint["effective_reflection"]) is not bool:
@@ -512,11 +510,11 @@ class _RunState:
         for name in audit_fields | {"version"}:
             if type(checkpoint[name]) is not int or checkpoint[name] < 0:
                 raise ValueError("Native turn-budget counters must be non-negative integers")
-        for name, expected_type in state_fields.items():
+        for name, expected_type in stored_fields.items():
             value = checkpoint[name]
             if type(value) is not expected_type or (expected_type is int and value < 0):
                 raise ValueError("Invalid native turn-state counter")
-        if checkpoint["version"] not in (1, 2) or checkpoint["turn"] < 1:
+        if checkpoint["version"] not in (1, 2, 3) or checkpoint["turn"] < 1:
             raise ValueError("Invalid native turn-budget checkpoint version or model round")
         budget = TurnBudget(**{name: checkpoint[name] for name in budget_fields})
         if (
@@ -533,12 +531,7 @@ class _RunState:
             or budget.to_audit_dict(turn=checkpoint["turn"]) != {name: checkpoint[name] for name in audit_fields}
         ):
             raise ValueError("Native turn-budget checkpoint exceeds its admitted policy")
-        state = {name: checkpoint[name] for name in state_fields}
-        if checkpoint["version"] == 1:
-            # Version 1 records cumulative repair attempts, not the private phase.
-            # Preserve its released behavior; new failures capture the v2 guard.
-            state["generated_artifact_repair_pending"] = False
-        return budget, state
+        return budget, {name: checkpoint[name] for name in state_fields}
 
     def restore_turn_budget_checkpoint(self, checkpoint: Mapping[str, int | bool]) -> None:
         budget, state = self.parse_turn_budget_checkpoint(checkpoint)

@@ -32,6 +32,12 @@ USER_TURN_STARTED_AT_KEY = "_user_turn_started_at"
 # dispatch strips the marker like the other internal message keys.
 ACTIVE_TURN_RUNTIME_CONTEXT_KEY = "_active_turn_runtime_context"
 
+# Internal sidecar on the artifact validation message the next model call must answer: the
+# rejected artifact exactly as the model wrote it ("" when none is quoted). The request
+# builder renders it after the message for that one call; it is never stored in conversation
+# history, summarized or replayed, and the LLM layer strips it before dispatch.
+PENDING_ARTIFACT_CORRECTION_KEY = "_pending_artifact_correction"
+
 # Internal sidecar on tool messages whose content is a compact cached-result
 # summary. Hydration retention must not replace the summary because it carries
 # the durable cache reference; the LLM layer strips this sidecar before dispatch.

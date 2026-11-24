@@ -30,6 +30,7 @@ SYSTEM_EVENT_VERSION = 1
 class SystemEventKind(StrEnum):
     ARTIFACT_ACTION = "artifact_action"
     ARTIFACT_SUMMARY = "artifact_summary"
+    ARTIFACT_VALIDATION = "artifact_validation"
     CHAT_CONFIGURATION_CHANGED = "chat_configuration_changed"
     GOAL_COMPLETED = "goal_completed"
     GOAL_TRANSITION = "goal_transition"
@@ -43,6 +44,7 @@ class SystemEventKind(StrEnum):
 class SystemEventTriggerType(StrEnum):
     ARTIFACT_ACTION = "artifact_action"
     ARTIFACT_SUMMARY = "artifact_summary"
+    ARTIFACT_VALIDATION = "artifact_validation"
     CHAT_CONFIGURATION_CHANGED = "chat_configuration_changed"
     GOAL_COMPLETED = "goal_completed"
     GOAL_TRANSITION = "goal_transition"
@@ -167,6 +169,14 @@ SYSTEM_EVENT_REGISTRY: dict[SystemEventKind, SystemEventDefinition] = {
     SystemEventKind.ARTIFACT_SUMMARY: SystemEventDefinition(
         trigger_type=SystemEventTriggerType.ARTIFACT_SUMMARY,
         block_name="artifact_summary",
+        show_in_timeline=False,
+        show_in_history=True,
+    ),
+    # The validation result for an artifact the model authored inline. It reaches the model as the
+    # message after the withdrawn response and replays on later turns; the customer timeline never shows it.
+    SystemEventKind.ARTIFACT_VALIDATION: SystemEventDefinition(
+        trigger_type=SystemEventTriggerType.ARTIFACT_VALIDATION,
+        block_name="artifact_validation",
         show_in_timeline=False,
         show_in_history=True,
     ),

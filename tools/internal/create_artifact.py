@@ -11,6 +11,7 @@ from pydantic import Field, JsonValue
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+from framework.artifacts.generation_errors import artifact_content_error_message
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.progress import artifact_result_delta_payload, terminal_artifact_state
 from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN, ArtifactContentValidationError
@@ -130,9 +131,8 @@ async def create_artifact(
             state=terminal_artifact_state(artifact_type, "complete"),
         )
     except (ArtifactContentValidationError, AuthoredArtifactValidationError, ToolDraftGenerationError) as exc:
-        feedback = exc.feedback if isinstance(exc, ArtifactContentValidationError) else str(exc)
         raise ToolError(
-            f"Artifact content is invalid. Correct these fields before retrying:\n{feedback}",
+            artifact_content_error_message(exc),
             tool_name="create_artifact",
             error_type="ArtifactContentInvalid",
             is_retryable=False,

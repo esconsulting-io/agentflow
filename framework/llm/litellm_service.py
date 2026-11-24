@@ -210,6 +210,7 @@ from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     CACHED_TOOL_RESULT_KEY,
     INJECTED_CONTINUATION_KEY,
+    PENDING_ARTIFACT_CORRECTION_KEY,
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
@@ -4947,6 +4948,7 @@ def _strip_internal_message_keys(
     # Internal hydration-retention marker on parent-agent continuation
     # injections; never a provider field.
     message.pop(INJECTED_CONTINUATION_KEY, None)
+    message.pop(PENDING_ARTIFACT_CORRECTION_KEY, None)
     message.pop(CACHED_TOOL_RESULT_KEY, None)
     rendered = render_child_notice_message(message)
     if rendered is not message:

@@ -90,10 +90,7 @@ async def test_rejected_creation_cannot_emit_a_snapshot_or_saved_identity(creati
             async for event in module.create_artifact(artifact_type, {}, runtime=runtime):
                 events.append(event)
         assert error.value.error_type == "ArtifactContentInvalid"
-        assert (
-            error.value.message
-            == "Artifact content is invalid. Correct these fields before retrying:\ncontent: Required"
-        )
+        assert error.value.message == "Artifact content is invalid. Fields to correct:\ncontent: Required"
     else:
         with pytest.raises(ToolError) as error:
             async for event in module.create_artifact(artifact_type, saved.content, runtime=runtime):
@@ -152,7 +149,7 @@ async def test_generated_preparation_failure_is_structured_and_never_saved(creat
             emitted.append(event)
     assert error.value.error_type == "ArtifactContentInvalid"
     assert error.value.is_retryable is False
-    assert error.value.message.startswith("Artifact content is invalid. Correct these fields before retrying:")
+    assert error.value.message.startswith("Artifact content is invalid. Fields to correct:")
     assert emitted == []
     persist.assert_not_awaited()
 

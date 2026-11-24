@@ -17,6 +17,7 @@ from framework.artifacts.content_edits import (
     edited_artifact_content,
 )
 from framework.artifacts.defaults import artifact_read_only_content_keys
+from framework.artifacts.generation_errors import artifact_content_error_message
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.progress import artifact_result_delta_payload
@@ -149,9 +150,8 @@ async def update_artifact(
     except ArtifactContentPermissionError as exc:
         raise ToolError(str(exc), tool_name="update_artifact", error_type="ArtifactContentLocked") from exc
     except (ArtifactContentValidationError, AuthoredArtifactValidationError, ToolDraftGenerationError) as exc:
-        feedback = exc.feedback if isinstance(exc, ArtifactContentValidationError) else str(exc)
         raise ToolError(
-            f"Artifact content is invalid. Correct these fields before retrying:\n{feedback}",
+            artifact_content_error_message(exc),
             tool_name="update_artifact",
             error_type="ArtifactContentInvalid",
             is_retryable=False,

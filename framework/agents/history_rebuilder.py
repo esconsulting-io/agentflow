@@ -47,6 +47,7 @@ from framework.services.execution_contract import (
     is_execution_response_part_type,
     response_part_type_for_request,
 )
+from framework.services.system_events import SystemEventTriggerType
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     sub_agent_result_for_parent,
@@ -648,12 +649,14 @@ async def rebuild(
     if cached_history is not None and (
         _delta_window_splits_compare_group(all_parts)
         or any(is_execution_response_part_type(part.part_type) for part in all_parts)
+        or any(_is_artifact_validation_part(part) for part in all_parts)
         or out_of_order_delta
     ):
         # One compare group has to be resolved by a single pass over every
-        # variant, and a late response needs the cached request row to pair
-        # correctly. These windows can only see the later rows — abandon the
-        # snapshot and rebuild from all active rows.
+        # variant, a late response needs the cached request row to pair
+        # correctly, and a validation result may supersede one the snapshot
+        # already replays. These windows can only see the later rows — abandon
+        # the snapshot and rebuild from all active rows.
         logger.debug("History cache delta requires full rebuild")
         all_parts = await ConversationService.get_conversation_parts(
             conversation_id,
@@ -1000,6 +1003,31 @@ def drop_superseded_compare_variants(parts: list[Any]) -> list[Any]:
     return [part for part in parts if _keeps(part)]
 
 
+def _is_artifact_validation_part(part: Any) -> bool:
+    return (
+        getattr(part, "part_type", None) in SYSTEM_EVENT_PART_TYPES
+        and part.extra_metadata.get("trigger_type") == SystemEventTriggerType.ARTIFACT_VALIDATION.value
+    )
+
+
+def drop_superseded_artifact_validations(parts: list[Any]) -> list[Any]:
+    """Keep only the last artifact validation result of each agent call.
+
+    A call can have several inline artifacts rejected before it answers or runs out of turns. The
+    earlier results describe responses the call went on to replace, so replayed history carries the
+    last one: why the final attempt failed, or what preceded the corrected answer.
+    """
+    last_by_call: dict[tuple[Any, Any], Any] = {}
+    for part in parts:
+        if _is_artifact_validation_part(part):
+            last_by_call[(part.parent_call_id, part.root_call_id)] = part
+    return [
+        part
+        for part in parts
+        if not _is_artifact_validation_part(part) or last_by_call[(part.parent_call_id, part.root_call_id)] is part
+    ]
+
+
 def _delta_window_splits_compare_group(parts: list[Any]) -> bool:
     """Report whether this delta window holds variants it cannot resolve alone.
 
@@ -1083,8 +1111,8 @@ class _HistoryRebuilder:
         requested parent_call_id."""
         # Hidden compaction context is UI/metadata-only in every rebuilt
         # history scope; the visible compaction event remains replayable.
-        filtered_parts = drop_superseded_compare_variants(
-            [p for p in all_parts if not _is_history_hidden_system_event_part(p)]
+        filtered_parts = drop_superseded_artifact_validations(
+            drop_superseded_compare_variants([p for p in all_parts if not _is_history_hidden_system_event_part(p)])
         )
 
         root_parts: list[Any] = []
@@ -2038,6 +2066,7 @@ def build_sub_agent_scoped_history(
         raise ValueError("Native replay requires its exact persisted continuation boundary in scoped history")
     if not parts:
         return []
+    parts = drop_superseded_artifact_validations(parts)
 
     def _stamp(message: dict[str, Any], seq: int | None) -> dict[str, Any]:
         if seq is not None:
@@ -2159,6 +2188,16 @@ def build_sub_agent_scoped_history(
                 stamp_user_message(delegated_message, part.started_at)
                 history.append(_stamp(delegated_message, part_seq if isinstance(part_seq, int) else None))
             continue
+        if _is_artifact_validation_part(part):
+            # The validation result for an artifact this sub-agent authored sits where the
+            # response it withdrew would have been.
+            _flush_assistant()
+            pending_reasoning = None
+            part_seq = getattr(part, "seq", None)
+            validation_message: dict[str, Any] = {"role": "user", "content": part.content}
+            stamp_user_message(validation_message, part.started_at)
+            history.append(_stamp(validation_message, part_seq if isinstance(part_seq, int) else None))
+            continue
         if part.part_type == AGENT_REASONING_PART_TYPE:
             if part.content:
                 pending_reasoning = f"{pending_reasoning}\n\n{part.content}" if pending_reasoning else part.content
@@ -2217,8 +2256,8 @@ def build_sub_agent_scoped_history(
                 pending_tool_parts.append(part)
             continue
         # Execution responses are consumed during ``_flush_assistant``; other
-        # part types (system_event, etc.) aren't meaningful to a sub-agent's
-        # own LLM history.
+        # part types (remaining system events, etc.) aren't meaningful to a
+        # sub-agent's own LLM history.
 
     # A trailing reasoning-only turn (agent_reasoning with no following
     # agent_text and no tool calls) is its own final iteration. Flush the

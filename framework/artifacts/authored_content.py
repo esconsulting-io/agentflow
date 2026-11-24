@@ -9,7 +9,7 @@ from typing import Any
 from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
 from framework.artifacts.data_views import VIEW_COMPONENTS, validate_view_spec
 from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.generation_errors import ArtifactDataRecoveryRequired, AuthoredArtifactValidationError
+from framework.artifacts.generation_errors import AuthoredArtifactValidationError
 from framework.artifacts.inline_visuals import VisualDataset
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
@@ -124,7 +124,7 @@ class AuthoredArtifactContent:
                     forecast_levels=resolved.forecast_levels,
                 )
             except ViewRowLimitExceeded as exc:
-                raise ArtifactDataRecoveryRequired(str(exc)) from exc
+                raise AuthoredArtifactValidationError(str(exc)) from exc
             dataset = self.snapshot_resolved_dataset(resolved)
         else:
             dataset = inline_rows_dataset(presentation.pop("rows"))
@@ -171,7 +171,7 @@ class AuthoredArtifactContent:
             try:
                 resolved = await resolve_dataset(self.conversation_id, cache_id)
             except DatasetSourceMismatchError as exc:
-                raise ArtifactDataRecoveryRequired(str(exc)) from exc
+                raise AuthoredArtifactValidationError(str(exc)) from exc
             except ValueError as exc:
                 raise AuthoredArtifactValidationError(str(exc)) from exc
             if resolved is None:

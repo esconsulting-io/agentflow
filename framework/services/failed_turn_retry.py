@@ -25,6 +25,7 @@ from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
+    SYSTEM_EVENT_PART_TYPE,
     ConversationPartData,
     ConversationRunData,
     PromptBlockDefinition,
@@ -35,6 +36,7 @@ from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.system_events import SystemEventTriggerType
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -580,7 +582,7 @@ async def _retire_partial_root_output(
     user_seq: int,
     conversation_metadata: dict[str, Any],
 ) -> list[tuple[str, str | None]]:
-    """Replace the failed attempts' root assistant text/reasoning; keep completed tool exchanges.
+    """Replace the failed attempts' root assistant text/reasoning and artifact validation results.
 
     Completed tool request/result pairs are durable outcomes the retry must see
     (repeating them could repeat their effects). The provider response chain and
@@ -602,7 +604,15 @@ async def _retire_partial_root_output(
                 ConversationPart.conversation_id == conversation_id,
                 ConversationPart.root_call_id.in_(attempt_roots),
                 ConversationPart.parent_call_id.is_(None),
-                ConversationPart.part_type.in_(_PARTIAL_ROOT_OUTPUT_PART_TYPES),
+                sa.or_(
+                    ConversationPart.part_type.in_(_PARTIAL_ROOT_OUTPUT_PART_TYPES),
+                    # A validation result answers a response the retry discards with it.
+                    sa.and_(
+                        ConversationPart.part_type == SYSTEM_EVENT_PART_TYPE,
+                        ConversationPart.extra_metadata["trigger_type"].astext
+                        == SystemEventTriggerType.ARTIFACT_VALIDATION.value,
+                    ),
+                ),
                 ConversationPart.replaced_at.is_(None),
             )
             .values(replaced_at=now)

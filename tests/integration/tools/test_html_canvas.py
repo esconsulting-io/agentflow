@@ -261,7 +261,9 @@ async def test_unsafe_canvas_is_rejected_before_any_artifact_row_exists(
     errors = [event.content for event in events if event.type == EventType.ERROR]
     assert len(errors) == 1
     assert (errors[0]["error_type"], errors[0]["retryable"]) == ("VALIDATION_ERROR", False)
-    assert errors[0]["error_message"].startswith(f"HTML canvas validation failed: {violation} {HTML_SANDBOX_CONTRACT} ")
+    assert errors[0]["error_message"] == (
+        f"HTML canvas validation failed: {violation} Fix the HTML and resubmit it in the html parameter."
+    )
     assert not [event for event in events if event.type == EventType.DELTA]
     assert await _artifacts(tenant, conversation[0]) == []
 

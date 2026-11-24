@@ -154,6 +154,7 @@ def test_registered_trigger_vocabulary_is_explicit_for_spa_parity() -> None:
     assert trigger_types == {
         "artifact_action",
         "artifact_summary",
+        "artifact_validation",
         "chat_configuration_changed",
         "goal_completed",
         "goal_transition",

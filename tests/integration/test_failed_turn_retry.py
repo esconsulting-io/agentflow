@@ -434,6 +434,46 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
     assert [part.content for part in answer][-1] == "6 times 7 is 42."
 
 
+async def test_retry_does_not_replay_the_failed_attempts_artifact_validation_result(children, agent_registry):
+    """Fails when a retried turn is shown the validation result for a response the retry discarded."""
+    attempt = {"retry": False}
+    rejected = '<html_canvas>{"title": "T", "html": "<script>alert(1)</script>"}</html_canvas>'
+
+    def script(call: ProviderCall) -> list[str | ToolUse] | ProviderError:
+        if call.agent != "MainAgent" or "create_artifact" not in call.tool_names:
+            return ["Title"]
+        if attempt["retry"]:
+            return ["6 times 7 is 42."]
+        if "<artifact_validation>" not in call.all_text():
+            return [rejected]
+        return ProviderError("provider connection interrupted")
+
+    harness: BackgroundChildren = await children(script)
+    principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
+    message_id = f"up_{uuid.uuid4().hex[:12]}"
+    body = _body(harness.conversation_id, message_id, model=MODEL)
+    path = f"/api/v1/agents/{harness.agent_ids['MainAgent']}/chat"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(principal)), base_url="http://t") as client:
+        failed_response = await client.post(path, json=body)
+        (failed,) = await _runs(harness.conversation_id, message_id)
+        assert failed.status == "failed", failed_response.text
+        failed_calls = [call for call in harness.provider.calls if call.agent == "MainAgent"]
+        # The attempt that then failed had been given the validation result and the rejected artifact verbatim.
+        assert "html: Unsupported HTML tag <script>" in failed_calls[-1].all_text()
+        assert rejected in failed_calls[-1].all_text()
+
+        calls_before = len(harness.provider.calls)
+        attempt["retry"] = True
+        retried = await client.post(path, json={**body, "retry_failed_turn": True})
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["run_status"] == "completed", retried.text
+
+    (retry_call,) = [call for call in harness.provider.calls[calls_before:] if call.agent == "MainAgent"]
+    assert "<artifact_validation>" not in retry_call.all_text()
+    assert "html_canvas" not in "".join(_user_texts(retry_call))
+    assert sum(QUESTION in text for text in _user_texts(retry_call)) == 1
+
+
 @pytest.mark.parametrize("failure_stage", ["run_write", "run_commit", "input_write", "input_commit"])
 async def test_retry_recovers_accepted_input_persistence_failures(children, agent_registry, monkeypatch, failure_stage):
     def script(call: ProviderCall) -> list[str | ToolUse]:

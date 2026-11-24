@@ -128,7 +128,7 @@ async def test_failed_revision_cannot_emit_a_live_delta_or_save_confirmation(rev
     )
     if condition == "invalid_content":
         assert error.value.message == (
-            "Artifact content is invalid. Correct these fields before retrying:\n"
+            "Artifact content is invalid. Fields to correct:\n"
             "content.image.file_id: Attachment is unavailable in this chat."
         )
     if condition not in {"conflict", "invalid_content"}:
@@ -183,7 +183,7 @@ async def test_generated_preparation_failure_is_structured_and_never_saved(revis
             emitted.append(event)
     assert error.value.error_type == "ArtifactContentInvalid"
     assert error.value.is_retryable is False
-    assert error.value.message.startswith("Artifact content is invalid. Correct these fields before retrying:")
+    assert error.value.message.startswith("Artifact content is invalid. Fields to correct:")
     assert emitted == []
     persist.assert_not_awaited()
 

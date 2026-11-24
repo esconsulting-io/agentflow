@@ -1,16 +1,13 @@
-"""Server-owned recovery classification for rejected generated artifacts."""
+"""Authoring errors for model-written artifacts and the one message that reports them."""
 
-from enum import Enum
-
-
-class ArtifactRepairMode(Enum):
-    PRIVATE = "private"
-    DATA_RECOVERY = "data_recovery"
+from framework.artifacts.specs import ArtifactContentValidationError
 
 
 class AuthoredArtifactValidationError(ValueError):
     """Generated artifact inputs need correction by the author."""
 
 
-class ArtifactDataRecoveryRequired(AuthoredArtifactValidationError):
-    """A validated source needs re-querying before the requested artifact can be authored."""
+def artifact_content_error_message(error: ValueError | str) -> str:
+    """The validation error an author receives, whether it wrote the artifact inline or through a tool."""
+    issues = error.feedback if isinstance(error, ArtifactContentValidationError) else str(error)
+    return f"Artifact content is invalid. Fields to correct:\n{issues}"

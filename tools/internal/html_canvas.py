@@ -150,7 +150,7 @@ def _html_contract_tool_error(
     tool_name: str,
 ) -> ToolError:
     return ToolError(
-        f"HTML canvas validation failed: {violation} {HTML_SANDBOX_CONTRACT} {_HTML_RESUBMIT_INSTRUCTION}",
+        f"HTML canvas validation failed: {violation} {_HTML_RESUBMIT_INSTRUCTION}",
         tool_name=tool_name,
         is_retryable=False,
         error_type="VALIDATION_ERROR",
@@ -237,7 +237,7 @@ async def _llm_json(
     if not isinstance(parsed, dict):
         raise ToolError(
             "HTML canvas generation failed: expected a JSON object with title, html, and source_summary. "
-            f"{HTML_SANDBOX_CONTRACT} {_HTML_RESUBMIT_INSTRUCTION}",
+            f"{_HTML_RESUBMIT_INSTRUCTION}",
             tool_name=tool_name,
             is_retryable=False,
             error_type="VALIDATION_ERROR",

@@ -24,6 +24,7 @@ from framework.database.base import ConversationPartData
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.prompts.system_context import system_event_block
 from framework.registry import tool_registry
+from framework.services.system_events import SystemEventKind, build_system_event
 
 pytestmark = pytest.mark.unit
 
@@ -739,6 +740,37 @@ def test_sub_agent_rebuilder_filters_hidden_compaction_context_marker():
     assert "<history_compacted>" not in rendered
     assert "search_past_conversations" not in rendered
     assert "<history_compacted_visible>" in rendered
+
+
+def test_sub_agent_replays_only_the_last_artifact_validation_result_of_each_invocation():
+    """Fails when a resumed sub-agent loses why its inline artifact was rejected, or replays superseded results."""
+
+    def validation(seq: int, issue: str, parent_call_id: str) -> ConversationPartData:
+        event = build_system_event(
+            kind=SystemEventKind.ARTIFACT_VALIDATION, trigger_display="Artifact validation failed", body=issue
+        )
+        part = _system_event_part(seq, event.content, show_in_timeline=False)
+        part.extra_metadata = event.extra_metadata
+        part.parent_call_id = parent_call_id
+        return part
+
+    other_event = _system_event_part(4, system_event_block("artifact_summary", "saved"), show_in_timeline=False)
+
+    history = build_sub_agent_scoped_history(
+        [
+            _user_part(1, "Make a canvas"),
+            validation(2, "first attempt: script tag", SUB_CALL_ID),
+            validation(3, "second attempt: iframe tag", SUB_CALL_ID),
+            other_event,
+            _agent_text_part(5, "Here it is.", final=True),
+            validation(6, "later invocation: style tag", "subagent_call_43"),
+        ]
+    )
+
+    assert [message["role"] for message in history] == ["user", "user", "assistant", "user"]
+    assert "second attempt: iframe tag" in history[1]["content"] and history[1][SEQ_KEY] == 3
+    assert "later invocation: style tag" in history[3]["content"]
+    assert "first attempt" not in json.dumps(history)
 
 
 def test_root_rebuilder_round_trips_all_reasoning_on_interrupted_tool_turn():

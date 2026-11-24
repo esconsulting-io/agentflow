@@ -1,4 +1,4 @@
-"""HTML canvas rejection stays private while its owning agent repairs the document."""
+"""A rejected HTML canvas emits nothing and records the violation for its owning agent."""
 
 import json
 from types import SimpleNamespace
@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.artifacts.defaults import get_artifact_default
+from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
 from framework.services.artifact_service import ArtifactService, _normalize_content_for_persistence
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 
@@ -67,7 +69,7 @@ async def emit(content, *, chunk_size, artifact_id=None):
         ({"html": f'<div onghp_{"x" * 40}="private-chart-key">Chart</div>'}, "Inline event handlers"),
     ],
 )
-async def test_rejected_canvas_gives_private_repair_feedback_without_claiming_success(
+async def test_rejected_canvas_records_only_the_violation_and_emits_nothing(
     store, monkeypatch, chunk_size, content, reason
 ):
     warning = Mock()
@@ -78,7 +80,9 @@ async def test_rejected_canvas_gives_private_repair_feedback_without_claiming_su
     assert output == ""
     assert middleware.generation_feedback is not None
     assert f"html: {reason}" in middleware.generation_feedback
-    assert "Continue by emitting the corrected artifact" in middleware.generation_feedback
+    assert "Artifact content is invalid. Fields to correct:\nhtml: " in middleware.generation_feedback
+    assert HTML_SANDBOX_CONTRACT not in middleware.generation_feedback
+    assert get_artifact_default("html_canvas").body not in middleware.generation_feedback
     assert "Here is your rendered chart" not in output
     assert "artifact-marker" not in output
     assert "private-chart-key" not in output
