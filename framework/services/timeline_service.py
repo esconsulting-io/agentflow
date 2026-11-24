@@ -796,17 +796,8 @@ class TimelineBuilder:
     def _build_tool_events(
         self,
         ep: ConversationPartData,
-        *,
-        start_seq_override: int | None = None,
-    ) -> tuple[list[dict[str, Any]], int]:
-        """Build start/delta/end/error events for an execution request part.
-
-        Nested tools/sub-agents persist local seq values starting at 0. To
-        preserve correct ordering on reload, nested children are rebased onto
-        a monotonically increasing seq stream anchored at the parent START seq.
-
-        Returns (events, next_seq_cursor).
-        """
+    ) -> list[dict[str, Any]]:
+        """Project execution events without rebasing conversation-wide durable seqs."""
         events: list[dict[str, Any]] = []
         response_part = (
             self._response_parts_by_call_id.get(ep.call_id)
@@ -828,8 +819,7 @@ class TimelineBuilder:
         is_non_blocking = input_payload.get("blocking") is False
         execution_status = response_part.status if response_part is not None else ep.status
 
-        start_seq = start_seq_override if start_seq_override is not None else (ep.seq if ep.seq is not None else 0)
-        seq_cursor = start_seq
+        start_seq = ep.seq if ep.seq is not None else 0
 
         events.append(
             {
@@ -862,7 +852,6 @@ class TimelineBuilder:
                 "seq": start_seq,
             }
         )
-        seq_cursor += 1
 
         live_output = ep.output_data if isinstance(ep.output_data, dict) else None
         live_content_type = get_live_stream_content_type(live_output)
@@ -891,14 +880,14 @@ class TimelineBuilder:
                     "timestamp": ep.started_at.isoformat() if ep.started_at else None,
                     "call_type": call_type,
                     "call_name": ep.tool_name,
-                    "seq": seq_cursor,
+                    "seq": start_seq + 1,
                 }
             )
-            seq_cursor += 1
 
-        # Emit nested children rebased after START
+        # Keep nested content at its conversation-wide persisted position.
         if ep.call_id and ep.call_id in self._children_by_parent:
             for child in sorted(self._children_by_parent[ep.call_id], key=self._child_sort_key):
+                child_seq = child.seq if child.seq is not None else 0
                 child_extra = child.extra_metadata
                 interaction_event_type = _interaction_event_type(child_extra, part=child)
 
@@ -908,12 +897,11 @@ class TimelineBuilder:
                         call_id=ep.call_id,
                         parent_call_id=ep.parent_call_id,
                         root_call_id=ep.root_call_id or ep.call_id,
-                        seq=seq_cursor,
+                        seq=child_seq,
                         call_name=ep.tool_name or display_label or "Agent",
                     )
                     if memory_recall_event is not None:
                         events.append(memory_recall_event)
-                        seq_cursor += 1
 
                 if child.part_type == AGENT_TEXT_PART_TYPE and interaction_event_type is not None:
                     events.append(
@@ -925,10 +913,9 @@ class TimelineBuilder:
                             root_call_id=ep.root_call_id or ep.call_id,
                             call_type=call_type,
                             call_name=ep.tool_name,
-                            seq=seq_cursor,
+                            seq=child_seq,
                         )
                     )
-                    seq_cursor += 1
                 elif child.part_type == AGENT_REASONING_PART_TYPE and child.content:
                     child_metadata = _transcript_event_metadata(child, default_show_in_timeline=False)
                     events.append(
@@ -942,10 +929,9 @@ class TimelineBuilder:
                             "timestamp": child.started_at.isoformat() if child.started_at else None,
                             "call_type": call_type,
                             "call_name": ep.tool_name,
-                            "seq": seq_cursor,
+                            "seq": child_seq,
                         }
                     )
-                    seq_cursor += 1
                 elif child.part_type == AGENT_TEXT_PART_TYPE and child.content:
                     child_metadata = _transcript_event_metadata(child, default_show_in_timeline=True)
                     if "show_in_timeline" in child_extra:
@@ -970,13 +956,11 @@ class TimelineBuilder:
                             "timestamp": child.started_at.isoformat() if child.started_at else None,
                             "call_type": call_type,
                             "call_name": ep.tool_name,
-                            "seq": seq_cursor,
+                            "seq": child_seq,
                         }
                     )
-                    seq_cursor += 1
                 elif _is_timeline_execution_request_part_type(child.part_type):
-                    nested_events, seq_cursor = self._build_tool_events(child, start_seq_override=seq_cursor)
-                    events.extend(nested_events)
+                    events.extend(self._build_tool_events(child))
                 elif child.part_type in SYSTEM_EVENT_PART_TYPES:
                     if child_extra.get("show_in_timeline") is False:
                         continue
@@ -992,11 +976,10 @@ class TimelineBuilder:
                             "timestamp": self._to_timestamp_ms(child.started_at, child.completed_at),
                             "call_type": call_type,
                             "call_name": ep.tool_name,
-                            "seq": seq_cursor,
+                            "seq": child_seq,
                             "metadata": self._system_event_metadata(child_extra),
                         }
                     )
-                    seq_cursor += 1
                 elif child.part_type == "user" and child.content and child_extra.get("injected"):
                     injected_metadata: dict[str, Any] = {
                         "source": child_extra.get("source", "parent_agent"),
@@ -1017,17 +1000,23 @@ class TimelineBuilder:
                             "timestamp": child.started_at.isoformat() if child.started_at else None,
                             "call_type": call_type,
                             "call_name": ep.tool_name,
-                            "seq": seq_cursor,
+                            "seq": child_seq,
                             "metadata": injected_metadata,
                         }
                     )
-                    seq_cursor += 1
-
-        # Terminal event after ALL nested content
-        end_seq = seq_cursor
-        seq_cursor += 1
 
         terminal_part = response_part or ep
+        # Outbox response rows receive a storage seq at apply time, after the
+        # live event. Retain the event's position, not that later storage seq.
+        end_seq = terminal_part.extra_metadata.get("terminal_event_seq")
+        if end_seq is None:
+            end_seq = (
+                response_part.seq
+                if response_part is not None and response_part.seq is not None
+                else max(event["seq"] for event in events) + 1
+            )
+        elif type(end_seq) is not int or end_seq < 0:
+            raise ValueError("terminal_event_seq must be a non-negative integer")
         term_args = (ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, end_seq)
         if terminal_part.status == "completed" and terminal_part.completed_at:
             events.append(self._end_event(*term_args))
@@ -1036,7 +1025,7 @@ class TimelineBuilder:
         elif terminal_part.status == "cancelled":
             events.append(self._cancelled_event(*term_args))
 
-        return events, seq_cursor
+        return events
 
     # ------------------------------------------------------------------
     # Phase 4: Build UI messages from turns
@@ -1483,8 +1472,7 @@ class TimelineBuilder:
 
         # Tool/sub-agent execution events
         for ep in exec_parts:
-            tool_events, _ = self._build_tool_events(ep)
-            unified_events.extend(tool_events)
+            unified_events.extend(self._build_tool_events(ep))
 
         # Agent terminal event
         has_root_transcript = any(not _is_interaction_projection_part(part) for part in all_agent_parts)

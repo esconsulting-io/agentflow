@@ -25,6 +25,143 @@ from framework.services.trace_phase_payloads import encode_trace_phase_payload
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
+@pytest.mark.parametrize("interaction", ["approval_required", "question_required"])
+@pytest.mark.parametrize(
+    ("terminal_status", "has_live_terminal"),
+    [
+        ("completed", True),
+        ("failed", True),
+        ("cancelled", True),
+        ("completed", False),
+    ],
+)
+async def test_nested_execution_keeps_durable_order_across_incremental_reads_and_reload(
+    processing_tenant, interaction, terminal_status, has_live_terminal
+):
+    """A delegated artifact/interaction must not jump ahead of earlier root output on reload."""
+    db = await get_database()
+    conversation_id = uuid4().hex
+    now = datetime(2026, 1, 1)
+    rows = [
+        {"part_type": "user", "seq": 0, "content": "Create a report"},
+        {"part_type": "agent_text", "seq": 10, "call_id": "root", "content": "Delegating."},
+        {
+            "part_type": "sub_agent_request",
+            "seq": 20,
+            "call_id": "child",
+            "parent_call_id": "root",
+            "tool_name": "Research",
+        },
+        {"part_type": "agent_text", "seq": 30, "call_id": "root", "content": "Creating the report."},
+        {
+            "part_type": "agent_reasoning",
+            "seq": 40,
+            "call_id": "child",
+            "parent_call_id": "child",
+            "content": "Checking sources.",
+        },
+        {
+            "part_type": "tool_request",
+            "seq": 50,
+            "call_id": "create",
+            "parent_call_id": "child",
+            "tool_name": "create_artifact",
+        },
+        {
+            "part_type": "agent_text",
+            "seq": 60,
+            "call_id": "create",
+            "parent_call_id": "create",
+            "content": "",
+            "extra_metadata": {"interaction_event_type": interaction, "interaction_payload": {"id": "request"}},
+        },
+        {"part_type": "agent_text", "seq": 70, "call_id": "root", "content": "Waiting for the report."},
+        {
+            "part_type": "tool_response",
+            "seq": 80,
+            "call_id": "create",
+            "parent_call_id": "child",
+            "tool_name": "create_artifact",
+            "status": terminal_status,
+            "completed_at": now,
+            "error_info": {"error_type": "ToolError", "error_message": "Fixture failure"}
+            if terminal_status == "failed"
+            else None,
+            "output_data": {"artifact_id": "art_report"},
+            "extra_metadata": {"terminal_event_seq": 80} if has_live_terminal else {},
+        },
+        {
+            "part_type": "agent_text",
+            "seq": 90,
+            "call_id": "child",
+            "parent_call_id": "child",
+            "content": "Report created.",
+        },
+        {
+            "part_type": "sub_agent_response",
+            "seq": 100,
+            "extra_metadata": {"terminal_event_seq": 100} if has_live_terminal else {},
+            "call_id": "child",
+            "parent_call_id": "root",
+            "tool_name": "Research",
+            "status": "completed",
+            "completed_at": now,
+        },
+        {"part_type": "agent_text", "seq": 110, "call_id": "root", "content": "Report ready."},
+    ]
+    expected = [
+        ("delta", "root", 10),
+        ("start", "child", 20),
+        ("delta", "root", 30),
+        ("delta", "child", 40),
+        ("start", "create", 50),
+        (interaction, "create", 60),
+        ("delta", "root", 70),
+        ("error" if terminal_status == "failed" else "end", "create", 80),
+        ("delta", "child", 90),
+        ("end", "child", 100),
+        ("delta", "root", 110),
+    ]
+    async with db.async_session_factory() as session:
+        session.add(Conversation(id=conversation_id, origin_type="user_chat"))
+        await session.commit()
+    try:
+        # Read through the real DB/projection boundary while the child is active,
+        # after it completes, and again from a fresh read of the completed turn.
+        for start, stop, visible_count in [(0, 8, 7), (8, 12, 11), (12, 12, 11)]:
+            async with db.async_session_factory() as session:
+                for row in rows[start:stop]:
+                    session.add(
+                        ConversationPart(
+                            id=uuid4().hex,
+                            conversation_id=conversation_id,
+                            root_call_id="root",
+                            started_at=now,
+                            **row,
+                        )
+                    )
+                await session.commit()
+            loaded = await db.get_conversation_timeline_data(
+                conversation_id,
+                user_id="fixture",
+                run_limit=3,
+                require_user_grant=False,
+            )
+            assert loaded is not None
+            messages = TimelineBuilder(loaded.parts, metrics=[]).build()
+            events = next(message for message in messages if message["role"] == "assistant")["unifiedEvents"]
+            actual = [
+                (event["type"], event["call_id"], event["seq"])
+                for event in events
+                if not (event["call_id"] == "root" and event["type"] in {"start", "end"})
+            ]
+            assert actual == expected[:visible_count]
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
+            await session.commit()
+
+
 @pytest.mark.parametrize(
     ("grant", "partition", "require_grant", "missing", "allowed"),
     [

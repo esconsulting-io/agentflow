@@ -3615,6 +3615,7 @@ class ToolExecutor:
                             tool_completed_at = utc_now_naive()
                             cached_meta: dict[str, Any] = {
                                 "tool_timing_ms": tool_timing_ms,
+                                "terminal_event_seq": dispatch_outcome.terminal_part_seq,
                                 **tool_result_storage_metadata(dispatch_outcome.llm_result),
                             }
                             if dispatch_outcome.artifact_private_result:
@@ -3630,13 +3631,10 @@ class ToolExecutor:
                             if cached_summary is not None:
                                 cached_meta[CACHED_TOOL_RESULT_KEY] = cached_summary
                             # Outbox the write so it survives a process kill between
-                            # tool completion and DB commit. ``terminal_part_seq`` only
-                            # orders the live SSE event above; it is deliberately NOT
-                            # sent in the payload. ``complete_execution_part_atomic``
-                            # reserves the response seq from ``next_conversation_part_seq``
-                            # at apply time, so a seq that was reserved before
-                            # intervening commits can never collide with the unique
-                            # ``idx_cp_conversation_seq`` and park the outbox row forever.
+                            # tool completion and DB commit. Keep the live seq only
+                            # as replay metadata. ``complete_execution_part_atomic``
+                            # allocates the response row's storage seq at apply time,
+                            # avoiding collisions with intervening durable writes.
                             completion_payload: dict[str, Any] = {
                                 "part_id": build_execution_part_id(context.conversation_id, tool_call_id),
                                 "output_data": (

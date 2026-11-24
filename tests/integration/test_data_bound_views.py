@@ -212,7 +212,9 @@ async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # n
             created.append(conversation_id)
             return conversation_id
 
-        async def streamed_turn(conversation_id: str, message: str, *steps: Script) -> list[dict[str, Any]]:
+        async def streamed_turn(
+            conversation_id: str, message: str, *steps: Script, verbose: bool = False
+        ) -> list[dict[str, Any]]:
             """Drive a turn through the streaming chat path the SPA uses and return its SSE events."""
             llm.steps = list(steps)
             events: list[dict[str, Any]] = []
@@ -224,6 +226,7 @@ async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # n
                     "conversation_id": conversation_id,
                     "message_id": RealTestDataFactory.create_unique_id("up"),
                     "stream": True,
+                    "verbose": verbose,
                     "automated": False,
                 },
             ) as response:
@@ -380,6 +383,69 @@ def line_chart(cache_id: str) -> str:
 # ---------------------------------------------------------------------------
 # Phase 0 + A1 + B1 + B5: saved snapshots are presented by markers; rows stay out of model context
 # ---------------------------------------------------------------------------
+
+
+async def test_stream_and_saved_timeline_keep_native_artifacts_between_their_source_text(harness):
+    conversation_id = await harness.new_conversation()
+
+    def render(messages):
+        chart = line_chart(latest_cache_id(messages))
+        second = chart.replace("Weekly revenue 2025", "Revenue comparison")
+        return f"First chart.\n\n{chart}\n\nSecond chart.\n\n{second}\n\nBoth charts ready.", None
+
+    streamed = await harness.streamed_turn(
+        conversation_id,
+        "Chart weekly sales twice.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        render,
+        verbose=True,
+    )
+    response = await harness.client.get(f"/api/v1/conversations/{conversation_id}/timeline")
+    assert response.status_code == 200, response.text
+    saved = next(message for message in response.json()["messages"] if message["role"] == "assistant")["unifiedEvents"]
+    tool_start = next(
+        event for event in saved if event["type"] == "start" and event.get("call_name") == "get_sales_timeseries"
+    )
+    tool_id = tool_start["call_id"]
+    live_end = next(event for event in streamed if event["type"] == "end" and event["call_id"] == tool_id)
+    saved_end = next(event for event in saved if event["type"] == "end" and event["call_id"] == tool_id)
+    assert saved_end["seq"] == live_end["seq"]
+    response_part = next(
+        part
+        for part in await ConversationService.get_conversation_parts(conversation_id)
+        if part.part_type == "tool_response" and part.call_id == tool_id
+    )
+    assert response_part.extra_metadata["terminal_event_seq"] == live_end["seq"]
+    assert response_part.seq != live_end["seq"]
+
+    def visible_order(events):
+        # Preserve event positions while allowing provider text to split mid-word.
+        text = ""
+        for event in events:
+            if event.get("call_id") == tool_id and event.get("type") in {"start", "end"}:
+                text += f"[{event['type']}]"
+            elif (
+                event.get("type") == "delta"
+                and not event.get("parent_call_id")
+                and isinstance(event.get("content"), str)
+                and event.get("metadata", {}).get("content_type") != "reasoning"
+            ):
+                text += event["content"]
+        return text
+
+    artifact_orders = []
+    for events in (streamed, saved):
+        text = visible_order(events)
+        markers = list(iter_artifact_markers(text))
+        assert len(markers) == 2
+        assert len({marker["artifact_id"] for marker in markers}) == 2
+        artifact_orders.append([marker["artifact_id"] for marker in markers])
+        positions = [
+            text.index(token) for token in ("[start]", "[end]", "First chart.", "<artifact-marker", "Second chart.")
+        ]
+        positions.extend([text.rindex("<artifact-marker"), text.index("Both charts ready.")])
+        assert positions == sorted(positions)
+    assert artifact_orders[0] == artifact_orders[1]
 
 
 async def test_ref_view_persists_a_snapshot_and_follow_up_history_holds_no_rows(harness):
