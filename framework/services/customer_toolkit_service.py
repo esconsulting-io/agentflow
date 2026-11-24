@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
-from framework.integrations.tool_dependencies import register_customer_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.s3_service import get_s3_service
@@ -103,7 +102,6 @@ async def import_customer_toolkit(
     )
 
     imported: list[ImportedToolkitTool] = []
-    dependency_updates: dict[str, list[dict[str, str]]] = {}
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
         await _lock_tool_names_for_import(session, [tool.name for tool in discovered])
@@ -182,7 +180,6 @@ async def import_customer_toolkit(
                     await db.assign_tool_to_agent(agent_id, tool_data.id, session=session)
             except ValueError as exc:
                 raise CustomerToolkitError(str(exc)) from exc
-            dependency_updates[tool_spec.name] = configuration["integration_dependencies"]
             imported.append(
                 ImportedToolkitTool(
                     name=tool_data.name,
@@ -196,10 +193,6 @@ async def import_customer_toolkit(
         for tool_name, existing in existing_by_name.items():
             if tool_name not in discovered_names:
                 await _archive_tool(session, existing.id)
-                dependency_updates[tool_name] = []
-
-    for tool_name, dependencies in dependency_updates.items():
-        register_customer_tool_integration_dependencies(tool_name, dependencies)
 
     return CustomerToolkitImportResult(module_name=module_name, sha256=digest, s3_key=s3_key, tools=imported)
 
@@ -282,8 +275,6 @@ async def uninstall_customer_toolkit(module_name: str) -> CustomerToolkitUninsta
         for tool in tools:
             await _archive_tool(session, tool.id)
             removed.append(tool.name)
-    for tool_name in removed:
-        register_customer_tool_integration_dependencies(tool_name, [])
     return CustomerToolkitUninstallResult(module_name=module_name, removed_tools=removed)
 
 

@@ -1,8 +1,8 @@
-"""Integration dependencies registered by tool name for customer tools.
+"""Integration dependencies persisted on customer tool definitions.
 
 Tenant-facing tool availability can depend on whether a tenant has configured
 the integration a tool needs. Code-defined tools declare theirs on ``@tool``;
-customer tools register theirs here from their persisted definitions.
+a customer tool carries the ones parsed from its own tenant's stored definition.
 """
 
 from __future__ import annotations
@@ -24,9 +24,6 @@ class IntegrationToolDependency:
     integration_id: str
     tool_name: str
     mode: IntegrationDependencyMode
-
-
-_CUSTOMER_TOOL_DEPENDENCIES: dict[str, tuple[IntegrationToolDependency, ...]] = {}
 
 
 def parse_tool_integration_dependencies(tool_name: str, entries: object) -> tuple[IntegrationToolDependency, ...]:
@@ -53,48 +50,8 @@ def parse_tool_integration_dependencies(tool_name: str, entries: object) -> tupl
     return tuple(parsed)
 
 
-def register_customer_tool_integration_dependencies(tool_name: str, deps: list[dict[str, str]]) -> None:
-    """Register DB-backed integration dependencies for one customer tool."""
-    parsed = parse_tool_integration_dependencies(tool_name, deps)
-    if parsed:
-        _CUSTOMER_TOOL_DEPENDENCIES[tool_name] = parsed
-    else:
-        _CUSTOMER_TOOL_DEPENDENCIES.pop(tool_name, None)
-
-
-def clear_customer_tool_integration_dependencies() -> None:
-    _CUSTOMER_TOOL_DEPENDENCIES.clear()
-
-
-def get_tool_integration_dependencies(tool_name: str) -> tuple[IntegrationToolDependency, ...]:
-    """Return integration dependencies registered for one customer tool."""
-    return _CUSTOMER_TOOL_DEPENDENCIES.get(tool_name, ())
-
-
-def get_required_integration_ids_for_tool(tool_name: str) -> tuple[str, ...]:
-    """Return required integration ids for ``tool_name``."""
-    return tuple(
-        dependency.integration_id
-        for dependency in get_tool_integration_dependencies(tool_name)
-        if dependency.mode == IntegrationDependencyMode.REQUIRED
-    )
-
-
-def integration_dependency_payload(tool_name: str) -> list[dict[str, str]]:
-    """Stable API payload shape for one tool's integration dependencies."""
-    return [
-        {"integration_id": dependency.integration_id, "mode": dependency.mode.value}
-        for dependency in get_tool_integration_dependencies(tool_name)
-    ]
-
-
 __all__ = [
     "IntegrationDependencyMode",
     "IntegrationToolDependency",
-    "clear_customer_tool_integration_dependencies",
-    "get_required_integration_ids_for_tool",
-    "get_tool_integration_dependencies",
-    "integration_dependency_payload",
     "parse_tool_integration_dependencies",
-    "register_customer_tool_integration_dependencies",
 ]

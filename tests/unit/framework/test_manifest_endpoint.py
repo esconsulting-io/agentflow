@@ -58,12 +58,14 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
     tool_a.supports_async = True
     tool_a.client_dependencies = ("graphql",)
     tool_a.integration_dependencies = ()
+    tool_a.toolkit_integration_dependencies = ()
     tool_b = MagicMock(id="tool-uuid-b", spec=["id", "name", "role", "auth", "supports_async", "automated_runs"])
     tool_b.name = "lookup_contact"
     tool_b.role = ExecutionType.TOOL
     tool_b.auth = None
     tool_b.supports_async = False
     tool_b.integration_dependencies = ()
+    tool_b.toolkit_integration_dependencies = ()
     tool_b.automated_runs = True
     fake_agent = MagicMock()
     fake_agent.tool_manager.get_effective_approval_config.return_value = None
@@ -107,6 +109,7 @@ def test_tools_manifest_filters_policy_hidden_tools_without_mutating_runtime_age
     visible.supports_async = False
     visible.client_dependencies = ()
     visible.integration_dependencies = ()
+    visible.toolkit_integration_dependencies = ()
     hidden = MagicMock(id="tool-hidden", description="Hidden", role=ExecutionType.TOOL)
     hidden.name = "hidden_tool"
     hidden.approval_config = None
@@ -116,6 +119,7 @@ def test_tools_manifest_filters_policy_hidden_tools_without_mutating_runtime_age
     hidden.supports_async = False
     hidden.client_dependencies = ()
     hidden.integration_dependencies = ()
+    hidden.toolkit_integration_dependencies = ()
     fake_agent = MagicMock()
     fake_agent.tool_manager.get_effective_approval_config.return_value = None
     fake_agent.get_tools.return_value = [visible, hidden]
@@ -232,6 +236,7 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
     real_tool.supports_async = False
     real_tool.client_dependencies = ()
     real_tool.integration_dependencies = ()
+    real_tool.toolkit_integration_dependencies = ()
     sub_agent_entry = MagicMock(id="sub-runtime-uuid", description="A sub-agent", role=ExecutionType.SUB_AGENT)
     sub_agent_entry.name = "EmailSubAgent"
     fake_agent = MagicMock()

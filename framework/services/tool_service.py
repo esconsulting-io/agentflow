@@ -323,12 +323,12 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     tool.updated_at = tool_data.updated_at
     tool.persistent_metadata = dict(tool_data.metadata or {})
     tool.runtime_configuration = dict(tool_data.configuration or {})
-    from framework.integrations.tool_dependencies import register_customer_tool_integration_dependencies
+    if uses_toolkit_deps:
+        from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
 
-    if not raw_integration_deps:
-        register_customer_tool_integration_dependencies(tool_data.name, [])
-    elif uses_toolkit_deps:
-        register_customer_tool_integration_dependencies(tool_data.name, raw_integration_deps)
+        tool.toolkit_integration_dependencies = parse_tool_integration_dependencies(
+            tool_data.name, raw_integration_deps
+        )
     return tool
 
 

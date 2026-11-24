@@ -43,6 +43,7 @@ from framework.exceptions import (
     ToolValidationError,
 )
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
+from framework.integrations.tool_dependencies import IntegrationToolDependency
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
@@ -565,6 +566,7 @@ class Tool(Executable):
             integration_dependencies,
             owner_label=f"Tool {name!r}",
         )
+        self.toolkit_integration_dependencies: tuple[IntegrationToolDependency, ...] = ()
 
         # Declarative progress copy — normalized to ``ProgressPhrase`` once at
         # construction. The decorator may pass tuples/dicts for convenience.

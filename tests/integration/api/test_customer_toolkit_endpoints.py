@@ -51,10 +51,6 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.database.connection import get_database, set_current_tenant
-from framework.integrations.tool_dependencies import (
-    clear_customer_tool_integration_dependencies,
-    get_tool_integration_dependencies,
-)
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.sandbox import module_source as module_source_module
 from framework.tools.sandbox.deno_argv import deno_executable_ready
@@ -143,9 +139,6 @@ def _tenant_context() -> None:
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CUSTOMER_TOOLKITS_ENABLED", "true")
     monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", "false")
-    clear_customer_tool_integration_dependencies()
-    yield  # type: ignore[misc]
-    clear_customer_tool_integration_dependencies()
 
 
 @pytest.fixture(autouse=True)
@@ -489,10 +482,6 @@ async def test_import_module_with_agentflow_integration_credential_request(
     deps = configuration.get("integration_dependencies") or []
     assert deps == [{"integration_id": "perplexity", "mode": "required"}]
 
-    deps_runtime = get_tool_integration_dependencies(tool_name)
-    assert deps_runtime[0].integration_id == "perplexity"
-    assert deps_runtime[0].mode.value == "required"
-
 
 # ---------------------------------------------------------------------------
 # 4. Re-import with new bodies updates existing + creates new
@@ -672,8 +661,6 @@ async def test_uninstall_module_archives_all_tools(
         agent_rows = await _agent_tool_rows(name)
         assert agent_rows, f"expected agent_tools rows for {name}"
         assert all(r["is_active"] is False for r in agent_rows)
-        deps = get_tool_integration_dependencies(name)
-        assert deps == (), f"uninstall must clear integration deps for {name}; got {deps}"
 
 
 # ---------------------------------------------------------------------------

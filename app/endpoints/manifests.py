@@ -37,7 +37,6 @@ from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import ArtifactAutoOpen, get_artifact_runtime_config
 from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import Category, prompt_block_registry
@@ -252,7 +251,10 @@ def _integration_dependencies_payload(tool) -> list[dict]:
     declared = getattr(tool, "integration_dependencies", ()) or ()
     if declared:
         return integration_dependencies_to_dicts(declared)
-    return integration_dependency_payload(tool.name)
+    return [
+        {"integration_id": dependency.integration_id, "mode": dependency.mode.value}
+        for dependency in tool.toolkit_integration_dependencies
+    ]
 
 
 def manifest_approval(agent: Agent, executable: Any) -> dict[str, Any]:

@@ -18,7 +18,6 @@ from framework.integrations.manifests import integration_error_details, integrat
 from framework.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
-    get_tool_integration_dependencies,
 )
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
@@ -585,7 +584,7 @@ def _integration_dependencies_for_tool(
             return catalog_visible_integration_dependencies(declared_dependencies)
 
     return toolkit_integration_dependencies(
-        get_tool_integration_dependencies(tool.name), include_runtime_only=include_runtime_only
+        getattr(tool, "toolkit_integration_dependencies", ()), include_runtime_only=include_runtime_only
     )
 
 

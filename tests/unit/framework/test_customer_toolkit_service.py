@@ -9,10 +9,7 @@ import pytest
 
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
-from framework.integrations.tool_dependencies import (
-    clear_customer_tool_integration_dependencies,
-    get_tool_integration_dependencies,
-)
+from framework.integrations.tool_dependencies import IntegrationDependencyMode, IntegrationToolDependency
 from framework.services import customer_toolkit_service as module
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.sandbox.deno_argv import deno_executable_ready
@@ -80,11 +77,6 @@ class _ToolkitDbSessionMixin:
         return True
 
 
-@pytest.fixture(autouse=True)
-def _clear_customer_tool_deps() -> None:
-    clear_customer_tool_integration_dependencies()
-
-
 @requires_deno
 def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     preview = module.preview_customer_toolkit_source(_SAMPLE_SOURCE, module_name="acme-tools")
@@ -140,24 +132,11 @@ async def test_import_customer_toolkit_persists_deno_tools(
 ) -> None:
     created_kwargs: dict[str, Any] = {}
     archived: dict[str, Any] = {}
-    registrations: list[tuple[str, list[dict[str, str]]]] = []
     assignments: list[tuple[str, str]] = []
 
-    class _CommitCheckingTransaction(_NoopAsyncTransaction):
-        async def __aexit__(self, exc_type, exc, traceback):
-            assert registrations == []
-            return False
-
-    class _CommitCheckingSession(_NoopAsyncSession):
-        def begin(self):
-            return _CommitCheckingTransaction()
-
-    class _CommitCheckingDb(_ToolkitDbSessionMixin):
+    class _AssignmentRecordingDb(_ToolkitDbSessionMixin):
         async def assign_tool_to_agent(self, agent_id, tool_id, *, session):
             assignments.append((agent_id, tool_id))
-
-        def async_session_factory(self):
-            return _CommitCheckingSession()
 
     async def fake_archive(**kwargs):
         archived.update(kwargs)
@@ -195,16 +174,9 @@ async def test_import_customer_toolkit_persists_deno_tools(
     monkeypatch.setattr(module.ToolService, "create_tool", fake_create_tool)
 
     async def fake_get_database():
-        return _CommitCheckingDb()
+        return _AssignmentRecordingDb()
 
     monkeypatch.setattr(module, "get_database", fake_get_database)
-    register_dependencies = module.register_customer_tool_integration_dependencies
-
-    def record_registration(name: str, dependencies: list[dict[str, str]]) -> None:
-        registrations.append((name, dependencies))
-        register_dependencies(name, dependencies)
-
-    monkeypatch.setattr(module, "register_customer_tool_integration_dependencies", record_registration)
 
     result = await module.import_customer_toolkit(
         tenant_id="tenant-a",
@@ -225,17 +197,10 @@ async def test_import_customer_toolkit_persists_deno_tools(
     assert created_kwargs["integration_dependencies"] == [
         {"integration_id": "perplexity", "mode": "required"},
     ]
-    assert registrations == [
-        (
-            "customer_echo",
-            [{"integration_id": "perplexity", "mode": "required"}],
-        )
-    ]
-    assert get_tool_integration_dependencies("customer_echo")[0].integration_id == "perplexity"
     assert result.tools[0].export_name == "customer_echo"
 
 
-def test_tool_runtime_from_data_registers_customer_integration_dependencies() -> None:
+def test_tool_runtime_from_data_carries_customer_integration_dependencies() -> None:
     tool = tool_runtime_from_data(
         ToolData(
             id="tool-1",
@@ -255,7 +220,11 @@ def test_tool_runtime_from_data_registers_customer_integration_dependencies() ->
 
     assert tool.sandbox_mode == "deno"
     assert tool.runtime_configuration["export_name"] == "customer_echo"
-    assert get_tool_integration_dependencies("customer_echo")[0].integration_id == "perplexity"
+    assert tool.toolkit_integration_dependencies == (
+        IntegrationToolDependency(
+            integration_id="perplexity", tool_name="customer_echo", mode=IntegrationDependencyMode.REQUIRED
+        ),
+    )
 
 
 @pytest.mark.asyncio
@@ -428,7 +397,6 @@ async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytes
     assert any("SET archived_at = CURRENT_TIMESTAMP" in statement for statement, _params in executed)
     assignment_update_sql = next(statement for statement, _params in executed if "UPDATE agent_tools" in statement)
     assert "assignment_source" not in assignment_update_sql
-    assert get_tool_integration_dependencies("customer_echo") == ()
 
 
 @pytest.mark.asyncio

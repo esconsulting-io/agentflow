@@ -10,9 +10,6 @@ from framework.integrations.availability import IntegrationAvailability
 from framework.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
-    clear_customer_tool_integration_dependencies,
-    get_required_integration_ids_for_tool,
-    register_customer_tool_integration_dependencies,
 )
 from framework.tools.sandbox.host_bridge import (
     SandboxHostBridge,
@@ -21,11 +18,6 @@ from framework.tools.sandbox.host_bridge import (
 )
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _clear_customer_tool_dependencies() -> None:
-    clear_customer_tool_integration_dependencies()
 
 
 async def test_host_bridge_rejects_missing_tenant_context() -> None:
@@ -211,15 +203,6 @@ async def test_host_bridge_handle_dispatches_to_running_event_loop_from_worker_t
         {"integration_id": "alpaca"},
     )
     assert credentials == {"api_key_id": "key-id", "secret_key": "secret"}
-
-
-def test_customer_tool_required_integration_ids_include_db_backed_dependencies() -> None:
-    register_customer_tool_integration_dependencies(
-        "customer_quote",
-        [{"integration_id": "alpaca", "mode": "required"}],
-    )
-
-    assert get_required_integration_ids_for_tool("customer_quote") == ("alpaca",)
 
 
 @pytest.mark.parametrize("reference", ["3612cdfe-9e6c-4396-97ef-499012fc1974", "customer_api"])
