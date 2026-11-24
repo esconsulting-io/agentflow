@@ -33,7 +33,6 @@ from framework.guardrails.catalog import (
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GPT_OSS_SAFEGUARD_MODEL,
-    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import evaluate_guardrails, resolve_guardrail_execution_plan
@@ -60,48 +59,42 @@ async def _instance(db: Any, agent_id: str, slug: str) -> dict[str, Any]:
     return dict(agent_guardrail_instance_payload(row, setting))
 
 
-def _length_settings(**changes: Any) -> GuardrailInstanceSettings:
-    values: dict[str, Any] = {
-        "policy": None,
-        "model": None,
-        "replacement_message": "The response is too long.",
-        "config": {"max_characters": 4000},
-        "cadence": "every_turn",
-        "check_every_n_messages": 1,
-        "on_violation": "correct",
-    }
-    return GuardrailInstanceSettings(**{**values, **changes})
+async def _shipped_pii_settings() -> GuardrailInstanceSettings:
+    default = await get_guardrail_setting(PII_GUARDRAIL_ID)
+    return GuardrailInstanceSettings(
+        policy=default["default_policy"],
+        model=default["default_model"],
+        replacement_message=default["default_replacement_message"],
+        config=default["default_config"],
+        cadence=default["default_cadence"],
+        check_every_n_messages=default["default_check_every_n_messages"],
+        on_violation=default["default_on_violation"],
+    )
 
 
 @pytest.mark.asyncio
 async def test_instance_customized_compares_against_its_catalog_rows_defaults() -> None:
     async with disposable_guardrail_tenant("customized") as (_tenant, db):
         agent = await db.upsert_agent({"name": f"Guardrail Customized {uuid.uuid4().hex}"})
-        default = await get_guardrail_setting(MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
-        shipped = _length_settings(
-            replacement_message=default["default_replacement_message"],
-            config=default["default_config"],
-            cadence=default["default_cadence"],
-        )
-        await assign_agent_guardrail(agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID, settings=None, updated_by="t")
-        assert (await _instance(db, agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID))["customized"] is False
+        shipped = await _shipped_pii_settings()
+        await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="t")
+        assert (await _instance(db, agent.id, PII_GUARDRAIL_ID))["customized"] is False
 
         for change in (
             {"cadence": "first_message"},
             {"check_every_n_messages": 2},
-            {"on_violation": "replace"},
-            {"config": {"max_characters": 12}},
+            {"replacement_message": "Remove the sensitive material."},
         ):
             await assign_agent_guardrail(
                 agent.id,
-                MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+                PII_GUARDRAIL_ID,
                 settings=dataclasses.replace(shipped, **change),
                 updated_by="t",
             )
-            assert (await _instance(db, agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID))["customized"] is True, change
+            assert (await _instance(db, agent.id, PII_GUARDRAIL_ID))["customized"] is True, change
 
-        await assign_agent_guardrail(agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID, settings=shipped, updated_by="t")
-        assert (await _instance(db, agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID))["customized"] is False
+        await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=shipped, updated_by="t")
+        assert (await _instance(db, agent.id, PII_GUARDRAIL_ID))["customized"] is False
 
 
 @pytest.mark.asyncio
@@ -214,16 +207,15 @@ async def test_an_assignment_racing_a_delete_never_leaves_an_active_instance(mon
 async def test_assignment_and_its_settings_commit_together(monkeypatch: pytest.MonkeyPatch) -> None:
     async with disposable_guardrail_tenant("assign-atomic") as (_tenant, db):
         agent = await db.upsert_agent({"name": f"Guardrail Atomic {uuid.uuid4().hex}"})
+        settings = await _shipped_pii_settings()
 
         async def fail(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("instance settings write failed")
 
         monkeypatch.setattr(db, "update_agent_guardrail_instance_in_session", fail)
         with pytest.raises(RuntimeError, match="instance settings write failed"):
-            await assign_agent_guardrail(
-                agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID, settings=_length_settings(), updated_by="t"
-            )
-        assert await db.get_agent_guardrail_instance(agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID) is None
+            await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=settings, updated_by="t")
+        assert await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) is None
 
         monkeypatch.undo()
         with pytest.raises(ValueError, match="model must be one of"):

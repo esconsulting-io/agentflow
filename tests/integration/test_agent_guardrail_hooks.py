@@ -20,7 +20,6 @@ from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.catalog import GuardrailInstanceSettings, assign_agent_guardrail, create_guardrail
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
-    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import GuardrailExecutionPlan, resolve_guardrail_execution_plan
@@ -209,44 +208,6 @@ async def test_a_persisted_turn_counts_visible_user_messages_and_reads_their_dia
             GuardrailExecutionPlan(), conversation_id=conversation_id, message_id="missing", prior_history=()
         )
     ).dialogue == ()
-
-
-async def test_a_response_guardrail_steers_the_system_prompt_and_its_repair_names_no_guardrail(
-    tenant: str,  # noqa: ARG001 - binds the disposable tenant
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a blocking response guardrail's steering does not reach the system prompt, or the repair
-    instruction carries guidance written for one bundled guardrail."""
-    main, _research = await bootstrapped_agents()
-    catalog = await (await get_database()).get_db_guardrail(MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
-    await assign_agent_guardrail(
-        main.id,
-        MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
-        settings=GuardrailInstanceSettings(
-            policy=None,
-            replacement_message=catalog["replacement_message"],
-            model=None,
-            config={"max_characters": 20},
-            cadence="every_turn",
-            check_every_n_messages=1,
-            on_violation="correct",
-        ),
-        updated_by="hooks-test",
-    )
-    llm = _ScriptedLLM(answers=["This answer is far longer than twenty characters.", "Short answer."])
-    harness = ChatHarness(monkeypatch, llm, GuardrailModel())
-
-    conversation_id = await harness.chat(main.id, "Summarize my renewals.")
-
-    assert all("Keep your final response within 20 characters." in prompt for prompt in llm.system_prompts)
-    (repair,) = [
-        str(message["content"])
-        for message in llm.root_requests[-1]
-        if message.get("role") == "system" and "Guardrail feedback:" in str(message["content"])
-    ]
-    assert "revise it to at most 20 characters" in repair
-    assert "length limit" not in repair
-    assert [content for content, _metadata in await root_answers(conversation_id)] == ["Short answer."]
 
 
 @pytest.mark.parametrize(

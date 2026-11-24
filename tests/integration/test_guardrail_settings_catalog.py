@@ -13,8 +13,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_settings_list_is_one_query_and_unavailable_rows_remain_readable(monkeypatch):
     definitions = load_guardrail_definitions()
     async with disposable_guardrail_tenant("settings-catalog") as (tenant, db):
-        llm = next(d for d in definitions if d.evaluator_type == "llm")
-        deterministic = next(d for d in definitions if d.evaluator_type == "deterministic")
+        llm = definitions[0]
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE guardrails SET available=false WHERE slug=:slug"), {"slug": llm.slug})
             await session.commit()
@@ -49,10 +48,6 @@ async def test_settings_list_is_one_query_and_unavailable_rows_remain_readable(m
             assert detail["policy"] == llm.default_policy
             assert detail["available"] is False
             assert detail["available_models"] == [llm.default_model]
-            assert model_reads == [tenant]
-            local = await service.get_guardrail_setting(deterministic.slug)
-            assert local["config"] == deterministic.default_config
-            assert local["available_models"] == []
             assert model_reads == [tenant]
             assert engine.pool.checkedout() == 0
         finally:

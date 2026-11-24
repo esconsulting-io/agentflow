@@ -111,7 +111,6 @@ from framework.guardrails.execution import (
     GuardrailRuntime,
     GuardrailStage,
     evaluate_guardrails,
-    prompt_guardrail_groups,
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
@@ -3357,7 +3356,6 @@ class Agent(PromptMixin, Executable):
         durable_stream: bool = True,
         pending_reflection: bool = False,
         context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
-        response_steering: tuple[str, ...] = (),
     ) -> AsyncGenerator[tuple[Event | None, ChatTurnResult | None], None]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
 
@@ -3619,13 +3617,6 @@ class Agent(PromptMixin, Executable):
                 yield await _complete_trace_phase(context, refresh_memory_phase, success=False, exc=exc), None
                 raise
             yield await _complete_trace_phase(context, refresh_memory_phase), None
-
-        if response_steering and system_messages:
-            system_message = system_messages[0]
-            system_messages = [
-                {**system_message, "content": "\n\n".join((system_message["content"], *response_steering))},
-                *system_messages[1:],
-            ]
 
         try:
             async with contextlib.aclosing(
@@ -4264,7 +4255,6 @@ class Agent(PromptMixin, Executable):
         self,
         *,
         content: str,
-        user_prompt: str | None,
         context: ExecutionContext,
         execution_plan: GuardrailExecutionPlan | None,
         prompt_background_job_scheduled: bool,
@@ -4286,38 +4276,21 @@ class Agent(PromptMixin, Executable):
             plan, dialogue = turn.plan, turn.dialogue
         else:
             plan, dialogue = execution_plan, context.guardrail_dialogue
-        # A delegated child's input was written by its parent, never typed by the user.
-        typed_prompt = None if context.parent_call_id is not None else user_prompt
-        prompt_blocking_groups = prompt_guardrail_groups(
-            plan.prompt_blocking, agent_input=content, user_prompt=typed_prompt
-        )
-        prompt_blocking = tuple(
-            guardrail for _evaluation_content, guardrails in prompt_blocking_groups for guardrail in guardrails
-        )
+        prompt_blocking = plan.prompt_blocking
         if prompt_blocking:
             prompt_blocking_started_at = time.perf_counter()
-            outcomes = await asyncio.gather(
-                *(
-                    evaluate_guardrails(
-                        evaluation_content,
-                        guardrails,
-                        stage="prompt",
-                        tenant=get_tenant_id(),
-                        conversation_id=context.conversation_id or context.call_id,
-                        root_call_id=context.root_call_id,
-                        model_policy=None,
-                        conversation_context=dialogue,
-                    )
-                    for evaluation_content, guardrails in prompt_blocking_groups
-                ),
-                return_exceptions=True,
-            )
-            for outcome in outcomes:
-                if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
-                    raise outcome
-            evaluations = [outcome for outcome in outcomes if isinstance(outcome, GuardrailEvaluation)]
-            failure = next((outcome for outcome in outcomes if isinstance(outcome, Exception)), None)
-            if failure is not None and all(evaluation.passed for evaluation in evaluations):
+            try:
+                evaluation = await evaluate_guardrails(
+                    content,
+                    prompt_blocking,
+                    stage="prompt",
+                    tenant=get_tenant_id(),
+                    conversation_id=context.conversation_id or context.call_id,
+                    root_call_id=context.root_call_id,
+                    model_policy=None,
+                    conversation_context=dialogue,
+                )
+            except Exception as failure:
                 logger.error("Blocking prompt guardrail evaluation failed", exc_info=failure)
                 await _record_blocking_guardrail_evaluation(
                     run_id,
@@ -4339,22 +4312,13 @@ class Agent(PromptMixin, Executable):
                     "PromptGuardrailEvaluationError",
                     "The prompt could not be checked against its assigned guardrails.",
                 ) from failure
-            failed = [evaluation for evaluation in evaluations if not evaluation.passed]
-            blocked = failed[0] if failed else None
-            allowed_state = next((evaluation.state for evaluation in evaluations if evaluation.state != 0), 0)
+            blocked = evaluation if not evaluation.passed else None
             await _record_blocking_guardrail_evaluation(
                 run_id,
                 prompt_blocking,
                 stage="prompt",
                 started_at=prompt_blocking_started_at,
-                evaluation=(
-                    blocked
-                    if blocked is not None
-                    else next(
-                        (evaluation for evaluation in evaluations if evaluation.state != 0),
-                        GuardrailEvaluation(passed=True),
-                    )
-                ),
+                evaluation=evaluation,
             )
             context.add_custom_metric(
                 "prompt_blocking_guardrails",
@@ -4362,11 +4326,9 @@ class Agent(PromptMixin, Executable):
                     "status": GuardrailEvaluationStatus.BLOCKED
                     if blocked is not None
                     else GuardrailEvaluationStatus.ALLOWED,
-                    "state": blocked.state if blocked is not None else allowed_state,
+                    "state": evaluation.state,
                     "guardrail_ids": [item.slug for item in prompt_blocking],
-                    "triggered_guardrail_ids": [
-                        guardrail_id for evaluation in failed for guardrail_id in evaluation.triggered_guardrail_ids
-                    ],
+                    "triggered_guardrail_ids": list(evaluation.triggered_guardrail_ids),
                 },
             )
             if blocked is not None:
@@ -4378,25 +4340,21 @@ class Agent(PromptMixin, Executable):
 
         # Persisted chat schedules the cancel/replace job before dispatch. Every other surface has no answer the
         # check could still replace, so it records the background verdict as an audit.
-        if not prompt_background_job_scheduled:
-            background_groups = prompt_guardrail_groups(
-                plan.prompt_background, agent_input=content, user_prompt=typed_prompt
-            )
+        if not prompt_background_job_scheduled and plan.prompt_background:
             # Background evaluations outlive the turn, so they must not inherit its root-turn authority.
             with detached_root_turn():
-                for background_content, guardrails in background_groups:
-                    fire_and_forget(
-                        self._evaluate_background_guardrails(
-                            content=background_content,
-                            guardrails=guardrails,
-                            stage="prompt",
-                            context=context,
-                            run_id=run_id,
-                            conversation_context=dialogue,
-                            started_at=time.perf_counter(),
-                        ),
-                        description=f"prompt-guardrails:{context.call_id}",
-                    )
+                fire_and_forget(
+                    self._evaluate_background_guardrails(
+                        content=content,
+                        guardrails=plan.prompt_background,
+                        stage="prompt",
+                        context=context,
+                        run_id=run_id,
+                        conversation_context=dialogue,
+                        started_at=time.perf_counter(),
+                    ),
+                    description=f"prompt-guardrails:{context.call_id}",
+                )
         return plan
 
     async def _prepare_run(
@@ -4587,7 +4545,6 @@ class Agent(PromptMixin, Executable):
         ):
             guardrail_execution_plan = await self._resolve_and_enforce_prompt_guardrails(
                 content=input,
-                user_prompt=guardrail_user_prompt,
                 context=context,
                 execution_plan=guardrail_execution_plan,
                 prompt_background_job_scheduled=prompt_background_job_scheduled,
@@ -5828,7 +5785,6 @@ class Agent(PromptMixin, Executable):
                         allowed_artifact_types=run_state.allowed_artifact_types,
                         resolved_tenant_model=run_state.resolved_tenant_model,
                         context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
-                        response_steering=run_state.guardrail_execution_plan.response_steering(),
                     )
                     if will_reflect and context.stream:
                         turn_iter = turn_stream
@@ -7536,7 +7492,6 @@ class Agent(PromptMixin, Executable):
                     allowed_artifact_types=run_state.allowed_artifact_types,
                     resolved_tenant_model=run_state.resolved_tenant_model,
                     context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
-                    response_steering=run_state.guardrail_execution_plan.response_steering(),
                 ):
                     if event is not None:
                         if has_private_final_candidate and _is_client_visible_content_delta(event):

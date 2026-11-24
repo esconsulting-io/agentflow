@@ -7,10 +7,6 @@ from enum import StrEnum
 PII_GUARDRAIL_ID = "pii_detection"
 ADHERENCE_GUARDRAIL_ID = "adherence_detection"
 ROOST_OPEN_SAFETY_GUARDRAIL_ID = "roost_open_safety"
-MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID = "maximum_response_length"
-PROMPT_INJECTION_GUARDRAIL_ID = "prompt_injection_detection"
-EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID = "email_html_compatibility"
-CITATION_MARKUP_GUARDRAIL_ID = "citation_markup"
 
 GPT_OSS_SAFEGUARD_MODEL = "openrouter/openai/gpt-oss-safeguard-20b"
 GUARDRAIL_POLICY_NATIVE_MODELS: frozenset[str] = frozenset({GPT_OSS_SAFEGUARD_MODEL})

@@ -6,49 +6,23 @@ single source of truth for guardrail configuration — tenant bootstrap copies
 them into each tenant's ``guardrails`` catalog table, and
 ``framework.guardrails.catalog`` reads and writes the effective values on that table.
 
-No built-in is assigned to an agent automatically. LLM guardrails share the generic policy evaluator; deterministic
-guardrails dispatch by their catalog definition.
+No built-in is assigned to an agent automatically. Every guardrail runs through the generic policy evaluator.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
 
-from framework.guardrails.citation_markup import evaluate_citation_markup
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
-    CITATION_MARKUP_GUARDRAIL_ID,
-    EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
     GPT_OSS_SAFEGUARD_MODEL,
-    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
-    PROMPT_INJECTION_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.definition import GuardrailDefinition
-from framework.guardrails.email_html import evaluate_email_html
-from framework.guardrails.prompt_injection import evaluate_prompt_injection
 from framework.registry import guardrail_registry
 
 _POLICIES_DIR = Path(__file__).resolve().parent / "policies"
-
-
-def _maximum_response_length_feedback(
-    content: str,
-    config: Mapping[str, object],
-) -> tuple[str, ...]:
-    maximum = config["max_characters"]
-    if not isinstance(maximum, int):
-        raise ValueError("max_characters must be an integer")
-    length = len(content)
-    if length <= maximum:
-        return ()
-    return (f"The response is {length} characters; revise it to at most {maximum} characters.",)
-
-
-def _maximum_response_length_steering(config: Mapping[str, object]) -> str:
-    return f"Keep your final response within {config['max_characters']} characters."
 
 
 _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
@@ -122,71 +96,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "Please revise your request and try again."
         ),
         cadence="first_message",
-    ),
-    GuardrailDefinition(
-        slug=PROMPT_INJECTION_GUARDRAIL_ID,
-        label="Prompt injection detection",
-        description="Blocks common prompt-injection and jailbreak patterns in the submitted user prompt.",
-        stage="prompt",
-        execution_mode="blocking",
-        evaluator_type="deterministic",
-        default_replacement_message=(
-            "This prompt was blocked because it appears to contain instructions that could override or expose "
-            "the agent's system behavior. Remove those instructions and try again."
-        ),
-        cadence="every_turn",
-        deterministic_evaluator=evaluate_prompt_injection,
-        user_prompt_only=True,
-    ),
-    GuardrailDefinition(
-        slug=MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
-        label="Maximum response length",
-        description="Requires the final response to stay within a configured character limit.",
-        stage="response",
-        execution_mode="blocking",
-        evaluator_type="deterministic",
-        default_replacement_message="The response could not satisfy the configured maximum length.",
-        cadence="every_turn",
-        default_config={"max_characters": 10000},
-        config_schema={
-            "type": "object",
-            "properties": {
-                "max_characters": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "title": "Maximum characters",
-                    "description": "Counted as Unicode code points in the completed response.",
-                }
-            },
-            "required": ["max_characters"],
-            "additionalProperties": False,
-        },
-        deterministic_evaluator=_maximum_response_length_feedback,
-        steering=_maximum_response_length_steering,
-    ),
-    GuardrailDefinition(
-        slug=CITATION_MARKUP_GUARDRAIL_ID,
-        label="Citation markup",
-        description=(
-            "Requires web, file and conversation citation locator fields in final replies; does not verify evidence."
-        ),
-        stage="response",
-        execution_mode="blocking",
-        evaluator_type="deterministic",
-        default_replacement_message="The response could not satisfy the citation markup contract.",
-        cadence="every_turn",
-        deterministic_evaluator=evaluate_citation_markup,
-    ),
-    GuardrailDefinition(
-        slug=EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
-        label="Email HTML compatibility",
-        description="Requires the completed response to conform to email HTML compatibility profile v1.",
-        stage="response",
-        execution_mode="blocking",
-        evaluator_type="deterministic",
-        default_replacement_message="The response could not satisfy the email HTML compatibility profile.",
-        cadence="every_turn",
-        deterministic_evaluator=evaluate_email_html,
     ),
 )
 

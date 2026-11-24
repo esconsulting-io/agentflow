@@ -99,7 +99,7 @@ class GuardrailSetting(TypedDict):
 
 
 class GuardrailEditorSetting(GuardrailSetting):
-    """A setting with the models the tenant may choose for it (empty for a deterministic guardrail)."""
+    """A setting with the models the tenant may choose for it."""
 
     available_models: list[str]
 
@@ -182,16 +182,12 @@ def _validate_available_model(value: object, available_models: tuple[str, ...]) 
 
 
 async def _validated_evaluator_settings(
-    definition: GuardrailDefinition | None, *, policy: object, model: object, tenant: str
-) -> tuple[str | None, str | None, tuple[str, ...]]:
-    """Validate an LLM guardrail's policy and model (against the tenant's models), or a deterministic one's nulls.
+    *, policy: object, model: object, tenant: str
+) -> tuple[str, str, tuple[str, ...]]:
+    """Validate a guardrail's policy and its model against the tenant's models.
 
-    Returns the policy, the model and the tenant's guardrail models (empty for a deterministic guardrail).
+    Returns the policy, the model and the tenant's guardrail models.
     """
-    if definition is not None and definition.evaluator_type == "deterministic":
-        if policy is not None or model is not None:
-            raise GuardrailInvalidError("Deterministic guardrails do not accept policy or model")
-        return None, None, ()
     available_models = await _available_guardrail_models(tenant)
     return validate_guardrail_policy(policy), _validate_available_model(model, available_models), available_models
 
@@ -254,7 +250,7 @@ def _editor_setting(row: dict[str, object], available_models: tuple[str, ...]) -
     setting = _setting_payload(row)
     return GuardrailEditorSetting(
         **setting,
-        available_models=list(available_models) if setting["evaluator_type"] == "llm" else [],
+        available_models=list(available_models),
     )
 
 
@@ -316,11 +312,9 @@ async def get_guardrail_settings(*, session: AsyncSession | None = None) -> list
 
 
 async def get_guardrail_setting(guardrail_id: str) -> GuardrailEditorSetting:
-    """One guardrail's settings with model choices, resolved only for an LLM evaluator."""
+    """One guardrail's settings with the tenant's model choices."""
     row = await require_guardrail_catalog_row(guardrail_id)
-    tenant = _require_tenant()
-    models = await _available_guardrail_models(tenant) if row["evaluator_type"] == "llm" else ()
-    return _editor_setting(row, models)
+    return _editor_setting(row, await _available_guardrail_models(_require_tenant()))
 
 
 async def list_guardrail_models() -> tuple[str, ...]:
@@ -403,7 +397,7 @@ async def set_guardrail_setting(
     current = await require_guardrail_catalog_row(guardrail_id)
     definition = guardrail_definition(guardrail_id)
     cleaned_policy, cleaned_model, models = await _validated_evaluator_settings(
-        definition, policy=policy, model=model, tenant=tenant
+        policy=policy, model=model, tenant=tenant
     )
     stage = cast(GuardrailStage, current["stage"])
     cleaned_config = _submitted_config(definition, config)
@@ -413,11 +407,7 @@ async def set_guardrail_setting(
     cleaned_action = validate_guardrail_on_violation_for_stage(validate_guardrail_on_violation(on_violation), stage)
     if available is not None and not isinstance(available, bool):
         raise GuardrailInvalidError("available must be a boolean or null")
-    if (
-        cleaned_policy is not None
-        and cleaned_model is not None
-        and (current["model"] != cleaned_model or current["policy"] != cleaned_policy)
-    ):
+    if current["model"] != cleaned_model or current["policy"] != cleaned_policy:
         await _probe_submitted_model(
             guardrail_id=guardrail_id,
             model=cleaned_model,
@@ -512,7 +502,7 @@ async def assign_agent_guardrail(
     if settings is not None:
         tenant = _require_tenant()
         cleaned_policy, cleaned_model, _models = await _validated_evaluator_settings(
-            definition, policy=settings.policy, model=settings.model, tenant=tenant
+            policy=settings.policy, model=settings.model, tenant=tenant
         )
         stage = cast(GuardrailStage, catalog["stage"])
         cleaned = GuardrailInstanceSettings(
@@ -527,11 +517,7 @@ async def assign_agent_guardrail(
             ),
         )
         snapshot = catalog if current is None else current
-        if (
-            cleaned_model is not None
-            and cleaned_policy is not None
-            and (snapshot["model"] != cleaned_model or snapshot["policy"] != cleaned_policy)
-        ):
+        if snapshot["model"] != cleaned_model or snapshot["policy"] != cleaned_policy:
             await _probe_submitted_model(
                 guardrail_id=guardrail_id,
                 model=cleaned_model,

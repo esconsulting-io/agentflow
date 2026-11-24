@@ -8,16 +8,11 @@ import pytest
 
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
-    CITATION_MARKUP_GUARDRAIL_ID,
-    EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
-    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
-    PROMPT_INJECTION_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.definition import GuardrailDefinition, guardrail_id_for
 from framework.guardrails.definitions import load_guardrail_definitions
-from framework.guardrails.email_html import evaluate_email_html
 from framework.registry import GuardrailRegistry
 
 pytestmark = pytest.mark.unit
@@ -47,10 +42,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         PII_GUARDRAIL_ID,
         ADHERENCE_GUARDRAIL_ID,
         ROOST_OPEN_SAFETY_GUARDRAIL_ID,
-        MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
-        PROMPT_INJECTION_GUARDRAIL_ID,
-        EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
-        CITATION_MARKUP_GUARDRAIL_ID,
     }
 
     # Cadence must reproduce the position-based enforcement selection:
@@ -74,45 +65,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert by_slug[PII_GUARDRAIL_ID].default_policy.strip()
     assert by_slug[ROOST_OPEN_SAFETY_GUARDRAIL_ID].default_policy.strip()
 
-    maximum_length = by_slug[MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID]
-    assert maximum_length.stage == "response"
-    assert maximum_length.execution_mode == "blocking"
-    assert maximum_length.evaluator_type == "deterministic"
-    assert maximum_length.default_policy is None
-    assert maximum_length.default_model is None
-    assert maximum_length.default_config == {"max_characters": 10000}
-    assert maximum_length.config_schema == {
-        "type": "object",
-        "properties": {
-            "max_characters": {
-                "type": "integer",
-                "minimum": 1,
-                "title": "Maximum characters",
-                "description": "Counted as Unicode code points in the completed response.",
-            }
-        },
-        "required": ["max_characters"],
-        "additionalProperties": False,
-    }
-
-    prompt_injection = by_slug[PROMPT_INJECTION_GUARDRAIL_ID]
-    assert prompt_injection.stage == "prompt"
-    assert prompt_injection.execution_mode == "blocking"
-    assert prompt_injection.evaluator_type == "deterministic"
-    assert prompt_injection.default_policy is None
-    assert prompt_injection.default_model is None
-    assert prompt_injection.default_config == {}
-    assert prompt_injection.user_prompt_only is True
-
-    email_html = by_slug[EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID]
-    assert email_html.label == "Email HTML compatibility"
-    assert email_html.stage == "response"
-    assert email_html.execution_mode == "blocking"
-    assert email_html.evaluator_type == "deterministic"
-    assert email_html.cadence == "every_turn"
-    assert email_html.default_config == {}
-    assert email_html.deterministic_evaluator is evaluate_email_html
-
 
 def test_definition_accepts_any_preferred_model_id() -> None:
     definition = _definition("custom_model", default_model="openai/not-in-the-built-in-catalog")
@@ -124,26 +76,6 @@ def test_llm_definition_requires_policy_and_resolves_an_unset_model_per_tenant()
     with pytest.raises(ValueError, match="requires a policy"):
         _definition("missing_policy", default_policy=None)
     assert _definition("waterfall_model", default_model=None).default_model is None
-
-
-def test_deterministic_definition_rejects_llm_configuration() -> None:
-    with pytest.raises(ValueError, match="cannot declare LLM settings"):
-        _definition(
-            "deterministic_with_model",
-            evaluator_type="deterministic",
-            default_policy=None,
-            default_model="openai/gpt-5.4-mini",
-        )
-
-
-def test_deterministic_definition_requires_evaluator() -> None:
-    with pytest.raises(ValueError, match="requires an evaluator"):
-        _definition(
-            "missing_evaluator",
-            evaluator_type="deterministic",
-            default_policy=None,
-            default_model=None,
-        )
 
 
 def test_definition_rejects_unknown_cadence() -> None:

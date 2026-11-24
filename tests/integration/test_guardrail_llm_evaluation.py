@@ -31,7 +31,6 @@ from framework.guardrails.catalog import GuardrailInstanceSettings, assign_agent
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GPT_OSS_SAFEGUARD_MODEL,
-    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
     GuardrailEvaluationStatus,
@@ -627,21 +626,21 @@ async def test_an_assignment_that_cannot_be_resolved_fails_the_turn_before_any_c
     session_tenant: str, provider: _Provider
 ) -> None:
     """Fails when a stored guardrail setting that no longer validates is skipped instead of failing the turn."""
-    agent_id = await _agent(PII_GUARDRAIL_ID, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+    agent_id = await _agent(PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID)
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
             text(
-                "UPDATE agent_guardrails a SET config = '{\"max_characters\": 0}'::jsonb FROM guardrails g "
+                "UPDATE agent_guardrails a SET config = '{\"unexpected\": true}'::jsonb FROM guardrails g "
                 "WHERE g.id = a.guardrail_id AND g.slug = :slug AND a.agent_id = :agent_id"
             ),
-            {"slug": MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID, "agent_id": agent_id},
+            {"slug": ADHERENCE_GUARDRAIL_ID, "agent_id": agent_id},
         )
         await session.commit()
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER, agent_id=agent_id)
     message_id, seq = await persist_user_message(conversation.id, "My number is 555-0100.")
 
-    with pytest.raises(ValueError, match="config.max_characters"):
+    with pytest.raises(ValueError, match="config: Additional properties are not allowed"):
         await prepare_prompt_guardrails(
             tenant=session_tenant,
             user_id=_OWNER,

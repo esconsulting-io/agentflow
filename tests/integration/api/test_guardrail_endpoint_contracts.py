@@ -21,7 +21,7 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
-from framework.guardrails.constants import MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID, PII_GUARDRAIL_ID
+from framework.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.models.agent_models import AgentConfig
@@ -29,7 +29,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_SLUG = MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID
+_SLUG = PII_GUARDRAIL_ID
 _SUMMARY_FIELDS = {
     "id",
     "name",
@@ -139,7 +139,7 @@ async def agent(client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
 
 @pytest.fixture
 async def restore_tenant_setting(client: AsyncClient) -> AsyncIterator[None]:
-    """Put the deterministic guardrail's tenant settings back to their values before the test."""
+    """Put the built-in guardrail's tenant settings back to their values before the test."""
     _act_as(_admin())
     before = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
     try:
@@ -169,7 +169,7 @@ async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
     listed = await client.get("/api/v1/guardrails", params={"include_unavailable": "true"})
     assert listed.status_code == 200, listed.text
     rows = {row["id"]: row for row in listed.json()}
-    assert {_SLUG, PII_GUARDRAIL_ID} <= set(rows)
+    assert {_SLUG, ADHERENCE_GUARDRAIL_ID} <= set(rows)
     row = rows[_SLUG]
     assert set(row) == _SUMMARY_FIELDS
     assert (row["source"], row["editable"], row["default_for_new_agent"], row["can_delete"]) == (
@@ -178,14 +178,14 @@ async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
         False,
         False,
     )
-    assert (row["evaluator_type"], row["model"]) == ("deterministic", None)
+    assert row["evaluator_type"] == "llm"
 
     detail = await client.get(f"/api/v1/guardrails/{_SLUG}")
     assert detail.status_code == 200, detail.text
     body = detail.json()
     assert set(body) == _DETAIL_FIELDS
-    assert body["available_models"] == []
-    assert body["config_schema"]["properties"]["max_characters"]
+    assert body["model"] in body["available_models"]
+    assert (body["config"], body["config_schema"]["properties"]) == ({}, {})
     assert body["editable"] is False
 
     _act_as(_admin())
@@ -227,11 +227,11 @@ async def test_partial_update_keeps_unchanged_settings(client: AsyncClient, rest
     _act_as(_admin())
     before = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
 
-    edited = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"replacement_message": "Too long for us."})
+    edited = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"replacement_message": "Not in this workspace."})
     assert edited.status_code == 200, edited.text
     body = edited.json()
     assert set(body) == _DETAIL_FIELDS
-    assert body["replacement_message"] == "Too long for us."
+    assert body["replacement_message"] == "Not in this workspace."
     assert (body["config"], body["cadence"], body["available"]) == (
         before["config"],
         before["cadence"],
@@ -258,9 +258,7 @@ async def test_partial_update_keeps_unchanged_settings(client: AsyncClient, rest
 
     empty = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={})
     assert empty.status_code == 422, empty.text
-    deterministic_policy = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"policy": "Block it."})
-    assert (deterministic_policy.status_code, deterministic_policy.json()["code"]) == (422, "guardrail_invalid")
-    bad_config = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"config": {"max_characters": "many"}})
+    bad_config = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"config": {"unexpected": "field"}})
     assert (bad_config.status_code, bad_config.json()["code"]) == (422, "guardrail_invalid")
 
 
@@ -272,6 +270,8 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     _act_as(_admin())
     url = f"/api/v1/agents/{agent_id}/guardrails/{_SLUG}"
     assert (await client.get(f"/api/v1/agents/{agent_id}/guardrails")).json() == []
+    tenant_setting = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
+    policy, model = tenant_setting["policy"], tenant_setting["model"]
 
     assigned = await client.put(url)
     assert assigned.status_code == 200, assigned.text
@@ -285,30 +285,35 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     configured = await client.put(
         url,
         json={
-            "policy": None,
-            "model": None,
-            "replacement_message": "Agent limit.",
-            "config": {"max_characters": 19},
+            "policy": policy,
+            "model": model,
+            "replacement_message": "Agent message.",
+            "config": {},
             "cadence": "first_message",
             "check_every_n_messages": 3,
-            "on_violation": "replace",
+            "on_violation": "correct",
         },
     )
     assert configured.status_code == 200, configured.text
     assignment = configured.json()["assignment"]
     assert assignment == {
         "instance_id": instance_id,
-        "policy": None,
-        "model": None,
-        "replacement_message": "Agent limit.",
-        "config": {"max_characters": 19},
+        "policy": policy,
+        "model": model,
+        "replacement_message": "Agent message.",
+        "config": {},
         "cadence": "first_message",
         "check_every_n_messages": 3,
-        "on_violation": "replace",
+        "on_violation": "correct",
         "customized": True,
     }
     # The tenant setting is untouched: the instance is agent-owned.
-    assert (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()["config"] != {"max_characters": 19}
+    after = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
+    assert (after["replacement_message"], after["cadence"], after["check_every_n_messages"]) == (
+        tenant_setting["replacement_message"],
+        tenant_setting["cadence"],
+        tenant_setting["check_every_n_messages"],
+    )
 
     # The instance settings body is all-required, as a PUT replaces them.
     partial = await client.put(
@@ -324,10 +329,10 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     invalid = await client.put(
         url,
         json={
-            "policy": "Not for deterministic guardrails.",
+            "policy": policy,
             "model": None,
-            "replacement_message": "Agent limit.",
-            "config": {"max_characters": 19},
+            "replacement_message": "Agent message.",
+            "config": {},
             "cadence": "every_turn",
             "check_every_n_messages": 1,
             "on_violation": "correct",
@@ -349,13 +354,13 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     still_editable = await client.put(
         url,
         json={
-            "policy": None,
-            "model": None,
+            "policy": policy,
+            "model": model,
             "replacement_message": "Edited while unavailable.",
-            "config": {"max_characters": 19},
+            "config": {},
             "cadence": "first_message",
             "check_every_n_messages": 3,
-            "on_violation": "replace",
+            "on_violation": "correct",
         },
     )
     assert still_editable.status_code == 200, still_editable.text

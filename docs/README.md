@@ -25,7 +25,6 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 - [PowerPoint attachments and vision](pptx-attachments-and-vision.md).
 - [Memory system](memory-system-design.md): saved memory, recall, and the personal wiki.
 - [Scope references](scope-references.md): checking whether a scope still owns records.
-- [Citation markup guardrail](guardrails/citation-markup.md).
 - [Improving an evaluation in Agent Lab](evaluation-improvements.md).
 
 ## Integrations

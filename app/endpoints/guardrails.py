@@ -76,7 +76,7 @@ GuardrailId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^\S+$"
 GuardrailIdPath = Annotated[GuardrailId, Path(description="The guardrail id (its stable slug)")]
 GuardrailStage = Literal["prompt", "response"]
 GuardrailExecutionMode = Literal["blocking", "background"]
-GuardrailEvaluatorType = Literal["llm", "deterministic"]
+GuardrailEvaluatorType = Literal["llm"]
 
 
 class GuardrailSummary(CatalogResourceBase):
@@ -85,7 +85,7 @@ class GuardrailSummary(CatalogResourceBase):
     stage: GuardrailStage
     execution_mode: GuardrailExecutionMode
     evaluator_type: GuardrailEvaluatorType
-    model: str | None = Field(description="The tenant's evaluator model; null for deterministic guardrails.")
+    model: str | None = Field(description="The tenant's evaluator model.")
     cadence: GuardrailCadence
     check_every_n_messages: int
     on_violation: GuardrailViolationAction
@@ -110,7 +110,7 @@ class GuardrailDetail(GuardrailSummary):
     default_check_every_n_messages: int
     default_on_violation: GuardrailViolationAction
     config_schema: dict[str, JsonValue]
-    available_models: list[str] = Field(description="Models the tenant may choose; empty for deterministic guardrails.")
+    available_models: list[str] = Field(description="Models the tenant may choose.")
 
 
 class GuardrailAssignment(BaseModel):
@@ -188,8 +188,7 @@ class GuardrailUpdateRequest(BaseModel):
 
 
 class GuardrailAssignmentSettings(BaseModel):
-    """The agent instance's settings; all fields are required. LLM guardrails need ``policy`` and ``model``,
-    deterministic guardrails take null for both."""
+    """The agent instance's settings; all fields are required, and ``policy`` and ``model`` must be set."""
 
     model_config = ConfigDict(extra="forbid")
 

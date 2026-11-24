@@ -48,7 +48,7 @@ async def probe_guardrail_model(
     from framework.guardrails.definitions import get_guardrail_definition
 
     definition = get_guardrail_definition(guardrail_id)
-    if definition is not None and definition.evaluator_type == "llm":
+    if definition is not None:
         stage = definition.stage
     elif custom_stage is not None and is_custom_guardrail_slug(guardrail_id):
         stage = custom_stage

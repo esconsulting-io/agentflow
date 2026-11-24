@@ -674,7 +674,7 @@ def _resolve_default_grants(
 async def _sync_guardrail_catalog(db: PostgreSQLDatabase, tenant: str) -> int:
     """Converge the code-declared guardrails into the tenant catalog in one statement.
 
-    Code-owned metadata and defaults are refreshed and tenant edits preserved. An LLM guardrail's default model is
+    Code-owned metadata and defaults are refreshed and tenant edits preserved. A guardrail's default model is
     resolved by :func:`default_guardrail_model`; a guardrail no tenant model can evaluate is left out of this
     convergence (its existing row is untouched) so the tenant still starts. Agents receive guardrails only by
     explicit assignment, so no instance is written here.
@@ -682,14 +682,10 @@ async def _sync_guardrail_catalog(db: PostgreSQLDatabase, tenant: str) -> int:
     model_policy = await get_tenant_llm_service().get_model_policy(tenant)
     synced: list[tuple[GuardrailDefinition, str | None]] = []
     for definition in load_guardrail_definitions():
-        default_model = (
-            default_guardrail_model(model_policy, definition.default_model)
-            if definition.evaluator_type == "llm"
-            else None
-        )
-        if definition.evaluator_type == "llm" and default_model is None:
+        default_model = default_guardrail_model(model_policy, definition.default_model)
+        if default_model is None:
             logger.warning(
-                f"Skipping LLM guardrail {definition.slug!r}: the tenant has no model that can evaluate it",
+                f"Skipping guardrail {definition.slug!r}: the tenant has no model that can evaluate it",
                 event="tenant_bootstrap.guardrail_model_unavailable",
                 data={"tenant": tenant, "guardrail": definition.slug, "declared_model": definition.default_model},
             )

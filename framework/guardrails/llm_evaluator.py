@@ -68,9 +68,9 @@ class PolicyNativeGuardrailVerdictError(ValueError):
 
 
 def _llm_policy_and_model(guardrail: GuardrailRuntime) -> tuple[str, str]:
-    """The policy and model of an LLM guardrail; this evaluator accepts no other kind."""
-    if guardrail.evaluator_type != "llm" or guardrail.policy is None or guardrail.model is None:
-        raise ValueError(f"Guardrail {guardrail.slug!r} is not an LLM guardrail")
+    """The policy and model a runtime guardrail is required to carry."""
+    if guardrail.policy is None or guardrail.model is None:
+        raise ValueError(f"Guardrail {guardrail.slug!r} has no policy or model")
     return guardrail.policy, guardrail.model
 
 

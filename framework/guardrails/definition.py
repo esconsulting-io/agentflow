@@ -13,7 +13,6 @@ import it without a cycle.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 import re
 from typing import Literal
@@ -22,14 +21,12 @@ import uuid
 GuardrailCadence = Literal["every_turn", "first_message"]
 GuardrailStage = Literal["prompt", "response"]
 GuardrailExecutionMode = Literal["blocking", "background"]
-GuardrailEvaluatorType = Literal["llm", "deterministic"]
+GuardrailEvaluatorType = Literal["llm"]
 GuardrailViolationAction = Literal["correct", "replace"]
-DeterministicGuardrailEvaluator = Callable[[str, Mapping[str, object]], tuple[str, ...]]
-GuardrailSteering = Callable[[Mapping[str, object]], str]
 GUARDRAIL_CADENCES: frozenset[str] = frozenset({"every_turn", "first_message"})
 GUARDRAIL_STAGES: frozenset[str] = frozenset({"prompt", "response"})
 GUARDRAIL_EXECUTION_MODES: frozenset[str] = frozenset({"blocking", "background"})
-GUARDRAIL_EVALUATOR_TYPES: frozenset[str] = frozenset({"llm", "deterministic"})
+GUARDRAIL_EVALUATOR_TYPES: frozenset[str] = frozenset({"llm"})
 GUARDRAIL_VIOLATION_ACTIONS: frozenset[str] = frozenset({"correct", "replace"})
 _CONFIG_SCHEMA_KEYS = frozenset({"type", "properties", "required", "additionalProperties"})
 _CONFIG_FIELD_SCHEMA_KEYS = frozenset({"type", "title", "description", "minimum"})
@@ -61,32 +58,17 @@ def empty_guardrail_config_schema() -> dict[str, object]:
 
 
 def validate_guardrail_evaluator_settings(
-    slug: str,
-    *,
-    evaluator_type: GuardrailEvaluatorType,
-    policy: str | None,
-    model: str | None,
-    deterministic_evaluator: DeterministicGuardrailEvaluator | None,
-    model_required: bool,
+    slug: str, *, policy: str | None, model: str | None, model_required: bool
 ) -> None:
-    """Require LLM guardrails to carry a policy (and, when ``model_required``, a model).
+    """Require a guardrail to carry a policy (and, when ``model_required``, a model).
 
     A definition may leave its model unset; the tenant model waterfall picks it at
-    catalog convergence. A runtime guardrail always carries one. Deterministic
-    guardrails require an evaluator and neither policy nor model.
+    catalog convergence. A runtime guardrail always carries one.
     """
-    if evaluator_type == "llm":
-        if not policy:
-            raise ValueError(f"LLM guardrail {slug!r} requires a policy")
-        if model_required and not model:
-            raise ValueError(f"LLM guardrail {slug!r} requires a model")
-        if deterministic_evaluator is not None:
-            raise ValueError(f"LLM guardrail {slug!r} cannot declare a deterministic evaluator")
-        return
-    if policy is not None or model is not None:
-        raise ValueError(f"Deterministic guardrail {slug!r} cannot declare LLM settings")
-    if deterministic_evaluator is None:
-        raise ValueError(f"Deterministic guardrail {slug!r} requires an evaluator")
+    if not policy:
+        raise ValueError(f"LLM guardrail {slug!r} requires a policy")
+    if model_required and not model:
+        raise ValueError(f"LLM guardrail {slug!r} requires a model")
 
 
 def _validate_config_schema(slug: str, schema: dict[str, object]) -> None:
@@ -134,9 +116,8 @@ class GuardrailDefinition:
     read them from the catalog row it converges into. Catalog availability controls new assignment and whether
     assigned instances run; the instance's active flag records the assignment.
 
-    ``uses_conversation_context`` lets a prompt-stage LLM guardrail see the prior dialogue (response-stage LLM
-    guardrails always see it). ``steering`` turns the assignment's config into one instruction the agent adds to its
-    system prompt so the response satisfies the guardrail before it is checked.
+    ``uses_conversation_context`` lets a prompt-stage guardrail see the prior dialogue (response-stage guardrails
+    always see it).
     """
 
     slug: str
@@ -153,10 +134,7 @@ class GuardrailDefinition:
     default_model: str | None = None
     default_config: dict[str, object] = field(default_factory=dict)
     config_schema: dict[str, object] = field(default_factory=empty_guardrail_config_schema)
-    deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
-    user_prompt_only: bool = False
     uses_conversation_context: bool = False
-    steering: GuardrailSteering | None = None
 
     def __post_init__(self) -> None:
         if not self.slug or not self.slug.strip():
@@ -174,16 +152,14 @@ class GuardrailDefinition:
             raise ValueError(f"GuardrailDefinition {self.slug!r} has invalid evaluator_type {self.evaluator_type!r}")
         validate_guardrail_evaluator_settings(
             self.slug,
-            evaluator_type=self.evaluator_type,
             policy=self.default_policy,
             model=self.default_model,
-            deterministic_evaluator=self.deterministic_evaluator,
             model_required=False,
         )
         _validate_config_schema(self.slug, self.config_schema)
-        if self.uses_conversation_context and (self.stage != "prompt" or self.evaluator_type != "llm"):
+        if self.uses_conversation_context and self.stage != "prompt":
             raise ValueError(
-                f"GuardrailDefinition {self.slug!r} uses_conversation_context applies only to prompt LLM guardrails"
+                f"GuardrailDefinition {self.slug!r} uses_conversation_context applies only to prompt guardrails"
             )
 
     @property
