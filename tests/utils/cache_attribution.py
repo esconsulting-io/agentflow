@@ -6,10 +6,7 @@ prove a change keeps that prefix stable you have to compare two requests
 *block by block* and name the first block that moved -- a whole-body hash only
 tells you that something changed.
 
-These helpers do that. They are shared by the cache-attribution tests under
-``tests/component/`` and by the experiment scripts under
-``scripts/experiments/`` that produced the original measurements; the tests own
-them because the tests are the durable consumer.
+These helpers do that for the cache-attribution tests under ``tests/component/``.
 """
 
 from __future__ import annotations

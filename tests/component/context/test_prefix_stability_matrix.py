@@ -17,8 +17,7 @@ outbound requests through the real production paths (``_HistoryRebuilder`` /
 ``ConversationMemoryManager`` / ``_apply_anthropic_prompt_cache`` /
 ``AnthropicConfig.transform_request``), digest the post-transform body
 block-by-block with the shared ``digest_body`` / ``first_divergence`` helpers
-in ``tests/utils/cache_attribution.py`` (imported, not reimplemented; the A1
-experiment script imports the same ones), and assert the scenario's documented
+in ``tests/utils/cache_attribution.py``, and assert the scenario's documented
 divergence bound.
 
 Scenario matrix and the bound each one asserts:

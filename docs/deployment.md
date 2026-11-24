@@ -705,9 +705,6 @@ DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow TENANT=agen
 make doctor
 ```
 
-`scripts/migrate_all_databases.sh` remains only as a wrapper around
-`scripts/migrate_tenants.py`.
-
 
 ### Measuring pool reuse before changing retention
 

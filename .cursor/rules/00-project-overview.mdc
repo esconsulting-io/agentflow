@@ -93,8 +93,7 @@ knowledge_bases/           # Top-level KB data files
 **Database-per-tenant architecture** — not single database:
 - `framework/database/tenant_registry.py` — process-local tenant engine and session lifecycle
 - `framework/database/tenant_provisioning.py` — provisioning flow
-- `scripts/migrate_tenants.py` — canonical tenant-aware migration runner;
-  `scripts/migrate_all_databases.sh` delegates to it
+- `scripts/migrate_tenants.py` — canonical tenant-aware migration runner
 - `sql/02_create_tenant_databases.sh` — init-time tenant DB creation
 - Migrations reset to `0001_baseline_schema.py` (old migration 002 no longer exists)
 

@@ -12,7 +12,7 @@ Local:
 
 All tenants (CI / deploy):
 
-    scripts/migrate_all_databases.sh
+    uv run python scripts/migrate_tenants.py
 
 To check the current head(s):
 
@@ -62,7 +62,7 @@ old revision can run the normal `alembic upgrade head`; do not edit
 For a production tenant showing `0182_llm_monthly_spend`, first deploy an image
 containing its compatibility revision, then run the normal tenant migration
 task with that tenant selected (`TENANT=<name>
-scripts/migrate_all_databases.sh`). Verify that the task reaches
+uv run python scripts/migrate_tenants.py`). Verify that the task reaches
 `0185_merge_provider_poll_and_snapshot_heads` before promoting the application.
 
 The deployed `0223_merge_recovery_reconciliation` revision is also retained as

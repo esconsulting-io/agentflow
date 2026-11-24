@@ -289,8 +289,6 @@ alembic current                     # Show current revision
 ```bash
 # Run across all tenant databases.
 uv run python scripts/migrate_tenants.py
-# Compatibility wrapper:
-scripts/migrate_all_databases.sh
 ```
 
 ### Before Creating Migrations
@@ -449,17 +447,6 @@ Reference responses describe expected behavior (not specific data). Tool calls a
 Run `python -m scripts.eval.tool_map` to see current tool-agent assignments.
 
 ## Eval Dashboard (optional)
-
-### Knowledge-base scoring
-
-`scripts/eval/kb_routing_annotations.py` owns query annotations and exact source-choice audits. Judge query
-usefulness separately from the final answer and returned passage text: a lucky result must not make a bare KB-ID
-query or repeated successful search pass. Exact catalog IDs and unambiguous names are valid; an unknown token
-alongside a valid source still fails routing. Required sources come from the frozen question contract and actual
-prior visible evidence. Empty source requirements mean no new KB lookup is needed. Every executed retrieval must
-have exactly one annotation; the provider schema and local audit both reject missing or extra call identities.
-Keep routing, answer grounding, provider availability and retrieval relevance separate. Curated counterfactuals
-calibrate the scorer; they are not new agent executions, held-out results or repeated-baseline certification.
 
 The evals dashboard is an optional separate service. When `EVALS_DASHBOARD_URL` is configured, eval runs are
 uploaded to it. This happens

@@ -22,12 +22,6 @@ traceback, dataset and runtime). Its id is returned in `artifact_ids`, or in the
 `ToolError` details when the code raised, for the agent to present with
 `<artifact ref="art_xxx" />`. `python_stats` returns its statistics without an artifact.
 
-## Unregistered Helper
-
-`python_runner(code, workspace_dir=None, filename="analysis.py", ...)` runs host
-Python in a workspace directory. It is a host subprocess helper, not a security
-sandbox, and must stay unregistered until it runs in a real container/OS sandbox.
-
 ## Tests
 
 - `tests/integration/tools/test_python_analysis_sandbox.py` runs real Python in the sandbox
@@ -35,4 +29,3 @@ sandbox, and must stay unregistered until it runs in a real container/OS sandbox
 - `tests/integration/test_data_bound_views.py::test_python_analysis_reads_a_dataset_cached_by_an_earlier_tool_call`
   reads a dataset cached by a real agent turn.
 - `tests/unit/tools/test_python_analysis_tool.py` covers the registered tool contracts.
-- `tests/unit/tools/test_python_runner.py` covers the helper.
