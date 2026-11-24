@@ -34,6 +34,22 @@ def test_domain_agent_defaults_exclude_web_and_wiki_maintenance_without_changing
     assert "search_web" in SYSTEM_AGENT_TOOL_DEFAULTS["ModelCouncilAgent"]
 
 
+def test_special_purpose_utility_tools_are_catalog_opt_ins_not_bundled_defaults() -> None:
+    opt_in_tool_names = {
+        "calculator",
+        "forecast_timeseries",
+        "get_current_weather",
+        "get_user_location",
+        "get_weather_forecast",
+        "get_youtube_transcript",
+        "list_youtube_videos",
+        "search_youtube_videos",
+    }
+
+    assert all(opt_in_tool_names.isdisjoint(tool_names) for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())
+    assert "python_analysis" in SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME]
+
+
 def test_every_bundled_agent_can_read_a_result_it_is_told_to_read() -> None:
     """An over-budget result names ``get_cached_result``; the dependency graph grants it to every agent."""
     from framework.tools.catalog import BASELINE_TOOL_LABELS

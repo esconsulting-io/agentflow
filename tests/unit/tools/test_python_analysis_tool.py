@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+from config.settings import MAIN_AGENT_NAME
 from framework.exceptions import ToolValidationError
 from framework.registry import tool_registry
 from tools.data.python_analysis import python_analysis, python_stats
@@ -19,7 +20,8 @@ def test_python_tools_register_as_synchronous_system_tools_without_credentials(n
     assert tool is not None
     assert (tool.source, tool.auth, tool.supports_async, tool.cache) == ("system", None, False, "never")
     assert tool.func is not None and tool.function_code is None
-    assert not any(name in tool_names for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())
+    default_consumers = {agent for agent, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if name in tool_names}
+    assert default_consumers == ({MAIN_AGENT_NAME} if name == "python_analysis" else set())
 
 
 def test_python_analysis_schema_states_code_and_dataset_contract() -> None:

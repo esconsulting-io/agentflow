@@ -66,6 +66,7 @@ from framework.services.markdown_render import (
     render_markdown_to_html,
 )
 from framework.services.pdf_export import prepare_report_pdf, render_report_pdf
+from framework.services.tool_service import ToolService
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
@@ -179,6 +180,9 @@ async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # n
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
+    forecast_tool = await ToolService.get_tool_by_name("forecast_timeseries")
+    assert forecast_tool is not None
+    assert await db.assign_tool_to_agent(agent.id, forecast_tool.id)
     llm = ScriptedLLM()
     ServiceRegistry.register("llm_service", llm)
     try:
@@ -4587,21 +4591,9 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def main_agent_runs_python(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Assign python_analysis to MainAgent for this test's tenant bootstrap (it is not a bundled default)."""
-    from config.settings import MAIN_AGENT_NAME
-
-    monkeypatch.setitem(
-        tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS,
-        MAIN_AGENT_NAME,
-        tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME] | {"python_analysis"},
-    )
-
-
 @pytest.mark.skipif(not deno_runtime_available(), reason="Deno runtime not available")
 @pytest.mark.skipif(not pyodide_assets_available(), reason="Pyodide assets not provisioned (AGENTFLOW_PYODIDE_DIR)")
-async def test_python_analysis_reads_a_dataset_cached_by_an_earlier_tool_call(main_agent_runs_python, harness):
+async def test_python_analysis_reads_a_dataset_cached_by_an_earlier_tool_call(harness):
     conversation_id = await harness.new_conversation()
     expected_rows = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)["rows"]
     results: list[dict[str, Any]] = []

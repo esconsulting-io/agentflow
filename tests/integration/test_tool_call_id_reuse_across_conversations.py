@@ -42,6 +42,7 @@ from tests.fixtures.principals import (
     canonical_test_user_id,
     set_full_context_fixture,
 )
+from tests.integration.conftest import assign_calculator
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -83,6 +84,7 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
+    await assign_calculator(agent.id)
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
     call_id = f"call_repeated_{uuid4().hex}"
     ServiceRegistry.register("llm_service", _RepeatingCallIdLLM(call_id))
@@ -184,6 +186,7 @@ async def test_tool_call_whose_row_cannot_be_recorded_fails_the_turn(
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
+    await assign_calculator(agent.id)
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
     call_id = f"call_repeated_{uuid4().hex}"
     ServiceRegistry.register("llm_service", _RepeatingCallIdLLM(call_id))

@@ -30,6 +30,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
 from framework.services.prompt_config_service import PromptConfigService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.integration.conftest import assign_calculator
 from tests.integration.tools.background_children import (
     MODEL,
     BackgroundChildren,
@@ -325,6 +326,7 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
     harness: BackgroundChildren = await children(script)
     principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
     agent_id = harness.agent_ids["MainAgent"]
+    await assign_calculator(agent_id)
     message_id = f"up_{uuid.uuid4().hex[:12]}"
     body = _body(harness.conversation_id, message_id, model=MODEL)
     path = f"/api/v1/agents/{agent_id}/chat"
@@ -445,6 +447,7 @@ async def test_retry_recovers_accepted_input_persistence_failures(children, agen
     principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
     conversation_id = harness.conversation_id
     agent_id = harness.agent_ids["MainAgent"]
+    await assign_calculator(agent_id)
     message_id = f"up_{uuid.uuid4().hex[:12]}"
     path = f"/api/v1/agents/{agent_id}/chat"
     body = _body(conversation_id, message_id, model=MODEL)
