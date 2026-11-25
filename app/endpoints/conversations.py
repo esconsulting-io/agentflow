@@ -479,6 +479,8 @@ class ConversationCreateRequest(BaseModel):
             validate_title_metadata(value)
         if contains_agent_lab_metadata(value):
             raise ValueError("Agent Lab metadata keys are reserved for Agent Lab endpoints")
+        if value is not None and any(key.startswith("llm_") for key in value):
+            raise ValueError("'llm_' metadata keys hold runtime model state and cannot be set by clients")
         return value
 
     @field_validator("context_refs")
@@ -621,6 +623,8 @@ class ConversationUpdateRequest(BaseModel):
         validate_title_metadata(value)
         if contains_agent_lab_metadata(value):
             raise ValueError("Agent Lab metadata keys are reserved for Agent Lab endpoints")
+        if value is not None and any(key.startswith("llm_") for key in value):
+            raise ValueError("'llm_' metadata keys hold runtime model state and cannot be set by clients")
         return value
 
     @model_validator(mode="after")

@@ -517,25 +517,23 @@ async def test_gif_is_not_advertised_or_accepted(client: AsyncClient, chat: dict
     assert ".gif" not in response.json()["detail"].split("Supported types:")[-1]
 
 
-async def test_an_image_outlives_the_replay_ttl_of_its_turns_text_enrichment(
-    client: AsyncClient, chat: dict[str, str]
-) -> None:
-    """Fails when stale-enrichment decay also drops the image, or its note points to read_attachment."""
+async def test_an_image_turn_replays_unchanged_as_later_turns_arrive(client: AsyncClient, chat: dict[str, str]) -> None:
+    """Fails when an older image turn is re-rendered on a later request instead of replaying as persisted."""
     image = _png()
     file_id = await _upload(client, chat, image)
     await _user_turn(chat, 1, "What is in this chart?", [file_id])
     await _assistant_turn(chat, 2, "A red chart.")
-    for seq in (3, 5, 7):
+    await _user_turn(chat, 3, "Follow-up 3")
+    await _assistant_turn(chat, 4, "Ok.")
+
+    early = (await _next_request(chat, "Next?", model=_CLAUDE))[1]
+    for seq in (5, 7):
         await _user_turn(chat, seq, f"Follow-up {seq}")
         await _assistant_turn(chat, seq + 1, "Ok.")
+    late = (await _next_request(chat, "One more?", model=_CLAUDE))[1]
 
-    request = await _next_request(chat, "One more?", model=_CLAUDE)
-
-    turn_one = request[1]
-    assert "<replay_enrichment_omitted" in _texts(turn_one)
-    assert f"attached_image: description omitted (file_id={file_id}; filename=chart.png" in _texts(turn_one)
-    assert "view it with view_file(source=<file_id>)" in _texts(turn_one)
-    assert _image_parts(turn_one) == [{"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}}]
+    assert late == early
+    assert _image_parts(late) == [{"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}}]
 
 
 async def _drain_outbox() -> None:

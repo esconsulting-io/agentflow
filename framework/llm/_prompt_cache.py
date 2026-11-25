@@ -264,6 +264,21 @@ def resolve_anthropic_cache_ttls(model_name: str | None) -> AnthropicCacheTtls:
     return ttls
 
 
+_CACHE_TTL_SECONDS = {"5m": 300, "1h": 3600}
+
+
+def history_cache_ttl_seconds(model_name: str) -> int | None:
+    """Seconds the provider keeps this model's conversation-history cache entries.
+
+    Known only where AgentFlow marks history breakpoints with an explicit TTL. A
+    model cached implicitly by its provider publishes no TTL in the catalog, so
+    there is none to report.
+    """
+    if not _supports_anthropic_prompt_cache(model_name):
+        return None
+    return _CACHE_TTL_SECONDS[resolve_anthropic_cache_ttls(model_name).history]
+
+
 def _cache_control_marker(ttl: str) -> dict[str, Any]:
     """Build the Anthropic ``cache_control`` marker for an already-resolved TTL.
 

@@ -16,7 +16,7 @@ from framework.agents.conversation_memory import (
     build_memory_checkpoint_fingerprint,
 )
 from framework.agents.history_rebuilder import rebuild
-from framework.agents.hydration_retention import evict_stale_tool_results
+from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent, Conversation, ConversationPart
@@ -182,7 +182,9 @@ async def test_background_checkpoint_requires_same_canonical_prefix_and_commits_
                 history = await rebuild(conversation_id, min_seq=1 if previous else None)
                 if previous:
                     history.insert(0, {"role": "user", "content": conversation_summary_event(previous["summary_text"])})
-                evict_stale_tool_results(history)
+                replay_tool_result_evictions(
+                    history, await ConversationService.get_tool_result_eviction_watermark(conversation_id, None)
+                )
                 await manager.manage_conversation_history(
                     history,
                     conversation_id=conversation_id,

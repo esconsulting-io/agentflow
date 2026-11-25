@@ -13,7 +13,7 @@ Every runtime mechanism that touches an outbound request gets a scenario here,
 measured the same way: assemble consecutive
 outbound requests through the real production paths (``_HistoryRebuilder`` /
 ``build_sub_agent_scoped_history`` / the real live-append message shapes /
-``_inject_runtime_context_into_messages`` / ``evict_stale_tool_results`` /
+``_inject_runtime_context_into_messages`` / ``replay_tool_result_evictions`` /
 ``ConversationMemoryManager`` / ``_apply_anthropic_prompt_cache`` /
 ``AnthropicConfig.transform_request``), digest the post-transform body
 block-by-block with the shared ``digest_body`` / ``first_divergence`` helpers
@@ -34,9 +34,9 @@ Scenario matrix and the bound each one asserts:
                                                   anchor and only appends
  5   Goal mode                                    strictly append-only; nothing on
                                                   the live turn or a trailing message
- 6   Enrichment replay decay firing               one ``changed`` block at the decayed
-                                                  message; fixed point afterwards
- 7   Hydration eviction firing                    one ``changed`` block at the evicted
+ 6   Persisted turn input on every turn           strictly append-only as each
+                                                  enriched turn ages
+ 7   Hydration eviction batch                     one ``changed`` block at the evicted
                                                   result; fixed point afterwards
  8   Compaction firing                            one ``changed`` block at the
                                                   compaction boundary; the compacted
@@ -74,7 +74,7 @@ from framework.agents.history_rebuilder import (
     build_sub_agent_scoped_history,
     stamp_user_message,
 )
-from framework.agents.hydration_retention import evict_stale_tool_results
+from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.tool_executor import _with_replay_stable_arguments
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
@@ -565,7 +565,7 @@ def _assert_bounded_change(
     """The mechanism rewrote exactly one block, at exactly the documented position.
 
     Everything before ``expected_index`` must still be byte-identical -- that is
-    what keeps a compaction/decay/eviction rewrite a bounded, one-time cost
+    what keeps a compaction/eviction rewrite a bounded, one-time cost
     instead of a whole-conversation cache loss.
     """
     divergence = first_divergence(previous, current)
@@ -628,7 +628,7 @@ def test_scenario_1_plain_multi_turn_chat_is_strictly_append_only() -> None:
     """A plain user/assistant conversation never rewrites a byte it already sent.
 
     This is the floor the whole program stands on: with no goal, no tools, no
-    decay and no compaction, request N must be a byte-identical prefix of
+    eviction and no compaction, request N must be a byte-identical prefix of
     request N+1. Any volatility in the shared assembly path -- a clock read in
     the ``<sent_at/>`` stamp, a re-rendered system prefix, a non-deterministic
     rebuild -- breaks here first.
@@ -1061,97 +1061,57 @@ def test_scenario_5_goal_mode_puts_nothing_on_the_live_turn_or_a_trailing_messag
 
 
 # ---------------------------------------------------------------------------
-# Scenario 6: enrichment replay decay
+# Scenario 6: persisted turn input on every turn
 # ---------------------------------------------------------------------------
 
-
-_DECAY_MARKER = "<replay_enrichment_omitted"
 
 _ENRICHED_TURN_ZERO_INPUT = (
     "<system_reminders>\n<archival_memory>historical context</archival_memory>\n</system_reminders>\n\nTurn 0 question."
 )
 
 
-def _enrichment_decay_requests() -> tuple[list[list[dict[str, Any]]], list[list[dict[str, Any]]]]:
-    """Seven turns; the turn-0 enrichment ages past the replay TTL at request 5.
+def _turn_input_requests(turns: int = 6) -> list[list[dict[str, Any]]]:
+    """Every turn persists its replay input, as every admitted chat turn does.
 
-    ``HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS`` defaults to 3, and the counter
-    is the number of real user parts committed after the enriched one -- the
-    live turn is not committed yet, so the enriched part is 3 user turns old
-    once four turns are committed, i.e. on the fifth request.
+    Production applies enrichment to the live turn and persists exactly that
+    text as the turn's replay input, so the live bytes and the replayed bytes
+    start out identical. Turn 0 carries retrieved context; the rest are plain.
     """
     host = _PromptHost()
     committed: list[ConversationPartData] = []
     requests: list[list[dict[str, Any]]] = []
     seq = 0
-    for index in range(7):
+    for index in range(turns):
         sent_at = _TURN_ZERO + timedelta(days=index)
         user_text = f"Turn {index} question."
-        enriched = _ENRICHED_TURN_ZERO_INPUT if index == 0 else None
-        # Production applies enrichment to the live turn and persists exactly
-        # that text as the turn's replay input, so the live bytes and the
-        # replayed bytes start out identical.
-        requests.append(_assemble(host, _rebuild(committed), live=[_live_user_message(enriched or user_text, sent_at)]))
+        turn_input = _ENRICHED_TURN_ZERO_INPUT if index == 0 else user_text
+        requests.append(_assemble(host, _rebuild(committed), live=[_live_user_message(turn_input, sent_at)]))
         seq += 1
-        committed.append(_user_part(seq=seq, started_at=sent_at, text=user_text, enriched_input=enriched))
+        committed.append(_user_part(seq=seq, started_at=sent_at, text=user_text, enriched_input=turn_input))
         seq += 1
         committed.append(_agent_part(seq=seq, text=f"Answer {index}.", final=True))
-    return requests, [_digest(messages) for messages in requests]
+    return requests
 
 
-def test_scenario_6_enrichment_decay_is_bounded_and_is_a_fixed_point() -> None:
-    """Replay decay rewrites one message once, then never again.
+def test_scenario_6_persisted_turn_input_replays_append_only_as_turns_age() -> None:
+    """A replayed user turn renders the same bytes on every later request.
 
-    Aging a stale enrichment out of replay input is a deliberate, one-time
-    rewrite of the oldest user turn. Two things must hold. It must be bounded:
-    exactly that message changes and every block before it stays byte-identical,
-    so the cost is one turn's prefix, not the conversation's. And the decayed
-    form must be a fixed point: if the omission marker carried a changing age
-    counter, every already-decayed prefix would look newly changed on every
-    later rebuild and the conversation would never cache again.
+    Every admitted turn persists its replay input, so any rule that re-renders
+    an older user turn as it ages rewrites history on every request once the
+    conversation is a few turns long, in plain chat with nothing to evict. Each
+    request must be a byte-identical prefix of the next, and each user turn's
+    content must equal what was sent live.
     """
-    requests, digests = _enrichment_decay_requests()
-    scenario = "scenario_6_enrichment_decay"
+    requests = _turn_input_requests()
+    digests = [_digest(messages) for messages in requests]
+    _assert_append_only("scenario_6_turn_input", digests)
+    _assert_prefix_never_breaks_in_tools_or_system("scenario_6_turn_input", digests)
 
-    # Attribute the rewrite to the decay mechanism, and locate the exact request
-    # where it fires, from the omission marker the rebuilder renders.
-    decayed = [index for index, messages in enumerate(requests) if _DECAY_MARKER in str(messages[1]["content"])]
-    assert decayed, "enrichment never decayed; the TTL window under test is wrong"
-    fired_at = decayed[0]
-    assert decayed == list(range(fired_at, len(requests))), (
-        f"decay must fire once and stay fired; decayed requests were {decayed}"
-    )
-    assert fired_at >= 2, "need at least two clean append-only requests before the decay"
-
-    # Every request before the decay is strictly append-only.
-    _assert_append_only(scenario, digests[:fired_at])
-
-    # The enriched turn is the first history message, so its block sits at the
-    # first messages[] position: the end of the tools+system prefix.
-    _assert_bounded_change(
-        scenario,
-        f"request[{fired_at - 1}] -> request[{fired_at}]",
-        digests[fired_at - 1],
-        digests[fired_at],
-        expected_index=_first_message_index(digests[0]),
-        mechanism="history replay enrichment decay",
-    )
-    _assert_prefix_never_breaks_in_tools_or_system(scenario, digests)
-
-
-def test_scenario_6_decayed_enrichment_stays_byte_identical_as_the_turn_ages() -> None:
-    """The decayed form is a fixed point: later requests diverge append-only again.
-
-    If the omission marker carried the turn's age, the decayed message would be
-    re-rendered on every subsequent rebuild and the conversation would never
-    hold a cached prefix past it again -- a permanent regression dressed up as a
-    one-time cost. This is the assertion that catches that.
-    """
-    requests, digests = _enrichment_decay_requests()
-    decayed = [index for index, messages in enumerate(requests) if _DECAY_MARKER in str(messages[1]["content"])]
-    assert len(decayed) >= 3, f"need at least three post-decay requests to prove a fixed point, got {decayed}"
-
-    _assert_append_only("scenario_6_decay_fixed_point", digests[decayed[0] :])
+    for turn, live_request in enumerate(requests):
+        sent = [m["content"] for m in live_request if normalize_role(m.get("role")) == "user"][turn]
+        for later in requests[turn + 1 :]:
+            replayed = [m["content"] for m in later if normalize_role(m.get("role")) == "user"][turn]
+            assert replayed == sent, f"user turn {turn} re-rendered on a later request"
 
 
 # ---------------------------------------------------------------------------
@@ -1162,12 +1122,19 @@ _HEAVY_TOOL = "heavy_report"
 _HEAVY_CALL_ID = "heavy_call"
 _HEAVY_PAYLOAD = "R" * 6000
 _HEAVY_OUTPUT = {"payload": _HEAVY_PAYLOAD}
+# Seq of turn 0's heavy tool_response part, and the request whose batch evicts it.
+_HEAVY_RESULT_SEQ = 4
+_EVICTION_BATCH_REQUEST = 3
 
 
 def _eviction_requests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[list[list[dict[str, Any]]], list[list[dict[str, Any]]]]:
-    """Five turns; turn 0's oversized tool result ages past the eviction TTL at request 3."""
+    """Five turns; turn 0's oversized tool result is stale from request 3, where a batch evicts it.
+
+    From that request on the scope's persisted watermark covers the result's seq,
+    so every later rebuild replays it as the same stub.
+    """
     from framework.registry import tool_registry
 
     monkeypatch.setattr(tool_registry, "is_evictable", lambda name, _tenant_id=None: name == _HEAVY_TOOL, raising=False)
@@ -1180,9 +1147,9 @@ def _eviction_requests(
         sent_at = _TURN_ZERO + timedelta(days=index)
         user_text = f"Turn {index} question."
         messages = _assemble(host, _rebuild(committed), live=[_live_user_message(user_text, sent_at)])
-        # Production runs the hydration sweep on the assembled history right
+        # Production replays the scope's evictions on the assembled history right
         # after the live user turn is appended.
-        evict_stale_tool_results(messages)
+        replay_tool_result_evictions(messages, _HEAVY_RESULT_SEQ if index >= _EVICTION_BATCH_REQUEST else None)
         requests.append(messages)
 
         seq += 1
@@ -1219,7 +1186,7 @@ def _eviction_requests(
 
 
 def test_scenario_7_hydration_eviction_is_bounded_and_is_a_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Evicting a stale oversized tool result rewrites one block once.
+    """An eviction batch rewrites one block once.
 
     Hydration eviction deliberately swaps a large, aged tool result for a small
     stub so the window stays affordable. That is a prefix break by design, so it
@@ -1242,7 +1209,7 @@ def test_scenario_7_hydration_eviction_is_bounded_and_is_a_fixed_point(monkeypat
         for index, messages in enumerate(requests)
         if _tool_content(messages) and _HEAVY_PAYLOAD not in _tool_content(messages)
     ]
-    assert stubbed, "the oversized tool result never aged out; the TTL window under test is wrong"
+    assert stubbed, "the oversized tool result was never evicted"
     fired_at = stubbed[0]
     assert stubbed == list(range(fired_at, len(requests))), (
         f"eviction must fire once and stay fired; stubbed requests were {stubbed}"
@@ -1486,7 +1453,7 @@ def test_scenario_9_cold_restart_is_append_only_across_the_restart() -> None:
 
 
 def _mixed_stress_requests(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
-    """One conversation exercising tools, a continuation, decay and eviction together."""
+    """One conversation exercising tools, persisted turn input, a continuation and an eviction batch together."""
     from framework.registry import tool_registry
 
     monkeypatch.setattr(tool_registry, "is_evictable", lambda name, _tenant_id=None: name == _HEAVY_TOOL, raising=False)
@@ -1511,7 +1478,7 @@ def _mixed_stress_requests(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[st
                 _live_continuation_message(content=action_part.content, started_at=action_at, seq=action_part.seq)
             )
         messages = _assemble(host, history, live=live)
-        evict_stale_tool_results(messages)
+        replay_tool_result_evictions(messages, _HEAVY_RESULT_SEQ if index >= _EVICTION_BATCH_REQUEST else None)
         requests.append(messages)
 
         seq += 1
@@ -1559,8 +1526,8 @@ def test_scenario_10_mixed_stress_attributes_every_divergence_to_one_mechanism(
     together, and the failure this catches is an *interaction*: two mechanisms
     that are individually bounded rewriting the same request, or one firing at a
     position the other already moved. Every consecutive pair here must be either
-    a pure append or a single ``changed`` block attributable to eviction or
-    decay -- and never, under any combination, a break in ``tools`` or
+    a pure append or a single ``changed`` block attributable to an eviction
+    batch -- and never, under any combination, a break in ``tools`` or
     ``system[]``.
     """
     requests = _mixed_stress_requests(monkeypatch)
@@ -1588,9 +1555,9 @@ def test_scenario_10_mixed_stress_attributes_every_divergence_to_one_mechanism(
         ], _report(scenario, pair, previous, current, divergence, "prefix before the rewrite is byte-identical")
         changed_pairs.append((index, divergence))
 
-    # Exactly three documented mechanisms fire in this conversation, each once.
-    # Every rewrite must be one of them; an unattributed fourth is the
-    # interaction bug this scenario exists to catch.
+    # One documented mechanism fires in this conversation, once. Every rewrite
+    # must be it; an unattributed rewrite is the interaction bug this scenario
+    # exists to catch.
     attributed: dict[str, int] = {}
     for index, divergence in changed_pairs:
         pair = f"request[{index}] -> request[{index + 1}]"
@@ -1604,7 +1571,7 @@ def test_scenario_10_mixed_stress_attributes_every_divergence_to_one_mechanism(
         )
         attributed[mechanism] = index
 
-    assert set(attributed) == {"enrichment_decay", "hydration_eviction"}, json.dumps(
+    assert set(attributed) == {"hydration_eviction"}, json.dumps(
         {"scenario": scenario, "attributed": attributed}, indent=2, default=str
     )
 
@@ -1630,8 +1597,6 @@ def _attribute_mechanism(
     def _tool_payloads(messages: list[dict[str, Any]]) -> list[str]:
         return [str(m.get("content")) for m in messages if normalize_role(m.get("role")) == "tool"]
 
-    if _DECAY_MARKER in str(after[1]["content"]) and _DECAY_MARKER not in str(before[1]["content"]):
-        return "enrichment_decay"
     if any(_HEAVY_PAYLOAD in payload for payload in _tool_payloads(before)) and not any(
         _HEAVY_PAYLOAD in payload for payload in _tool_payloads(after)
     ):

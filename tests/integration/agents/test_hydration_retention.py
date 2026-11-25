@@ -1,32 +1,46 @@
-"""Tests for the hydration-retention sweep that stubs stale evictable
-tool-result payloads in working memory.
+"""Tests for batched hydration retention: stale evictable tool-result payloads
+replay as stubs once a scope's persisted watermark covers them.
 
-Unit cases exercise the pure ``evict_stale_tool_results`` function. The
-integration scenario rebuilds a real conversation through ``history_rebuilder``
-and asserts the audit trail (``conversation_parts``) is untouched while the
-LLM-facing history is stubbed.
+Pure cases exercise the stale-result predicate and watermark replay. The
+database-backed scenarios rebuild real conversations through
+``history_rebuilder``, run the turn-start batch decision against persisted
+eviction state and recorded model requests, and assert the audit trail
+(``conversation_parts``) is untouched while the LLM-facing history is stubbed.
 """
 
+import asyncio
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 import os
 import uuid
 
 import pytest
+import sqlalchemy as sa
 
 from framework import tool
 from framework.agents import history_rebuilder
+from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.hydration_retention import (
+    EVICTION_MIN_REMOVED_TOKENS,
     EVICTION_SIZE_THRESHOLD,
-    HYDRATION_TTL_USER_TURNS,
-    EvictionOutcome,
-    evict_stale_tool_results,
+    _stubbed,
+    evict_tool_results_at_turn_start,
+    stale_tool_results,
 )
+from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
+from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.context_usage import build_context_usage_snapshot
 from framework.database.base import ConversationPartData
-from framework.database.connection import close_database, set_current_tenant
+from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.llm import litellm_service as llm
 from framework.models.enums import MessageRole
+from framework.models.executable import ExecutionContext
+from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.services.outbox_service import drain_outbox
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -78,7 +92,14 @@ def _tool_message(tool_name: str, *, tool_call_id: str = "call_1", content: str 
         "tool_call_id": tool_call_id,
         "name": tool_name,
         "content": content if content is not None else _big_payload(tool_name),
+        SEQ_KEY: 1,
     }
+
+
+def _evict_all_stale(history: list[dict]) -> None:
+    """Stub exactly the results the stale predicate selects, as a batch would."""
+    for idx in stale_tool_results(history):
+        history[idx] = _stubbed(history[idx])
 
 
 def _user(text: str) -> dict:
@@ -126,7 +147,7 @@ def test_no_eviction_when_no_user_turn_after():
     ]
     original_content = history[2]["content"]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     assert history[2]["content"] == original_content
 
@@ -141,40 +162,9 @@ def test_eviction_after_three_real_user_turns(tool_name):
         *_three_follow_up_users(),
     ]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     _assert_stub(history[2]["content"], tool_name=tool_name, call_id=call_id)
-
-
-def test_a_result_is_newly_evicted_on_exactly_one_turn_start_pass():
-    """Each turn rebuilds history from the durable originals and re-evicts; only the pass
-    on which a result crosses the TTL may report it as new, or the response chain would be
-    dropped (and full history re-sent) on every later turn."""
-    tool_name = "retrieval"
-    payload = _big_payload(tool_name)
-
-    def rebuilt(later_user_turns: int) -> list[dict]:
-        return [
-            _user("first request"),
-            _assistant_with_tool_call(tool_name),
-            _tool_message(tool_name, content=payload),
-            *(_user(f"request {turn}") for turn in range(later_user_turns)),
-        ]
-
-    outcomes = [
-        evict_stale_tool_results(rebuilt(turns))
-        for turns in (HYDRATION_TTL_USER_TURNS - 1, HYDRATION_TTL_USER_TURNS, HYDRATION_TTL_USER_TURNS + 1)
-    ]
-    assert outcomes == [
-        EvictionOutcome(evicted=0, newly_evicted=0, newly_evicted_chars=0),
-        EvictionOutcome(evicted=1, newly_evicted=1, newly_evicted_chars=len(payload)),
-        EvictionOutcome(evicted=1, newly_evicted=0, newly_evicted_chars=0),
-    ]
-
-    # A pass that opens no real user turn (mid-turn, or a replayed system event) sees
-    # the ages the previous pass already saw.
-    mid_turn = [*rebuilt(HYDRATION_TTL_USER_TURNS), _assistant_with_tool_call(tool_name, call_id="call_2")]
-    assert evict_stale_tool_results(mid_turn) == EvictionOutcome(evicted=1, newly_evicted=0, newly_evicted_chars=0)
 
 
 def test_research_sub_agent_defaults_to_evictable():
@@ -203,7 +193,7 @@ def test_non_evictable_tool_is_never_evicted_regardless_of_size():
     original_content = history[2]["content"]
     assert len(original_content) > EVICTION_SIZE_THRESHOLD
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     assert history[2]["content"] == original_content
     # Sanity: the same payload would have been stubbed if the tool opted in.
@@ -229,7 +219,7 @@ def test_context_usage_snapshot_drops_stubbed_large_tool_payloads(monkeypatch):
     history.extend(_three_follow_up_users())
     before_messages = [dict(message) for message in history]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     before_tokens = _conversation_tokens(before_messages)
     after_tokens = _conversation_tokens(history)
@@ -253,25 +243,9 @@ def test_below_size_threshold_is_skipped():
         _user("next"),
     ]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     assert history[2]["content"] == small
-
-
-def test_idempotent_on_second_pass():
-    history = [
-        _assistant_with_tool_call("retrieval"),
-        _tool_message("retrieval"),
-        *_three_follow_up_users(),
-    ]
-
-    evict_stale_tool_results(history)
-    stubbed_first_pass = history[1]["content"]
-    assert stubbed_first_pass.startswith("[Evicted ")
-
-    evict_stale_tool_results(history)
-
-    assert history[1]["content"] == stubbed_first_pass
 
 
 def test_unregistered_tool_is_never_evicted():
@@ -283,7 +257,7 @@ def test_unregistered_tool_is_never_evicted():
     ]
     original_content = history[1]["content"]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     assert history[1]["content"] == original_content
 
@@ -291,13 +265,13 @@ def test_unregistered_tool_is_never_evicted():
 def test_string_role_messages_are_handled():
     history = [
         {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
-        {"role": "tool", "tool_call_id": "c1", "name": "load_skill", "content": _big_payload("load_skill")},
+        {"role": "tool", "tool_call_id": "c1", "name": "load_skill", "content": _big_payload("load_skill"), SEQ_KEY: 1},
         {"role": "user", "content": "second"},
         {"role": "user", "content": "third"},
         {"role": "user", "content": "fourth"},
     ]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     _assert_stub(history[1]["content"], tool_name="load_skill", call_id="c1")
 
@@ -312,7 +286,7 @@ def test_eviction_does_not_mutate_original_message_dicts():
         *_three_follow_up_users(),
     ]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     assert original_message["content"] == original_content
     assert history[2] is not original_message
@@ -332,7 +306,7 @@ def test_only_old_payloads_evicted_when_recent_call_present():
         _tool_message("load_skill", tool_call_id="recent"),
     ]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     _assert_stub(history[2]["content"], tool_name="load_skill", call_id="old")
     assert history[7]["content"] == big
@@ -342,12 +316,12 @@ def test_missing_tool_call_id_is_skipped():
     history = [
         _user("first"),
         _assistant_with_tool_call("load_skill"),
-        {"role": MessageRole.TOOL, "name": "load_skill", "content": _big_payload("load_skill")},
+        {"role": MessageRole.TOOL, "name": "load_skill", "content": _big_payload("load_skill"), SEQ_KEY: 1},
         _user("next"),
     ]
     original_content = history[2]["content"]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     assert history[2]["content"] == original_content
 
@@ -369,7 +343,7 @@ def test_system_event_replay_does_not_age_hydration():
     ]
     original_content = history[2]["content"]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     # The tool result survives: no genuine user turn followed it.
     assert history[2]["content"] == original_content
@@ -392,13 +366,13 @@ def test_injected_continuation_does_not_age_hydration():
     ]
     original_content = history[2]["content"]
 
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
 
     assert history[2]["content"] == original_content
 
     # A real user turn after the injection DOES age it.
     history.append(_user("genuinely new request"))
-    evict_stale_tool_results(history)
+    _evict_all_stale(history)
     _assert_stub(history[2]["content"], tool_name="load_skill", call_id=call_id)
 
 
@@ -406,6 +380,20 @@ def test_injected_continuation_does_not_age_hydration():
 async def _fresh_db_instance():
     await close_database()
     yield
+
+
+_CACHE_MODEL = "anthropic/claude-sonnet-4-5-20250929"
+_NO_TTL_MODEL = "openai/gpt-5.4"
+
+
+async def _turn_start(history: list[dict], conversation_id: str, *, model: str = _CACHE_MODEL):
+    return await evict_tool_results_at_turn_start(
+        history,
+        conversation_id=conversation_id,
+        scope_key=None,
+        model=model,
+        memory_manager=ConversationMemoryManager(),
+    )
 
 
 @pytest.fixture
@@ -422,9 +410,10 @@ def _isolated_history_cache(monkeypatch):
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
 )
-async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(
+async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_audit(
     _isolated_history_cache, owned_agent_runtime
 ):
+    """Fails when a result under the scope's watermark replays in full, cannot be re-fetched, or is mutated."""
     from tools.internal.cached_result import get_cached_result
 
     base_ts = utc_now_naive()
@@ -511,9 +500,10 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(
         ]
         for part in parts:
             await insert_historical_conversation_parts(part)
+        await ConversationService.advance_tool_result_eviction_watermark(conversation_id, None, 3)
 
         history = await history_rebuilder.rebuild(conversation_id)
-        evict_stale_tool_results(history)
+        assert await _turn_start(history, conversation_id) is None
 
         tool_messages = [
             m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "get_url_context"
@@ -617,7 +607,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
             await insert_historical_conversation_parts(part)
 
         history = await history_rebuilder.rebuild(conversation_id)
-        evict_stale_tool_results(history)
+        assert await _turn_start(history, conversation_id) is None
 
         tool_messages = [
             m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "search_web"
@@ -716,9 +706,10 @@ async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_hist
         ]
         for part in parts:
             await insert_historical_conversation_parts(part)
+        await ConversationService.advance_tool_result_eviction_watermark(conversation_id, None, 3)
 
         first_history = await history_rebuilder.rebuild(conversation_id)
-        evict_stale_tool_results(first_history)
+        assert await _turn_start(first_history, conversation_id) is None
         first_tool_msg = next(
             m for m in first_history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
         )
@@ -733,7 +724,7 @@ async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_hist
             m for m in second_history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
         )
         assert json.loads(second_tool_msg["content"]) == full_output
-        evict_stale_tool_results(second_history)
+        assert await _turn_start(second_history, conversation_id) is None
         second_tool_msg = next(
             m for m in second_history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
         )
@@ -744,6 +735,411 @@ async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_hist
         )
     finally:
         await ConversationService.delete_conversation(conversation_id)
+
+
+def _turn_parts(
+    conversation_id: str, turn: int, seq: int, *, user_text: str, result: dict | None
+) -> list[ConversationPartData]:
+    """One persisted turn: the user message, an optional search_web call and result, and the answer."""
+    base_ts = utc_now_naive()
+    root = f"root_{turn}"
+    parts = [
+        ConversationPartData(
+            id=f"p_u{turn}",
+            conversation_id=conversation_id,
+            part_type="user",
+            seq=seq,
+            content=user_text,
+            enrichment_data={TURN_INPUT_ENRICHMENT_KEY: build_turn_input_artifact(user_text)},
+            started_at=base_ts,
+        )
+    ]
+    if result is not None:
+        parts += [
+            ConversationPartData(
+                id=f"p_req{turn}",
+                conversation_id=conversation_id,
+                part_type="tool_request",
+                seq=seq + 1,
+                call_id=f"call_search_{turn}",
+                parent_call_id=root,
+                root_call_id=root,
+                tool_name="search_web",
+                input_data={"query": f"turn {turn}"},
+                status="running",
+                started_at=base_ts,
+            ),
+            ConversationPartData(
+                id=f"p_resp{turn}",
+                conversation_id=conversation_id,
+                part_type="tool_response",
+                seq=seq + 2,
+                call_id=f"call_search_{turn}",
+                parent_call_id=root,
+                root_call_id=root,
+                tool_name="search_web",
+                output_data=result,
+                status="completed",
+                started_at=base_ts,
+            ),
+        ]
+    parts.append(
+        ConversationPartData(
+            id=f"p_a{turn}",
+            conversation_id=conversation_id,
+            part_type="agent_text",
+            seq=seq + 3,
+            call_id=root,
+            content=f"answer {turn}",
+            started_at=base_ts,
+        )
+    )
+    return parts
+
+
+def _search_result(turn: int, findings: int) -> dict:
+    return {"results": " ".join(f"turn {turn} finding {index} about the market" for index in range(findings))}
+
+
+def _tool_contents(messages: list[dict]) -> dict[str, str]:
+    return {m["tool_call_id"]: m["content"] for m in messages if m.get("role") in (MessageRole.TOOL, "tool")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
+    reason="DATABASE_URL or TENANT not set",
+)
+async def test_tool_heavy_conversation_evicts_once_in_one_batch_when_removed_tokens_pay(
+    _isolated_history_cache, monkeypatch
+):
+    """Fails when eviction runs before pending stale tokens reach the threshold, evicts one result at a
+    time, rewrites history before the earliest evicted result, or re-renders evicted turns afterwards."""
+    from framework.agents import hydration_retention
+
+    increments: list[tuple[str, list[str] | None, dict]] = []
+    monkeypatch.setattr(
+        hydration_retention,
+        "safe_increment",
+        lambda metric, tags=None, **kwargs: increments.append((metric, tags, kwargs)),
+    )
+    conversation = await ConversationService.create_conversation(title="batched eviction")
+    conversation_id = conversation.id
+    try:
+        requests: list[list[dict]] = []
+        batches = []
+        seq = 1
+        for turn in range(1, 7):
+            parts = _turn_parts(conversation_id, turn, seq, user_text=f"question {turn}", result=None)
+            await insert_historical_conversation_parts(parts[0])
+            history = await history_rebuilder.rebuild(conversation_id)
+            batches.append(await _turn_start(history, conversation_id))
+            requests.append(strip_seq_keys(history))
+            completed = _turn_parts(
+                conversation_id, turn, seq, user_text=f"question {turn}", result=_search_result(turn, 2400)
+            )
+            await insert_historical_conversation_parts(*completed[1:])
+            seq += 4
+
+        # Turn 4: turn 1's result is stale, but one ~16k-token result removes too little to pay.
+        assert batches[:4] == [None, None, None, None]
+        assert not any(content.startswith("[Evicted ") for content in _tool_contents(requests[3]).values())
+
+        # Turn 5: turns 1 and 2 are both pending and leave together.
+        batch = batches[4]
+        assert batch is not None
+        assert (batch.trigger, batch.evicted) == ("removable_tokens", 2)
+        assert batch.removed_tokens >= EVICTION_MIN_REMOVED_TOKENS
+        fifth = _tool_contents(requests[4])
+        _assert_stub(fifth["call_search_1"], tool_name="search_web", call_id="call_search_1")
+        _assert_stub(fifth["call_search_2"], tool_name="search_web", call_id="call_search_2")
+        assert not fifth["call_search_3"].startswith("[Evicted ")
+        assert (
+            increments
+            == [("context_ledger.events", ["decision:eviction", "outcome:applied"], {"include_tenant": False})] * 2
+        )
+
+        # Everything before the earliest evicted result is the bytes turn 4 sent.
+        change_point = next(
+            index for index, message in enumerate(requests[4]) if message.get("tool_call_id") == "call_search_1"
+        )
+        assert requests[4][:change_point] == requests[3][:change_point]
+        assert await ConversationService.get_tool_result_eviction_watermark(conversation_id, None) == 7
+
+        # Turn 6: turn 3 alone is pending again; the evicted turns replay as the same stubs.
+        assert batches[5] is None
+        assert requests[5][: len(requests[4])] == requests[4]
+    finally:
+        await ConversationService.delete_conversation(conversation_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
+    reason="DATABASE_URL or TENANT not set",
+)
+async def test_conversation_persisted_before_batching_replays_unchanged(_isolated_history_cache):
+    """Fails when an existing conversation's older user turns re-render or its results are evicted
+    without a batch decision."""
+    conversation = await ConversationService.create_conversation(title="pre-batching conversation")
+    conversation_id = conversation.id
+    enriched = "<system_reminders>\n<archival_memory>historical context</archival_memory>\n</system_reminders>\n\nq1"
+    try:
+        first_turn = _turn_parts(conversation_id, 1, 1, user_text="q1", result=_search_result(1, 200))
+        first_turn[0] = first_turn[0].model_copy(
+            update={"enrichment_data": {TURN_INPUT_ENRICHMENT_KEY: build_turn_input_artifact(enriched)}}
+        )
+        parts = [*first_turn]
+        for turn in range(2, 7):
+            parts += _turn_parts(conversation_id, turn, 1 + 4 * (turn - 1), user_text=f"q{turn}", result=None)
+        await insert_historical_conversation_parts(*parts[:-1])
+
+        history = await history_rebuilder.rebuild(conversation_id)
+        assert await _turn_start(history, conversation_id) is None
+
+        user_contents = [m["content"] for m in history if m.get("role") in (MessageRole.USER, "user")]
+        assert len(user_contents) == 6
+        assert user_contents[0].endswith(enriched)
+        assert not any("<replay_enrichment_omitted" in content for content in user_contents)
+        assert json.loads(_tool_contents(history)["call_search_1"]) == _search_result(1, 200)
+        assert await ConversationService.get_tool_result_eviction_watermark(conversation_id, None) is None
+    finally:
+        await ConversationService.delete_conversation(conversation_id)
+
+
+async def _record_model_request(tenant: str, conversation_id: str, context: object) -> None:
+    """Settle one provider-receipt charge and land its ``llm_usage_events`` row."""
+    funding = AttemptFundingEvidence(
+        tenant_id=tenant,
+        captured_at=datetime.now(timezone.utc),
+        context=None,
+        user_id=None,
+        principal_type="system",
+    )
+    attempt = await llm.arm_provider_dispatch_attempt(
+        tenant_id=tenant,
+        usage_event_key=uuid.uuid4().hex,
+        dispatchable=True,
+        dispatch_evidence={
+            "funding": funding.model_dump(mode="json", by_alias=True),
+            "provider": "openai",
+            "model_name": "openai/gpt-5.4-mini",
+            "operation": "chat_completion",
+            "installation_id": None,
+            "billing_scope_id": "local-development",
+            "credential_version_id": "local-development",
+            "principal_type": "system",
+            "conversation_id": conversation_id,
+            "request_digest": "a" * 64,
+        },
+    )
+    assert attempt is not None
+    total = Decimal("0.01")
+    assert await llm.record_llm_usage_event(
+        tenant_id=tenant,
+        context=context,
+        model="openai/gpt-5.4-mini",
+        input_tokens=40,
+        output_tokens=8,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        success=True,
+        total_cost_usd=total,
+        execution_charge=ExecutionCharge(
+            source="provider_receipt",
+            source_reference=f"receipt:{attempt.usage_event_key}",
+            lines=(
+                BillableLineItem(
+                    meter="request_total",
+                    quantity=Decimal(1),
+                    unit="request",
+                    unit_size=Decimal(1),
+                    unit_price=total,
+                    amount=total,
+                ),
+            ),
+            total=total,
+        ),
+        installation_id=None,
+        billing_scope_id="local-development",
+        credential_version_id="local-development",
+        provider_dispatch_attempt=attempt,
+        usage_event_key=attempt.usage_event_key,
+    )
+    db = await get_database()
+    for _ in range(100):
+        await drain_outbox(limit=50)
+        async with db.async_session_factory() as session:
+            if not await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")):
+                return
+        await asyncio.sleep(0.05)
+    raise AssertionError("usage outbox did not drain")
+
+
+async def _arm_dispatch(tenant: str, conversation_id: str, model: str, *, seconds_ago: int) -> None:
+    """Record one provider dispatch for ``model`` in the attempt ledger, ``seconds_ago`` in the past."""
+    captured_at = datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)
+    funding = AttemptFundingEvidence(
+        tenant_id=tenant, captured_at=captured_at, context=None, user_id=None, principal_type="system"
+    )
+    attempt = await llm.arm_provider_dispatch_attempt(
+        tenant_id=tenant,
+        usage_event_key=uuid.uuid4().hex,
+        dispatchable=True,
+        now=captured_at,
+        dispatch_evidence={
+            "funding": funding.model_dump(mode="json", by_alias=True),
+            "provider": model.split("/", 1)[0],
+            "model_name": model,
+            "operation": "chat_completion",
+            "installation_id": None,
+            "billing_scope_id": "local-development",
+            "credential_version_id": "local-development",
+            "principal_type": "system",
+            "conversation_id": conversation_id,
+            "request_digest": "a" * 64,
+        },
+    )
+    assert attempt is not None
+
+
+async def _stale_result_conversation() -> str:
+    conversation = await ConversationService.create_conversation(title="expired cache eviction")
+    parts = _turn_parts(conversation.id, 1, 1, user_text="q1", result=_search_result(1, 200))
+    for turn in range(2, 5):
+        parts += _turn_parts(conversation.id, turn, 1 + 4 * (turn - 1), user_text=f"q{turn}", result=None)
+    await insert_historical_conversation_parts(*parts[:-1])
+    return conversation.id
+
+
+async def _turn_start_result(conversation_id: str, model: str):
+    history = await history_rebuilder.rebuild(conversation_id)
+    batch = await _turn_start(history, conversation_id, model=model)
+    return batch, _tool_contents(history)["call_search_1"]
+
+
+@pytest.mark.asyncio
+async def test_expired_provider_cache_evicts_pending_results_at_turn_start(processing_tenant):
+    """Fails when a stale result below the token threshold is kept once the model's cache TTL has passed
+    since the conversation's last dispatch to that model, or is evicted for a model with no published TTL."""
+    conversation_id = await _stale_result_conversation()
+    await _arm_dispatch(processing_tenant, conversation_id, _CACHE_MODEL, seconds_ago=360)
+    await _arm_dispatch(processing_tenant, conversation_id, _NO_TTL_MODEL, seconds_ago=3600)
+
+    batch, content = await _turn_start_result(conversation_id, _NO_TTL_MODEL)
+    assert batch is None and not content.startswith("[Evicted ")
+
+    batch, content = await _turn_start_result(conversation_id, _CACHE_MODEL)
+    assert batch is not None
+    assert (batch.trigger, batch.evicted) == ("cache_expired", 1)
+    assert 0 < batch.removed_tokens < EVICTION_MIN_REMOVED_TOKENS
+    _assert_stub(content, tool_name="search_web", call_id="call_search_1")
+    assert await ConversationService.get_tool_result_eviction_watermark(conversation_id, None) == 3
+
+
+@pytest.mark.asyncio
+async def test_long_tool_loop_keeps_the_cache_warm(processing_tenant):
+    """Fails when a tool loop whose first request is older than the TTL, but whose last request is recent,
+    is treated as an expired cache."""
+    conversation_id = await _stale_result_conversation()
+    for seconds_ago in (900, 600, 300, 30):
+        await _arm_dispatch(processing_tenant, conversation_id, _CACHE_MODEL, seconds_ago=seconds_ago)
+
+    batch, content = await _turn_start_result(conversation_id, _CACHE_MODEL)
+
+    assert batch is None and not content.startswith("[Evicted ")
+
+
+@pytest.mark.asyncio
+async def test_a_recent_call_to_another_model_does_not_keep_the_cache_warm(processing_tenant):
+    """Fails when a title or summarizer call on another model makes an expired chat cache look warm."""
+    conversation_id = await _stale_result_conversation()
+    await _arm_dispatch(processing_tenant, conversation_id, _CACHE_MODEL, seconds_ago=360)
+    await _arm_dispatch(processing_tenant, conversation_id, "openai/gpt-5.4-mini", seconds_ago=5)
+
+    batch, content = await _turn_start_result(conversation_id, _CACHE_MODEL)
+
+    assert batch is not None and batch.trigger == "cache_expired"
+    _assert_stub(content, tool_name="search_web", call_id="call_search_1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
+    reason="DATABASE_URL or TENANT not set",
+)
+async def test_regenerating_an_earlier_turn_keeps_evicted_results_stubbed(_isolated_history_cache):
+    """Fails when a regenerate that leaves an evicted result young makes it replay in full (changing bytes
+    before the regenerate point), or when it re-stubs later without a batch."""
+    conversation = await ConversationService.create_conversation(title="regenerate after eviction")
+    conversation_id = conversation.id
+    try:
+        parts = _turn_parts(conversation_id, 1, 1, user_text="q1", result=_search_result(1, 200))
+        for turn in range(2, 6):
+            parts += _turn_parts(conversation_id, turn, 1 + 4 * (turn - 1), user_text=f"q{turn}", result=None)
+        await insert_historical_conversation_parts(*parts[:-1])
+        await ConversationService.advance_tool_result_eviction_watermark(conversation_id, None, 3)
+        before = await history_rebuilder.rebuild(conversation_id)
+        assert await _turn_start(before, conversation_id) is None
+        regenerate_seq = 9
+        prefix = strip_seq_keys([m for m in before if (m.get(SEQ_KEY) or 0) < regenerate_seq])
+
+        await ConversationService.mark_parts_replaced_from_seq(conversation_id, regenerate_seq)
+        for turn in range(3, 7):
+            regenerated = _turn_parts(conversation_id, 10 + turn, 30 + 4 * turn, user_text=f"r{turn}", result=None)
+            await insert_historical_conversation_parts(regenerated[0])
+            history = await history_rebuilder.rebuild(conversation_id)
+            assert await _turn_start(history, conversation_id) is None
+            assert strip_seq_keys(history)[: len(prefix)] == prefix
+            await insert_historical_conversation_parts(regenerated[1])
+    finally:
+        await ConversationService.delete_conversation(conversation_id)
+
+
+@pytest.mark.asyncio
+async def test_usage_rows_record_the_history_rewrite_each_request_follows(processing_tenant):
+    """Fails when a usage row omits the eviction or compaction its request followed, a failed attempt
+    consumes it before the request that succeeds, it keeps being reported on later requests, or tokens are
+    lost when an eviction and a compaction precede the same request."""
+    conversation = await ConversationService.create_conversation(title="history rewrite usage")
+    conversation_id = conversation.id
+    context = ExecutionContext(call_id="root_1", conversation_id=conversation_id)
+
+    context.note_history_rewrite("eviction", 21_000)
+    assert await llm.record_llm_usage_event(
+        tenant_id=processing_tenant,
+        context=context,
+        model="openai/gpt-5.4-mini",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        success=False,
+        error_type="APIConnectionError",
+    )
+    await _record_model_request(processing_tenant, conversation_id, context)
+    await _record_model_request(processing_tenant, conversation_id, context)
+    context.note_history_rewrite("eviction", 300)
+    context.note_history_rewrite("compaction", 90_000)
+    await _record_model_request(processing_tenant, conversation_id, context)
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rewrites = (
+            await session.scalars(
+                sa.text(
+                    "SELECT metadata -> 'history_rewrite' FROM llm_usage_events "
+                    "WHERE conversation_id = :conversation_id ORDER BY created_at, id"
+                ),
+                {"conversation_id": conversation_id},
+            )
+        ).all()
+    assert rewrites == [
+        {"kind": "eviction", "removed_tokens": 21_000},
+        {"kind": "eviction", "removed_tokens": 21_000},
+        {"kind": "none", "removed_tokens": 0},
+        {"kind": "compaction", "removed_tokens": 90_300},
+    ]
 
 
 def _install_tenant_user_tool(tenant_id: str, tool_obj: Tool) -> None:
@@ -782,7 +1178,7 @@ def test_api_created_tool_evictable_true_is_stubbed_for_active_tenant():
 
     set_current_tenant(tenant_id)
     try:
-        evict_stale_tool_results(history)
+        _evict_all_stale(history)
     finally:
         set_current_tenant(None)
         tool_registry._tenant_states.pop(tenant_id, None)
@@ -813,7 +1209,7 @@ def test_api_created_tool_evictable_false_is_not_stubbed():
 
     set_current_tenant(tenant_id)
     try:
-        evict_stale_tool_results(history)
+        _evict_all_stale(history)
     finally:
         set_current_tenant(None)
         tool_registry._tenant_states.pop(tenant_id, None)
@@ -846,7 +1242,7 @@ def test_api_created_tool_evictable_scoped_to_owning_tenant():
 
     set_current_tenant(tenant_b)
     try:
-        evict_stale_tool_results(history)
+        _evict_all_stale(history)
     finally:
         set_current_tenant(None)
         tool_registry._tenant_states.pop(tenant_a, None)

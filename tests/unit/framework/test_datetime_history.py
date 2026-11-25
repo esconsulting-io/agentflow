@@ -266,52 +266,6 @@ def test_stamp_comes_from_the_persisted_send_time_not_the_assembly_clock():
     )
 
 
-def test_decayed_user_turn_keeps_its_stamp_and_is_a_rebuild_fixed_point():
-    """Enrichment decay rewrites user content; the stamp must sit outside it.
-
-    Decay must also be idempotent across rebuilds -- a decayed prefix that kept
-    changing shape would break the cache once per rebuild.
-    """
-    conversation_id = str(uuid4())
-    started_at = datetime(2026, 4, 20, 9, 0, 0)
-    enrichment = {
-        TURN_INPUT_ENRICHMENT_KEY: build_turn_input_artifact("stale question"),
-        "kb_results": {"kb_ids": ["kb-1"], "total": 4, "included": 4},
-    }
-    parts = [
-        ConversationPartData(
-            id=str(uuid4()),
-            conversation_id=conversation_id,
-            part_type="user",
-            seq=1,
-            content="stale question",
-            enrichment_data=enrichment,
-            started_at=started_at,
-        )
-    ]
-    # Enough strictly newer real user turns to age the first one past the TTL.
-    for index in range(2, 8):
-        parts.append(
-            ConversationPartData(
-                id=str(uuid4()),
-                conversation_id=conversation_id,
-                part_type="user",
-                seq=index,
-                content=f"turn {index}",
-                started_at=datetime(2026, 4, 20, 9, index, 0),
-            )
-        )
-
-    first = _make_rebuilder_instance(parts).run()
-    second = _make_rebuilder_instance(parts).run()
-
-    decayed = first[0]["content"]
-    assert "<replay_enrichment_omitted" in decayed, "expected the oldest turn to be decayed"
-    assert decayed.startswith('<turn_context>\n<sent_at utc="2026-04-20T09:00:00+00:00"/>\n</turn_context>')
-    # Fixed point: rebuilding the same parts again reproduces the same bytes.
-    assert [message["content"] for message in second] == [message["content"] for message in first]
-
-
 # ---------------------------------------------------------------------------
 # Choosing the send time for the run's newest message
 # ---------------------------------------------------------------------------

@@ -1131,7 +1131,7 @@ class PostgreSQLDatabase(
     ) -> str:
         """Atomically commit a source-verified root checkpoint and its events."""
         from framework.agents.history_rebuilder import rebuild_in_session
-        from framework.agents.hydration_retention import evict_stale_tool_results
+        from framework.agents.hydration_retention import replay_tool_result_evictions
         from framework.agents.message_seq import strip_seq_keys
         from framework.citations.egress import expand_owned_citation_messages
         from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
@@ -1197,7 +1197,10 @@ class PostgreSQLDatabase(
                             previous_checkpoint.summary_text, previous_checkpoint.summarized_images
                         ),
                     )
-                evict_stale_tool_results(current_history)
+                replay_tool_result_evictions(
+                    current_history,
+                    ConversationService.tool_result_eviction_watermark(conversation_metadata, None),
+                )
                 _, current_body = memory_manager._split_body_messages(current_history)
                 actual_prefix = current_body[: len(covered_prefix)]
                 if (
@@ -1488,6 +1491,100 @@ class PostgreSQLDatabase(
         except SQLAlchemyError as e:
             logger.error(f"Failed CAS update for scoped memory checkpoint conversation_id={conversation_id}: {e}")
             raise
+
+    async def advance_tool_result_eviction_watermark(
+        self,
+        conversation_id: str,
+        scope_key: str | None,
+        through_seq: int,
+    ) -> None:
+        """Raise one history scope's tool-result eviction watermark to at least ``through_seq``.
+
+        The root scope stores an integer under ``llm_tool_result_evicted_through_seq``; a
+        delegated scope stores it under ``llm_scoped_tool_result_evicted_through_seq[scope_key]``.
+        ``GREATEST`` keeps the watermark monotonic when two writers race.
+        """
+        if type(through_seq) is not int:
+            raise TypeError("through_seq must be an int")
+        if scope_key is None:
+            stmt = text(
+                """
+                UPDATE conversations
+                SET extra_metadata = COALESCE(extra_metadata::jsonb, '{}'::jsonb) || jsonb_build_object(
+                    'llm_tool_result_evicted_through_seq',
+                    GREATEST(
+                        COALESCE(
+                            (extra_metadata::jsonb ->> 'llm_tool_result_evicted_through_seq')::bigint,
+                            CAST(:seq AS bigint)
+                        ),
+                        CAST(:seq AS bigint)
+                    )
+                )
+                WHERE id = :conversation_id
+                RETURNING id
+                """
+            )
+        else:
+            stmt = text(
+                """
+                UPDATE conversations
+                SET extra_metadata = COALESCE(extra_metadata::jsonb, '{}'::jsonb) || jsonb_build_object(
+                    'llm_scoped_tool_result_evicted_through_seq',
+                    COALESCE(extra_metadata::jsonb -> 'llm_scoped_tool_result_evicted_through_seq', '{}'::jsonb)
+                    || jsonb_build_object(
+                        CAST(:scope_key AS text),
+                        GREATEST(
+                            COALESCE(
+                                (
+                                    extra_metadata::jsonb
+                                        -> 'llm_scoped_tool_result_evicted_through_seq'
+                                        ->> CAST(:scope_key AS text)
+                                )::bigint,
+                                CAST(:seq AS bigint)
+                            ),
+                            CAST(:seq AS bigint)
+                        )
+                    )
+                )
+                WHERE id = :conversation_id
+                RETURNING id
+                """
+            )
+        try:
+            async with self.async_session_factory() as session:
+                from framework.services.response_write_fences import require_non_replay_writer
+
+                require_non_replay_writer()
+                await _fence_root_turn(session, conversation_id)
+                result = await session.execute(
+                    stmt, {"conversation_id": conversation_id, "scope_key": scope_key, "seq": through_seq}
+                )
+                if result.first() is None:
+                    raise LookupError(f"Conversation {conversation_id} does not exist")
+                await session.commit()
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to advance tool-result eviction watermark conversation_id={conversation_id}: {e}")
+            raise
+
+    async def seconds_since_last_model_dispatch(self, conversation_id: str, model_name: str) -> float | None:
+        """Seconds, on the database clock, since this conversation last dispatched a request to ``model_name``.
+
+        Reads the provider attempt ledger, which records every dispatch before it is
+        sent. Rejected attempts never reached the provider and are ignored.
+        """
+        async with self.async_session_factory() as session:
+            return await session.scalar(
+                text(
+                    """
+                    SELECT EXTRACT(EPOCH FROM now() - max(created_at))::float8
+                    FROM provider_attempt_evidence
+                    WHERE evidence #>> '{dispatch_evidence,conversation_id}' = :conversation_id
+                      AND model_name = :model_name
+                      AND phase <> 'rejected'
+                    """
+                ),
+                {"conversation_id": conversation_id, "model_name": model_name},
+            )
 
     async def list_conversations(
         self,

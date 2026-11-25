@@ -19,6 +19,7 @@ from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 from framework.registry import tool_registry
+from framework.services.conversation_service import ConversationService
 from framework.utils.kwargs_utils import build_call_id
 
 pytestmark = pytest.mark.unit
@@ -217,6 +218,7 @@ async def test_turn_start_compaction_forwards_active_model(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_turn_start_eviction_runs_before_memory_manager_token_budgeting(monkeypatch):
+    """Fails when the scope's persisted evictions are not replayed before the memory manager sizes history."""
     agent = Agent(name="TestAgent")
 
     def _is_evictable(tool_name: str, _tenant_id: str | None = None) -> bool:
@@ -231,8 +233,13 @@ async def test_turn_start_eviction_runs_before_memory_manager_token_budgeting(mo
         captured["tool_content"] = conversation_history[2]["content"]
         raise _Stop
 
+    async def _watermark(conversation_id: str, scope_key: str | None) -> int:
+        assert (conversation_id, scope_key) == ("conv_propagation", None)
+        return 7
+
     monkeypatch.setattr(tool_registry, "is_evictable", _is_evictable)
     monkeypatch.setattr(agent.memory_manager, "manage_conversation_history", _capture)
+    monkeypatch.setattr(ConversationService, "get_tool_result_eviction_watermark", _watermark)
 
     context = _make_context()
     context.conversation_history.extend(
@@ -242,6 +249,7 @@ async def test_turn_start_eviction_runs_before_memory_manager_token_budgeting(mo
                 "name": "heavy_tool",
                 "tool_call_id": "cache_token_budget",
                 "content": "x" * 6000,
+                SEQ_KEY: 7,
             },
             {"role": MessageRole.USER, "content": "follow up"},
             {"role": MessageRole.USER, "content": "second follow up"},

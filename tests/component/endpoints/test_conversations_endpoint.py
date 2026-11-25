@@ -4514,6 +4514,20 @@ def test_update_conversation_rejects_agent_lab_metadata_keys():
     assert "Agent Lab metadata keys are reserved" in str(response.json()["detail"])
 
 
+def test_update_conversation_rejects_runtime_model_state_metadata_keys():
+    """Fails when a client can overwrite runtime model state such as the tool-result eviction watermark."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.patch(
+        "/conversations/conv_upd",
+        json={"metadata": {"llm_tool_result_evicted_through_seq": 0}},
+    )
+
+    assert response.status_code == 422
+    assert "'llm_' metadata keys hold runtime model state" in str(response.json()["detail"])
+
+
 def test_update_conversation_rejects_agent_lab_origin_type():
     app = _build_test_app(_test_user)
     client = TestClient(app)

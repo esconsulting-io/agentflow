@@ -267,6 +267,8 @@ class ConversationService:
     MEMORY_CHECKPOINT_METADATA_KEY = "llm_memory_checkpoint"
     LAST_RESPONSE_ID_METADATA_KEY = "llm_last_response_id"
     SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY = "llm_scoped_memory_checkpoints"
+    TOOL_RESULT_EVICTION_METADATA_KEY = "llm_tool_result_evicted_through_seq"
+    SCOPED_TOOL_RESULT_EVICTIONS_METADATA_KEY = "llm_scoped_tool_result_evicted_through_seq"
 
     @staticmethod
     def scoped_state_key(scope: str) -> str:
@@ -2434,6 +2436,46 @@ class ConversationService:
             checkpoint=checkpoint,
             expected_updated_at=expected_updated_at,
         )
+
+    @staticmethod
+    def tool_result_eviction_watermark(metadata: Mapping[str, Any], scope_key: str | None) -> int | None:
+        """Read one history scope's tool-result eviction watermark from conversation metadata.
+
+        ``None`` means no eviction batch has run in that scope.
+        """
+        if scope_key is None:
+            value = metadata.get(ConversationService.TOOL_RESULT_EVICTION_METADATA_KEY)
+        else:
+            value = ConversationService._get_scoped_metadata_value(
+                metadata, ConversationService.SCOPED_TOOL_RESULT_EVICTIONS_METADATA_KEY, scope_key
+            )
+        if value is not None and type(value) is not int:
+            raise ValueError(f"Tool-result eviction watermark must be an int, got {type(value).__name__}")
+        return value
+
+    @staticmethod
+    async def get_tool_result_eviction_watermark(conversation_id: str, scope_key: str | None) -> int | None:
+        """Load one history scope's tool-result eviction watermark."""
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if conversation is None:
+            raise LookupError(f"Conversation {conversation_id} does not exist")
+        return ConversationService.tool_result_eviction_watermark(conversation.metadata, scope_key)
+
+    @staticmethod
+    async def advance_tool_result_eviction_watermark(
+        conversation_id: str, scope_key: str | None, through_seq: int
+    ) -> None:
+        """Persist that every evictable stale result at or below ``through_seq`` replays as a stub."""
+        if scope_key is not None:
+            ConversationService._validate_scope_key(scope_key)
+        db = await get_database()
+        await db.advance_tool_result_eviction_watermark(conversation_id, scope_key, through_seq)
+
+    @staticmethod
+    async def seconds_since_last_model_dispatch(conversation_id: str, model_name: str) -> float | None:
+        """Seconds since this conversation last dispatched to ``model_name``; ``None`` if it never has."""
+        db = await get_database()
+        return await db.seconds_since_last_model_dispatch(conversation_id, model_name)
 
     @staticmethod
     async def get_last_response_id(

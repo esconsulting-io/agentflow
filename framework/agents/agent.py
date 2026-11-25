@@ -54,7 +54,11 @@ from framework.agents.history_rebuilder import (
     resolve_user_turn_started_at,
     stamp_user_message,
 )
-from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY, evict_stale_tool_results
+from framework.agents.hydration_retention import (
+    INJECTED_CONTINUATION_KEY,
+    evict_tool_results_at_turn_start,
+    evict_tool_results_for_compaction,
+)
 from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
@@ -2206,6 +2210,12 @@ class Agent(PromptMixin, Executable):
             model=effective_model,
             scope_key=self._scoped_agent_state_key(context),
         )
+        # An eviction batch rewrote local history, but a provider that chains turns
+        # server-side still holds the payload and bills it on every request. Give the
+        # chain up once so this request sends the slimmed history in full and the
+        # provider stores that instead.
+        if context.take_tool_results_evicted():
+            await chain.invalidate("history_evicted")
         response_metadata: dict[str, Any] = chain.prepare_metadata()
 
         # Interactive chat uses the configured chat service tier;
@@ -2309,12 +2319,18 @@ class Agent(PromptMixin, Executable):
 
         async def _compact_history_for_retry() -> None:
             nonlocal working_messages
+            history_before_recovery = list(context.conversation_history or messages)
             recovered_history = await self.memory_manager.reactive_recovery(
-                list(context.conversation_history or messages),
+                history_before_recovery,
                 model=effective_model,
                 conversation_id=context.conversation_id,
                 parent_call_id=context.call_id if context.parent_call_id else None,
                 root_call_id=context.root_call_id,
+            )
+            context.note_history_rewrite(
+                "compaction",
+                await self.memory_manager.count_sent_history_tokens(history_before_recovery, model=effective_model)
+                - await self.memory_manager.count_sent_history_tokens(recovered_history, model=effective_model),
             )
             context.conversation_history = recovered_history
             working_messages = await _prepare_llm_messages(recovered_history)
@@ -2337,8 +2353,20 @@ class Agent(PromptMixin, Executable):
             nonlocal working_messages
             is_sub_agent_call = bool(context.parent_call_id)
             checkpoint_scope_key = self._scoped_agent_state_key(context) if is_sub_agent_call else None
+            history_before_compaction = list(context.conversation_history or messages)
+            if context.conversation_id is not None and (not is_sub_agent_call or checkpoint_scope_key is not None):
+                eviction = await evict_tool_results_for_compaction(
+                    history_before_compaction,
+                    conversation_id=context.conversation_id,
+                    scope_key=checkpoint_scope_key,
+                    model=effective_model,
+                    memory_manager=self.memory_manager,
+                    compaction_forced=True,
+                )
+                if eviction is not None:
+                    context.note_history_rewrite("eviction", eviction.removed_tokens)
             compacted_history = await self.memory_manager.manage_conversation_history(
-                list(context.conversation_history or messages),
+                list(history_before_compaction),
                 conversation_id=context.conversation_id,
                 persist_checkpoint=not is_sub_agent_call or checkpoint_scope_key is not None,
                 checkpoint_scope_key=checkpoint_scope_key,
@@ -2348,6 +2376,11 @@ class Agent(PromptMixin, Executable):
                 root_call_id=context.root_call_id,
                 active_model=effective_model,
                 trigger_reason="outbound_context_guard",
+            )
+            context.note_history_rewrite(
+                "compaction",
+                await self.memory_manager.count_sent_history_tokens(history_before_compaction, model=effective_model)
+                - await self.memory_manager.count_sent_history_tokens(compacted_history, model=effective_model),
             )
             context.conversation_history = compacted_history
             working_messages = await _prepare_llm_messages(compacted_history)
@@ -4862,12 +4895,21 @@ class Agent(PromptMixin, Executable):
         is_sub_agent_call = bool(context.parent_call_id)
         checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
 
-        # Shrink stale hydrated tool payloads before the turn-start tail fit,
-        # matching the mid-turn path in ``ToolExecutor.execute``. This is
-        # idempotent, so a later mid-turn pass safely skips already-stubbed
-        # results. Only this pass follows a real user turn, so only its outcome
-        # can report a newly aged-out result.
-        eviction = evict_stale_tool_results(context.conversation_history)
+        # A scope whose history persists across runs replays its tool-result
+        # evictions and may run the next batch here, before the turn-start tail
+        # fit. A delegated run without a scope key keeps no history to replay.
+        eviction = None
+        if context.conversation_id is not None and (not is_sub_agent_call or checkpoint_scope_key is not None):
+            eviction = await evict_tool_results_at_turn_start(
+                context.conversation_history,
+                conversation_id=context.conversation_id,
+                scope_key=checkpoint_scope_key,
+                model=current_model,
+                memory_manager=self.memory_manager,
+            )
+            if eviction is not None:
+                context.note_history_rewrite("eviction", eviction.removed_tokens)
+        history_before_memory = context.conversation_history
 
         async def _manage_memory(*, trace_parent_call_id: str | None = None):
             if resolved_max_turns <= 0:
@@ -4948,23 +4990,13 @@ class Agent(PromptMixin, Executable):
                 await asyncio.gather(load_task, memory_task, return_exceptions=True)
                 raise
 
-        # Eviction rewrote the local history, but a provider that chains turns
-        # server-side still holds the payload and bills it on every request. Give the
-        # chain up so the next request sends the slimmed history in full and the
-        # provider stores that instead. This runs after ``load()`` so it cannot race
-        # it re-reading the persisted id, and only when a result aged out on this
-        # turn's pass -- dropping a chain every turn costs far more than it reclaims.
-        if eviction.newly_evicted and response_chain.chained_response_id():
-            await response_chain.invalidate("history_evicted")
-            logger.info(
-                "Dropped the response chain so newly evicted tool results leave the provider's stored state",
-                event="agent.response_chain_dropped_for_eviction",
-                data={
-                    "conversation_id": context.conversation_id,
-                    "response_chain_scope": scoped_state_key,
-                    "newly_evicted_results": eviction.newly_evicted,
-                    "evicted_chars": eviction.newly_evicted_chars,
-                },
+        if context.conversation_history is not history_before_memory:
+            context.note_history_rewrite(
+                "compaction",
+                await self.memory_manager.count_sent_history_tokens(history_before_memory, model=current_model)
+                - await self.memory_manager.count_sent_history_tokens(
+                    context.conversation_history, model=current_model
+                ),
             )
 
         max_reflection_attempts = self.config.max_reflection_attempts

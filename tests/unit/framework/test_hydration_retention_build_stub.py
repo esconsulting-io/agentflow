@@ -1,9 +1,9 @@
 """Pure-function unit tests for ``framework.agents.hydration_retention``.
 
 The integration tests in ``tests/integration/agents/test_hydration_retention.py``
-exercise ``evict_stale_tool_results`` against a real conversation. This file
-covers the small helper(s) whose behavior is decoupled from any framework
-state.
+exercise batch eviction against a real conversation. This file covers the
+stale-result predicate, watermark replay, and stub rendering, whose behavior is
+decoupled from any framework state.
 """
 
 import json
@@ -11,21 +11,43 @@ import json
 import pytest
 
 from framework.agents import hydration_retention
+from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.hydration_retention import (
     EVICTION_SIZE_THRESHOLD,
     _build_stub,
-    evict_stale_tool_results,
+    evict_tool_results_for_compaction,
     is_active_eviction_stub,
+    replay_tool_result_evictions,
+    stale_tool_results,
 )
+from framework.agents.message_seq import SEQ_KEY
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
 from framework.registry import tool_registry
+from framework.services.conversation_service import ConversationService
 from framework.tools.result_serialization import ToolResultContractError
 
 pytestmark = [pytest.mark.unit]
 
+_RESULT_SEQ = 2
+
 
 def _heavy_tool_is_evictable(tool_name: str, _tenant_id: str | None = None) -> bool:
     return tool_name == "heavy_tool"
+
+
+def _heavy_result(call_id: str, content: str, *, seq: int = _RESULT_SEQ, **extra: object) -> dict:
+    return {
+        "role": MessageRole.TOOL,
+        "name": "heavy_tool",
+        "tool_call_id": call_id,
+        "content": content,
+        SEQ_KEY: seq,
+        **extra,
+    }
+
+
+def _users(*texts: str) -> list[dict]:
+    return [{"role": MessageRole.USER, "content": text} for text in texts]
 
 
 @pytest.mark.parametrize(
@@ -44,139 +66,76 @@ def test_build_stub_format_with_valid_identifiers(tool_name: str, call_id: str) 
     assert result.endswith(".]")
 
 
-def test_evict_stale_tool_results_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_replay_stubs_only_stale_results_at_or_below_the_watermark(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
-    history = [
-        {"role": MessageRole.USER, "content": "show me the rows"},
-        {
-            "role": MessageRole.TOOL,
-            "name": "heavy_tool",
-            "tool_call_id": "cache_123",
-            "content": "x" * EVICTION_SIZE_THRESHOLD,
-        },
-        {"role": MessageRole.USER, "content": "second request"},
-        {"role": MessageRole.USER, "content": "third request"},
-        {"role": MessageRole.USER, "content": "now summarize them"},
-    ]
+    payload = "x" * EVICTION_SIZE_THRESHOLD
 
-    evict_stale_tool_results(history)
-    after_first = [dict(message) for message in history]
-    evict_stale_tool_results(history)
+    def history() -> list[dict]:
+        return [*_users("show me the rows"), _heavy_result("cache_123", payload), *_users("second", "third", "fourth")]
 
-    assert history == after_first
-    assert history[1]["content"] == (
+    below = history()
+    replay_tool_result_evictions(below, _RESULT_SEQ - 1)
+    assert below[1]["content"] == payload
+
+    unset = history()
+    replay_tool_result_evictions(unset, None)
+    assert unset[1]["content"] == payload
+
+    covered = history()
+    replay_tool_result_evictions(covered, _RESULT_SEQ)
+    after_first = [dict(message) for message in covered]
+    replay_tool_result_evictions(covered, _RESULT_SEQ)
+    assert covered == after_first
+    assert covered[1]["content"] == (
         "[Evicted heavy_tool result. To re-fetch, call get_cached_result with cache_id='cache_123'.]"
     )
 
 
-def test_cached_tool_result_summary_is_not_evicted(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cached_tool_result_summary_is_never_stale(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
     summary = {"summary": "x" * EVICTION_SIZE_THRESHOLD, "cache_id": "cr_summary123"}
     content = json.dumps(summary)
     history = [
-        {"role": MessageRole.USER, "content": "first request"},
-        {
-            "role": MessageRole.TOOL,
-            "name": "heavy_tool",
-            "tool_call_id": "call_summary",
-            "content": content,
-            CACHED_TOOL_RESULT_KEY: summary,
-        },
-        {"role": MessageRole.USER, "content": "next request"},
-        {"role": MessageRole.USER, "content": "another request"},
-        {"role": MessageRole.USER, "content": "third request"},
+        *_users("first request"),
+        _heavy_result("call_summary", content, **{CACHED_TOOL_RESULT_KEY: summary}),
+        *_users("next request", "another request", "third request"),
     ]
 
-    evict_stale_tool_results(history)
+    replay_tool_result_evictions(history, _RESULT_SEQ)
 
     assert history[1]["content"] == content
 
 
 def test_eviction_stub_preserves_canonical_artifact_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
-    history = [
-        {"role": MessageRole.USER, "content": "first request"},
-        {
-            "role": MessageRole.TOOL,
-            "name": "heavy_tool",
-            "tool_call_id": "call_artifacts",
-            "content": json.dumps({"artifact_ids": ["art_canvas_123"], "result": "x" * EVICTION_SIZE_THRESHOLD}),
-        },
-        {"role": MessageRole.USER, "content": "next request"},
-        {"role": MessageRole.USER, "content": "another request"},
-        {"role": MessageRole.USER, "content": "third request"},
-    ]
+    content = json.dumps({"artifact_ids": ["art_canvas_123"], "result": "x" * EVICTION_SIZE_THRESHOLD})
+    history = [*_users("first request"), _heavy_result("call_artifacts", content), *_users("next", "another", "third")]
 
-    evict_stale_tool_results(history)
+    replay_tool_result_evictions(history, _RESULT_SEQ)
 
     assert 'artifact_ids=["art_canvas_123"]' in history[1]["content"]
 
 
 def test_eviction_surfaces_malformed_persisted_artifact_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
-    history = [
-        {"role": MessageRole.USER, "content": "first request"},
-        {
-            "role": MessageRole.TOOL,
-            "name": "heavy_tool",
-            "tool_call_id": "call_artifacts",
-            "content": json.dumps({"artifact_ids": ["invalid"], "result": "x" * EVICTION_SIZE_THRESHOLD}),
-        },
-        {"role": MessageRole.USER, "content": "next request"},
-        {"role": MessageRole.USER, "content": "another request"},
-        {"role": MessageRole.USER, "content": "third request"},
-    ]
+    content = json.dumps({"artifact_ids": ["invalid"], "result": "x" * EVICTION_SIZE_THRESHOLD})
+    history = [*_users("first request"), _heavy_result("call_artifacts", content), *_users("next", "another", "third")]
 
     with pytest.raises(ToolResultContractError, match="canonical art_ IDs"):
-        evict_stale_tool_results(history)
+        replay_tool_result_evictions(history, _RESULT_SEQ)
 
 
-def test_eviction_uses_exact_size_and_real_turn_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stale_results_use_exact_size_real_turn_boundaries_and_a_durable_seq(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
+    full = "x" * EVICTION_SIZE_THRESHOLD
 
-    below_size = [
-        {"role": MessageRole.USER, "content": "first"},
-        {
-            "role": MessageRole.TOOL,
-            "name": "heavy_tool",
-            "tool_call_id": "call_below_size",
-            "content": "x" * (EVICTION_SIZE_THRESHOLD - 1),
-        },
-        {"role": MessageRole.USER, "content": "second"},
-        {"role": MessageRole.USER, "content": "third"},
-        {"role": MessageRole.USER, "content": "fourth"},
-    ]
-    evict_stale_tool_results(below_size)
-    assert not below_size[1]["content"].startswith("[Evicted ")
+    assert stale_tool_results([*_users("first"), _heavy_result("c", full[:-1]), *_users("a", "b", "c")]) == []
+    assert stale_tool_results([*_users("first"), _heavy_result("c", full), *_users("a", "b")]) == []
+    assert stale_tool_results([*_users("first"), _heavy_result("c", full), *_users("a", "b", "c")]) == [1]
 
-    below_turns = [
-        {"role": MessageRole.USER, "content": "first"},
-        {
-            "role": MessageRole.TOOL,
-            "name": "heavy_tool",
-            "tool_call_id": "call_below_turns",
-            "content": "x" * EVICTION_SIZE_THRESHOLD,
-        },
-        {"role": MessageRole.USER, "content": "second"},
-        {"role": MessageRole.USER, "content": "third"},
-    ]
-    evict_stale_tool_results(below_turns)
-    assert not below_turns[1]["content"].startswith("[Evicted ")
-
-    at_boundary = [
-        {"role": MessageRole.USER, "content": "first"},
-        {
-            "role": MessageRole.TOOL,
-            "name": "heavy_tool",
-            "tool_call_id": "call_at_boundary",
-            "content": "x" * EVICTION_SIZE_THRESHOLD,
-        },
-        {"role": MessageRole.USER, "content": "second"},
-        {"role": MessageRole.USER, "content": "third"},
-        {"role": MessageRole.USER, "content": "fourth"},
-    ]
-    evict_stale_tool_results(at_boundary)
-    assert at_boundary[1]["content"].startswith("[Evicted ")
+    unsequenced = _heavy_result("c", full)
+    del unsequenced[SEQ_KEY]
+    assert stale_tool_results([*_users("first"), unsequenced, *_users("a", "b", "c")]) == []
 
 
 def test_active_eviction_stub_matches_only_current_tool_call() -> None:
@@ -210,7 +169,62 @@ def test_active_eviction_stub_matches_only_current_tool_call() -> None:
     assert is_active_eviction_stub(artifact_history, "cr_123456abcdef") is False
 
 
-def test_eviction_emits_governed_metrics_without_tenant_or_identifiers(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_replay_keeps_a_covered_result_stubbed_when_it_is_no_longer_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a regenerate that removes later turns makes a covered result replay in full."""
+    monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
+    history = [*_users("first"), _heavy_result("call_young", "x" * EVICTION_SIZE_THRESHOLD), *_users("regenerated")]
+    assert stale_tool_results(history) == []
+
+    replay_tool_result_evictions(history, _RESULT_SEQ)
+
+    assert history[1]["content"].startswith("[Evicted heavy_tool result.")
+
+
+class _RecordingWatermark:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None, int]] = []
+
+    async def __call__(self, conversation_id: str, scope_key: str | None, through_seq: int) -> None:
+        self.calls.append((conversation_id, scope_key, through_seq))
+
+
+async def _compaction_batch(history: list[dict], monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, int]]:
+    watermark = _RecordingWatermark()
+    monkeypatch.setattr(ConversationService, "advance_tool_result_eviction_watermark", watermark)
+    await evict_tool_results_for_compaction(
+        history,
+        conversation_id="conv_batch",
+        scope_key=None,
+        model="openai/gpt-5.4",
+        memory_manager=ConversationMemoryManager(),
+        compaction_forced=True,
+    )
+    return watermark.calls
+
+
+@pytest.mark.asyncio
+async def test_batch_watermark_stops_below_a_younger_result_with_a_lower_seq(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a batch's watermark covers a result that is not stale yet, which would later stub it
+    without a batch decision."""
+    monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
+    payload = "x" * EVICTION_SIZE_THRESHOLD
+    history = [
+        *_users("first"),
+        _heavy_result("call_old", payload, seq=2),
+        _heavy_result("call_late", payload, seq=9),
+        *_users("second", "third"),
+        _heavy_result("call_young", payload, seq=5),
+        *_users("fourth"),
+    ]
+
+    assert await _compaction_batch(history, monkeypatch) == [("conv_batch", None, 2)]
+    assert history[1]["content"].startswith("[Evicted ")
+    assert history[2]["content"] == payload
+    assert history[5]["content"] == payload
+
+
+@pytest.mark.asyncio
+async def test_batch_emits_governed_metrics_without_tenant_or_identifiers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
     increments: list[tuple[str, list[str] | None, dict[str, object]]] = []
     histograms: list[tuple[str, float, list[str] | None, dict[str, object]]] = []
@@ -218,36 +232,18 @@ def test_eviction_emits_governed_metrics_without_tenant_or_identifiers(monkeypat
         hydration_retention,
         "safe_increment",
         lambda metric, tags=None, **kwargs: increments.append((metric, tags, kwargs)),
-        raising=False,
     )
     monkeypatch.setattr(
         hydration_retention,
         "safe_histogram",
         lambda metric, value, tags=None, **kwargs: histograms.append((metric, value, tags, kwargs)),
-        raising=False,
     )
+    history = [*_users("first"), _heavy_result("call_private", "x" * EVICTION_SIZE_THRESHOLD), *_users("a", "b", "c")]
 
-    history = [
-        {"role": MessageRole.USER, "content": "first"},
-        {
-            "role": MessageRole.TOOL,
-            "name": "heavy_tool",
-            "tool_call_id": "call_private",
-            "content": "x" * EVICTION_SIZE_THRESHOLD,
-        },
-        {"role": MessageRole.USER, "content": "second"},
-        {"role": MessageRole.USER, "content": "third"},
-        {"role": MessageRole.USER, "content": "fourth"},
-    ]
-
-    evict_stale_tool_results(history)
+    await _compaction_batch(history, monkeypatch)
 
     assert increments == [
-        (
-            "context_ledger.events",
-            ["decision:eviction", "outcome:applied"],
-            {"include_tenant": False},
-        )
+        ("context_ledger.events", ["decision:eviction", "outcome:applied"], {"include_tenant": False})
     ]
     assert histograms == [
         (
@@ -259,26 +255,15 @@ def test_eviction_emits_governed_metrics_without_tenant_or_identifiers(monkeypat
     ]
 
 
-def test_metrics_failure_never_changes_eviction(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_metrics_failure_never_changes_a_batch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_registry, "is_evictable", _heavy_tool_is_evictable)
 
     def _metrics_failure(*_args, **_kwargs):
         raise RuntimeError("metrics unavailable")
 
     monkeypatch.setattr("framework.observability.metrics.MetricsClient.get", _metrics_failure)
-    history = [
-        {"role": MessageRole.USER, "content": "first"},
-        {
-            "role": MessageRole.TOOL,
-            "name": "heavy_tool",
-            "tool_call_id": "call_metrics_down",
-            "content": "x" * EVICTION_SIZE_THRESHOLD,
-        },
-        {"role": MessageRole.USER, "content": "second"},
-        {"role": MessageRole.USER, "content": "third"},
-        {"role": MessageRole.USER, "content": "fourth"},
-    ]
+    history = [*_users("first"), _heavy_result("call_down", "x" * EVICTION_SIZE_THRESHOLD), *_users("a", "b", "c")]
 
-    evict_stale_tool_results(history)
-
+    assert await _compaction_batch(history, monkeypatch) == [("conv_batch", None, _RESULT_SEQ)]
     assert history[1]["content"].startswith("[Evicted ")

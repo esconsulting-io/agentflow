@@ -33,8 +33,9 @@ from config import settings as config
 from framework.agents.hydration_retention import (
     EVICTION_SIZE_THRESHOLD,
     HYDRATION_TTL_USER_TURNS,
-    evict_stale_tool_results,
+    replay_tool_result_evictions,
 )
+from framework.agents.message_seq import SEQ_KEY
 from framework.attachments.ingestion import ingest_file
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.context.tool_context import clear_context
@@ -573,7 +574,7 @@ async def test_a_view_evicted_in_an_earlier_turn_leaves_the_current_view_on_disp
                 }
             ],
         },
-        {"role": "tool", "name": "view_file", "tool_call_id": "earlier_view", "content": earlier_content},
+        {"role": "tool", "name": "view_file", "tool_call_id": "earlier_view", "content": earlier_content, SEQ_KEY: 3},
         {"role": "assistant", "content": "Every ledger line is audited."},
     ]
     for turn in range(HYDRATION_TTL_USER_TURNS - 1):
@@ -583,7 +584,7 @@ async def test_a_view_evicted_in_an_earlier_turn_leaves_the_current_view_on_disp
     )
 
     async with tenant_context(world.tenant):
-        assert evict_stale_tool_results(history).evicted == 1
+        replay_tool_result_evictions(history, evicted_through_seq=3)
     assert history[2]["content"].startswith("[Evicted view_file result.")
 
     request = await _dispatch(world, history)

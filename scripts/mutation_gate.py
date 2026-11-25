@@ -297,8 +297,9 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M14-artifact-ids-eviction",
         "framework/agents/hydration_retention.py",
-        'history[idx] = {**message, "content": _build_stub(tool_name, call_id, artifact_ids=artifact_ids)}',
-        'history[idx] = {**message, "content": _build_stub(tool_name, call_id)}',
+        'return {**message, "content": _build_stub(message["name"], message["tool_call_id"], '
+        "artifact_ids=artifact_ids)}",
+        'return {**message, "content": _build_stub(message["name"], message["tool_call_id"])}',
         "Eviction stubs silently drop server-validated artifact references from tool results.",
         ("tests/unit/framework/test_hydration_retention_build_stub.py",),
     ),
@@ -332,20 +333,6 @@ MUTATIONS: tuple[Mutation, ...] = (
                 "test_sub_agent_history_without_tenant_skips_cache",
             ),
         )
-    ),
-    Mutation(
-        "M17-replay-decay-counter",
-        "framework/agents/history_rebuilder.py",
-        "            f'<replay_enrichment_omitted reason=\"stale_history\" '\n"
-        "            f'ttl_user_turns=\"{_history_replay_enrichment_ttl_user_turns()}\">'",
-        "            f'<replay_enrichment_omitted reason=\"stale_history\" '\n"
-        "            f'user_turns_after=\"0\" '\n"
-        "            f'ttl_user_turns=\"{_history_replay_enrichment_ttl_user_turns()}\">'",
-        "A changing age counter makes every already-decayed history prefix look newly changed on rebuild.",
-        (
-            "tests/unit/framework/test_history_cache_migration.py::"
-            "test_warm_delta_ages_old_enrichment_once_with_stable_structural_version",
-        ),
     ),
     Mutation(
         "M18-guard-skips-remeasure",

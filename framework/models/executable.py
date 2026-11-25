@@ -16,7 +16,7 @@ from enum import Enum
 import os
 import sys
 import time
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
@@ -218,6 +218,19 @@ class EventMetadata:
         return replace(self, additional_data=additional_data)
 
 
+@dataclass(frozen=True, slots=True)
+class HistoryRewrite:
+    """A change to already-sent history that the next model request in this scope follows.
+
+    ``kind`` is ``compaction`` when a compaction rewrote the request (eviction in the
+    same window folds into it), otherwise ``eviction``. ``removed_tokens`` counts
+    the tokens the change removed from the request as the model receives it.
+    """
+
+    kind: Literal["eviction", "compaction"]
+    removed_tokens: int
+
+
 @dataclass
 class ExecutionContext:
     """
@@ -305,6 +318,12 @@ class ExecutionContext:
     # execution. Tool-executor compaction reads this so the per-call token
     # ceiling applies even when no per-execute ``model`` override is passed.
     active_model: str | None = field(default=None)
+    # The history change the next recorded model request follows; read once by
+    # the usage recorder for that request.
+    history_rewrite: HistoryRewrite | None = field(default=None)
+    # Set when an eviction batch stubbed tool results since the last model
+    # request; the next request drops the provider's response chain once.
+    tool_results_evicted: bool = field(default=False)
 
     def __post_init__(self):
         if self.initial_seq is not None:
@@ -325,6 +344,28 @@ class ExecutionContext:
         dispatching a sub-agent.
         """
         return ExecutionType.AGENT if self.depth == 0 else ExecutionType.SUB_AGENT
+
+    def note_history_rewrite(self, kind: Literal["eviction", "compaction"], removed_tokens: int) -> None:
+        """Record a history change for the next model request, folding it into one not yet recorded."""
+        if kind == "eviction":
+            self.tool_results_evicted = True
+        pending = self.history_rewrite
+        if pending is not None:
+            kind = "compaction" if "compaction" in (kind, pending.kind) else "eviction"
+            removed_tokens += pending.removed_tokens
+        self.history_rewrite = HistoryRewrite(kind=kind, removed_tokens=removed_tokens)
+
+    def take_history_rewrite(self) -> HistoryRewrite | None:
+        """Return the history change the current model request follows, and clear it."""
+        rewrite = self.history_rewrite
+        self.history_rewrite = None
+        return rewrite
+
+    def take_tool_results_evicted(self) -> bool:
+        """Return whether an eviction batch ran since the last model request, and clear it."""
+        evicted = self.tool_results_evicted
+        self.tool_results_evicted = False
+        return evicted
 
     def next_seq(self) -> int:
         """Get the next sequence number and increment the counter.

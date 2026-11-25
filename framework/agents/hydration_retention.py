@@ -1,28 +1,34 @@
-"""Evict stale tool-result payloads from in-memory conversation history.
+"""Evict stale tool-result payloads from in-memory conversation history, in batches.
 
-For tools that declare ``evictable=True`` on their ``@tool`` decorator (and
-sub-agents declared with ``@sub_agent``, which default to evictable), a response
-that has aged past ``HYDRATION_TTL_USER_TURNS`` real user turns and is at least
-``EVICTION_SIZE_THRESHOLD`` characters has its inlined payload replaced with a
-stub. Those two constants are the only statement of the thresholds — prose that
-repeats their values drifts the moment one is tuned. The underlying source
-(cache row, skill table, KB index, file) is unchanged, so the model can re-fetch
-on demand. The audit trail (``conversation_parts`` and the timeline UI) is never
-mutated.
+A tool result is *stale* when its tool declares ``evictable=True`` on its ``@tool``
+decorator (sub-agents declared with ``@sub_agent`` default to evictable), it is at
+least ``EVICTION_SIZE_THRESHOLD`` characters, ``HYDRATION_TTL_USER_TURNS`` or more
+real user turns follow it, and it is not a cached-tool summary. Evicting replaces
+its inlined payload with a stub naming ``get_cached_result``; the underlying source
+(cache row, skill table, KB index, file) and the audit trail (``conversation_parts``
+and the timeline UI) are never mutated.
 
-Rewriting the local history is only half of the saving on a provider that chains turns
-server-side: the payload also has to leave the provider's stored state.
-``EvictionOutcome.newly_evicted`` counts the results that aged out on this pass, and
-``Agent._do`` drops the response chain once for them, so the next request sends the
-slimmed history in full and the provider stores that instead.
+Replacing a result changes every byte after it, so every token from that point to
+the end of the request leaves the provider's prompt cache. Each history scope (the
+root conversation, or one delegated sub-agent scope) therefore persists a single
+watermark: every stale result whose source seq is at or below it replays as a stub,
+and every other result replays in full, so a replayed turn renders the same bytes
+on every request until the next batch. The watermark advances only at the start of
+a user turn, when the batch pays for the cache it breaks, and at compaction, which
+rewrites the request anyway. A batch evicts every pending stale result at once.
 """
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from decimal import Decimal
 import json
-from typing import Any, NamedTuple
+from typing import Any, Literal
 
 from framework.agents.conversation_memory import ConversationMemoryManager
+from framework.agents.message_seq import message_seq
 from framework.database.connection import get_current_tenant
+from framework.llm._prompt_cache import history_cache_ttl_seconds
+from framework.llm.model_registry import get_canonical_model_id, get_model_spec
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import (
     CACHED_TOOL_RESULT_KEY,
@@ -32,6 +38,7 @@ from framework.models.enums import (
 )
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.registry import tool_registry
+from framework.services.conversation_service import ConversationService
 from framework.tools.result_serialization import tool_result_artifact_ids
 
 logger = get_logger()
@@ -39,7 +46,28 @@ logger = get_logger()
 HYDRATION_TTL_USER_TURNS = 3
 EVICTION_SIZE_THRESHOLD = 5000
 
+# A turn-start batch must remove at least this many tokens, and at least this
+# fraction of the tokens it forces the provider to re-process after the earliest
+# evicted result. Models whose cached reads cost at most
+# ``LOW_CACHED_READ_PRICE_RATIO`` of their input price save less per later
+# request, so they require the larger fraction.
+EVICTION_MIN_REMOVED_TOKENS = 20_000
+EVICTION_RESENT_FRACTION = Decimal("0.5")
+EVICTION_RESENT_FRACTION_LOW_READ_PRICE = Decimal("1.0")
+LOW_CACHED_READ_PRICE_RATIO = Decimal("0.05")
+
 _STUB_MARKER = "[Evicted "
+
+EvictionTrigger = Literal["removable_tokens", "cache_expired", "compaction"]
+
+
+@dataclass(frozen=True, slots=True)
+class EvictionBatch:
+    """One batch that advanced a scope's watermark."""
+
+    trigger: EvictionTrigger
+    evicted: int
+    removed_tokens: int
 
 
 def _build_stub(tool_name: str, call_id: str, *, artifact_ids: list[str] | None = None) -> str:
@@ -98,58 +126,18 @@ def counts_as_user_turn(message: dict[str, Any]) -> bool:
     return not ConversationMemoryManager._is_system_event_message(message)
 
 
-class EvictionOutcome(NamedTuple):
-    """What one eviction pass did.
-
-    ``newly_evicted`` counts only the results that crossed the TTL on this pass. Every
-    pass re-evicts what it evicted before -- each turn rebuilds history from the durable
-    originals -- so this is the only count that says the model's view just changed.
-    """
-
-    evicted: int
-    newly_evicted: int
-    newly_evicted_chars: int
-
-
-def evict_stale_tool_results(
-    history: list[dict[str, Any]],
-) -> EvictionOutcome:
-    """Rewrite evictable tool-response payloads separated from the tail by
-    ``HYDRATION_TTL_USER_TURNS`` or more user turns. The list is mutated in
-    place; the matching message dicts are replaced with new dicts so callers
-    that share references to the originals (e.g. the cached history snapshot
-    in ``history_rebuilder``) are unaffected. Idempotent.
+def evictable_tool_results(history: list[dict[str, Any]]) -> list[int]:
+    """Return the positions of tool results that eviction may stub and that still carry their payload.
 
     Evictability resolves against global decorator-registered tools, sub-agents
     declared with ``@sub_agent``, and the active tenant's user-created tools.
     The active tenant is read from the request contextvar (set by Auth0
     middleware); when no tenant is set — unit tests, scripts — only global
-    tools and sub-agents are checked.
+    tools and sub-agents are checked. A result without a durable source seq is
+    never evictable: no watermark can record it.
     """
-    if not history:
-        return EvictionOutcome(0, 0, 0)
-
     tenant_id = get_current_tenant()
-    # Ages advance only on a real user turn, and ``Agent._do`` appends that turn
-    # immediately before calling here. So when history ends on one, a result at exactly
-    # ``HYDRATION_TTL_USER_TURNS`` crossed the TTL on this pass and an older one crossed
-    # it on an earlier pass; when it does not, every age is what the previous pass
-    # already saw and nothing is new. Calling something new when it is not costs a
-    # full-history request every turn, so anything unproven counts as not new.
-    last_message = history[-1]
-    clock_advanced = isinstance(last_message, dict) and counts_as_user_turn(last_message)
-    evicted = 0
-    newly_evicted = 0
-    newly_evicted_chars = 0
-
-    user_turn_suffix_counts = [0] * len(history)
-    running = 0
-    for idx in reversed(range(len(history))):
-        user_turn_suffix_counts[idx] = running
-        message = history[idx]
-        if isinstance(message, dict) and counts_as_user_turn(message):
-            running += 1
-
+    evictable: list[int] = []
     for idx, message in enumerate(history):
         if not isinstance(message, dict):
             continue
@@ -163,31 +151,107 @@ def evict_stale_tool_results(
         if isinstance(message.get(CACHED_TOOL_RESULT_KEY), dict) and message[CACHED_TOOL_RESULT_KEY]:
             continue
         content = message.get("content")
-        if not isinstance(content, str):
-            continue
-        if content.startswith(_STUB_MARKER):
+        if not isinstance(content, str) or content.startswith(_STUB_MARKER):
             continue
         if len(content) < EVICTION_SIZE_THRESHOLD:
-            continue
-        user_turns_after = user_turn_suffix_counts[idx]
-        if user_turns_after < HYDRATION_TTL_USER_TURNS:
             continue
         call_id = message.get("tool_call_id")
         if not isinstance(call_id, str) or not call_id:
             continue
+        if message_seq(message) is None:
+            continue
+        evictable.append(idx)
+    return evictable
 
-        try:
-            serialized_payload = json.loads(content)
-        except json.JSONDecodeError:
-            artifact_ids = None
-        else:
-            artifact_ids = tool_result_artifact_ids(serialized_payload)
-        payload_size_bytes = len(content.encode("utf-8"))
-        history[idx] = {**message, "content": _build_stub(tool_name, call_id, artifact_ids=artifact_ids)}
-        evicted += 1
-        if clock_advanced and user_turns_after == HYDRATION_TTL_USER_TURNS:
-            newly_evicted += 1
-            newly_evicted_chars += len(content)
+
+def stale_tool_results(history: list[dict[str, Any]]) -> list[int]:
+    """Return the evictable results that ``HYDRATION_TTL_USER_TURNS`` or more real user turns follow."""
+    user_turns_after = [0] * len(history)
+    running = 0
+    for idx in reversed(range(len(history))):
+        user_turns_after[idx] = running
+        message = history[idx]
+        if isinstance(message, dict) and counts_as_user_turn(message):
+            running += 1
+    return [idx for idx in evictable_tool_results(history) if user_turns_after[idx] >= HYDRATION_TTL_USER_TURNS]
+
+
+def _pending_tool_results(history: list[dict[str, Any]]) -> list[int]:
+    """Stale results a batch can evict without its watermark covering a result that is not stale.
+
+    The watermark is a seq threshold, so a batch stops below the lowest seq of any
+    evictable result that is still too young.
+    """
+    stale = stale_tool_results(history)
+    stale_set = set(stale)
+    young_seqs = [message_seq(history[idx]) for idx in evictable_tool_results(history) if idx not in stale_set]
+    lowest_young = min((seq for seq in young_seqs if seq is not None), default=None)
+    return [
+        idx
+        for idx in stale
+        if lowest_young is None or (seq := message_seq(history[idx])) is not None and seq < lowest_young
+    ]
+
+
+def _stubbed(message: dict[str, Any]) -> dict[str, Any]:
+    content = message["content"]
+    try:
+        serialized_payload = json.loads(content)
+    except json.JSONDecodeError:
+        artifact_ids = None
+    else:
+        artifact_ids = tool_result_artifact_ids(serialized_payload)
+    return {**message, "content": _build_stub(message["name"], message["tool_call_id"], artifact_ids=artifact_ids)}
+
+
+def replay_tool_result_evictions(history: list[dict[str, Any]], evicted_through_seq: int | None) -> None:
+    """Stub every evictable result at or below the scope's watermark, in place, whatever its age.
+
+    A batch only advances the watermark over results that were stale, so replay
+    depends on the persisted parts and the watermark alone: a result never returns
+    to full content, and none is stubbed without a batch.
+
+    Matching message dicts are replaced with new dicts, so callers sharing the
+    originals (e.g. the cached history snapshot in ``history_rebuilder``) are
+    unaffected. Idempotent.
+    """
+    if evicted_through_seq is None:
+        return
+    for idx in evictable_tool_results(history):
+        seq = message_seq(history[idx])
+        if seq is not None and seq <= evicted_through_seq:
+            history[idx] = _stubbed(history[idx])
+
+
+def _cached_read_price_is_low(model: str) -> bool:
+    """Whether the catalog prices this model's cached input at most ``LOW_CACHED_READ_PRICE_RATIO`` of input.
+
+    A model with no published cached-input price has no cheaper cached read.
+    """
+    spec = get_model_spec(model)
+    rates = spec.cost_per_1k_tokens if spec is not None else None
+    if rates is None:
+        return False
+    cached = rates.get("cached")
+    uncached = rates.get("input")
+    if cached is None or uncached is None or uncached <= 0:
+        return False
+    return cached / uncached <= LOW_CACHED_READ_PRICE_RATIO
+
+
+async def _apply_batch(
+    history: list[dict[str, Any]],
+    evicted_history: list[dict[str, Any]],
+    pending: list[int],
+    *,
+    conversation_id: str,
+    scope_key: str | None,
+    trigger: EvictionTrigger,
+    removed_tokens: int,
+) -> EvictionBatch:
+    through_seq = max(seq for idx in pending if (seq := message_seq(history[idx])) is not None)
+    await ConversationService.advance_tool_result_eviction_watermark(conversation_id, scope_key, through_seq)
+    for idx in pending:
         safe_increment(
             "context_ledger.events",
             tags=["decision:eviction", "outcome:applied"],
@@ -195,16 +259,120 @@ def evict_stale_tool_results(
         )
         safe_histogram(
             "context_ledger.evicted_payload_bytes",
-            float(payload_size_bytes),
+            float(len(history[idx]["content"].encode("utf-8"))),
             tags=["decision:eviction", "outcome:applied"],
             include_tenant=False,
         )
-        log_data: dict[str, Any] = {
-            "tool_name": tool_name,
-            "tool_call_id": call_id,
-            "evicted_after_user_turns": user_turns_after,
-            "payload_size_bytes": payload_size_bytes,
-        }
-        logger.info("Evicting stale tool-result hydration from history", data=log_data)
+        history[idx] = evicted_history[idx]
+    logger.info(
+        "Evicted a batch of stale tool results from history",
+        event="hydration_retention.batch_evicted",
+        data={
+            "conversation_id": conversation_id,
+            "scope_key": scope_key,
+            "trigger": trigger,
+            "evicted_results": len(pending),
+            "evicted_through_seq": through_seq,
+            "removed_tokens": removed_tokens,
+        },
+    )
+    return EvictionBatch(trigger=trigger, evicted=len(pending), removed_tokens=removed_tokens)
 
-    return EvictionOutcome(evicted, newly_evicted, newly_evicted_chars)
+
+async def evict_tool_results_at_turn_start(
+    history: list[dict[str, Any]],
+    *,
+    conversation_id: str,
+    scope_key: str | None,
+    model: str,
+    memory_manager: ConversationMemoryManager,
+) -> EvictionBatch | None:
+    """Replay the scope's evictions, then evict every pending stale result if a batch pays.
+
+    ``history`` must end with the turn's new user message. Token counts are what
+    ``model`` receives: each tool result fitted to its budget, then counted with the
+    memory manager's tokenizer. A batch runs when any of these holds:
+
+    - the request is over the compaction trigger, so compaction is about to rewrite it;
+    - the tokens it removes reach ``max(EVICTION_MIN_REMOVED_TOKENS, fraction × A)``,
+      where ``A`` is every token re-sent from the earliest evicted result to the end
+      of the evicted history;
+    - the provider's history cache has expired: more than the model's history cache
+      TTL has passed, on the database clock, since the conversation last dispatched
+      a request to this model. The dispatch ledger is conversation-wide, so another
+      scope's requests to the same model count as warming it. Models without a
+      published TTL never take this branch.
+    """
+    if not evictable_tool_results(history):
+        return None
+    evicted_through_seq = await ConversationService.get_tool_result_eviction_watermark(conversation_id, scope_key)
+    replay_tool_result_evictions(history, evicted_through_seq)
+    pending = _pending_tool_results(history)
+    if not pending:
+        return None
+
+    evicted_history = list(history)
+    for idx in pending:
+        evicted_history[idx] = _stubbed(history[idx])
+    sent_tokens = await memory_manager.count_sent_history_tokens(history, model=model)
+    removed_tokens = sent_tokens - await memory_manager.count_sent_history_tokens(evicted_history, model=model)
+    batch_args: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "scope_key": scope_key,
+        "removed_tokens": removed_tokens,
+    }
+
+    _context_window, compaction_trigger_tokens = memory_manager.config.compaction_limit_for(model)
+    if sent_tokens > compaction_trigger_tokens:
+        return await _apply_batch(history, evicted_history, pending, trigger="compaction", **batch_args)
+
+    resent_tokens = await memory_manager.count_sent_history_tokens(evicted_history[pending[0] :], model=model)
+    fraction = EVICTION_RESENT_FRACTION_LOW_READ_PRICE if _cached_read_price_is_low(model) else EVICTION_RESENT_FRACTION
+    if removed_tokens >= max(EVICTION_MIN_REMOVED_TOKENS, fraction * resent_tokens):
+        return await _apply_batch(history, evicted_history, pending, trigger="removable_tokens", **batch_args)
+
+    ttl_seconds = history_cache_ttl_seconds(model)
+    if ttl_seconds is not None:
+        # The dispatch ledger records the model under the same identity.
+        dispatched_model = get_canonical_model_id(model) or model
+        idle_seconds = await ConversationService.seconds_since_last_model_dispatch(conversation_id, dispatched_model)
+        if idle_seconds is not None and idle_seconds > ttl_seconds:
+            return await _apply_batch(history, evicted_history, pending, trigger="cache_expired", **batch_args)
+    return None
+
+
+async def evict_tool_results_for_compaction(
+    history: list[dict[str, Any]],
+    *,
+    conversation_id: str,
+    scope_key: str | None,
+    model: str,
+    memory_manager: ConversationMemoryManager,
+    compaction_forced: bool,
+) -> EvictionBatch | None:
+    """Evict every pending stale result before a compaction rewrites the request.
+
+    ``history`` is the run's working history, whose earlier evictions were
+    replayed at turn start. Unless the caller forces compaction, the batch runs
+    only when the history is over the compaction trigger, which is when the
+    memory manager compacts it.
+    """
+    pending = _pending_tool_results(history)
+    if not pending:
+        return None
+    sent_tokens = await memory_manager.count_sent_history_tokens(history, model=model)
+    _context_window, compaction_trigger_tokens = memory_manager.config.compaction_limit_for(model)
+    if not compaction_forced and sent_tokens <= compaction_trigger_tokens:
+        return None
+    evicted_history = list(history)
+    for idx in pending:
+        evicted_history[idx] = _stubbed(history[idx])
+    return await _apply_batch(
+        history,
+        evicted_history,
+        pending,
+        conversation_id=conversation_id,
+        scope_key=scope_key,
+        trigger="compaction",
+        removed_tokens=sent_tokens - await memory_manager.count_sent_history_tokens(evicted_history, model=model),
+    )

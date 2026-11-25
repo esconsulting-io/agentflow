@@ -17,7 +17,6 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.agents.message_seq import SEQ_KEY
 from framework.citations.authority import authority_from_metadata, response_source_hint, search_source_hint
@@ -38,7 +37,7 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
-from framework.prompts.system_context import escape_context_body, wrap_turn_context
+from framework.prompts.system_context import wrap_turn_context
 from framework.prompts.utils import xml_attr
 from framework.services.child_notice_receipts import attach_child_notice_result
 from framework.services.conversation_service import ConversationService
@@ -57,8 +56,6 @@ from framework.tools.result_serialization import (
 )
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.shared_cache import SharedCache
-from framework.vision.attachment_images import attachment_image_parts
-from framework.vision.types import VISION_FILE_TYPES
 
 logger = get_logger()
 
@@ -157,7 +154,7 @@ def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
     ``extra_metadata[CACHED_TOOL_RESULT_KEY]`` for ``cache=`` tools. Both
     rebuild scopes render that payload in place of the full ``output_data`` and
     re-attach it to the rebuilt message as a sidecar, so
-    ``evict_stale_tool_results`` leaves the summary — and the ``cr_`` cache
+    tool-result eviction leaves the summary — and the ``cr_`` cache
     reference inside it — intact. An empty dict is not a summary and falls
     through to the full-output rendering.
     """
@@ -191,8 +188,8 @@ def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 11
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 10
+_HISTORY_CACHE_SCHEMA_VERSION = 12
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 11
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -401,176 +398,6 @@ def stamp_user_message(message: dict[str, Any], started_at: Any) -> None:
     # String / None / anything else — coerce to str and prepend.
     body = content or ""
     message["content"] = f"{anchor}\n\n{body}" if body else anchor
-
-
-def _is_real_user_part(part: Any) -> bool:
-    if getattr(part, "part_type", None) != "user":
-        return False
-    raw_extra = getattr(part, "extra_metadata", None)
-    if not raw_extra:
-        extra = {}
-    elif isinstance(raw_extra, dict):
-        extra = raw_extra
-    else:
-        logger.warning(
-            "Conversation part extra_metadata is not a dict; treating it as empty",
-            data={
-                "part_id": getattr(part, "part_id", getattr(part, "id", "?")),
-                "extra_metadata_type": type(raw_extra).__name__,
-            },
-        )
-        extra = {}
-    return not (extra.get("injected") and extra.get("message_kind") == "parent_agent_message")
-
-
-def _part_age_key(part: Any) -> tuple[str, Any]:
-    for attr in ("seq", "part_id", "id", "call_id"):
-        value = getattr(part, attr, None)
-        if value is not None:
-            return (attr, value)
-    logger.warning(
-        "Conversation part is missing identity; using object identity for user turn age",
-        data={
-            "part_type": getattr(part, "part_type", "?"),
-            "call_id": getattr(part, "call_id", None),
-        },
-    )
-    return ("object", id(part))
-
-
-def _history_replay_enrichment_ttl_user_turns() -> int:
-    return settings.HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS
-
-
-def _summarize_replayed_enrichment_omission(
-    enrichment_data: dict[str, Any],
-) -> str:
-    lines: list[str] = []
-    names_refetch_tool = False
-
-    archival = enrichment_data.get("archival_recall")
-    if isinstance(archival, dict) and archival.get("count"):
-        lines.append(f"- archival_memory: {archival['count']} match(es) omitted; use recall_memory.")
-        names_refetch_tool = True
-
-    conversation = enrichment_data.get("conversation_recall")
-    if isinstance(conversation, dict) and conversation.get("count"):
-        lines.append(f"- past_conversations: {conversation['count']} match(es) omitted; use search_past_conversations.")
-        names_refetch_tool = True
-
-    kb_results = enrichment_data.get("kb_results")
-    if isinstance(kb_results, dict):
-        kb_ids = [escape_context_body(str(kb_id)) for kb_id in kb_results.get("kb_ids", []) if kb_id]
-        total = kb_results.get("total")
-        included = kb_results.get("included")
-        details = []
-        if kb_ids:
-            details.append(f"kb_ids={', '.join(kb_ids)}")
-        if included is not None:
-            details.append(f"included={included}")
-        if total is not None:
-            details.append(f"total={total}")
-        suffix = f" ({'; '.join(details)})" if details else ""
-        lines.append(f"- retrieved_knowledge: KB payload omitted{suffix}; use retrieval.")
-        names_refetch_tool = True
-
-    attachments = enrichment_data.get("attachments")
-    if isinstance(attachments, list) and attachments:
-        rendered_documents: list[str] = []
-        rendered_images: list[str] = []
-        for attachment in attachments:
-            if not isinstance(attachment, dict):
-                continue
-            file_id = attachment.get("file_id")
-            filename = attachment.get("filename")
-            file_type = attachment.get("file_type")
-            parts = []
-            if file_id:
-                parts.append(f"file_id={file_id}")
-            if filename:
-                parts.append(f"filename={filename}")
-            if file_type:
-                parts.append(f"file_type={file_type}")
-            if parts:
-                rendered = "; ".join(escape_context_body(str(part)) for part in parts)
-                (rendered_images if file_type in VISION_FILE_TYPES else rendered_documents).append(rendered)
-        if rendered_documents:
-            lines.append(
-                f"- attached_document: excerpts omitted ({' | '.join(rendered_documents)}); use read_attachment."
-            )
-        if rendered_images:
-            lines.append(
-                f"- attached_image: description omitted ({' | '.join(rendered_images)}); if the image is not shown "
-                "with this message, view it with view_file(source=<file_id>)."
-            )
-        if not rendered_documents and not rendered_images:
-            lines.append("- attached_document: excerpts omitted; use read_attachment.")
-        names_refetch_tool = True
-
-    entities = enrichment_data.get("entities")
-    if isinstance(entities, list) and entities:
-        rendered_entities: list[str] = []
-        for entity in entities:
-            if not isinstance(entity, dict):
-                continue
-            system = entity.get("system")
-            entity_type = entity.get("type")
-            entity_id = entity.get("id")
-            name = entity.get("name")
-            parts = []
-            if system:
-                parts.append(f"system={system}")
-            if entity_type:
-                parts.append(f"type={entity_type}")
-            if entity_id:
-                parts.append(f"id={entity_id}")
-            if name:
-                parts.append(f"name={name}")
-            if parts:
-                rendered_entities.append("; ".join(escape_context_body(str(part)) for part in parts))
-        if rendered_entities:
-            lines.append(
-                f"- resolved_mention: payload omitted; identities preserved ({' | '.join(rendered_entities)})."
-            )
-
-    # The mention bullet names no tool, so the header directive must point at
-    # get_mention_context when it is the only bullet rendered.
-    directive = (
-        "Use the named tools to re-fetch current context if needed."
-        if names_refetch_tool or not lines
-        else "Re-resolve mentions via get_mention_context if needed."
-    )
-    lines = [
-        (
-            f'<replay_enrichment_omitted reason="stale_history" '
-            f'ttl_user_turns="{_history_replay_enrichment_ttl_user_turns()}">'
-        ),
-        f"Historical retrieval/reminder payloads for this user turn were omitted from replay. {directive}",
-        *lines,
-        "</replay_enrichment_omitted>",
-    ]
-    return wrap_turn_context("\n".join(lines))
-
-
-def _decay_replayed_user_enrichment(
-    raw_content: Any,
-    enrichment_data: dict[str, Any],
-    image_parts: list[dict[str, Any]],
-) -> Any:
-    stub = _summarize_replayed_enrichment_omission(enrichment_data)
-    if isinstance(raw_content, list):
-        # Multipart content is the raw user message. Keep it intact and append
-        # the omission stub as a text part so vision/file parts remain visible
-        # while stale enrichment payloads stay dropped.
-        return [
-            *raw_content,
-            {"type": "text", "text": stub},
-            *(part for part in image_parts if part not in raw_content),
-        ]
-    body = "" if raw_content is None else str(raw_content)
-    text = f"{body.rstrip()}\n\n{stub}" if body.strip() else stub
-    # Uploaded images stay in history until compaction drops the turn; only their text enrichment decays.
-    return [{"type": "text", "text": text}, *image_parts] if image_parts else text
 
 
 # ---------------------------------------------------------------------------
@@ -1118,7 +945,6 @@ class _HistoryRebuilder:
 
         # Populated during _scope_parts
         self._scoped_parts: list[Any] = []
-        self._user_turns_after_by_part_identity: dict[tuple[str, Any], int] = {}
 
         # Populated during _index_request_response_pairs
         self._request_parts_by_call_id: dict[str, Any] = {}
@@ -1126,7 +952,6 @@ class _HistoryRebuilder:
 
         # Pre-process
         self._scope_parts(all_parts)
-        self._index_real_user_turn_ages()
 
     # -- Stage 1: scope -------------------------------------------------------
 
@@ -1182,15 +1007,6 @@ class _HistoryRebuilder:
             scoped = _chronological_sort(children_by_parent.get(self._parent_call_id, []))
 
         self._scoped_parts = scoped
-
-    def _index_real_user_turn_ages(self) -> None:
-        running = 0
-        for part in reversed(self._scoped_parts):
-            if not _is_real_user_part(part):
-                continue
-            part_age_key = _part_age_key(part)
-            self._user_turns_after_by_part_identity[part_age_key] = running
-            running += 1
 
     # -- Stage 2: index request/response pairs --------------------------------
 
@@ -1550,11 +1366,6 @@ class _HistoryRebuilder:
 
     def _append_user_message(self, part: Any) -> None:
         enrichment_data = part.enrichment_data if isinstance(part.enrichment_data, dict) else {}
-        has_persisted_turn_input = TURN_INPUT_ENRICHMENT_KEY in enrichment_data
-        is_real_user_part = _is_real_user_part(part)
-        user_turns_after = (
-            self._user_turns_after_by_part_identity.get(_part_age_key(part), 0) if is_real_user_part else 0
-        )
         try:
             replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
         except (ValueError, TypeError, KeyError):
@@ -1563,20 +1374,7 @@ class _HistoryRebuilder:
                 data={"conversation_id": self._conversation_id, "part_id": getattr(part, "part_id", "?")},
             )
             replay_content = None
-        if (
-            has_persisted_turn_input
-            and is_real_user_part
-            # ``user_turns_after`` counts strictly newer real user turns. A
-            # TTL of 3 keeps ages 0, 1, and 2; age 3 and older are stale.
-            and user_turns_after > (_history_replay_enrichment_ttl_user_turns() - 1)
-        ):
-            user_content = _decay_replayed_user_enrichment(
-                part.content,
-                enrichment_data,
-                attachment_image_parts(replay_content),
-            )
-        else:
-            user_content = replay_content if replay_content is not None else (part.content or "")
+        user_content = replay_content if replay_content is not None else (part.content or "")
         message: dict[str, Any] = {"role": MessageRole.USER, "content": user_content}
         attach_child_notice_result(message, part)
         stamp_user_message(message, part.started_at)
@@ -2178,7 +1976,7 @@ def build_sub_agent_scoped_history(
                     "content": format_tool_response_content(response),
                 }
                 # Same sidecar the root rebuild attaches: it marks the content as
-                # an already-compact cached summary so ``evict_stale_tool_results``
+                # an already-compact cached summary so tool-result eviction
                 # does not replace it (and its ``cr_`` reference) with a stub.
                 cached = _cached_tool_result_summary(response)
                 if cached is not None:

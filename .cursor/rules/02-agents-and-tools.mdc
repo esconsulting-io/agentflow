@@ -111,12 +111,14 @@ Sub-agent invocations satisfy the tool-protocol surface but bypass the `register
 their full response stays inlined in the parent's `conversation_history` until bulk compaction. `@sub_agent` now
 defaults `evictable=True`; the per-class flag is recorded by `tool_registry.register_sub_agent_evictability(name,
 evictable)` in a dedicated `_sub_agent_evictability` map (kept outside `_tools_by_name` so the system-tool DB
-sync does not insert sub-agents into the `tools` table). `framework/agents/hydration_retention.py::evict_stale_tool_results`
+sync does not insert sub-agents into the `tools` table). `framework/agents/hydration_retention.py::stale_tool_results`
 calls a single `tool_registry.is_evictable(name, tenant_id)` that resolves global decorator tools, sub-agent flags,
-and the active tenant's user-created tools; payloads ≥ `EVICTION_SIZE_THRESHOLD` bytes that are separated from the
-tail by ≥ `HYDRATION_TTL_USER_TURNS` user turns are replaced with `"[Evicted <tool_name> result. To re-fetch, call
-get_cached_result with cache_id='<call_id>']"`. The audit trail (`conversation_parts` and timeline UI) is never
-mutated, and the sub-agent context block in `prompts/static/25-sub_agent_context/PROMPT.md` reminds sub-agents to
+and the active tenant's user-created tools; payloads ≥ `EVICTION_SIZE_THRESHOLD` characters that are separated from
+the tail by ≥ `HYDRATION_TTL_USER_TURNS` user turns are stale. Stale results are evicted in batches — at a run's start
+when the removed tokens pay for the cache they break or the provider cache already expired, and at compaction — and
+each history scope persists a watermark so evicted results replay as `"[Evicted <tool_name> result. To re-fetch, call
+get_cached_result with cache_id='<call_id>']"` on every later request. The audit trail (`conversation_parts` and
+timeline UI) is never mutated, and the sub-agent context block in `prompts/static/25-sub_agent_context/PROMPT.md` reminds sub-agents to
 keep their final response focused.
 
 ### Response Personalization

@@ -20,7 +20,7 @@ from framework.agents.history_rebuilder import (
     get_sub_agent_scoped_history_cached,
     serialize_tool_call_arguments,
 )
-from framework.agents.hydration_retention import evict_stale_tool_results
+from framework.agents.hydration_retention import evict_tool_results_for_compaction
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.batch.job_store import (
@@ -2474,7 +2474,6 @@ class ToolExecutor:
                         SEQ_KEY: min(batch.tool_request_part_seqs.values()),
                     }
 
-                evict_stale_tool_results(context.conversation_history)
                 history_rebuild_span.result["tool_result_count"] = len(batch.tool_results)
         except (Exception, asyncio.CancelledError):
             for trace_event in history_rebuild_phase_events:
@@ -2542,15 +2541,32 @@ class ToolExecutor:
                 label="Manage tool-turn history",
                 input_data={"message_count": len(context.conversation_history or [])},
             ) as history_span:
+                history_model = batch.params.model or context.active_model
+                history_before_memory = context.conversation_history or []
+                if (
+                    history_model is not None
+                    and context.conversation_id is not None
+                    and (not is_sub_agent or checkpoint_scope_key is not None)
+                ):
+                    eviction = await evict_tool_results_for_compaction(
+                        history_before_memory,
+                        conversation_id=context.conversation_id,
+                        scope_key=checkpoint_scope_key,
+                        model=history_model,
+                        memory_manager=self.memory_manager,
+                        compaction_forced=False,
+                    )
+                    if eviction is not None:
+                        context.note_history_rewrite("eviction", eviction.removed_tokens)
                 context.conversation_history = await self.memory_manager.manage_conversation_history(
-                    context.conversation_history or [],
+                    history_before_memory,
                     conversation_id=context.conversation_id,
                     persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
                     checkpoint_scope_key=checkpoint_scope_key,
                     allow_background_cold_start=proactive_compaction,
                     parent_call_id=context.call_id if is_sub_agent else None,
                     root_call_id=context.root_call_id,
-                    active_model=batch.params.model or context.active_model,
+                    active_model=history_model,
                     trigger_reason="context_usage_threshold" if proactive_compaction else None,
                     on_background_summarization_scheduled=(
                         _mark_background_compaction_scheduled if proactive_compaction else None
@@ -2559,6 +2575,14 @@ class ToolExecutor:
                     trace_parent_call_id=history_span.call_id,
                 )
                 history_span.result["message_count"] = len(context.conversation_history)
+                if history_model is not None and context.conversation_history is not history_before_memory:
+                    context.note_history_rewrite(
+                        "compaction",
+                        await self.memory_manager.count_sent_history_tokens(history_before_memory, model=history_model)
+                        - await self.memory_manager.count_sent_history_tokens(
+                            context.conversation_history, model=history_model
+                        ),
+                    )
         except HistoryBudgetExceeded as exc:
             for trace_event in _drain_dispatch_phase_events(context, memory_trace_recorder, history_phase_events):
                 yield trace_event

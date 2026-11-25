@@ -18,7 +18,7 @@ from framework.agents.history_rebuilder import (
     REASONING_PROVENANCE_LEGACY_MISSING,
     build_sub_agent_scoped_history,
 )
-from framework.agents.hydration_retention import evict_stale_tool_results
+from framework.agents.hydration_retention import stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
@@ -1412,7 +1412,7 @@ def test_scoped_rebuilt_cached_summary_survives_hydration_eviction(monkeypatch):
     # the marker, so the assertion below is not vacuous.
     assert len(original_content) >= 5000
 
-    assert evict_stale_tool_results(history).evicted == 0
+    assert stale_tool_results(history) == []
 
     surviving = next(m for m in history if m["role"] == "tool")
     assert surviving["content"] == original_content

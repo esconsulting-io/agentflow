@@ -216,6 +216,7 @@ from framework.models.enums import (
     MessageRole,
     RetryStrategy,
 )
+from framework.models.executable import ExecutionContext
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
     annotate_llmobs_span,
@@ -3690,6 +3691,14 @@ async def record_llm_usage_event(
     if metadata is not None and type(metadata) is not dict:
         raise ValueError(f"record_llm_usage payload 'metadata' must be a dict, got {type(metadata).__name__}")
     event_metadata = dict(metadata) if metadata is not None else {}
+    if isinstance(context, ExecutionContext):
+        # A failed request leaves the rewrite for the request that follows it.
+        history_rewrite = context.take_history_rewrite() if success else context.history_rewrite
+        event_metadata["history_rewrite"] = (
+            {"kind": history_rewrite.kind, "removed_tokens": history_rewrite.removed_tokens}
+            if history_rewrite is not None
+            else {"kind": "none", "removed_tokens": 0}
+        )
     usage_event = LlmUsageOutboxPayload(
         usage_event_key=usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
         created_at=event_created_at

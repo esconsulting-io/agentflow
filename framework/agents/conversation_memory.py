@@ -691,6 +691,12 @@ class ConversationMemoryManager:
         """
         return await asyncio.to_thread(self._history_tokens, messages, model)
 
+    async def count_sent_history_tokens(self, messages: list[dict[str, Any]], *, model: str) -> int:
+        """Count ``messages`` as ``model`` receives them, after fitting each tool result to its budget."""
+        return await self.count_history_tokens(
+            await self.fit_tool_messages_to_model(messages, model=model), model=model
+        )
+
     async def count_outbound_context_tokens(
         self,
         messages: list[dict[str, Any]],

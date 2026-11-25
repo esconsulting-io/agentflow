@@ -685,7 +685,6 @@ class Settings(BaseSettings):
     AGENTFLOW_RUNTIME_SESSION_AUDIENCE: str | None = None
     AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS: int = 3600
     AGENTFLOW_RUNTIME_SESSION_SCOPES: str | None = None
-    HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS: int = 3
     AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES: Annotated[int, Field(gt=0, le=256 * 1024 * 1024)] = 64 * 1024 * 1024
 
     # KB semantic search over the shared pgvector HNSW indexes
@@ -822,13 +821,6 @@ class Settings(BaseSettings):
         if len(set(hosts)) != len(hosts):
             raise ValueError("HTML_CANVAS_IMAGE_HOSTS lists a host more than once")
         return hosts
-
-    @field_validator("HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS")
-    @classmethod
-    def _validate_history_replay_enrichment_ttl(cls, value: int) -> int:
-        if value <= 0:
-            raise ValueError("HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS must be greater than zero")
-        return value
 
 
 LOCAL_DEVELOPMENT_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
