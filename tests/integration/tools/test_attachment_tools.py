@@ -631,6 +631,7 @@ async def test_edit_file_cannot_reach_another_users_attachment(world: World) -> 
 async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: World) -> None:
     """Fails when MainAgent's executor runs a call replayed from a pre-split conversation, answers a re-issued
     read_file without its replacement call or a re-issued weather call without saying no weather tool replaces it,
+    answers a re-issued create_artifact_for_review / validate_artifact without naming their replacement path,
     keeps a TOOL_RETIRED redirect for the deleted list_directory / list_knowledge_bases, drops read_file's history
     evictability, or makes stored weather results evictable."""
     stored_cursor = (
@@ -648,6 +649,8 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "call_list_kbs": ("list_knowledge_bases", {}),
         "call_weather": ("get_current_weather", {"location": "Boston, Massachusetts, US"}),
         "call_forecast": ("get_weather_forecast", {"location": "Boston, Massachusetts, US", "units": "metric"}),
+        "call_review": ("create_artifact_for_review", {"artifact_type": "draft_email", "content": {"to": "a@b.c"}}),
+        "call_validate": ("validate_artifact", {"definition": {"mdx": {"source": "", "catalog_id": "basic"}}}),
     }
     async with tenant_context(world.tenant):
         set_full_context_fixture(bearer_token=None, tenant_id=world.tenant, user_id=_U1)
@@ -683,6 +686,8 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "call_list_kbs": "ValueError",
         "call_weather": "TOOL_RETIRED",
         "call_forecast": "TOOL_RETIRED",
+        "call_review": "TOOL_RETIRED",
+        "call_validate": "TOOL_RETIRED",
     }
     for call_id in ("call_read_file", "call_read_kb", "call_read_workspace"):
         assert results[call_id]["error_message"] == (
@@ -706,7 +711,26 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
             "otherwise tell the user live weather is unavailable."
         ),
     }
-    retired_call_ids = ("call_read_file", "call_read_kb", "call_read_workspace", "call_weather", "call_forecast")
+    assert {call_id: results[call_id]["error_message"] for call_id in ("call_review", "call_validate")} == {
+        "call_review": (
+            "create_artifact_for_review was retired. Call create_artifact(artifact_type, content) with the complete "
+            "artifact content; a type that requires review opens its review request when saved. Pass the returned "
+            "artifact_id to wait_for_artifact_response."
+        ),
+        "call_validate": (
+            "validate_artifact was retired. Emit the complete draft_artifact_renderer tag; the server validates it "
+            "when saving and returns any errors to fix."
+        ),
+    }
+    retired_call_ids = (
+        "call_read_file",
+        "call_read_kb",
+        "call_read_workspace",
+        "call_weather",
+        "call_forecast",
+        "call_review",
+        "call_validate",
+    )
     assert all(results[call_id]["retryable"] is False for call_id in retired_call_ids)
     assert [tool_registry.get_tool(name) for name in ("list_directory", "list_knowledge_bases")] == [None, None]
     assert tool_registry.is_evictable("read_file") is True

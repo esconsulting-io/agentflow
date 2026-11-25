@@ -15,9 +15,9 @@ GOAL_AUTONOMY_METADATA_KEY = "autonomy"
 
 _ARTIFACT_REPLACEMENTS = MappingProxyType(
     {
-        "send_email": "create a draft_email with create_artifact_for_review",
-        "create_meeting": "create a draft_meeting_invite with create_artifact_for_review",
-        "send_slack_message": "create a draft_slack_message with create_artifact_for_review",
+        "send_email": "create a draft_email with create_artifact",
+        "create_meeting": "create a draft_meeting_invite with create_artifact",
+        "send_slack_message": "create a draft_slack_message with create_artifact",
     }
 )
 

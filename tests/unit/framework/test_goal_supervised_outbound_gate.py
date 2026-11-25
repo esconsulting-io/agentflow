@@ -126,7 +126,7 @@ async def test_supervised_unattended_send_fails_before_execution_or_approval(
     assert len(errors) == 1
     message = errors[0].content["error_message"]
     assert "draft_email" in message
-    assert "create_artifact_for_review" in message
+    assert "create_artifact" in message
     assert "wait_for_artifact_response" in message
     assert "Present that same artifact_id" in message
     assert executed == []

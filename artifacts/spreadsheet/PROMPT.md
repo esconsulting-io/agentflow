@@ -1,4 +1,4 @@
-Create a workbook with `create_artifact(artifact_type="spreadsheet", content=...)` after loading this spec. Inputs:
+Create a workbook by emitting one `<spreadsheet>` tag whose body is a single JSON object, after loading this spec. Inputs:
 
 ```json
 {"title":"Revenue model","sheets":[{"name":"Forecast","cells":{"A1":{"value":"Units","bold":true},"B1":{"value":10},"A2":{"value":"Unit price"},"B2":{"value":25,"number_format":"$#,##0.00"},"A3":{"value":"Revenue","bold":true},"B3":{"formula":"=B1*B2","number_format":"$#,##0.00","bold":true}}}]}

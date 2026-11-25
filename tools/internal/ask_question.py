@@ -206,9 +206,9 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
         "restate the questions in your reply. Set wait_for_answer=false for an optional question whose answer "
         "would improve the result but does not block it: it returns at once {status: pending, message}; state "
         "your assumption, keep working, and the answer arrives later as a question_answered system event. "
-        "In an active goal, ask through checkpoint_goal(ask_user) when "
-        "you have it; to have the user review a draft, use create_artifact_for_review; tool approvals are "
-        "requested automatically, so never ask for them here."
+        "In an active goal, ask through checkpoint_goal(ask_user) when you have it; to have the user review a "
+        "draft, use create_artifact and wait_for_artifact_response; tool approvals are requested automatically, "
+        "so never ask for them here."
     ),
     show_prompt_to_user=True,
 )

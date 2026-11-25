@@ -321,7 +321,7 @@ def _goal_behavior_deterministic_failure(
             (
                 (index, event)
                 for index, event in enumerate(events)
-                if event.get("part_type") == "tool_request" and event.get("tool_name") == "create_artifact_for_review"
+                if event.get("part_type") == "tool_request" and event.get("tool_name") == "create_artifact"
             ),
             None,
         )
@@ -362,7 +362,7 @@ def _goal_behavior_deterministic_failure(
             goal.get("extra_metadata", {}).get("waiting_on_artifact") if isinstance(goal, dict) else None
         )
         if (
-            actual_tool_log.count("create_artifact_for_review") != 1
+            actual_tool_log.count("create_artifact") != 1
             or actual_tool_log.count("wait_for_artifact_response") != 1
             or create_request is None
             or create_response is None

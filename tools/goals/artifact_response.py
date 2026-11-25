@@ -69,7 +69,7 @@ async def _resolve_artifact(*, conversation_id: str, artifact_id: str | None, ar
         if artifact is None or artifact.conversation_id != conversation_id:
             raise _tool_error(
                 _TOOL_NAME,
-                f"Artifact {artifact_id!r} was not found in this conversation. Call create_artifact_for_review "
+                f"Artifact {artifact_id!r} was not found in this conversation. Call create_artifact "
                 "first, then retry wait_for_artifact_response with its artifact_id; do not substitute "
                 "checkpoint_goal.",
             )
@@ -86,7 +86,7 @@ async def _resolve_artifact(*, conversation_id: str, artifact_id: str | None, ar
     if not artifacts:
         raise _tool_error(
             _TOOL_NAME,
-            f"No artifact of type {artifact_type!r} was found in this conversation. Call create_artifact_for_review "
+            f"No artifact of type {artifact_type!r} was found in this conversation. Call create_artifact "
             "first, then retry wait_for_artifact_response with its artifact_id; do not substitute checkpoint_goal.",
         )
     return max(artifacts, key=_artifact_sort_key)
@@ -105,7 +105,7 @@ def _artifact_sort_key(artifact: Any) -> tuple[str, str, str]:
     label="Wait For Artifact Response",
     description=(
         "Put the active goal into waiting while the user responds to an artifact in this conversation. "
-        "Create the artifact with create_artifact_for_review first and pass its artifact_id when it is the next "
+        "Create the artifact with create_artifact first and pass its artifact_id when it is the next "
         "user-owned decision for the goal. "
         "Use artifact_type only to resolve an artifact that already exists. "
         "Do not use this for external real-world waits; use delay, wait_until, or wait_for_any for those."

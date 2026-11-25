@@ -1,8 +1,7 @@
 # Waterfall chart
 
 Shows how a starting value becomes a final value through signed steps: one horizontal bar per row, positive steps
-in one color and negative steps in another. Create it only when it is assigned to your agent, as one self-closing
-tag or with `create_artifact(artifact_type="waterfall_chart", content={...})`.
+in one color and negative steps in another. Create it only when it is assigned to your agent, as one self-closing tag.
 
 Bound to a cached dataset by `ref` (the exact `cr_…` cache ID a tool returned in this conversation):
 

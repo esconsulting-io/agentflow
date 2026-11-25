@@ -412,6 +412,7 @@ class TenantToolState:
                               SELECT 1 FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
                                   AS desired(agent_id text, tool_id uuid)
                               WHERE desired.agent_id = at.agent_id AND desired.tool_id = at.tool_id)
+                        RETURNING at.agent_id
                     """),
                     {
                         "active_names": list(active_tool_names),
@@ -419,7 +420,15 @@ class TenantToolState:
                         "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
                     },
                 )
-                reassignments_pruned = result.rowcount or 0
+                pruned_rows = result.fetchall()
+                reassignments_pruned = len(pruned_rows)
+                pruned_agent_ids = sorted({row.agent_id for row in pruned_rows})
+                if pruned_agent_ids:
+                    # A pruned seed row may name a tool a capability of that agent still requires; re-grant it
+                    # in this transaction so the agent never commits a state without it.
+                    from framework.services.agent_tool_requirements import sync_agent_tool_requirements
+
+                    await sync_agent_tool_requirements(db, agent_ids=pruned_agent_ids, session=session)
 
                 # --- Prune system tools removed from code ---
                 tools_pruned = 0

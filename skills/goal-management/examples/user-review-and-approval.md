@@ -15,7 +15,7 @@ Situation:
 
 Correct next step:
 
-- Call `create_artifact_for_review` with the complete artifact content, then use `wait_for_artifact_response` with its returned artifact id.
+- Call `create_artifact` with the complete artifact content, then use `wait_for_artifact_response` with its returned artifact id.
 - Present that same id in `<artifact ref="..." />` so the review action and visible draft cannot diverge.
 - Do not also create a `checkpoint_goal` review request; the artifact wait owns that state.
 - Tell the user exactly what decision is needed.

@@ -138,7 +138,7 @@ async def test_wait_for_artifact_response_missing_type_teaches_create_then_retry
         )
 
     message = str(exc_info.value)
-    assert "create_artifact_for_review" in message
+    assert "create_artifact" in message
     assert "wait_for_artifact_response" in message
     assert "checkpoint_goal" in message
 
@@ -180,7 +180,7 @@ async def test_wait_for_artifact_response_rejects_artifact_from_other_conversati
 
     message = str(exc_info.value)
     assert "was not found in this conversation" in message
-    assert "create_artifact_for_review" in message
+    assert "create_artifact" in message
     record_checkpoint.assert_not_awaited()
 
 

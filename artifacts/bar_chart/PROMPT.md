@@ -1,6 +1,6 @@
 # Bar chart
 
-Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<bar_chart>...</bar_chart>`, or use `create_artifact(artifact_type="bar_chart", content={...})`. Do not emit partial JSON or a raw HTML/Markdown substitute.
+Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<bar_chart>...</bar_chart>`. Do not emit partial JSON or a raw HTML/Markdown substitute.
 
 ```xml
 <bar_chart>{"rows": [{"category": "A", "count": 3}], "label_key": "category", "series": [{"key": "count", "label": "Count"}]}</bar_chart>
@@ -29,4 +29,4 @@ At most 12 annotations. Event/range labels are 1–40 plain-text characters, wit
 
 ## JSON body quoting
 
-Inside the XML wrapper, emit a JSON object body and JSON-escape literal angle brackets in string values as `\u003c` and `\u003e`; an embedded closing tag must not terminate the outer artifact. These escapes decode back to the exact original text. Do not HTML-entity-escape a JSON body: `&lt;` would remain those literal characters. HTML entity escaping belongs only to XML attributes. With `create_artifact`/`update_artifact` JSON objects, pass natural strings; there is no XML wrapper to escape.
+Inside the XML wrapper, emit a JSON object body and JSON-escape literal angle brackets in string values as `\u003c` and `\u003e`; an embedded closing tag must not terminate the outer artifact. These escapes decode back to the exact original text. Do not HTML-entity-escape a JSON body: `&lt;` would remain those literal characters. HTML entity escaping belongs only to XML attributes. With `update_artifact` JSON objects, pass natural strings; there is no XML wrapper to escape.

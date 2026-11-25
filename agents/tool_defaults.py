@@ -12,6 +12,7 @@ Capability-required tools are not listed here: the resource dependency graph
 (``framework/services/agent_tool_requirements.py``) grants baseline conversation,
 attachment and mention tools to every agent, sub-agent controls to parents,
 ``message_parent`` to children, KB/skill/artifact loaders to their consumers,
+``create_artifact`` to holders of a capability that needs an artifact id mid-turn,
 and goal runtime tools to active goal runs.
 """
 
@@ -21,7 +22,6 @@ from framework.extensions.contributions import extension_contribution_registry
 _DEFAULT_AGENT_TOOLS = frozenset(
     {
         "ask_question",
-        "create_artifact",
         "delete_wiki",
         "edit_wiki",
         "forget_memory",
@@ -76,8 +76,8 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     },
     "DefaultSubAgent": _DEFAULT_AGENT_TOOLS,
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
-    # small set of context and validation tools: search and read conversations, load
-    # artifact specs and skills, validate A2MDX drafts, search the web/wiki for
+    # small set of context tools: search and read conversations, load
+    # artifact specs and skills, search the web/wiki for
     # reference material, and recall memory. Knowledge-base tools come from
     # the dependency graph once a KB is assigned to it. It MUST NOT
     # receive tools that can render or write artifacts (no html_canvas /
@@ -94,7 +94,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "search_current_conversation",
             "search_past_conversations",
             "search_web",
-            "validate_artifact",
         }
     ),
     # The council is an internal tool implementation, not a normal delegated

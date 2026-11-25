@@ -44,11 +44,11 @@ def resource_dependencies() -> ResourceGraph:
     required_skills=...)``); an artifact names the tools and skills it needs
     (``@artifact(required_tools=..., required_skills=...)``); a skill's own
     ``required_tools`` / ``required_artifacts`` / ``required_skills`` live on
-    its catalog row.
+    its catalog row. An artifact that accepts attachments needs ``create_artifact``.
     """
     from framework.artifacts.defaults import get_artifact_defaults
     from framework.registry import tool_registry
-    from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME
+    from framework.tools.catalog import ARTIFACT_CREATOR_TOOL_NAME, ARTIFACT_LOADER_TOOL_NAME
 
     graph: ResourceGraph = {}
 
@@ -68,6 +68,9 @@ def resource_dependencies() -> ResourceGraph:
         add(ref, {("skill", name) for name in artifact.required_skills})
         if artifact.llm_authored:
             add(ref, {("tool", ARTIFACT_LOADER_TOOL_NAME)})
+        # Outbound drafts attach other artifacts by id, which only create_artifact returns within the turn.
+        if artifact.accepts_attachments:
+            add(ref, {("tool", ARTIFACT_CREATOR_TOOL_NAME)})
     return graph
 
 

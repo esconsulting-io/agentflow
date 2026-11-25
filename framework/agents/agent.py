@@ -226,7 +226,7 @@ from framework.streaming.artifact_middleware import (
     ArtifactMiddleware,
     supersede_streamed_artifacts,
 )
-from framework.tools.catalog import MCP_RESOURCE_TOOL_NAMES
+from framework.tools.catalog import ARTIFACT_CREATOR_TOOL_NAME, MCP_RESOURCE_TOOL_NAMES
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import (
@@ -1252,7 +1252,11 @@ class Agent(PromptMixin, Executable):
             required_run_tools = run_tool_names(
                 kwargs.get("request_context"), configured_retrieval_mode=self.config.retrieval_mode
             )
-            agent = await self.with_runtime_tool_catalog() if required_run_tools else self
+            agent = (
+                await self.with_runtime_tool_catalog()
+                if required_run_tools or self._structured_output(kwargs.get("response_format"))
+                else self
+            )
             from framework.services.agent_chat_runtime import derive_run_status_from_events, settle_conversation_run
             from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
             from framework.utils.kwargs_utils import build_call_id
@@ -1672,6 +1676,10 @@ class Agent(PromptMixin, Executable):
         return {
             "reflection": self.config.enable_reflection,
         }
+
+    def _structured_output(self, response_format: dict[str, Any] | None) -> bool:
+        """Whether the run answers with a response_format, which bypasses inline artifact tags."""
+        return response_format is not None or self.config.llm_config.get("response_format") is not None
 
     def _resolve_selected_tool_definitions(
         self,
@@ -4558,6 +4566,21 @@ class Agent(PromptMixin, Executable):
                 omit_unavailable_producers=selected_tools is None,
             )
             request_context_result["artifact_type_count"] = len(allowed_artifact_types)
+            # Structured output bypasses inline artifact tags, so a run that may author artifacts and made no
+            # explicit tool selection is offered create_artifact as its only creation path.
+            if (
+                selected_tools is None
+                and allowed_artifact_types
+                and self._structured_output(response_format)
+                and ARTIFACT_CREATOR_TOOL_NAME not in allowed_tool_names
+                and self._run_tool_candidates
+                and ARTIFACT_CREATOR_TOOL_NAME in self._run_tool_candidates
+            ):
+                cached_tools = [
+                    *cached_tools,
+                    *self.tool_manager.get_filtered_tool_definitions(tool_filter=[ARTIFACT_CREATOR_TOOL_NAME]),
+                ]
+                allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             runtime_resources = get_runtime_resources()
             if runtime_resources is not None and runtime_resources.unavailable_tool_names:
                 cached_tools = [

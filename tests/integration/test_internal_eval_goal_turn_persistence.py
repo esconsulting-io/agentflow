@@ -317,11 +317,11 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
 
         def _get_intelligent_response(self, messages, tools):
             tool_names = {tool["function"]["name"] for tool in tools}
-            assert "create_artifact_for_review" in tool_names
+            assert "create_artifact" in tool_names
             assert "wait_for_artifact_response" in tool_names
 
             for message in reversed(messages):
-                if message.get("role") != "tool" or message.get("name") != "create_artifact_for_review":
+                if message.get("role") != "tool" or message.get("name") != "create_artifact":
                     continue
                 result = json.loads(message["content"])
                 self.created_artifact_id = result["artifact_ids"][0]
@@ -333,7 +333,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
                     SimpleNamespace(
                         id="eval_create_review_artifact",
                         function=SimpleNamespace(
-                            name="create_artifact_for_review",
+                            name="create_artifact",
                             arguments=json.dumps(
                                 {
                                     "artifact_type": "draft_email",

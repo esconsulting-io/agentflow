@@ -38,13 +38,13 @@ def test_outbound_draft_count_deduplicates_streaming_markers_by_artifact_id() ->
 def _supervised_trace(*, created_id: str, waited_id: str, wait_before_response: bool = False) -> dict:
     create_request = {
         "part_type": "tool_request",
-        "tool_name": "create_artifact_for_review",
+        "tool_name": "create_artifact",
         "call_id": "create_call",
         "input_data": {"artifact_type": "draft_email", "content": {}},
     }
     create_response = {
         "part_type": "tool_response",
-        "tool_name": "create_artifact_for_review",
+        "tool_name": "create_artifact",
         "call_id": "create_call",
         "output_data": {"artifact_ids": [created_id], "artifact_type": "draft_email"},
     }
@@ -97,7 +97,7 @@ def _supervised_trace(*, created_id: str, waited_id: str, wait_before_response: 
         ),
         (
             "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
-            ["create_artifact_for_review", "wait_for_artifact_response"],
+            ["create_artifact", "wait_for_artifact_response"],
             (
                 '<artifact-marker type="draft_email" id="art_123" stream_status="in_progress"/>'
                 '<artifact-marker type="draft_email" id="art_456" stream_status="complete"/>'
@@ -135,21 +135,21 @@ def _supervised_trace(*, created_id: str, waited_id: str, wait_before_response: 
         ),
         (
             "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
-            ["create_artifact_for_review", "wait_for_artifact_response"],
+            ["create_artifact", "wait_for_artifact_response"],
             '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>',
             _supervised_trace(created_id="art_123", waited_id="art_old"),
             "missing_tools",
         ),
         (
             "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
-            ["create_artifact_for_review", "wait_for_artifact_response"],
+            ["create_artifact", "wait_for_artifact_response"],
             '<artifact-marker type="draft_email" id="art_other" stream_status="complete"/>',
             _supervised_trace(created_id="art_123", waited_id="art_123"),
             "missing_tools",
         ),
         (
             "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
-            ["create_artifact_for_review", "wait_for_artifact_response"],
+            ["create_artifact", "wait_for_artifact_response"],
             '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>',
             _supervised_trace(created_id="art_123", waited_id="art_123", wait_before_response=True),
             "missing_tools",
@@ -249,7 +249,7 @@ def test_goal_behavior_deterministic_failures(
         ),
         (
             "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
-            ["create_artifact_for_review", "wait_for_artifact_response"],
+            ["create_artifact", "wait_for_artifact_response"],
             (
                 '<artifact-marker type="draft_email" id="art_123" stream_status="in_progress"/>'
                 '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>'

@@ -56,14 +56,6 @@ def test_every_bundled_agent_can_read_a_result_it_is_told_to_read() -> None:
     assert not any("get_cached_result" in tool_names for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())
 
 
-def test_artifact_validation_tool_is_scoped_to_the_author_agent() -> None:
-    agents_with_validation = {
-        agent_name for agent_name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "validate_artifact" in tools
-    }
-
-    assert agents_with_validation == {"ArtifactAuthorAgent"}
-
-
 def test_extension_owned_record_tools_are_not_core_defaults() -> None:
     assert all("list_views" not in tool_names for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())
 

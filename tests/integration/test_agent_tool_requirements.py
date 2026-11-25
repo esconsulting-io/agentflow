@@ -56,6 +56,8 @@ async def state(monkeypatch):
         "load_skill",
         "load_artifact_spec",
         "search_web",
+        "save_as_file",
+        "create_artifact",
     ]
     async with db.async_session_factory() as session:
         if not await session.scalar(text("SELECT id FROM skills WHERE name = 'planning'")):
@@ -222,6 +224,44 @@ async def test_artifact_loader_is_managed_and_removed_with_the_last_artifact(sta
         await db.replace_agent_assignments_in_session(session, root, artifact_ids=[])
         await session.commit()
     assert "load_artifact_spec" not in await assignments(db, root)
+
+
+async def test_create_artifact_is_granted_only_by_a_capability_that_needs_an_id_mid_turn(state):
+    """Fails when create_artifact is granted without a dependency, or a dependency stops granting it."""
+    db, root, _ = state
+    await sync_agent_tool_requirements(db, agent_ids=[root])
+    assert "create_artifact" not in await assignments(db, root)
+
+    await db.assign_tool_to_agent(root, await tool_id(db, "save_as_file"))
+    creator = (await assignments(db, root))["create_artifact"]
+    assert (creator.is_active, creator.assignment_source, creator.config["_required_by"]) == (
+        True,
+        "system_default",
+        ["Tool: save_as_file"],
+    )
+    await db.unassign_tool_from_agent(root, await tool_id(db, "save_as_file"))
+    assert "create_artifact" not in await assignments(db, root)
+
+    template_id = uuid4()
+    async with db.async_session_factory() as session:
+        session.add(
+            ArtifactModel(
+                id=template_id,
+                name=root,
+                label="Template",
+                description="fixture",
+                mdx_source="@surface fixture catalog=basic",
+                example_data={"rows": []},
+                supports_streaming=False,
+            )
+        )
+        await session.commit()
+    await attach_agent_resource_with_required_tools(db, root, resource_type="artifact", resource_id=str(template_id))
+    assert (await assignments(db, root))["create_artifact"].config["_required_by"] == ["Artifact templates"]
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, root, artifact_ids=[])
+        await session.commit()
+    assert "create_artifact" not in await assignments(db, root)
 
 
 async def test_missing_prerequisite_rolls_back_resource_attachment(state):

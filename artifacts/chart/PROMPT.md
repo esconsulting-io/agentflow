@@ -1,6 +1,6 @@
 # Combined chart
 
-Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<chart>...</chart>`, or use `create_artifact(artifact_type="chart", content={...})`. Do not emit partial JSON or a raw HTML/Markdown substitute.
+Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<chart>...</chart>`. Do not emit partial JSON or a raw HTML/Markdown substitute.
 
 ```xml
 <chart>{"title": "Revenue and target", "categories": ["Jan", "Feb"], "series": [{"name": "Revenue", "type": "bar", "data": [10, 12]}, {"name": "Target", "type": "line", "data": [11, 11]}]}</chart>
@@ -16,4 +16,4 @@ Mixed-chart percentages use 0–100 values (unlike dataset chart ratio formattin
 
 ## JSON body quoting
 
-Inside the XML wrapper, emit a JSON object body and JSON-escape literal angle brackets in string values as `\u003c` and `\u003e`; an embedded closing tag must not terminate the outer artifact. These escapes decode back to the exact original text. Do not HTML-entity-escape a JSON body: `&lt;` would remain those literal characters. HTML entity escaping belongs only to XML attributes. With `create_artifact`/`update_artifact` JSON objects, pass natural strings; there is no XML wrapper to escape.
+Inside the XML wrapper, emit a JSON object body and JSON-escape literal angle brackets in string values as `\u003c` and `\u003e`; an embedded closing tag must not terminate the outer artifact. These escapes decode back to the exact original text. Do not HTML-entity-escape a JSON body: `&lt;` would remain those literal characters. HTML entity escaping belongs only to XML attributes. With `update_artifact` JSON objects, pass natural strings; there is no XML wrapper to escape.

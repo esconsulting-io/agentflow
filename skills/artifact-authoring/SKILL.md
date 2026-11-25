@@ -23,11 +23,10 @@ the user must explicitly select Save artifact in the artifact-lab app.
    Otherwise draft immediately, inventing realistic example values and stating that assumption in one line.
 2. Read `references/a2mdx-grammar.md` before drafting. Pick the smallest useful set of named components, choose A2MDX components that match each value, and write a
   representative example data object whose flat keys back any `{{/key}}` interpolations.
-3. Call `validate_artifact` with the complete JSON object intended for the artifact body. If it returns errors, fix the
-   definition and call the tool again. Do not emit a draft until the exact final definition returns `valid: true`.
-4. Emit exactly one `draft_artifact_renderer` artifact using that call's `artifact_body_json` unchanged as the tag body.
+3. Emit exactly one `draft_artifact_renderer` artifact whose tag body is the complete JSON object.
    Omit `id` for a new draft so the server assigns it; on revision, include only the exact `art_` id from the existing
    draft instead of creating a second draft.
+4. The server validates the draft when saving it. If it reports errors, fix the reported fields and emit the draft again.
 
 ## Output contract
 

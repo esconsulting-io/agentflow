@@ -13,6 +13,7 @@ from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.artifacts.summarizers import get_summarizer
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.base import ConversationGrantData
 from framework.database.connection import get_async_session, get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
@@ -163,6 +164,7 @@ def _goal_runtime(*, call_id: str, conversation_id: str, user_id: str, agent_id:
     return build_tool_runtime_context(
         call_id=call_id,
         conversation_id=conversation_id,
+        message_id=f"msg_{call_id}",
         agent_id=agent_id,
         user_id=user_id,
         request_context=RuntimeContext(
@@ -211,7 +213,7 @@ async def test_supervised_goal_reply_send_becomes_threaded_review_draft(conversa
         conversation_id=conversation_id,
         user_id=user_id,
     )
-    assert "create a draft_email with create_artifact_for_review" in message
+    assert "create a draft_email with create_artifact" in message
     assert f"reply_to_email_id to {_REPLY_TARGET!r}" in message
     assert "reply_all to true" in message
 
@@ -219,11 +221,20 @@ async def test_supervised_goal_reply_send_becomes_threaded_review_draft(conversa
     await configured.bind_runtime_artifact_types(
         RuntimeContext(memory_enabled=True, goal_mode_active=True, goal_unattended=True, goal_autonomy="supervised")
     )
-    create_for_review = tool_registry.get_tool("create_artifact_for_review")
-    assert create_for_review is not None
+    await (await get_database()).upsert_conversation_grant(
+        ConversationGrantData(
+            conversation_id=conversation_id,
+            grantee_type="user",
+            grantee_id=user_id,
+            access_level="editor",
+            grant_source="direct_share",
+        )
+    )
+    create_artifact = tool_registry.get_tool("create_artifact")
+    assert create_artifact is not None
     events = [
         event
-        async for event in create_for_review.run(
+        async for event in create_artifact.run(
             input=json.dumps(
                 {
                     "artifact_type": "draft_email",
@@ -259,5 +270,5 @@ async def test_supervised_goal_new_send_has_no_reply_target_instruction(conversa
         user_id=canonical_test_user_id(conversation_id),
     )
 
-    assert "create a draft_email with create_artifact_for_review" in message
+    assert "create a draft_email with create_artifact" in message
     assert "reply_to_email_id" not in message

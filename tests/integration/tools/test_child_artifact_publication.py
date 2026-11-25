@@ -19,6 +19,7 @@ import pytest_asyncio
 from framework.artifacts import get_artifact as get_artifact_spec
 from framework.database.connection import get_database, tenant_context
 from framework.services.artifact_service import ArtifactService
+from framework.services.tool_service import ToolService
 from tests.integration.tools.background_children import (
     BackgroundChildren,
     ProviderCall,
@@ -85,6 +86,10 @@ async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children
         db = await get_database()
         report = await get_artifact_spec(db, "report")
         await db.assign_artifact(harness.agent_ids["ResearchAgent"], report.id)
+        # The child needs each report's id within its turn to present one of them, so it holds create_artifact.
+        creator = await ToolService.get_tool_by_name("create_artifact")
+        assert creator is not None
+        await db.assign_tool_to_agent(harness.agent_ids["ResearchAgent"], creator.id)
 
     await harness.root_turn("Have the research agent draft the Q3 report.")
     harness.assert_clean()

@@ -1,6 +1,6 @@
 # Donut chart
 
-Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<donut_chart>...</donut_chart>`, or use `create_artifact(artifact_type="donut_chart", content={...})`. Do not emit partial JSON or a raw HTML/Markdown substitute.
+Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<donut_chart>...</donut_chart>`. Do not emit partial JSON or a raw HTML/Markdown substitute.
 
 ```xml
 <donut_chart>{"rows": [{"category": "A", "count": 3}], "label_key": "category", "series": [{"key": "count", "label": "Count"}]}</donut_chart>
@@ -25,4 +25,4 @@ Chart percent values are fractions (0.25 displays as 25%); currency values keep 
 
 ## JSON body quoting
 
-Inside the XML wrapper, emit a JSON object body and JSON-escape literal angle brackets in string values as `\u003c` and `\u003e`; an embedded closing tag must not terminate the outer artifact. These escapes decode back to the exact original text. Do not HTML-entity-escape a JSON body: `&lt;` would remain those literal characters. HTML entity escaping belongs only to XML attributes. With `create_artifact`/`update_artifact` JSON objects, pass natural strings; there is no XML wrapper to escape.
+Inside the XML wrapper, emit a JSON object body and JSON-escape literal angle brackets in string values as `\u003c` and `\u003e`; an embedded closing tag must not terminate the outer artifact. These escapes decode back to the exact original text. Do not HTML-entity-escape a JSON body: `&lt;` would remain those literal characters. HTML entity escaping belongs only to XML attributes. With `update_artifact` JSON objects, pass natural strings; there is no XML wrapper to escape.

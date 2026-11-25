@@ -32,5 +32,5 @@ from framework.spreadsheets.models import SpreadsheetContent
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
-    """**Spreadsheet:** Create using create_artifact after loading this artifact's spec."""
+    """**Spreadsheet:** Create by emitting its `<spreadsheet>` tag after loading this artifact's spec."""
     return {"title": content.get("title", "Spreadsheet"), "subtitle": None}

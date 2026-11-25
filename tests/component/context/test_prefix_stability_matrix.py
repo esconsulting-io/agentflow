@@ -151,7 +151,7 @@ _TOOLS = [
             },
         },
     }
-    for name in ("lookup_record", "heavy_report", "create_artifact_for_review")
+    for name in ("lookup_record", "heavy_report", "create_artifact")
 ]
 
 

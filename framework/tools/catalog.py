@@ -22,6 +22,9 @@ TOOL_SOURCE_VALUES = frozenset(
 
 SKILL_LOADER_TOOL_NAME = "load_skill"
 ARTIFACT_LOADER_TOOL_NAME = "load_artifact_spec"
+# Inline content tags are the authoring path; this tool is granted only to capabilities that need a new
+# artifact's id within the same turn, to saved templates, and to runs whose structured output bypasses inline tags.
+ARTIFACT_CREATOR_TOOL_NAME = "create_artifact"
 # Agents that can call a connected MCP server can also read the resources it publishes.
 MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
 
@@ -33,7 +36,6 @@ MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
 NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
     {
         "ask_question",
-        "create_artifact",
         "delete_wiki",
         "edit_wiki",
         "forget_memory",
@@ -68,6 +70,7 @@ BASELINE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
 # adds ``load_skill`` for every tool that declares ``@tool(required_skills=...)``.
 TOOL_COMPANIONS: dict[str, tuple[str, ...]] = {
     "planning": ("update_plan",),
+    "save_as_file": (ARTIFACT_CREATOR_TOOL_NAME,),
     "retrieval": ("read_kb_document",),
 }
 GOAL_RUNTIME_TOOL_NAMES = GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}
@@ -77,6 +80,7 @@ RUN_RESOURCE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     SKILL_LOADER_TOOL_NAME: ("Run skills", "Active goal"),
     ARTIFACT_LOADER_TOOL_NAME: ("Run artifacts",),
     **dict.fromkeys(GOAL_RUNTIME_TOOL_NAMES, ("Active goal",)),
+    ARTIFACT_CREATOR_TOOL_NAME: ("Active goal",),
 }
 
 RESOURCE_REQUIRED_TOOL_LABELS: dict[str, tuple[str, ...]] = {

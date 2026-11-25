@@ -16,7 +16,6 @@ GOAL_STATE_TOOL_NAMES = frozenset(
         "delay",
         "wait_until",
         "wait_for_any",
-        "create_artifact_for_review",
         "wait_for_artifact_response",
         "search_workflow_events",
     }

@@ -18,6 +18,15 @@ _RETIRED_TOOL_MESSAGES = {
     ),
     "get_current_weather": _WEATHER_RETIRED_MESSAGE.format(tool_name="get_current_weather"),
     "get_weather_forecast": _WEATHER_RETIRED_MESSAGE.format(tool_name="get_weather_forecast"),
+    "create_artifact_for_review": (
+        "create_artifact_for_review was retired. Call create_artifact(artifact_type, content) with the complete "
+        "artifact content; a type that requires review opens its review request when saved. Pass the returned "
+        "artifact_id to wait_for_artifact_response."
+    ),
+    "validate_artifact": (
+        "validate_artifact was retired. Emit the complete draft_artifact_renderer tag; the server validates it "
+        "when saving and returns any errors to fix."
+    ),
     "model_election": (
         "model_election was retired. Use model_council(question, judgment_type=['vote'], options=[...]) for a "
         "tallied vote; add ballot_type='multi_choice' to let each member select several options, and pass "

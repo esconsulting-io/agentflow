@@ -187,7 +187,7 @@ Do not generate a replacement dataset merely to satisfy required fields. Do not 
 URLs or placeholder values. This default creation is one tool call, not a large XML response.
 For changes afterward, use read_artifact and update_artifact on the saved ID.
 
-For different authored data, supply complete content to create_artifact or emit exactly one raw `<{name}>` tag
+For different authored data, emit exactly one raw `<{name}>` tag
 whose body is a single valid JSON object containing runtime data only.
 Use exactly this envelope, replacing the example values with the requested data while keeping the same keys and JSON
 value types, except any component-owned row contracts below:

@@ -59,7 +59,7 @@ def _raise_loader_error(error_type: str, message: str, name: str) -> NoReturn:
     description=(
         "Return the full tag contract (required fields, attributes, examples) of an authored artifact type "
         "listed in <available_artifacts>, as markdown. Before first creating that type in a conversation, "
-        "load its spec, whether using a tag or create_artifact, inline rows or a cached-result ref. "
+        "load its spec, whether its data is inline rows or a cached-result ref. "
         "Pass name exactly as the <name> shown there; ARTIFACT_TYPE_NOT_FOUND lists the valid names. "
         "Not needed when that spec is already loaded, when merely presenting an existing art_ artifact, "
         "or for tool-produced types (ARTIFACT_TYPE_NOT_AUTHORED): for an HTML "

@@ -1,6 +1,7 @@
 """A tool deleted from code leaves stored conversations and tenant rows working.
 
-``convert_text_to_structured_data``, ``get_current_weather`` and ``get_weather_forecast`` were removed outright.
+``convert_text_to_structured_data``, ``get_current_weather``, ``get_weather_forecast``, ``create_artifact_for_review``
+and ``validate_artifact`` were removed outright.
 Conversations that called them must still rebuild into LLM history and render as a timeline, and boot tool sync
 must retire each catalog row: archive it as removed from code, delete seed-owned assignments, and keep user-owned
 rows inert.
@@ -30,7 +31,13 @@ from tests.fixtures.conversation_history import insert_historical_conversation_p
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-REMOVED_TOOLS = ("convert_text_to_structured_data", "get_current_weather", "get_weather_forecast")
+REMOVED_TOOLS = (
+    "convert_text_to_structured_data",
+    "get_current_weather",
+    "get_weather_forecast",
+    "create_artifact_for_review",
+    "validate_artifact",
+)
 
 
 @pytest.fixture

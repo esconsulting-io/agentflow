@@ -22,8 +22,8 @@ _ARTIFACT_INSTRUCTION = (
     "These are the artifact types you can emit; each entry is a one-line summary. "
     "Before creating an artifact of a type whose spec is not already loaded in this conversation, call "
     'load_artifact_spec(name="<name>") with the exact catalog name; '
-    "then follow the returned contract. This includes charts, tables and metrics, whether you emit a tag "
-    "or call create_artifact, and whether their data comes from inline rows or a cached-result ref. "
+    "then follow the returned contract. This includes charts, tables and metrics, "
+    "whether their data comes from inline rows or a cached-result ref. "
     "A summary, search result or historical chart is data or a locator, not the authoring schema. "
     "When the user names a saved artifact type, match its <label> to the corresponding <name>, "
     "load that type's spec, and emit its required runtime data in that exact tag. "

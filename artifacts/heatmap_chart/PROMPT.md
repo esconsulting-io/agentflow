@@ -1,6 +1,6 @@
 # Heatmap
 
-Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<heatmap_chart>...</heatmap_chart>`, or use `create_artifact(artifact_type="heatmap_chart", content={...})`. Do not emit partial JSON or a raw HTML/Markdown substitute.
+Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<heatmap_chart>...</heatmap_chart>`. Do not emit partial JSON or a raw HTML/Markdown substitute.
 
 ```xml
 <heatmap_chart>{"rows": [{"period": "Jan", "a": 3}], "label_key": "period", "series": [{"key": "a", "label": "A"}]}</heatmap_chart>
@@ -25,4 +25,4 @@ Chart percent values are fractions (0.25 displays as 25%); currency values keep 
 
 ## JSON body quoting
 
-Inside the XML wrapper, emit a JSON object body and JSON-escape literal angle brackets in string values as `\u003c` and `\u003e`; an embedded closing tag must not terminate the outer artifact. These escapes decode back to the exact original text. Do not HTML-entity-escape a JSON body: `&lt;` would remain those literal characters. HTML entity escaping belongs only to XML attributes. With `create_artifact`/`update_artifact` JSON objects, pass natural strings; there is no XML wrapper to escape.
+Inside the XML wrapper, emit a JSON object body and JSON-escape literal angle brackets in string values as `\u003c` and `\u003e`; an embedded closing tag must not terminate the outer artifact. These escapes decode back to the exact original text. Do not HTML-entity-escape a JSON body: `&lt;` would remain those literal characters. HTML entity escaping belongs only to XML attributes. With `update_artifact` JSON objects, pass natural strings; there is no XML wrapper to escape.

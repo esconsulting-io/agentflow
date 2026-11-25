@@ -18,6 +18,7 @@ from framework.skills.validation import (
     validate_skill_required_tools,
 )
 from framework.tools.catalog import (
+    ARTIFACT_CREATOR_TOOL_NAME,
     ARTIFACT_LOADER_TOOL_NAME,
     BASELINE_TOOL_LABELS,
     MCP_RESOURCE_TOOL_NAMES,
@@ -203,6 +204,9 @@ async def get_agent_tool_requirements(
                 SELECT 'artifact', name, 'tool', :artifact_loader, 'Artifacts' FROM artifacts
                 WHERE is_active = true AND name <> ALL(CAST(:non_authored AS text[]))
                 UNION
+                SELECT 'artifact', name, 'tool', :artifact_creator, 'Artifact templates' FROM artifacts
+                WHERE is_active = true AND mdx_source IS NOT NULL AND example_data IS NOT NULL
+                UNION
                 SELECT 'tool', t.name, 'tool', reader.name, 'MCP servers'
                 FROM tools t CROSS JOIN unnest(CAST(:mcp_readers AS text[])) reader(name)
                 WHERE t.source = 'mcp_server' AND (t.available = true AND t.archived_at IS NULL)
@@ -269,6 +273,7 @@ async def get_agent_tool_requirements(
             "non_authored": sorted(non_authored),
             "skill_loader": SKILL_LOADER_TOOL_NAME,
             "artifact_loader": ARTIFACT_LOADER_TOOL_NAME,
+            "artifact_creator": ARTIFACT_CREATOR_TOOL_NAME,
             "mcp_readers": list(MCP_RESOURCE_TOOL_NAMES),
             "kb_tools": list(KB_CAPABILITY_TOOL_NAMES),
             "sub_agent_tools": list(SUB_AGENT_CONTROL_TOOL_NAMES),
