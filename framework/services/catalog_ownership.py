@@ -1,16 +1,95 @@
 """Fresh, bounded ownership resolution for stored and preclassification catalogs."""
 
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import ValidationError
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.plugins.contracts import ScopeRef
 
 CatalogKind = Literal["skill", "artifact_type"]
 _TABLES = {"skill": "skills", "artifact_type": "artifacts"}
+
+
+class CatalogOwnershipError(RuntimeError):
+    code = "CATALOG_OWNERSHIP_UNAVAILABLE"
+    status = 503
+
+
+class CatalogOwnershipActivationUnavailable(CatalogOwnershipError):
+    code = "catalog_ownership_activation_unavailable"
+
+    def __init__(self):
+        super().__init__("Catalog ownership activation is unavailable.")
+
+
+class CatalogOwnershipUnavailable(CatalogOwnershipActivationUnavailable):
+    code = "CATALOG_OWNERSHIP_UNAVAILABLE"
+
+    def __init__(self):
+        CatalogOwnershipError.__init__(self, "Catalog ownership is unavailable.")
+
+
+class CatalogOwnershipInactive(CatalogOwnershipError):
+    code = "catalog_ownership_inactive"
+    status = 409
+
+    def __init__(self):
+        super().__init__("Scoped resource saving is not activated for this tenant.")
+
+
+@dataclass(frozen=True)
+class CatalogOwnershipState:
+    state: Literal["inactive", "active"]
+    revision: int
+
+    @property
+    def held(self) -> bool:
+        return self.state == "inactive" and self.revision > 0
+
+
+async def lock_catalog_ownership_state(session: AsyncSession) -> CatalogOwnershipState:
+    """Serialize ownership classification with writers without requiring activation."""
+    try:
+        row = (
+            await session.execute(text("SELECT state,revision FROM catalog_ownership_activation WHERE id=1 FOR SHARE"))
+        ).first()
+    except DBAPIError as exc:
+        from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
+
+        if sqlstate(exc) != PG_UNDEFINED_TABLE:
+            raise
+        raise CatalogOwnershipActivationUnavailable from exc
+    if row is None or row.state not in {"inactive", "active"} or type(row.revision) is not int or row.revision < 0:
+        raise CatalogOwnershipActivationUnavailable
+    return CatalogOwnershipState(row.state, row.revision)
+
+
+async def require_catalog_writes_available(session: AsyncSession) -> None:
+    """Honor an explicit operator hold; never-activated tenants need no activation ceremony."""
+    if (await lock_catalog_ownership_state(session)).held:
+        raise CatalogOwnershipInactive
+
+
+async def guard_owned_catalog_write(
+    session: AsyncSession, kind: CatalogKind, resource_id: str, *, owner_scope: ScopeRef | None = None
+) -> None:
+    """Allow normal catalog writes while refusing unresolved ownership."""
+    state = await lock_catalog_ownership_state(session)
+    owners = await catalog_owners(session, kind, [resource_id])
+    if resource_id not in owners:
+        table = _TABLES[kind]
+        exists = (
+            await session.execute(text(f"SELECT 1 FROM {table} WHERE id=CAST(:id AS uuid)"), {"id": resource_id})
+        ).first()
+        if exists is not None:
+            raise CatalogOwnershipUnavailable
+    if state.held and (owner_scope is not None or owners.get(resource_id) is not None):
+        raise CatalogOwnershipInactive
 
 
 async def catalog_owners(

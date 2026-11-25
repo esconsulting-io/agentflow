@@ -119,9 +119,8 @@ class QuestionManager:
     ) -> bool:
         """Resolve a pending question request with answers, or mark it skipped.
 
-        ``skipped=True`` is for continuing the conversation without answering
-        (empty answers). The public respond API must leave ``skipped=False`` so
-        empty payloads are rejected.
+        ``skipped=True`` continues a live blocking request without answering
+        (empty answers). Durable non-blocking requests validate their own answers.
         """
         state = self._pending_questions.get(request_id)
         if state is None:

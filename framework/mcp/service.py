@@ -67,6 +67,10 @@ class McpServiceError(ValueError):
 logger = get_logger()
 
 _UNSET = object()
+OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED = "client_setup_changed"
+STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT = (
+    "Changing the OAuth issuer or client ID requires replacing or clearing the stored client secret"
+)
 
 _DISCOVERY_CONFIGURATION_COLUMNS = (
     "endpoint_url",
@@ -259,6 +263,56 @@ def _server_update_invalidates_imported_tools(current: McpServerRecord, updated:
         updated.endpoint_url != current.endpoint_url
         or updated.auth_type != current.auth_type
         or updated.allowed_credential_scopes != current.allowed_credential_scopes
+    )
+
+
+def _oauth_client_setup_changed(
+    current: McpServerRecord,
+    updated: McpServerRecord,
+    *,
+    oauth_client_secret: Any,
+) -> bool:
+    """Return whether an OAuth server keeps OAuth but changes the client users connected with.
+
+    A provided secret always counts: the stored ciphertext cannot be compared with
+    the new value. Clearing a secret that was never stored changes nothing.
+    """
+    if current.auth_type != "oauth" or updated.auth_type != "oauth":
+        return False
+    secret_rewritten = oauth_client_secret is not _UNSET and (
+        oauth_client_secret is not None or current.has_oauth_client_secret
+    )
+    return (
+        updated.oauth_issuer != current.oauth_issuer
+        or updated.oauth_client_id != current.oauth_client_id
+        or updated.oauth_scopes != current.oauth_scopes
+        or secret_rewritten
+    )
+
+
+async def _require_reconnect_after_oauth_client_change(server_id: str, *, session: AsyncSession) -> None:
+    """Stop every user grant and pending connect flow that was issued for the previous client."""
+    now = utc_now_naive()
+    await session.execute(
+        sa.text("""
+            UPDATE mcp_credentials
+            SET status = 'needs_reauth', updated_at = :updated_at
+            WHERE server_id = :server_id
+              AND auth_type = 'oauth'
+              AND credential_scope = 'user'
+              AND status IN ('active', 'pending_projection')
+        """),
+        {"server_id": server_id, "updated_at": now},
+    )
+    await session.execute(
+        sa.text("""
+            UPDATE mcp_oauth_states
+            SET flow_status = 'failed', failure_reason = :failure_reason, consumed_at = :consumed_at
+            WHERE server_id = :server_id
+              AND flow_status = 'pending'
+              AND consumed_at IS NULL
+        """),
+        {"server_id": server_id, "failure_reason": OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, "consumed_at": now},
     )
 
 
@@ -835,6 +889,16 @@ class McpService:
                 )
                 if next_oauth_issuer is None:
                     next_has_secret = False
+                client_identity_changed = (
+                    next_oauth_issuer != current.oauth_issuer or next_oauth_client_id != current.oauth_client_id
+                )
+                if (
+                    current.has_oauth_client_secret
+                    and next_oauth_issuer is not None
+                    and client_identity_changed
+                    and not secret_provided
+                ):
+                    raise McpServiceError(STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT)
                 next_server = McpServerRecord(
                     id=current.id,
                     name=current.name,
@@ -875,6 +939,9 @@ class McpService:
                 raise McpServiceError(str(exc)) from exc
             endpoint_changed = next_server.endpoint_url != current.endpoint_url
             invalidates_imported_tools = _server_update_invalidates_imported_tools(current, next_server)
+            oauth_client_changed = _oauth_client_setup_changed(
+                current, next_server, oauth_client_secret=oauth_client_secret
+            )
 
             await write_session.execute(
                 sa.text("""
@@ -960,6 +1027,8 @@ class McpService:
                     """),
                     {"server_id": server_uuid, "updated_at": utc_now_naive()},
                 )
+            if oauth_client_changed:
+                await _require_reconnect_after_oauth_client_change(server_uuid, session=write_session)
             if invalidates_imported_tools:
                 await McpService.mark_imported_tools_catalog_status(
                     server_uuid,

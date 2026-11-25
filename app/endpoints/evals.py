@@ -8,7 +8,8 @@ import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
-from typing import Any, Literal, Self, cast
+import re
+from typing import Annotated, Any, Literal, Self, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
@@ -133,6 +134,7 @@ from framework.services.evaluation_run_service import (
     EvaluationJudgeAttemptUpdate,
     EvaluationModelConfig,
     EvaluationQuestionInput,
+    EvaluationQuestionSetConflictError,
     EvaluationQuestionSetInput,
     EvaluationQuestionSetNotFoundError,
     EvaluationReportMetric,
@@ -969,6 +971,9 @@ class EvaluationQuestionSetResponse(BaseModel):
     created_at: datetime | None
     updated_at: datetime | None
     questions: list[EvaluationQuestionSetQuestionResponse]
+    question_item_ids: list[str] | None = Field(
+        description="Persisted item IDs in question order. Null for packaged sets."
+    )
     excluded_scenario_count: int = Field(
         description="Source scenarios left out because a turn of theirs has no expected answer.",
     )
@@ -1047,6 +1052,39 @@ class EvaluationQuestionSetRequest(BaseModel):
         return value
 
 
+_QUESTION_SET_REVISION = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?"
+)
+
+
+def _question_set_revision(value: object) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _QUESTION_SET_REVISION.fullmatch(value):
+        raise ValueError("expected_updated_at must be an ISO datetime")
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo is None else parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("expected_updated_at must be a representable ISO datetime") from exc
+
+
+class EvaluationQuestionSetReplaceRequest(EvaluationQuestionSetRequest):
+    expected_updated_at: datetime | None = None
+
+    _parse_revision = field_validator("expected_updated_at", mode="before")(_question_set_revision)
+
+
+class EvaluationQuestionSetItemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_updated_at: datetime
+    create: StrictBool
+    question: EvaluationQuestionSetQuestionResponse
+
+    _parse_revision = field_validator("expected_updated_at", mode="before")(_question_set_revision)
+
+
 def _evaluation_question_set_response(
     question_set: EvaluationQuestionSet | PackagedEvaluationQuestionSet,
 ) -> EvaluationQuestionSetResponse:
@@ -1070,6 +1108,7 @@ def _evaluation_question_set_response(
             live_tools=live_tools,
             created_at=None,
             updated_at=None,
+            question_item_ids=None,
             questions=[EvaluationQuestionSetQuestionResponse(**item.model_dump()) for item in question_set.questions],
             excluded_scenario_count=question_set.excluded_scenario_count,
         )
@@ -1086,6 +1125,7 @@ def _evaluation_question_set_response(
         live_tools=live_tools,
         created_at=question_set.created_at,
         updated_at=question_set.updated_at,
+        question_item_ids=[item.id for item in question_set.questions],
         questions=[
             EvaluationQuestionSetQuestionResponse(
                 turns=item.turns,
@@ -1120,17 +1160,19 @@ async def require_tenant_evaluation_run(run_id: str, current_user: Authenticated
     return run
 
 
-async def _require_question_set_editor(question_set_id: str, current_user: AuthenticatedPrincipal) -> None:
+async def _require_question_set_editor(
+    question_set_id: str, current_user: AuthenticatedPrincipal
+) -> EvaluationQuestionSet:
     """Allow a question set's creator or a tenant admin to edit or delete it; every user may read it."""
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
-    if cast(str, question_set.owner_user_id) == current_user.user_id:
-        return
-    detail = "Only a question set's creator or a tenant admin may change it."
-    if not await is_tenant_admin_principal(current_user, detail=detail):
-        raise HTTPException(status_code=403, detail=detail)
+    if cast(str, question_set.owner_user_id) != current_user.user_id:
+        detail = "Only a question set's creator or a tenant admin may change it."
+        if not await is_tenant_admin_principal(current_user, detail=detail):
+            raise HTTPException(status_code=403, detail=detail)
+    return question_set
 
 
 async def _validate_run_agent(agent_id: str) -> None:
@@ -2134,21 +2176,60 @@ async def get_evaluation_question_set(
 
 @router.put("/question-sets/{question_set_id}", response_model=EvaluationQuestionSetResponse)
 async def replace_evaluation_question_set(
-    request: EvaluationQuestionSetRequest,
-    question_set_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    request: EvaluationQuestionSetReplaceRequest,
+    question_set_id: Annotated[str, Path(min_length=1, max_length=255)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
 ) -> EvaluationQuestionSetResponse:
     await _require_question_set_editor(question_set_id, current_user)
     await validate_question_tool_mocks(request.questions)
-    replaced = await EvaluationRunService.replace_question_set(
-        question_set_id=question_set_id, question_set=_question_set_input(request)
-    )
-    if not replaced:
+    try:
+        replaced = await EvaluationRunService.replace_question_set(
+            question_set_id=question_set_id,
+            question_set=_question_set_input(request),
+            expected_updated_at=request.expected_updated_at,
+        )
+    except EvaluationQuestionSetConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if replaced is None:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
-    question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
-    if question_set is None:
-        raise RuntimeError(f"Evaluation question set '{question_set_id}' disappeared after update")
-    return _evaluation_question_set_response(question_set)
+    return _evaluation_question_set_response(replaced)
+
+
+@router.put("/question-sets/{question_set_id}/questions/{item_id}", response_model=EvaluationQuestionSetResponse)
+async def save_evaluation_question_set_item(
+    request: EvaluationQuestionSetItemRequest,
+    question_set_id: Annotated[str, Path(min_length=1, max_length=255)],
+    item_id: Annotated[str, Path(pattern=r"^question_set_item_(?:[0-9a-f]{24}|[0-9a-f]{32})$")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+) -> EvaluationQuestionSetResponse:
+    current = await _require_question_set_editor(question_set_id, current_user)
+    if cast(datetime, current.updated_at) != request.expected_updated_at:
+        raise HTTPException(status_code=409, detail="The question set changed. Reload it before saving.")
+    saved = next((item for item in current.questions if item.id == item_id), None)
+    if (saved is None) != request.create:
+        raise HTTPException(status_code=409, detail="The question is no longer at the expected saved version.")
+    environment = request.question.eval_environment
+    if (
+        environment is not None
+        and (saved is None or environment != saved.eval_environment)
+        and eval_environment_registry.get(environment) is None
+    ):
+        raise HTTPException(status_code=422, detail="Choose a registered evaluation environment.")
+    if saved is None or saved.tool_mocks != [mock.model_dump(mode="json") for mock in request.question.tool_mocks]:
+        await validate_question_tool_mocks([request.question])
+    try:
+        result = await EvaluationRunService.save_question_set_item(
+            question_set_id=question_set_id,
+            item_id=item_id,
+            question=request.question,
+            expected_updated_at=request.expected_updated_at,
+            create=request.create,
+        )
+    except EvaluationQuestionSetConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+    return _evaluation_question_set_response(result)
 
 
 @router.delete("/question-sets/{question_set_id}", status_code=204)

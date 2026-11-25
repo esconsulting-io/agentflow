@@ -13,6 +13,7 @@ from migrations.schema_contract import (
     process_revision_directives,
     project_root,
 )
+from migrations.shared_alpha import reconciled_steps
 
 project_root = project_root()
 load_dotenv(dotenv_path=project_root / ".env")
@@ -39,6 +40,9 @@ def run_migrations_offline() -> None:
         process_revision_directives=process_revision_directives,
         **comparison_options(),
     )
+    options = dict(context.get_context().opts)
+    options["fn"] = reconciled_steps(options["fn"])
+    context.configure(url=url, **options)
 
     with context.begin_transaction():
         context.run_migrations()
@@ -57,6 +61,9 @@ def run_migrations_online() -> None:
             process_revision_directives=process_revision_directives,
             **comparison_options(),
         )
+        options = dict(context.get_context().opts)
+        options["fn"] = reconciled_steps(options["fn"])
+        context.configure(connection=connection, **options)
 
         with context.begin_transaction():
             context.run_migrations()

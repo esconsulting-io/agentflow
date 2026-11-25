@@ -4,6 +4,9 @@
 Production AI agent framework: FastAPI backend, modular agents with tool-sharing, knowledge base (RAG), real-time streaming. No frontend in this repo.
 
 ## Companion Repo Context
+- **Core alphas**: Honeycomb and Syncly alpha reconciliation, feature and fix PRs target `alpha/shared`.
+  Preserve both consumers' baselines and follow `docs/operations/shared-alpha-reconciliation.md`.
+  Stable work continues to use the default branch. A PR does not authorize a release or deployment.
 - **AgentFlow Core**: this repo. Pull requests target the default branch. Product and customer content lives in
   `AgentFlowExtension` packages (`docs/extending.md`, `examples/hello_extension/`), not here.
 - Client applications (a web UI and the application API that owns records and mentions) live in their own

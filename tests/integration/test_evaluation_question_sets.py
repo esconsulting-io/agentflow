@@ -270,7 +270,8 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
                 ],
             ),
         )
-        assert replaced is True
+        assert replaced is not None
+        assert replaced.id == question_set_id
 
         updated_set = await EvaluationRunService.get_question_set(
             question_set_id=question_set_id,

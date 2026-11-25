@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "honeycomb_source": "bd802835cfdb5dfa7b870efee5aff44fa163330a",
+  "syncly_source": "4be57a8d6a0da39072390c65c44abfbe76ef8b3c",
+  "legacy_revisions": [
+    "0271_financial_projection_queue",
+    "0272_budget_cap_intent",
+    "0273_user_projection_first_use",
+    "0274_experiment_origin",
+    "0275_evaluation_runs",
+    "0276_evaluation_question_sets",
+    "0277_eval_attempt_lifecycle",
+    "0278_eval_run_spend_cap",
+    "0279_evaluation_judges",
+    "0280_eval_lab_configurations"
+  ],
+  "equivalent_pairs": [
+    [
+      "0272_budget_cap_intent",
+      "0346_budget_cap_intent"
+    ],
+    [
+      "0275_evaluation_runs",
+      "0302_evaluation_runs"
+    ],
+    [
+      "0276_evaluation_question_sets",
+      "0303_evaluation_question_sets"
+    ],
+    [
+      "0277_eval_attempt_lifecycle",
+      "0304_evaluation_attempt_lifecycle"
+    ],
+    [
+      "0278_eval_run_spend_cap",
+      "0305_evaluation_run_spend_cap"
+    ],
+    [
+      "0279_evaluation_judges",
+      "0306_evaluation_judges"
+    ],
+    [
+      "0280_eval_lab_configurations",
+      "0307_evaluation_lab_configurations"
+    ]
+  ],
+  "sha256": {
+    "0271_financial_projection_queue": "2b0a1cab58b6aec495fad74ba31c90baae241856c7d119c665fb2e5d91334a82",
+    "0272_budget_cap_intent": "32519fb8c33651536de5398848a57698da1ff9471fc148f34c3185c35b1bbf36",
+    "0273_user_projection_first_use": "f77b0d8caa51afac0cf3119b3b06b8db9dee92ee38311ec8ff371378da273d9a",
+    "0274_agent_run_conversation_origin": "d973f6cf664c9eeadd50244234bcabfeacbc22b107220ea38f3eebdf6b8957f8",
+    "0274_experiment_origin": "f2d33fc751951bb453898653993ac440877a9cea951a4ac4e27e8e6f98818e1e",
+    "0275_evaluation_runs": "85a255acef80ec1a57a1b7c3a4d1e84c43957cd9437cb19a347e002b035e4c78",
+    "0276_evaluation_question_sets": "2107225a03565de88579dfd1282dd943b2de5649d115b4949a3c3f78e665c38c",
+    "0277_eval_attempt_lifecycle": "7acffccc1594e27a23239f7241cabf7f1d75d040698747765a4b70498973b43f",
+    "0278_eval_run_spend_cap": "d8b65e514521d53e1cec5a4aedd0084c1ef47b88f5dbe631bdb945454a04f471",
+    "0279_evaluation_judges": "68a4527452c0057b784108d9fd3dc0b1cd62710086cb9fa102838ce9cadb73d4",
+    "0280_eval_lab_configurations": "bde5798d1ad85c7d6dc9cbc93b0f5ddc908e82ddf0c8350718b9bb0a4da26bbc",
+    "0301_experiment_origin": "7293ce6d9caa59f132ec031576f9790c401f037228dcd773e0c9ab1cc8a7b099",
+    "0302_evaluation_runs": "43f8c547ab43af8612e51b58cd18cd99a972384361a04a9cce9b20107bb05be7",
+    "0303_evaluation_question_sets": "91b2322feb3df756c6ef6fc1dabb0a7ff797106e784323413c8ec20e77d23a6d",
+    "0304_evaluation_attempt_lifecycle": "3b5de996ffca217bc6635ad735afa2e6b606085af120d3e87051a3497c44e36c",
+    "0305_evaluation_run_spend_cap": "20702c970d35707112f52db75c830abfbbdf661a0fe55e00d3f87fbfc9c174db",
+    "0306_evaluation_judges": "ab446335ae1a8300822a204d5c07fe0c68b0e81532f0d250c017ef76a1dad908",
+    "0307_evaluation_lab_configurations": "f80afb7c3e3e81a430654fbf6b88513ae048c4330906798a80cff73cae112b8c",
+    "0346_budget_cap_intent": "ee1c126e5924f18664d88b57c028fe161245448ff6427af129244ae74462d4a6"
+  }
+}

@@ -211,6 +211,12 @@ def revision_backward_compatible(script: Script) -> bool:
     migration may run while that code still serves traffic.
     """
     declared = getattr(script.module, "backward_compatible", None)
+    if declared is None:
+        from migrations.shared_alpha import legacy_backward_compatible
+
+        legacy_declared = legacy_backward_compatible(script)
+        if legacy_declared is not None:
+            return legacy_declared
     if not isinstance(declared, bool):
         raise ExtensionMigrationError(
             f"Migration {script.revision!r} must declare module-level backward_compatible = True or False; "

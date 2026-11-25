@@ -16,35 +16,23 @@ from pydantic import (
     model_validator,
 )
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.plugins.contracts import ScopeWriteRequest
-from framework.services.catalog_ownership import CatalogKind, catalog_owners
+from framework.services.catalog_ownership import (
+    CatalogKind,
+    CatalogOwnershipActivationUnavailable,
+    CatalogOwnershipError as CatalogOwnershipError,
+    CatalogOwnershipInactive,
+    catalog_owners,
+    lock_catalog_ownership_state,
+)
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
 
 Identifier = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")
 ]
 Digest = Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
-
-
-class CatalogOwnershipError(RuntimeError):
-    code = "catalog_ownership_activation_unavailable"
-    status = 503
-
-
-class CatalogOwnershipInactive(CatalogOwnershipError):
-    code = "catalog_ownership_inactive"
-    status = 409
-
-    def __init__(self):
-        super().__init__("Scoped resource saving is not activated for this tenant.")
-
-
-class CatalogOwnershipActivationUnavailable(CatalogOwnershipError):
-    def __init__(self):
-        super().__init__("Catalog ownership activation is unavailable.")
 
 
 class CatalogOwnershipActivationInvalid(ValueError):
@@ -131,20 +119,7 @@ def parse_drain_receipt(raw: bytes, digest: str | None) -> DrainReceipt:
 
 
 async def _locked_catalog_owner_write_state(session: AsyncSession) -> Literal["inactive", "active"]:
-    try:
-        row = (
-            await session.execute(text("SELECT state FROM catalog_ownership_activation WHERE id=1 FOR SHARE"))
-        ).first()
-    except DBAPIError as exc:
-        # Keep service-first CLI/bootstrap imports independent of database package initialization.
-        from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
-
-        if sqlstate(exc) != PG_UNDEFINED_TABLE:
-            raise
-        raise CatalogOwnershipActivationUnavailable from exc
-    if row is None or row.state not in {"inactive", "active"}:
-        raise CatalogOwnershipActivationUnavailable
-    return row.state
+    return (await lock_catalog_ownership_state(session)).state
 
 
 async def require_catalog_owner_writes(session: AsyncSession) -> None:

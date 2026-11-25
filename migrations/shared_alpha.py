@@ -1,0 +1,132 @@
+"""Join the frozen Honeycomb and Syncly alpha histories without replaying duplicate DDL.
+
+Seven migrations shipped the same executable code under different revision IDs.
+Alembic must retain both IDs in its graph, but their schema operation happens once.
+The manifest binds this exception to the reviewed immutable migration bytes; it is
+not a general facility for accepting drift, stamping databases, or skipping errors.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Callable, Iterable, Iterator, Sequence
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from alembic.runtime.migration import MigrationContext, RevisionStep
+from alembic.script import Script, ScriptDirectory
+
+_ROOT = Path(__file__).resolve().parent
+_MANIFEST = json.loads((_ROOT / "shared_alpha_manifest.json").read_text())
+_METADATA = {"revision", "down_revision", "branch_labels", "depends_on", "backward_compatible"}
+_EXPERIMENT = "0274_experiment_origin"
+_AGENT_CHAT = "0274_agent_run_conversation_origin"
+_COMBINED_ORIGIN = "0301_experiment_origin"
+
+
+def _verify(script: Script) -> None:
+    expected = _MANIFEST["sha256"].get(script.revision)
+    if expected is None or hashlib.sha256(Path(script.path).read_bytes()).hexdigest() != expected:
+        raise RuntimeError(f"Shared-alpha migration {script.revision!r} differs from its frozen reconciliation input")
+
+
+def legacy_backward_compatible(script: Script) -> bool | None:
+    """Undeclared immutable legacy migrations require a maintenance hold."""
+    if script.revision not in _MANIFEST["legacy_revisions"]:
+        return None
+    _verify(script)
+    return False
+
+
+def _executable_body(script: Script) -> str:
+    tree = ast.parse(Path(script.path).read_text())
+    body = []
+    for node in tree.body:
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            continue
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id in _METADATA for target in node.targets
+        ):
+            continue
+        body.append(node)
+    return ast.dump(ast.Module(body=body, type_ignores=[]))
+
+
+def _applied_revisions(script: ScriptDirectory, heads: Sequence[str]) -> set[str]:
+    applied: set[str] = set()
+    pending = list(heads)
+    while pending:
+        revision_id = pending.pop()
+        if revision_id in applied:
+            continue
+        revision = script.get_revision(revision_id)
+        if revision is None:
+            raise RuntimeError(f"Unknown recorded shared-alpha revision {revision_id!r}")
+        applied.add(revision_id)
+        for parents in (revision.down_revision, revision.dependencies):
+            if isinstance(parents, str):
+                pending.append(parents)
+            elif parents:
+                pending.extend(parents)
+    return applied
+
+
+def _already_applied(**_kwargs: Any) -> None:
+    """Alembic records the alternate ID for executable DDL its counterpart already applied."""
+
+
+def reconciled_steps(
+    original: Callable[[Sequence[str], MigrationContext], Iterable[Any]],
+) -> Callable[[Sequence[str], MigrationContext], Iterator[Any]]:
+    """Wrap Alembic's supplied planner, retaining its normal version-row transactions."""
+
+    def plan(heads: Sequence[str], migration_context: MigrationContext) -> Iterator[Any]:
+        script: ScriptDirectory = migration_context.opts["script"]
+        for revision_id in _MANIFEST["sha256"]:
+            frozen = script.get_revision(revision_id)
+            assert frozen is not None
+            _verify(frozen)
+        applied = _applied_revisions(script, heads)
+        equivalents = {a: b for pair in _MANIFEST["equivalent_pairs"] for a, b in (pair, pair[::-1])}
+        for step in original(heads, migration_context):
+            if not isinstance(step, RevisionStep):
+                yield step
+                continue
+            revision = step.revision
+            revision_id = revision.revision
+            if not step.is_upgrade:
+                if revision_id in _MANIFEST["legacy_revisions"] or revision_id in equivalents:
+                    raise RuntimeError("The reconciled alpha histories cannot be split by downgrading shared schema")
+                yield step
+                continue
+            counterpart_id = equivalents.get(revision_id)
+            if counterpart_id in applied:
+                counterpart = script.get_revision(counterpart_id)
+                assert counterpart is not None
+                _verify(revision)
+                _verify(counterpart)
+                if _executable_body(revision) != _executable_body(counterpart):
+                    raise RuntimeError(f"Shared-alpha revisions {revision_id} and {counterpart_id} are not equivalent")
+                step.migration_fn = _already_applied
+            elif revision_id == _EXPERIMENT and _COMBINED_ORIGIN in applied:
+                _verify(revision)
+                combined = script.get_revision(_COMBINED_ORIGIN)
+                assert combined is not None
+                _verify(combined)
+                # The later constraint already admits both experiment and agent_chat.
+                step.migration_fn = _already_applied
+            elif revision_id == _AGENT_CHAT and _EXPERIMENT in applied:
+                _verify(revision)
+                experiment = script.get_revision(_EXPERIMENT)
+                combined = script.get_revision(_COMBINED_ORIGIN)
+                assert experiment is not None and combined is not None
+                _verify(experiment)
+                _verify(combined)
+                # Do not temporarily exclude existing Honeycomb experiment conversations.
+                step.migration_fn = combined.module.upgrade
+            yield step
+            applied.add(revision_id)
+
+    return plan

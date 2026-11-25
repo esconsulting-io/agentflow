@@ -414,7 +414,8 @@ async def test_non_interactive_client_cannot_skip_waiting(chat):
     assert await _question_rows(chat.id) == []
 
 
-async def test_blocking_question_still_waits_for_the_live_answer(chat):
+@pytest.mark.parametrize("answers, status", [({"format": "pdf"}, "answered"), ({}, "skipped")])
+async def test_blocking_question_still_waits_for_the_live_answer(chat, answers, status):
     runtime = build_tool_runtime_context(
         call_id=f"call_{uuid4().hex[:8]}",
         parent_call_id="root_call",
@@ -440,11 +441,12 @@ async def test_blocking_question_still_waits_for_the_live_answer(chat):
     assert "wait_for_answer" not in required.content
     assert not task.done()
 
-    response = await _respond(chat.user_id, required.content["id"], {"format": "pdf"})
+    response = await _respond(chat.user_id, required.content["id"], answers)
     assert response.status_code == 200
+    assert response.json()["status"] == status
     items = await asyncio.wait_for(task, timeout=10)
-    assert items[-1]["status"] == "answered"
-    assert items[-1]["answers"] == {"format": "pdf"}
+    assert items[-1]["status"] == status
+    assert items[-1]["answers"] == answers
     assert await _question_rows(chat.id) == []
 
 

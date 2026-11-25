@@ -23,10 +23,7 @@ from framework.services._scoped_storage_common import (
     normalize_scope_path,
     normalize_string_list,
 )
-from framework.services.catalog_ownership_activation import (
-    CatalogOwnershipActivationUnavailable,
-    require_catalog_owner_writes,
-)
+from framework.services.catalog_ownership import CatalogOwnershipUnavailable, require_catalog_writes_available
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
 
 SCOPED_RESOURCE_BINDING_ACTIONS = frozenset({"add", "remove", "override"})
@@ -42,12 +39,12 @@ SCOPED_RESOURCE_BINDING_ACTION_ALIASES = {
 async def _guard_unclassified_creation_receipts(session, conditions, resource_type: str | None) -> None:
     """Resetting availability must not erase the only durable ownership evidence.
 
-    Classification is operator-owned, so do not backfill here. If activation
-    races this request, recheck after the shared state lock: classification may
-    have safely made the receipt redundant while this request waited.
+    Legacy definitions may still derive ownership from creation receipts.
+    Availability changes must preserve that evidence until a durable owner exists.
     """
     if resource_type is not None and resource_type not in {"skill", "artifact_type"}:
         return
+    await require_catalog_writes_available(session)
     binding = ScopedResourceBindingModel
     pending = sa.or_(
         sa.and_(
@@ -66,11 +63,8 @@ async def _guard_unclassified_creation_receipts(session, conditions, resource_ty
         .where(*conditions, binding.binding_document.contains({"scoped_creation": True}), pending)
         .limit(1)
     )
-    if (await session.execute(statement)).scalar_one_or_none() is None:
-        return
-    await require_catalog_owner_writes(session)
     if (await session.execute(statement)).scalar_one_or_none() is not None:
-        raise CatalogOwnershipActivationUnavailable
+        raise CatalogOwnershipUnavailable
 
 
 def _reject_sensitive_binding_fields(value: Any, *, path: str = "binding_document") -> None:

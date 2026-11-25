@@ -372,8 +372,10 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
         created_at=created_at,
         updated_at=created_at,
         questions=[
-            SimpleNamespace(scenario_id=None, eval_environment=None, tool_mocks=[], **question)
-            for question in questions
+            SimpleNamespace(
+                id=f"question_set_item_{index:024x}", scenario_id=None, eval_environment=None, tool_mocks=[], **question
+            )
+            for index, question in enumerate(questions)
         ],
     )
     create_mock = AsyncMock(return_value="question-set-1")
@@ -391,6 +393,8 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
     )
 
     assert response.status_code == 201
+    expected_ids = [f"question_set_item_{index:024x}" for index in range(len(questions))]
+    assert response.json()["question_item_ids"] == expected_ids
     assert [
         evals.EvaluationQuestionCreateRequest.model_validate(item).model_dump(exclude_defaults=True)
         for item in response.json()["questions"]
@@ -500,6 +504,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
         updated_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
         questions=[
             SimpleNamespace(
+                id="question_set_item_000000000000000000000001",
                 scenario_id=None,
                 eval_environment=None,
                 tool_mocks=[],
@@ -520,6 +525,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
     assert payload["has_more"] is False
     assert [item["id"] for item in payload["question_sets"]] == ["packaged:demo:set-2", "question-set-private"]
     assert [item["source"] for item in payload["question_sets"]] == ["packaged", "user"]
+    assert [item["question_item_ids"] for item in payload["question_sets"]] == [None, [user_set.questions[0].id]]
     assert payload["question_sets"][0]["eval_environment"] == "demo"
     list_mock.assert_awaited_once_with(limit=1, offset=0)
 
@@ -561,7 +567,7 @@ def test_saved_question_set_remains_readable_when_its_environment_is_inactive(
         eval_environment=set_environment,
         created_at=None,
         updated_at=None,
-        questions=[SimpleNamespace(tool_mocks=[], **question)],
+        questions=[SimpleNamespace(id="question_set_item_000000000000000000000002", tool_mocks=[], **question)],
     )
     monkeypatch.setattr(evals, "packaged_question_set_count", lambda: 0)
     monkeypatch.setattr(evals, "packaged_question_set_page", lambda **_: [])

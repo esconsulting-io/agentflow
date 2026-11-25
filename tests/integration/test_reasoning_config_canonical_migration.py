@@ -1,7 +1,8 @@
 """Migration 0342 stores every live reasoning choice as ``reasoning``, on a real migrated tenant database.
 
-Each test owns a migrated tenant database, steps it back to 0341, seeds legacy ``reasoning_effort`` records the way
-earlier releases stored them, and runs the real Alembic upgrade. Agent configs, Agent Lab candidates, seeds,
+Each test owns a migrated tenant database, seeds legacy ``reasoning_effort`` records the way earlier releases
+stored them, and runs the real data-migration body transactionally without splitting the shared revision graph.
+Agent configs, Agent Lab candidates, seeds,
 evaluation sources, message responses and recommendation evidence come out holding the exact ``reasoning`` payload
 ``ReasoningConfig.from_effort`` produces; proposals and history keep their bytes; a second upgrade changes nothing;
 and the rewritten records load through the agent and Agent Lab routes and the recommendation validator. A record
@@ -12,13 +13,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+import importlib
 import json
-from pathlib import Path
 from typing import Any
 import uuid
 
-from alembic import command
-from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi import FastAPI
 import httpx
 import pytest
@@ -47,8 +48,6 @@ from tests.fixtures.principals import authenticated_principal_fixture
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _REVISION = "0342_reasoning_config_canonical"
-_BEFORE = "0341_guardrail_execution_controls"
-_ROOT = Path(__file__).resolve().parents[2]
 MODEL = "openai/gpt-5.4"
 
 
@@ -56,23 +55,23 @@ def _reasoning(effort: str) -> dict[str, Any]:
     return ReasoningConfig.from_effort(effort).model_dump(mode="json", exclude_none=True)
 
 
-def _alembic(tenant: str) -> Config:
-    config = Config(str(_ROOT / "alembic.ini"))
-    config.set_main_option("script_location", str(_ROOT / "migrations"))
-    config.attributes["database_url"] = (
-        TenantProvisioner()._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False)
-    )
-    return config
+def _apply_migration(tenant: str, revision: str) -> None:
+    url = TenantProvisioner()._build_connection_url(tenant, drivername="postgresql+psycopg")
+    engine = sa.create_engine(url)
+    try:
+        migration = importlib.import_module(f"migrations.versions.{revision}")
+        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+    finally:
+        engine.dispose()
 
 
 async def _upgrade(tenant: str) -> None:
-    await asyncio.to_thread(command.upgrade, _alembic(tenant), _REVISION)
+    await asyncio.to_thread(_apply_migration, tenant, _REVISION)
 
 
 async def _rerun_upgrade(tenant: str) -> None:
-    config = _alembic(tenant)
-    await asyncio.to_thread(command.downgrade, config, _BEFORE)
-    await asyncio.to_thread(command.upgrade, config, _REVISION)
+    await _upgrade(tenant)
 
 
 async def _sql(statement: str, params: dict[str, Any] | None = None) -> list[sa.Row]:
@@ -170,8 +169,7 @@ async def lab_client(processing_tenant: str, monkeypatch) -> AsyncIterator[httpx
     db = await get_database()
     await bootstrap_tenant(db)
     registry = DatabaseBackedRegistry()
-    # The tenant is bootstrapped while its schema is at head. The tests then walk it back to 0341/0342, a schema
-    # the current bootstrap cannot write, so the registry must not bootstrap again on its first request.
+    # Prime before seeding legacy payloads: bootstrap must not normalize/reject them before the migration under test.
     await registry.ensure_tenant_ready()
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     try:
@@ -213,8 +211,7 @@ def _evaluation_source(runtime_overrides: dict[str, Any]) -> dict[str, Any]:
 
 async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_client, processing_tenant):
     client = lab_client
-    await asyncio.to_thread(command.downgrade, _alembic(processing_tenant), _BEFORE)
-    assert await _revision() == _BEFORE
+    version_before = await _revision()
 
     # An Agent Lab session, created through its route while every agent row still validates, then stored in the
     # legacy shape of earlier releases.
@@ -356,7 +353,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     before = await _snapshot()
     proposals_before = (await _lab(session_id))["auto"]
     pending = await asyncio.to_thread(_inventory, processing_tenant)
-    assert pending["alembic_revisions"] == [_BEFORE]
+    assert pending["alembic_revisions"] == [version_before]
     assert pending["blocking"] == []
     assert pending["rewrite"] == {
         "agent_llm_config": len(REASONING_EFFORT_VALUES) + 1,
@@ -374,7 +371,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     }
 
     await _upgrade(processing_tenant)
-    assert await _revision() == _REVISION
+    assert await _revision() == version_before
 
     for effort, agent_id in legacy_agents.items():
         assert await _llm_config(agent_id) == {"model": MODEL, "temperature": 0.3, "reasoning": _reasoning(effort)}
@@ -439,7 +436,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     assert after["execution_metrics"] == before["execution_metrics"]
 
     migrated = await asyncio.to_thread(_inventory, processing_tenant)
-    assert migrated["alembic_revisions"] == [_REVISION]
+    assert migrated["alembic_revisions"] == [version_before]
     assert migrated["blocking"] == []
     assert set(migrated["rewrite"].values()) == {0}
     assert migrated["agent_llm_config_values"] == []
@@ -448,9 +445,8 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     await _rerun_upgrade(processing_tenant)
     assert await _snapshot() == after
 
-    # The rewritten records load through the routes and services that re-validate them, once the later revisions
-    # that the current code reads (0364 rewrites the proposals 0342 keeps) are applied.
-    await asyncio.to_thread(command.upgrade, _alembic(processing_tenant), "head")
+    # The later data migration canonicalizes the proposal/receipt payloads that 0342 intentionally keeps.
+    await asyncio.to_thread(_apply_migration, processing_tenant, "0364_reasoning_effort_proposals_and_receipts")
     for agent_id in (*legacy_agents.values(), null_legacy_agent, canonical_agent):
         response = await client.get(f"/agents/{agent_id}")
         assert response.status_code == 200, response.text
@@ -499,7 +495,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     ],
 )
 async def test_upgrade_stops_on_conflicting_or_unsupported_reasoning_effort(lab_client, processing_tenant, bad, error):
-    await asyncio.to_thread(command.downgrade, _alembic(processing_tenant), _BEFORE)
+    version_before = await _revision()
     migratable = await _insert_agent({"model": MODEL, "reasoning": {"mode": "effort", "effort": "low"}})
     bad_id: str
     if bad == "agent_both_keys":
@@ -550,7 +546,7 @@ async def test_upgrade_stops_on_conflicting_or_unsupported_reasoning_effort(lab_
         await _upgrade(processing_tenant)
 
     assert repr(bad_id) in str(raised.value)
-    assert await _revision() == _BEFORE
+    assert await _revision() == version_before
     assert await _snapshot() == before
     inventory = await asyncio.to_thread(_inventory, processing_tenant)
     assert [message for message in inventory["blocking"] if repr(bad_id) in message] == [str(raised.value)]

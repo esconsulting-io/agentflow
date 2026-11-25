@@ -34,7 +34,7 @@ from framework.plugins.registry import (
     is_builtin_provider,
     plugin_registry,
 )
-from framework.services.catalog_ownership_activation import CatalogOwnershipError
+from framework.services.catalog_ownership import CatalogOwnershipError
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceDecision,

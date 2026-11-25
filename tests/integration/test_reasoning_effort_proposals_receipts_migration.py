@@ -1,9 +1,10 @@
 """Migration 0364 stores Agent Lab proposals and accepted-turn receipts with ``reasoning``, on a real tenant database.
 
-Each test owns a migrated tenant database, steps it back to 0363, seeds legacy ``reasoning_effort`` records as raw
-JSON the way earlier releases stored them, and runs the real Alembic upgrade. Proposals come out with a ``reasoning``
-change and effective config, receipts hold the exact request a retry sends today, other rows keep their bytes, a
-second upgrade changes nothing, and the session loads through the Agent Lab route. A record holding both keys or a
+Each test owns a tenant database at the current schema, seeds legacy ``reasoning_effort`` records as raw
+JSON the way earlier releases stored them, and runs 0364's real transactional payload rewrite. Proposals have a
+``reasoning`` change and effective config. Receipts hold the exact request a retry sends today, other rows keep
+their bytes, a second rewrite changes nothing, and the session loads through the Agent Lab route.
+A record holding both keys or a
 legacy change that disagrees with its effective config stops the upgrade with its table, row id and path.
 """
 
@@ -12,12 +13,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 import json
-from pathlib import Path
 from typing import Any
 import uuid
 
-from alembic import command
-from alembic.config import Config
 from fastapi import FastAPI
 import httpx
 import pytest
@@ -40,24 +38,18 @@ from tests.fixtures.principals import authenticated_principal_fixture
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _REVISION = "0364_reasoning_effort_proposals_and_receipts"
-_BEFORE = "0363_pgvector_iterative_index_scan"
-_ROOT = Path(__file__).resolve().parents[2]
 MODEL = "openai/gpt-5.4"
 MINI = "openai/gpt-5.4-mini"
 OWNER = "reasoning-receipts"
 
 
-def _alembic(tenant: str) -> Config:
-    config = Config(str(_ROOT / "alembic.ini"))
-    config.set_main_option("script_location", str(_ROOT / "migrations"))
-    config.attributes["database_url"] = (
+async def _rewrite_legacy_payloads(tenant: str) -> None:
+    from tests.fixtures.migration_operations import apply_revision_operation
+
+    database_url = (
         TenantProvisioner()._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False)
     )
-    return config
-
-
-async def _migrate(tenant: str, action: str, revision: str) -> None:
-    await asyncio.to_thread(getattr(command, action), _alembic(tenant), revision)
+    await asyncio.to_thread(apply_revision_operation, database_url, _REVISION, "upgrade")
 
 
 async def _sql(statement: str, params: dict[str, Any] | None = None) -> list[sa.Row]:
@@ -159,7 +151,7 @@ async def lab_client(processing_tenant: str) -> AsyncIterator[httpx.AsyncClient]
     db = await get_database()
     await bootstrap_tenant(db)
     registry = DatabaseBackedRegistry()
-    # The tenant is bootstrapped at head; the tests walk it back to 0363, so the registry must not bootstrap again.
+    # Finish registration before seeding legacy payloads so route reads do not rerun bootstrap.
     await registry.ensure_tenant_ready()
     try:
         previous = shared_endpoint.get_agent_registry()
@@ -202,8 +194,7 @@ async def _lab_session(client: httpx.AsyncClient) -> str:
 
 async def test_upgrade_rewrites_proposals_and_receipts(lab_client, processing_tenant):
     session_id = await _lab_session(lab_client)
-    await _migrate(processing_tenant, "downgrade", _BEFORE)
-    assert await _revision() == _BEFORE
+    version_before = await _revision()
 
     lab = await _lab(session_id)
     lab["auto"] = {
@@ -254,8 +245,8 @@ async def test_upgrade_rewrites_proposals_and_receipts(lab_client, processing_te
     )
 
     before = await _snapshot()
-    await _migrate(processing_tenant, "upgrade", _REVISION)
-    assert await _revision() == _REVISION
+    await _rewrite_legacy_payloads(processing_tenant)
+    assert await _revision() == version_before
 
     proposals = (await _lab(session_id))["auto"]["proposals"]
     assert [stored["proposal"]["changes"] for stored in proposals] == [
@@ -296,11 +287,9 @@ async def test_upgrade_rewrites_proposals_and_receipts(lab_client, processing_te
         row for row in before["conversation_runs"] if row[0] == current_run
     ]
 
-    await _migrate(processing_tenant, "downgrade", _BEFORE)
-    await _migrate(processing_tenant, "upgrade", _REVISION)
+    await _rewrite_legacy_payloads(processing_tenant)
     assert await _snapshot() == after
 
-    await _migrate(processing_tenant, "upgrade", "head")
     loaded = await lab_client.get(f"/agent-lab/sessions/{session_id}")
     assert loaded.status_code == 200, loaded.text
     [first, second] = loaded.json()["auto"]["proposals"]
@@ -330,8 +319,8 @@ async def test_upgrade_rewrites_proposals_and_receipts(lab_client, processing_te
     ],
 )
 async def test_upgrade_stops_on_conflicting_or_unsupported_reasoning_effort(lab_client, processing_tenant, bad, error):
+    version_before = await _revision()
     session_id = await _lab_session(lab_client)
-    await _migrate(processing_tenant, "downgrade", _BEFORE)
     conversation = await ConversationService.create_conversation(owner_user_id=OWNER, title="Receipts")
     # A migratable legacy receipt stays unchanged when another row stops the upgrade.
     migratable = _current_request(f"up_{uuid.uuid4().hex[:12]}", conversation_id=conversation.id)
@@ -357,8 +346,8 @@ async def test_upgrade_stops_on_conflicting_or_unsupported_reasoning_effort(lab_
     before = await _snapshot()
 
     with pytest.raises(RuntimeError, match=error) as raised:
-        await _migrate(processing_tenant, "upgrade", _REVISION)
+        await _rewrite_legacy_payloads(processing_tenant)
 
     assert repr(bad_id) in str(raised.value)
-    assert await _revision() == _BEFORE
+    assert await _revision() == version_before
     assert await _snapshot() == before

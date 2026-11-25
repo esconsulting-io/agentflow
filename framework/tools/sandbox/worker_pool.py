@@ -18,6 +18,7 @@ import uuid
 
 from framework.database.base import parse_env_int
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_known_secrets
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
 from framework.tools.sandbox.deno_argv import build_deno_python_argv, build_deno_run_argv
 from framework.tools.sandbox.host_bridge import SandboxHostBridge
@@ -84,6 +85,9 @@ class SandboxWorker:
         self._lock = threading.Lock()
         self._stdout_buffer = bytearray()
         self._ready = not announces_ready
+        # Warm modules can retain credentials between invocations. Keep coverage
+        # for this tenant/source worker's lifetime, under the same RPC lock.
+        self._resolved_secrets: set[str] = set()
         self.last_used = time.monotonic()
         process = subprocess.Popen(
             argv,
@@ -181,8 +185,10 @@ class SandboxWorker:
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
         try:
             result = host_bridge.handle(str(method), params)
+            self._resolved_secrets.update(host_bridge.resolved_secrets)
             self._write_message({"type": "host_response", "host_id": host_id, "ok": True, "result": result})
         except Exception as exc:  # noqa: BLE001
+            self._resolved_secrets.update(host_bridge.resolved_secrets)
             self._write_message(
                 {
                     "type": "host_response",
@@ -219,13 +225,16 @@ class SandboxWorker:
                     if not data.get("ok", False):
                         error = data.get("error") or "Sandbox worker request failed"
                         raise RuntimeError(str(error))
+                    data["result"] = redact_known_secrets(data.get("result"), self._resolved_secrets)
                     return data
             except SandboxWorkerTimeoutError:
                 self._kill()
                 raise SandboxWorkerTimeoutError(f"Sandbox worker RPC timed out after {timeout} seconds") from None
-            except SandboxWorkerProtocolError:
+            except SandboxWorkerProtocolError as exc:
                 self._kill()
-                raise
+                raise SandboxWorkerProtocolError(redact_known_secrets(str(exc), self._resolved_secrets)) from None
+            except Exception as exc:  # noqa: BLE001 - worker diagnostics cross the public tool boundary
+                raise RuntimeError(redact_known_secrets(str(exc), self._resolved_secrets)) from None
 
     def ensure_ready(self, *, timeout: float) -> None:
         """Wait for the worker's ``ready`` announcement; a worker that misses ``timeout`` or exits is killed."""

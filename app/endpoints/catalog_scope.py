@@ -16,7 +16,7 @@ from app.middleware.auth0_middleware import (
 from framework.context.tool_context import set_auth_principal
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath
 from framework.services.agent_tool_requirements import RequiredToolError
-from framework.services.catalog_ownership_activation import CatalogOwnershipError
+from framework.services.catalog_ownership import CatalogOwnershipError
 from framework.services.scope_lifecycle import ScopeWriteValidationError
 
 
@@ -55,7 +55,7 @@ async def get_catalog_inspection_principal(
 
 
 async def catalog_write_error_boundary() -> AsyncIterator[None]:
-    """Translate the framework writer barrier at the catalog HTTP boundary."""
+    """Translate unresolved ownership at the catalog HTTP boundary."""
     try:
         yield
     except CatalogOwnershipError as exc:

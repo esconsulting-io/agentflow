@@ -14,7 +14,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from alembic import command
 from alembic.config import Config
 import pytest
 import sqlalchemy as sa
@@ -51,7 +50,14 @@ def _alembic(tenant: str) -> Config:
 
 
 async def _migrate(tenant: str, action: str, revision: str) -> None:
-    await asyncio.to_thread(getattr(command, action), _alembic(tenant), revision)
+    from tests.fixtures.migration_operations import apply_revision_operation
+
+    url = _alembic(tenant).attributes["database_url"]
+    revisions = (_REVISION, "0368_strip_kb_chunk_numbering_keys") if revision == "head" else (_REVISION,)
+    if action == "downgrade":
+        revisions = tuple(reversed(revisions))
+    for target in revisions:
+        await asyncio.to_thread(apply_revision_operation, url, target, action)
 
 
 async def _sql(statement: str, params: dict[str, Any] | None = None) -> list[sa.Row]:

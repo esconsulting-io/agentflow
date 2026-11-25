@@ -29,7 +29,7 @@ from framework.database.connection import get_async_session, get_current_tenant,
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
 from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_review_markers import review_marker_id
-from framework.services.catalog_ownership_activation import require_catalog_owner_writes
+from framework.services.catalog_ownership import require_catalog_writes_available
 from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
@@ -308,8 +308,7 @@ async def finalize_custom_artifact_draft(
         # The full selection above verifies the draft partition; only the owner path decides catalog ownership.
         catalog_scope_path = catalog_owner_path(creation_scope_path)
         if catalog_scope_path:
-            await require_catalog_owner_writes(session)
-
+            await require_catalog_writes_available(session)
         catalog_id = uuid.uuid4()
         artifact_name = f"custom_artifact_{catalog_id.hex}"
         body = build_custom_artifact_mdx_teaching_prompt(

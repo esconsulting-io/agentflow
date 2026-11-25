@@ -9,7 +9,7 @@ from sqlalchemy.exc import DBAPIError
 
 from framework.artifacts.catalog import get_artifact
 from framework.context.tool_context import set_auth_principal
-from framework.services.catalog_ownership import catalog_owners
+from framework.services.catalog_ownership import CatalogOwnershipInactive, catalog_owners
 from framework.skills.skill import get_skill_by_id
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes  # noqa: F401
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -107,7 +107,6 @@ async def test_unclassified_receipts_cannot_be_reset_before_activation(
     scoped_draft, processing_tenant, kind, operation
 ):
     from framework.services.catalog_ownership_activation import (
-        CatalogOwnershipInactive,
         change_catalog_ownership_activation,
     )
     from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
@@ -208,7 +207,6 @@ async def test_receipt_guard_clear_is_bounded_and_never_mutates(processing_tenan
 
     from framework.database.connection import get_database
     from framework.services.catalog_ownership_activation import (
-        CatalogOwnershipInactive,
         change_catalog_ownership_activation,
     )
     from framework.services.scoped_resource_binding_service import (
@@ -264,9 +262,9 @@ async def test_receipt_guard_clear_is_bounded_and_never_mutates(processing_tenan
 
     event.listen(db.engine.sync_engine, "before_cursor_execute", query)
     try:
-        with pytest.raises(CatalogOwnershipInactive):
+        with pytest.raises(CatalogOwnershipInactive, match="Scoped resource saving is not activated"):
             await service.clear_scope_bindings(provider="external", scope_type="hq", scope_id=leaf)
-        assert len(queries) == 2
+        assert len(queries) == 1
         assert all(statement.lstrip().startswith("SELECT") for statement in queries)
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", query)

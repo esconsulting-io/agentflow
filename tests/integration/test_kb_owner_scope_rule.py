@@ -7,6 +7,7 @@ batched chat-turn/assignment projection and the execution authorizer against a m
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -21,6 +22,7 @@ from framework.context.tool_context import clear_context, set_auth_principal
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.plugins.contracts import ScopeRef
 from framework.services import knowledge_base_scope_service
+from tests.fixtures.migration_operations import apply_revision_operation
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_scoped_kb_ownership_migration import _alembic, _disposable_migration_database
 
@@ -191,7 +193,9 @@ async def test_root_owned_kbs_become_tenant_wide_and_every_caller_keeps_its_read
                 relations = {item.id: item.scope_relation for item in listed}
                 assert relations[TENANT_KB] == relations[ROOT_KB] == "tenant", caller
 
-            await _alembic(database_url, "downgrade", _BEFORE_MIGRATION)
+            await asyncio.to_thread(
+                apply_revision_operation, database_url, "0362_root_owned_knowledge_bases_tenant_wide", "downgrade"
+            )
             async with engine.connect() as connection:
                 root_owner = await connection.scalar(
                     sa.text("SELECT owner_provider FROM knowledge_bases WHERE id = CAST(:id AS uuid)"), {"id": ROOT_KB}

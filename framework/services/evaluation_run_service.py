@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
 import json
@@ -43,6 +43,7 @@ from framework.batch.job_store import (
 )
 from framework.billing.conversation_spend import conversation_spend_select
 from framework.budget.run_budget import RunBudget
+from framework.database._sqlstate import constraint_name
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     ConversationPart,
@@ -897,6 +898,14 @@ class EvaluationQuestionSetNotFoundError(LookupError):
     """The requested question set is not owned by the caller."""
 
 
+class EvaluationQuestionSetConflictError(ValueError):
+    """The set no longer matches the version used to prepare an edit."""
+
+
+def _next_question_set_revision(previous: datetime) -> datetime:
+    return max(utc_now_naive(), previous + timedelta(microseconds=1))
+
+
 class EvaluationRunService:
     """Own evaluation-run persistence without owning agent execution."""
 
@@ -1574,12 +1583,13 @@ class EvaluationRunService:
             return list(result), total
 
     @staticmethod
-    async def replace_question_set(*, question_set_id: str, question_set: EvaluationQuestionSetInput) -> bool:
+    async def replace_question_set(
+        *, question_set_id: str, question_set: EvaluationQuestionSetInput, expected_updated_at: datetime | None = None
+    ) -> EvaluationQuestionSet | None:
         """Replace a set's editable content without changing existing run snapshots."""
         if not question_set.name or not question_set.questions:
             raise ValueError("Evaluation question set must contain a name and at least one question")
 
-        now = utc_now_naive()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             existing = await session.scalar(
@@ -1589,10 +1599,13 @@ class EvaluationRunService:
                 .with_for_update()
             )
             if existing is None:
-                return False
+                return None
+            revision = cast(datetime, existing.updated_at)
+            if expected_updated_at is not None and revision != expected_updated_at:
+                raise EvaluationQuestionSetConflictError("The question set changed. Reload it before saving.")
             existing.name = question_set.name
             existing.eval_environment = question_set.eval_environment
-            existing.updated_at = now
+            existing.updated_at = _next_question_set_revision(revision)
             existing.questions.clear()
             await session.flush()
             existing.questions.extend(
@@ -1606,7 +1619,57 @@ class EvaluationRunService:
                 )
                 for position, item in enumerate(question_set.questions)
             )
-        return True
+            return existing
+
+    @staticmethod
+    async def save_question_set_item(
+        *,
+        question_set_id: str,
+        item_id: str,
+        question: EvaluationQuestionInput,
+        expected_updated_at: datetime,
+        create: bool,
+    ) -> EvaluationQuestionSet | None:
+        """Write one item under the same parent lock used by whole-set replacement."""
+        database = await get_database()
+        async with database.async_session_factory() as session, session.begin():
+            existing = await session.scalar(
+                select(EvaluationQuestionSet)
+                .where(EvaluationQuestionSet.id == question_set_id)
+                .options(selectinload(EvaluationQuestionSet.questions))
+                .with_for_update()
+            )
+            if existing is None:
+                return None
+            revision = cast(datetime, existing.updated_at)
+            if revision != expected_updated_at:
+                raise EvaluationQuestionSetConflictError("The question set changed. Reload it before saving.")
+
+            item = next((row for row in existing.questions if row.id == item_id), None)
+            if (item is None) != create:
+                raise EvaluationQuestionSetConflictError("The question is no longer at the expected saved version.")
+            if question.scenario_id is not None and any(
+                row.id != item_id and row.scenario_id == question.scenario_id for row in existing.questions
+            ):
+                raise EvaluationQuestionSetConflictError("A question in this set already has that scenario ID.")
+
+            if item is None:
+                position = max((row.position for row in existing.questions), default=-1) + 1
+                item = EvaluationQuestionSetItem(id=item_id, position=position)
+                existing.questions.append(item)
+            item.turns = _turn_rows(question.turns)
+            item.scenario_id = question.scenario_id
+            item.eval_environment = question.eval_environment
+            item.tool_mocks = [mock.model_dump(mode="json") for mock in question.tool_mocks]
+            existing.updated_at = _next_question_set_revision(revision)
+            if create:
+                try:
+                    await session.flush()
+                except IntegrityError as exc:
+                    if constraint_name(exc) != "evaluation_question_set_items_pkey":
+                        raise
+                    raise EvaluationQuestionSetConflictError("The requested question ID is already in use.") from exc
+            return existing
 
     @staticmethod
     async def delete_question_set(*, question_set_id: str) -> bool:

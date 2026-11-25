@@ -1,0 +1,99 @@
+name: Shared alpha reconciliation
+
+on:
+  pull_request:
+    branches: [alpha/shared]
+    paths:
+      - 'migrations/**'
+      - 'framework/extensions/migrations.py'
+      - 'scripts/manual/verify_shared_alpha_upgrade.py'
+      - 'scripts/manual/verify_shared_alpha_history.py'
+      - '.github/workflows/shared-alpha-reconciliation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - baseline: honeycomb-a175
+            sha: bd802835cfdb5dfa7b870efee5aff44fa163330a
+          - baseline: syncly-a174
+            sha: 2e8ab63ae1fd48b0f9bb11decebee8fd714e8107
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentflow
+          POSTGRES_PASSWORD: agentflow
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 10s
+          --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with:
+          version: '0.13.4'
+      - run: uv sync --locked
+      - name: Verify all frozen historical migration variants and their review
+        run: uv run python scripts/manual/verify_shared_alpha_history.py
+      - name: Check out immutable baseline locally
+        env:
+          BASELINE_SHA: ${{ matrix.sha }}
+        run: git worktree add --detach "$RUNNER_TEMP/alpha-baseline" "$BASELINE_SHA"
+      - name: Retain complete previous-version source comparisons
+        env:
+          BASELINE_SHA: ${{ matrix.sha }}
+        run: |
+          python - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          output = Path(os.environ['RUNNER_TEMP']) / 'alpha-reconciliation-source-evidence'
+          output.mkdir()
+          candidate = os.environ['GITHUB_SHA']
+          baselines = list(dict.fromkeys([os.environ['BASELINE_SHA'], '4be57a8d6a0da39072390c65c44abfbe76ef8b3c']))
+          def git(*args):
+              return subprocess.check_output(['git', '--no-pager', *args])
+          report = {'candidate': candidate, 'release_authorized': False, 'baselines': []}
+          for index, baseline in enumerate(baselines, 1):
+              for suffix, args in [
+                  ('patch', ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', baseline, candidate, '--']),
+                  ('stat', ['diff', '--stat', baseline, candidate, '--']),
+                  ('commits', ['log', '--format=%H %s', f'{baseline}..{candidate}', '--']),
+                  ('missing-commits', ['log', '--format=%H %s', f'{candidate}..{baseline}', '--']),
+              ]:
+                  (output / f'baseline-{index}.{suffix}').write_bytes(git(*args))
+              report['baselines'].append({'source_sha': baseline, 'patch': f'baseline-{index}.patch'})
+          (output / 'source-comparisons.json').write_text(json.dumps(report, indent=2) + '\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('Full two-tree patches and commit inventories are attached. Both variants of the 300 reviewed historical migration differences are preserved; the review verifier and both populated upgrade jobs must pass. This does not authorize publication.\n')
+          PY
+      - name: Upgrade populated historical database and repeat
+        env:
+          ALPHA_RECONCILIATION_DATABASE_URL: postgresql+psycopg://agentflow:agentflow@127.0.0.1:5432/postgres
+          EVIDENCE: ${{ runner.temp }}/alpha-reconciliation-evidence
+        run: >-
+          uv run python scripts/manual/verify_shared_alpha_upgrade.py
+          --baseline "$RUNNER_TEMP/alpha-baseline" --output "$EVIDENCE"
+      - name: Upload upgrade and preservation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shared-alpha-${{ matrix.baseline }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/alpha-reconciliation-evidence/
+            ${{ runner.temp }}/alpha-reconciliation-source-evidence/
+          if-no-files-found: error

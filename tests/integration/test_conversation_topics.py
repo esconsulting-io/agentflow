@@ -582,10 +582,12 @@ async def test_expired_slice_recovers_cycle_and_fences_old_completion(conversati
 
 
 async def test_forward_migration_preserves_assignments_and_disables_unsafe_rollback(conversation, processing_tenant):
-    from pathlib import Path
 
-    from alembic import command
-    from alembic.config import Config
+    import importlib
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine
 
     from framework.database.tenant_provisioning import TenantProvisioner
 
@@ -597,18 +599,26 @@ async def test_forward_migration_preserves_assignments_and_disables_unsafe_rollb
         rows,
         revision,
     )
-    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
-    config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "migrations"))
-    config.attributes["database_url"] = (
+    database_url = (
         TenantProvisioner()
-        ._build_connection_url(processing_tenant, drivername="postgresql")
+        ._build_connection_url(processing_tenant, drivername="postgresql+psycopg")
         .render_as_string(hide_password=False)
     )
-    await asyncio.to_thread(command.downgrade, config, "0322_repair_legacy_evaluation_conversation_access")
+    migration = importlib.import_module("migrations.versions.0323_topic_collection_cycles")
+
+    def apply(operation):
+        engine = create_engine(database_url)
+        try:
+            with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+                operation()
+        finally:
+            engine.dispose()
+
+    await asyncio.to_thread(apply, migration.downgrade)
     assert (await sql("SELECT enabled FROM conversation_topic_settings"))[0]["enabled"] is False
     assert (await sql("SELECT active FROM scheduled_jobs WHERE job_type='conversation_topics'"))[0]["active"] is False
     before = (await sql("SELECT now() AS time"))[0]["time"]
-    await asyncio.to_thread(command.upgrade, config, "0323_topic_collection_cycles")
+    await asyncio.to_thread(apply, migration.upgrade)
     state = await store.processing_status()
     assert state.activity_start_at >= before
     assert state.status_counts == {"succeeded": 1}

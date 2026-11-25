@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from alembic import command
 from alembic.config import Config
 import httpx
 import pytest
@@ -54,7 +53,19 @@ def _alembic(tenant: str) -> Config:
 
 
 async def _migrate(tenant: str, action: str, revision: str) -> None:
-    await asyncio.to_thread(getattr(command, action), _alembic(tenant), revision)
+    from tests.fixtures.migration_operations import apply_revision_operation
+
+    url = _alembic(tenant).attributes["database_url"]
+    if revision == "head":
+        revisions = ("0367_kb_exact_settings", "0368_strip_kb_chunk_numbering_keys")
+        if action == "downgrade":
+            revisions = tuple(reversed(revisions))
+    elif action == "downgrade":
+        revisions = ("0367_kb_exact_settings", _REVISION)
+    else:
+        revisions = (_REVISION,)
+    for target in revisions:
+        await asyncio.to_thread(apply_revision_operation, url, target, action)
 
 
 async def _sql(statement: str, params: dict[str, Any] | None = None) -> list[sa.Row]:

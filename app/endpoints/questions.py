@@ -25,7 +25,9 @@ class QuestionResponseRequest(BaseModel):
 
     answers: dict[str, str | list[str]] = Field(
         ...,
-        description="Question ID to selected option ID(s) or freeform text",
+        description=(
+            "Question ID to selected option ID(s) or freeform text. Send an empty object to skip a blocking request."
+        ),
     )
 
 
@@ -36,17 +38,19 @@ async def respond_to_question(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
-    Submit answers to a pending structured question request.
+    Answer a structured question, or skip a live blocking request.
 
     A live blocking request resolves its waiting tool call. Otherwise the id
     may name a durable non-blocking question, answered exactly once.
     """
     manager = get_question_manager()
+    skipped = not response_data.answers
     try:
         success = await manager.respond_to_question(
             request_id=question_id,
             responder=current_user.user_id,
             answers=response_data.answers,
+            skipped=skipped,
         )
         if not success:
             success = await answer_nonblocking_question(
@@ -67,5 +71,5 @@ async def respond_to_question(
         "success": True,
         "question_id": question_id,
         "responder": current_user.user_id,
-        "status": "answered",
+        "status": "skipped" if skipped else "answered",
     }

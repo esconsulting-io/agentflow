@@ -29,7 +29,7 @@ from framework.services.agent_tool_requirements import (
     sync_agents_for_tool_skill,
 )
 from framework.services.catalog_agent_associations import AgentRef
-from framework.services.catalog_ownership_activation import guard_owned_catalog_write, require_catalog_owner_writes
+from framework.services.catalog_ownership import guard_owned_catalog_write
 from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
@@ -233,10 +233,9 @@ class _ContentCatalogMixin:
         owner_path = catalog_owner_path(creation_scope_path)
         try:
             async with self.async_session_factory() as session:
-                if owner_path:
-                    await require_catalog_owner_writes(session)
-                else:
-                    await guard_owned_catalog_write(session, "skill", id)
+                await guard_owned_catalog_write(
+                    session, "skill", id, owner_scope=owner_path[-1] if owner_path else None
+                )
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await lock_catalog_resource_assignments(session, tool_names=required_tools or ())
                 await self._upsert_catalog_row(
@@ -606,10 +605,8 @@ class _ContentCatalogMixin:
         try:
             async with self.async_session_factory() as session:
                 if owner_scope is not None:
-                    await require_catalog_owner_writes(session)
                     await validate_scope_writes_in_session(session, (ScopeWriteRequest(scope=owner_scope),))
-                else:
-                    await guard_owned_catalog_write(session, "artifact_type", id)
+                await guard_owned_catalog_write(session, "artifact_type", id, owner_scope=owner_scope)
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 bound_agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", id)
                 await self._upsert_catalog_row(

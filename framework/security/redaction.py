@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 import dataclasses
+import json
 import re
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote, quote_plus
 
 # Structured keys use exact/suffix matching so ``openai_api_key`` and
 # ``githubAccessToken`` are redacted while LLM metric fields such as
@@ -86,6 +88,46 @@ def is_sensitive_key(key: Any) -> bool:
     if normalized in _SENSITIVE_KEY_NAMES or compact in _SENSITIVE_KEY_NAMES:
         return True
     return any(normalized.endswith(f"_{suffix}") or compact.endswith(suffix) for suffix in _SENSITIVE_KEY_SUFFIXES)
+
+
+def redact_known_secrets(value: Any, secrets: Collection[str]) -> Any:
+    """Remove resolved credentials from JSON payloads without truncating response data.
+
+    Providers may echo a secret under any key, in a URL, or inside serialized
+    JSON. Match known values rather than guessing from response field names.
+    This covers ordinary echoes, not arbitrary transformations by hostile code.
+    """
+    variants = {
+        variant
+        for secret in secrets
+        if secret
+        for variant in (
+            secret,
+            quote(secret, safe=""),
+            quote_plus(secret, safe="*"),
+            json.dumps(secret, ensure_ascii=True)[1:-1],
+            json.dumps(secret, ensure_ascii=False)[1:-1],
+        )
+    }
+    if not variants:
+        return value
+    # JSON strings can themselves be embedded in a diagnostic JSON string.
+    # Each serialization adds backslashes; cover those layers without decoding
+    # or reshaping the provider's payload.
+    pattern = re.compile(
+        "|".join(re.escape(secret).replace(r"\\", r"\\+") for secret in sorted(variants, key=len, reverse=True))
+    )
+
+    def redact(item: Any) -> Any:
+        if isinstance(item, str):
+            return pattern.sub(lambda _match: "[REDACTED]", item)
+        if isinstance(item, dict):
+            return {redact(key): redact(child) for key, child in item.items()}
+        if isinstance(item, list):
+            return [redact(child) for child in item]
+        return item
+
+    return redact(value)
 
 
 def truncate_text(text: str, *, max_chars: int) -> tuple[str, int]:

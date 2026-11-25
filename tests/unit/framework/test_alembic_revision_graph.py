@@ -78,8 +78,13 @@ def test_core_pending_revisions_carry_each_declaration() -> None:
 
     pending = pending_revisions(core, ["0334_teams_thread_indexes"])
 
-    assert pending[0] == PendingRevision(revision="0335_prompt_block_available", backward_compatible=False)
-    assert pending[-1].revision == core.head
+    assert [item for item in pending if item.revision == "0335_prompt_block_available"] == [
+        PendingRevision(revision="0335_prompt_block_available", backward_compatible=False)
+    ]
+    assert [item for item in pending if item.revision == "0271_financial_projection_queue"] == [
+        PendingRevision(revision="0271_financial_projection_queue", backward_compatible=False)
+    ]
+    assert pending[-1] == PendingRevision(revision=core.head, backward_compatible=False)
     assert pending_revisions(core, [core.head]) == ()
 
 

@@ -80,6 +80,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.question_sets import packaged_question_set_page
+from framework.extensions.eval_environments import EvalEnvironmentRegistry
 from framework.llm import litellm_service as llm
 from framework.llm.litellm_service import _budget_context_for_provider_attempt
 from framework.llm.reasoning import ReasoningConfig
@@ -121,6 +122,138 @@ pytestmark = [
 def platform_keys_for_evaluated_providers(monkeypatch: pytest.MonkeyPatch) -> None:
     """The installation holds platform keys for every provider these runs evaluate; no provider is called."""
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "XAI_API_KEY")
+
+
+async def test_individual_question_save_is_authorized_atomic_and_revision_checked(monkeypatch) -> None:
+    tenant = os.environ["TENANT"]
+    owner = authenticated_principal_fixture(user_id=canonical_test_user_id("question-author"), tenant_name=tenant)
+    member = authenticated_principal_fixture(user_id=canonical_test_user_id("question-reader"), tenant_name=tenant)
+    caller = {"principal": owner}
+    app = FastAPI()
+    app.include_router(evals_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_principal] = lambda: caller["principal"]
+    sets = "/api/v1/evals/question-sets"
+    first = {"turns": [{"question": "Who approves exceptions?", "expected_answer": "The support lead."}]}
+    sibling = {"turns": [{"question": "Where is the checklist?", "expected_answer": "In the handbook."}]}
+    edited = {
+        "scenario_id": "approval-check",
+        "turns": [{"question": "Who approves exceptions?", "expected_answer": "The policy owner."}],
+    }
+    extra = {"turns": [{"question": "When should we review it?", "expected_answer": "Before the next shift."}]}
+    async with tenant_context(tenant), AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(sets, json={"name": "Support policy checks", "questions": [first, sibling]})
+        other = await client.post(sets, json={"name": "Another question set", "questions": [first]})
+        assert created.status_code == other.status_code == 201
+        initial, other_set = created.json(), other.json()
+        path, other_path = f"{sets}/{initial['id']}", f"{sets}/{other_set['id']}"
+        first_id, sibling_id = initial["question_item_ids"]
+        question_path = f"{path}/questions/{first_id}"
+        revision = initial["updated_at"]
+        edit = {"expected_updated_at": revision, "create": False, "question": edited}
+        try:
+            caller["principal"] = member
+            denied = await client.put(question_path, json=edit)
+            assert denied.status_code == 403
+            assert denied.json()["detail"] == "Only a question set's creator or a tenant admin may change it."
+            caller["principal"] = owner
+
+            for invalid in ("0001-01-01T00:00:00+01:00", "2026-11-25T12:00:00+00:60", "2026-11-25T12:00:00.1234567"):
+                rejected = await client.put(question_path, json={**edit, "expected_updated_at": invalid})
+                assert rejected.status_code == 422
+                assert rejected.json()["detail"][0]["loc"] == ["body", "expected_updated_at"]
+            assert (await client.get(path)).json() == initial
+
+            monkeypatch.setattr(evaluation_run_service, "utc_now_naive", lambda: datetime.fromisoformat(revision))
+            updated = await client.put(question_path, json=edit)
+            assert updated.status_code == 200, updated.text
+            accepted = updated.json()
+            assert datetime.fromisoformat(accepted["updated_at"]) > datetime.fromisoformat(revision)
+            assert accepted["question_item_ids"] == [first_id, sibling_id]
+            assert accepted["questions"][0]["turns"][0]["expected_answer"] == "The policy owner."
+            assert accepted["questions"][1] == initial["questions"][1]
+
+            stale_replace = {"expected_updated_at": revision, "name": initial["name"], "questions": [first, sibling]}
+            for stale in (await client.put(question_path, json=edit), await client.put(path, json=stale_replace)):
+                assert stale.status_code == 409
+                assert stale.json()["detail"] == "The question set changed. Reload it before saving."
+
+            for item_id, create, question, detail in (
+                (first_id, True, edited, "The question is no longer at the expected saved version."),
+                (
+                    f"question_set_item_{uuid4().hex}",
+                    False,
+                    extra,
+                    "The question is no longer at the expected saved version.",
+                ),
+                (
+                    f"question_set_item_{uuid4().hex}",
+                    True,
+                    {**extra, "scenario_id": edited["scenario_id"]},
+                    "A question in this set already has that scenario ID.",
+                ),
+            ):
+                rejected = await client.put(
+                    f"{path}/questions/{item_id}",
+                    json={"expected_updated_at": accepted["updated_at"], "create": create, "question": question},
+                )
+                assert rejected.status_code == 409, rejected.text
+                assert rejected.json()["detail"] == detail
+                assert (await client.get(path)).json() == accepted
+
+            collision = await client.put(
+                f"{other_path}/questions/{first_id}",
+                json={"expected_updated_at": other_set["updated_at"], "create": True, "question": extra},
+            )
+            assert collision.status_code == 409
+            assert collision.json()["detail"] == "The requested question ID is already in use."
+            assert (await client.get(other_path)).json() == other_set
+
+            append_id = f"question_set_item_{uuid4().hex}"
+            append = {
+                "expected_updated_at": accepted["updated_at"],
+                "create": True,
+                "question": {**extra, "eval_environment": "demo"},
+            }
+            append_path = f"{path}/questions/{append_id}"
+            registry = EvalEnvironmentRegistry()
+            with monkeypatch.context() as isolated_registry:
+                isolated_registry.setattr(evals_endpoint, "eval_environment_registry", registry)
+                concurrent = await asyncio.gather(
+                    client.put(append_path, json=append), client.put(append_path, json=append)
+                )
+            assert sorted(result.status_code for result in concurrent) == [200, 409]
+            actual = (await client.get(path)).json()
+            assert actual == next(result.json() for result in concurrent if result.status_code == 200)
+            assert actual["questions"][:2] == accepted["questions"]
+            assert actual["question_item_ids"] == [first_id, sibling_id, append_id]
+            assert actual["questions"][2]["turns"][0]["question"] == extra["turns"][0]["question"]
+            assert actual["questions"][2]["eval_environment"] == "demo"
+
+            replace = EvaluationRunService.replace_question_set
+
+            async def replace_then_edit(**kwargs):
+                replaced = await replace(**kwargs)
+                assert replaced is not None
+                await EvaluationRunService.save_question_set_item(
+                    question_set_id=replaced.id,
+                    item_id=replaced.questions[0].id,
+                    expected_updated_at=replaced.updated_at,
+                    question=EvaluationQuestionInput.model_validate(edited),
+                    create=False,
+                )
+                return replaced
+
+            monkeypatch.setattr(EvaluationRunService, "replace_question_set", staticmethod(replace_then_edit))
+            response = await client.put(path, json={**stale_replace, "expected_updated_at": actual["updated_at"]})
+            assert response.status_code == 200, response.text
+            replacement = response.json()
+            assert replacement["questions"] == initial["questions"]
+            latest = (await client.get(path)).json()
+            assert latest["questions"] == accepted["questions"]
+            assert latest["updated_at"] != replacement["updated_at"]
+        finally:
+            await EvaluationRunService.delete_question_set(question_set_id=initial["id"])
+            await EvaluationRunService.delete_question_set(question_set_id=other_set["id"])
 
 
 async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypatch) -> None:

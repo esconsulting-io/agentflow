@@ -40,6 +40,12 @@ class SandboxHostBridge:
         self._context = context
         self._dependencies = integration_dependencies
         self._event_loop = event_loop
+        self._resolved_secrets: set[str] = set()
+
+    @property
+    def resolved_secrets(self) -> frozenset[str]:
+        """Credentials whose echoes the owning worker must redact from its output."""
+        return frozenset(self._resolved_secrets)
 
     @classmethod
     def from_tool_configuration(
@@ -133,7 +139,13 @@ class SandboxHostBridge:
                 error_type="INTEGRATION_NOT_CONFIGURED",
                 details=details,
             )
-        return {field.field_id: credentials[field.field_id] for field in spec.fields if field.field_id in credentials}
+        resolved = {
+            field.field_id: credentials[field.field_id] for field in spec.fields if field.field_id in credentials
+        }
+        self._resolved_secrets.update(
+            resolved[field.field_id] for field in spec.fields if field.secret and field.field_id in resolved
+        )
+        return resolved
 
     async def _custom_api_credentials(self, integration_id: str, tenant_id: str) -> dict[str, str]:
         from framework.integrations.custom_api_connection import CustomApiScopeDeniedError, resolve_custom_api_key
@@ -167,6 +179,7 @@ class SandboxHostBridge:
                 details={"integration_id": integration_id, "integration_display_name": definition.display_name},
             ) from None
         if key:
+            self._resolved_secrets.add(key)
             credentials["api_key"] = key
         if definition.auth_header_name:
             credentials["auth_header_name"] = definition.auth_header_name

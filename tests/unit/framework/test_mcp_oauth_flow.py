@@ -646,6 +646,12 @@ def _seed_state(
             "resource": server.oauth_resource_indicator,
             "scopes": scopes,
             "grant_types_supported": grant_types_supported,
+            "client_setup_fingerprint": oauth_flow.oauth_client_setup_fingerprint(
+                oauth_issuer=server.oauth_issuer,
+                oauth_client_id=server.oauth_client_id,
+                oauth_scopes=server.oauth_scopes,
+                oauth_client_secret_encrypted=None,
+            ),
         }
     )
     now = utc_now_naive()

@@ -59,7 +59,7 @@ from framework.mcp.models import (
     McpServerRecord,
     parse_oauth_expires_at,
 )
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.service import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, McpService, McpServiceError
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -530,6 +530,59 @@ class StartAuthorizationResult:
     expires_at: datetime
 
 
+def oauth_client_setup_fingerprint(
+    *,
+    oauth_issuer: str | None,
+    oauth_client_id: str | None,
+    oauth_scopes: str | None,
+    oauth_client_secret_encrypted: str | None,
+) -> str:
+    """Identify the client configuration a connect flow was started with.
+
+    The digest covers the issuer, client ID, scopes, and stored secret ciphertext.
+    A later change to any of them produces a different digest, so a grant built
+    from the previous configuration can be rejected before it is stored.
+    """
+    material = "\x1f".join(
+        (
+            oauth_issuer or "",
+            oauth_client_id or "",
+            oauth_scopes or "",
+            oauth_client_secret_encrypted or "",
+        )
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+async def _client_setup_fingerprint(server: McpServerRecord, session: AsyncSession | None) -> str:
+    """Digest the client configuration the caller loaded, including its secret ciphertext."""
+
+    async def read(active: AsyncSession) -> str:
+        ciphertext: str | None = None
+        if server.has_oauth_client_secret:
+            result = await active.execute(
+                sa.text("""
+                    SELECT oauth_client_secret_encrypted
+                    FROM mcp_servers
+                    WHERE id = :server_id
+                """),
+                {"server_id": server.id},
+            )
+            stored = result.scalar_one_or_none()
+            ciphertext = stored if isinstance(stored, str) else None
+        return oauth_client_setup_fingerprint(
+            oauth_issuer=server.oauth_issuer,
+            oauth_client_id=server.oauth_client_id,
+            oauth_scopes=server.oauth_scopes,
+            oauth_client_secret_encrypted=ciphertext,
+        )
+
+    if session is not None:
+        return await read(session)
+    async with (await get_database()).async_session_factory() as raw_session:
+        return await read(cast(AsyncSession, raw_session))
+
+
 async def start_authorization(
     *,
     server: McpServerRecord,
@@ -548,6 +601,7 @@ async def start_authorization(
     if not isinstance(redirect_uri, str) or not redirect_uri:
         raise _redacted("redirect_uri must be a non-empty string")
 
+    client_setup_fingerprint = await _client_setup_fingerprint(server, session)
     owns_client = client is None
     http = client or _http_client()
     try:
@@ -577,6 +631,7 @@ async def start_authorization(
             "grant_types_supported": list(discovered.grant_types_supported)
             if discovered.grant_types_supported is not None
             else None,
+            "client_setup_fingerprint": client_setup_fingerprint,
         }
     )
     if encrypted_payload is None:  # pragma: no cover - payload is never None here
@@ -698,6 +753,7 @@ class _ConsumedState:
     resource: str | None
     scopes: str | None
     state_row: Any
+    client_setup_fingerprint: str
     grant_types_supported: list[str] | None = None
 
 
@@ -741,6 +797,7 @@ async def _consume_state(
     authorization_server = payload.get("authorization_server")
     resource = payload.get("resource")
     scopes = payload.get("scopes")
+    client_setup_fingerprint = payload.get("client_setup_fingerprint")
     row.consumed_at = now_naive
     return _ConsumedState(
         server_id=server_id,
@@ -754,6 +811,7 @@ async def _consume_state(
         resource=resource if isinstance(resource, str) else None,
         scopes=scopes if isinstance(scopes, str) else None,
         state_row=row,
+        client_setup_fingerprint=(client_setup_fingerprint if isinstance(client_setup_fingerprint, str) else ""),
         grant_types_supported=payload.get("grant_types_supported"),
     )
 
@@ -883,6 +941,12 @@ async def _exchange_authorization(
             state=state,
             redirect_uri=redirect_uri,
         )
+        current_fingerprint = await _client_setup_fingerprint(server, active_session)
+        if current_fingerprint != consumed.client_setup_fingerprint:
+            consumed.state_row.flow_status = "failed"
+            consumed.state_row.failure_reason = OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
+            await active_session.commit()
+            raise McpOauthFlowError("MCP OAuth client setup changed before the grant was accepted")
 
         data, headers = _prepare_token_request(consumed=consumed, code=code)
         token_endpoint = await _guarded_url(consumed.token_endpoint, field_name="token_endpoint")
