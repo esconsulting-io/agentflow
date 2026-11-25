@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
@@ -47,48 +48,25 @@ def saved_artifact(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_large_artifact_pages_reconstruct_every_value_without_history_truncation(saved_artifact):
+async def test_a_large_artifact_is_read_whole_in_one_call_with_its_content_hash(saved_artifact):
+    """Fails when a read returns less than the complete saved content or a hash other than the whole document's."""
     artifact, lookups = saved_artifact
     artifact.content = {
         "html": '<p data-account="Northstar">$120,000 · 68% — café</p>\n' * 350,
         "rows": [{"label": f"Account {i}", "value": i / 100} for i in range(100)],
         "metadata": {"preserved": True, "nullable": None},
     }
-    fragments = []
-    start_char = 0
-    content_hash = None
-    while True:
-        page = await read_artifact(artifact.id, start_char=start_char, content_hash=content_hash, runtime=_runtime())
-        assert json.loads(tool_result_to_json_string(page)) == page
-        assert page["artifact_id"] == artifact.id
-        assert page["artifact_type"] == "magazine"
-        assert page["start_char"] == start_char
-        if content_hash is not None:
-            assert page["content_hash"] == content_hash
-        content_hash = page["content_hash"]
-        fragments.append(page["content_fragment"])
-        start_char = page["next_start_char"]
-        if start_char is None:
-            break
-    assert json.loads("".join(fragments)) == artifact.content
-    assert len("".join(fragments)) == page["total_chars"]
-    assert lookups == [artifact.id] * len(fragments)
-
-
-@pytest.mark.asyncio
-async def test_changed_content_cannot_be_combined_with_a_previous_page(saved_artifact):
-    artifact, _ = saved_artifact
-    first = await read_artifact(artifact.id, max_chars=8, runtime=_runtime())
-    artifact.content["title"] = "Changed by user"
-    with pytest.raises(ToolError) as error:
-        await read_artifact(
-            artifact.id, start_char=first["next_start_char"], content_hash=first["content_hash"], runtime=_runtime()
-        )
-    assert error.value.error_type == "ArtifactContentChanged"
-    restarted = await read_artifact(artifact.id, runtime=_runtime())
-    assert json.loads(restarted["content_fragment"]) == artifact.content
-    assert restarted["next_start_char"] is None
-    assert restarted["content_hash"] != first["content_hash"]
+    result = await read_artifact(artifact.id, runtime=_runtime())
+    assert json.loads(tool_result_to_json_string(result)) == result
+    assert (result["artifact_id"], result["artifact_type"], result["content"]) == (
+        artifact.id,
+        "magazine",
+        artifact.content,
+    )
+    assert result["content_hash"] == canonical_json_hash(artifact.content)
+    field = await read_artifact(artifact.id, path="/html", runtime=_runtime())
+    assert (field["content"], field["content_hash"]) == (artifact.content["html"], result["content_hash"])
+    assert lookups == [artifact.id, artifact.id]
 
 
 @pytest.mark.asyncio
@@ -104,14 +82,8 @@ async def test_artifact_from_another_conversation_does_not_disclose_content_or_h
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"start_char": -1},
-        {"start_char": True},
-        {"start_char": "1"},
-        {"max_chars": 0},
-        {"max_chars": 8193},
-        {"max_chars": 2.5},
-        {"content_hash": "not-a-hash"},
         {"artifact_id": " art_qa"},
+        {"path": "no-leading-slash"},
     ],
 )
 @pytest.mark.asyncio
@@ -123,52 +95,6 @@ async def test_malformed_page_arguments_fail_before_storage_lookup(saved_artifac
     error = next(event for event in events if event.type == EventType.ERROR)
     assert error.content["error_type"] == "ToolValidationError"
     assert lookups == []
-
-
-@pytest.mark.asyncio
-async def test_continuation_requires_a_hash_and_rejects_a_start_after_the_end(saved_artifact):
-    artifact, lookups = saved_artifact
-    with pytest.raises(ToolError, match="content_hash is required"):
-        await read_artifact(artifact.id, start_char=1, runtime=_runtime())
-    assert lookups == []
-    first = await read_artifact(artifact.id, runtime=_runtime())
-    with pytest.raises(ToolError, match="start_char exceeds total_chars"):
-        await read_artifact(
-            artifact.id,
-            start_char=first["total_chars"] + 1,
-            content_hash=first["content_hash"],
-            runtime=_runtime(),
-        )
-
-
-@pytest.mark.asyncio
-async def test_page_that_exceeds_the_model_result_budget_is_rejected_instead_of_silently_truncated(saved_artifact):
-    artifact, _ = saved_artifact
-    artifact.content["html"] = "x" * 3000
-    with pytest.raises(ToolError) as error:
-        await read_artifact(artifact.id, max_chars=1024, runtime=_runtime(result_budget_tokens=150))
-    assert error.value.error_type == "ArtifactPageTooLarge"
-    page = await read_artifact(artifact.id, max_chars=128, runtime=_runtime(result_budget_tokens=150))
-    assert page["next_start_char"] == 128
-    assert json.loads(tool_result_to_json_string(page)) == page
-
-
-async def test_field_pages_use_the_whole_document_version(saved_artifact):
-    artifact, _ = saved_artifact
-    artifact.content = {"title": "Original", "html": "東京\n  Keep whitespace.\n" * 600}
-    page = await read_artifact(artifact.id, path="/html", max_chars=4096, runtime=_runtime())
-    assert page["path"] == "/html"
-    assert page["content_fragment"] == json.dumps(artifact.content["html"], ensure_ascii=False)[:4096]
-    artifact.content["title"] = "Concurrent change outside selected field"
-    with pytest.raises(ToolError) as error:
-        await read_artifact(
-            artifact.id,
-            path="/html",
-            start_char=page["next_start_char"],
-            content_hash=page["content_hash"],
-            runtime=_runtime(),
-        )
-    assert error.value.error_type == "ArtifactContentChanged"
 
 
 @pytest.mark.parametrize("user_id", [None, "revoked-reader"])

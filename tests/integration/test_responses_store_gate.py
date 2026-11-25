@@ -14,9 +14,11 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent
+from framework.agents.history_rebuilder import rebuild
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
+from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm import litellm_service as litellm_service_module
 from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
@@ -26,6 +28,8 @@ from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 
@@ -399,3 +403,118 @@ async def test_unstored_response_chain_never_persists_a_response_id(processing_t
     assert "last_response_id" not in context.custom_metrics
     persisted = await ConversationService.get_last_response_id(conversation.id, provider="openai", model=OPENAI_MODEL)
     assert persisted is None
+
+
+@pytest.mark.asyncio
+async def test_replayed_artifact_revision_sends_its_elided_arguments_as_valid_responses_json(
+    processing_tenant, funded_processing_tenant, monkeypatch
+):
+    """Fails when a completed update_artifact call replays its full content body, when a failed call loses the
+    arguments the model must correct, or when elided arguments are not JSON the Responses provider accepts."""
+    monkeypatch.setenv("LLM_RESPONSES_STORE", "false")
+    await _prepare_tenant(processing_tenant, OPENAI_MODEL, monkeypatch)
+    conversation = await ConversationService.create_conversation(owner_user_id=canonical_test_user_id(USER_ID))
+    started_at = utc_now_naive()
+    body = "Quarterly body " * 400
+    call = {
+        "artifact_id": "art_replayed",
+        "expected_content_hash": "a" * 64,
+        "content": {"title": "Q3", "content": body},
+    }
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id=f"{conversation.id}-user",
+            conversation_id=conversation.id,
+            part_type="user",
+            seq=1,
+            content="Rewrite the report.",
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id=f"{conversation.id}-request",
+            conversation_id=conversation.id,
+            part_type="tool_request",
+            seq=2,
+            call_id="call_revise",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="update_artifact",
+            input_data=call,
+            status="running",
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id=f"{conversation.id}-response",
+            conversation_id=conversation.id,
+            part_type="tool_response",
+            seq=3,
+            call_id="call_revise",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="update_artifact",
+            output_data={"saved": True, "artifact_ids": ["art_replayed"], "content_hash": "b" * 64},
+            status="completed",
+            started_at=started_at,
+            completed_at=started_at,
+        ),
+        ConversationPartData(
+            id=f"{conversation.id}-failed-request",
+            conversation_id=conversation.id,
+            part_type="tool_request",
+            seq=4,
+            call_id="call_rejected",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="update_artifact",
+            input_data={**call, "content": {"title": "Q3", "content": "Rejected body"}},
+            status="running",
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id=f"{conversation.id}-failed-response",
+            conversation_id=conversation.id,
+            part_type="tool_response",
+            seq=5,
+            call_id="call_rejected",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="update_artifact",
+            output_data={"error_type": "ArtifactContentChanged", "error_message": "Artifact content changed."},
+            status="failed",
+            started_at=started_at,
+            completed_at=started_at,
+        ),
+        ConversationPartData(
+            id=f"{conversation.id}-agent",
+            conversation_id=conversation.id,
+            part_type="agent_text",
+            seq=6,
+            call_id="root_1",
+            content="Rewritten.",
+            started_at=started_at,
+        ),
+    )
+    history = await rebuild(conversation.id)
+
+    async with _scripted_provider([_ScriptedResponse("resp_1", [_message_item("Done.")])], monkeypatch) as requests:
+        events, _context = await _run_turn(
+            model=OPENAI_MODEL,
+            user_input="Thanks.",
+            prior_history=[message for message in history if message["role"] != "system"],
+            custom_metrics={},
+            processing_tenant=processing_tenant,
+            funded_processing_tenant=funded_processing_tenant,
+            monkeypatch=monkeypatch,
+        )
+
+    assert _errors(events) == []
+    [request] = requests
+    function_call, rejected_call = [item for item in request["input"] if item.get("type") == "function_call"]
+    assert (function_call["call_id"], function_call["name"]) == ("call_revise", "update_artifact")
+    assert json.loads(rejected_call["arguments"])["content"] == {"title": "Q3", "content": "Rejected body"}
+    assert json.loads(function_call["arguments"]) == {
+        "artifact_id": "art_replayed",
+        "expected_content_hash": "a" * 64,
+        "content": "[elided from history: saved in artifact art_replayed; read_artifact returns the current content]",
+    }
+    assert "Quarterly body" not in json.dumps(request)

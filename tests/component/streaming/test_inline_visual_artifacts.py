@@ -6,7 +6,6 @@ import json
 import pytest
 
 from framework.artifacts.defaults import load_artifact_defaults
-from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import artifact_marker_ids
 from framework.artifacts.specs import normalize_artifact_content
 from framework.database.base import ArtifactData
@@ -126,73 +125,3 @@ async def test_unassigned_and_incomplete_visuals_do_not_create_or_leak_artifacts
     assert await incomplete.flush() == ""
     assert "incomplete" in incomplete.generation_feedback
     assert persisted == []
-
-
-@pytest.mark.asyncio
-async def test_xml_presentation_revision_reuses_owned_snapshot_with_exact_content_fence(persisted, monkeypatch):
-    middleware = ArtifactMiddleware(
-        conversation_id="conv_visual_revision",
-        message_id="part_visual_revision",
-        allowed_artifact_types=frozenset({"bar_chart"}),
-    )
-    await middleware.process_chunk(
-        '<bar_chart rows=\'[{"label":"A","value":0},{"label":"B","value":42}]\' '
-        'label_key="label" series=\'[{"key":"value","label":"Score"}]\' />'
-    )
-    assert len(persisted) == 1
-    saved = persisted[0]
-    original_snapshot = deepcopy(saved.content["dataset"])
-    original_hash = canonical_json_hash(saved.content)
-    lookups = []
-    updates = []
-    update = ArtifactService.update_artifact_content_state_with_context
-
-    async def owned_lookup(artifact_id):
-        lookups.append(artifact_id)
-        return saved if artifact_id == saved.id else None
-
-    async def captured_update(**kwargs):
-        assert kwargs["expected_content_hash"] == canonical_json_hash(saved.content)
-        updates.append(deepcopy(kwargs))
-        return await update(**kwargs)
-
-    monkeypatch.setattr(ArtifactService, "get_artifact_for_write", owned_lookup)
-    monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", captured_update)
-    revision = (
-        f'<bar_chart id="{saved.id}">'
-        '{"label_key":"label","series":[{"key":"value","label":"Score"}],"horizontal":true}'
-        "</bar_chart>"
-    )
-    output = await middleware.process_chunk(revision)
-    assert artifact_marker_ids(output) == [saved.id]
-    assert lookups == [saved.id]
-    assert len(updates) == 1
-    assert updates[0]["expected_content_hash"] == original_hash
-    assert saved.content["dataset"] == original_snapshot
-    assert saved.content["horizontal"] is True
-    assert len(persisted) == 1
-
-    async def forbidden_resolution(*_args, **_kwargs):
-        pytest.fail("A refused revision must not resolve a dataset")
-
-    monkeypatch.setattr("framework.artifacts.authored_content.resolve_dataset", forbidden_resolution)
-    rows = [{"label": "New", "value": 7}]
-    for conversation_id, name, artifact_id, source in (
-        ("conv_foreign_revision", "bar_chart", saved.id, {"rows": rows}),
-        (middleware.conversation_id, "line_chart", saved.id, {"rows": rows}),
-        (middleware.conversation_id, "bar_chart", "art_unknown", {"rows": rows}),
-        (middleware.conversation_id, "bar_chart", "art_unknown", {"ref": "cr_0123456789ab"}),
-    ):
-        refused = ArtifactMiddleware(
-            conversation_id=conversation_id,
-            message_id="part_refused_revision",
-            allowed_artifact_types=frozenset({name}),
-        )
-        content = {**source, "label_key": "label", "series": [{"key": "value", "label": "Score"}]}
-        attempted = f'<{name} id="{artifact_id}">{json.dumps(content)}</{name}>'
-        assert await refused.process_chunk(attempted) == ""
-        assert "revision ID is not available" in refused.generation_feedback
-    assert lookups == [saved.id, saved.id, saved.id, "art_unknown", "art_unknown"]
-    assert len(updates) == 1
-    assert len(persisted) == 1
-    assert saved.content["dataset"] == original_snapshot

@@ -56,7 +56,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     horizontal scroll region for tables; never hide columns or shorten factual labels on small screens.
     Do not use this for short inline answers or simple tables.
     To attach the magazine to an outbound message, call `save_as_file(ref="<art_id>", format="html")` and pass the returned `{file_id, name}` into the message's attachments array.
-    To revise: add `id="art_xxx"` attribute.
+    To revise: read it with `read_artifact`, then call `update_artifact` with its id and the returned `content_hash`.
     """
     html = content.get("html") or ""
     title = content.get("title") or "Magazine"

@@ -2,7 +2,7 @@
 
 Display a proper saved inline map. Read this specification before the first `<map>` tag. Use `load_skill("map-geography")` and its generated support files to look up available boundary datasets, versions, coverage and exact region IDs. Do not guess a region ID, coordinates, borders, administrative coverage, units, dates or source.
 
-Emit one JSON object inside `<map>...</map>`. For a revision use the exact existing server-issued `id="art_..."` on the tag, never in its body. JSON strings must escape `<` and `>` as `\u003c` and `\u003e`; do not nest XML children.
+Emit one JSON object inside `<map>...</map>`. To revise a saved map, read it with `read_artifact` and call `update_artifact`. JSON strings must escape `<` and `>` as `\u003c` and `\u003e`; do not nest XML children.
 
 ## Geographic payload
 

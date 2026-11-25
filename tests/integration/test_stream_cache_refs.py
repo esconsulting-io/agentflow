@@ -25,7 +25,7 @@ from framework.database.connection import get_database
 from framework.extensions.contributions import extension_contribution_registry, register_streaming_tags
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.streaming.artifact_middleware import INLINE_RESULT_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.streaming.artifact_parsers import get_artifact_types, invalidate_artifact_type_caches
 from framework.tools import result_summarizers
 from framework.tools.result_cache import get_result_cache
@@ -219,7 +219,9 @@ async def test_extension_unbuffered_tag_ref_expands_when_split(conversation_id):
         invalidate_artifact_type_caches()
 
 
-async def test_artifact_ref_from_its_own_tool_creates_and_revises_the_artifact(conversation_id, probe_artifact):  # noqa: ARG001
+async def test_artifact_ref_from_its_own_tool_creates_the_artifact_and_a_ref_tag_cannot_revise_it(  # noqa: ARG001
+    conversation_id, probe_artifact
+):
     created_id = await _cache(conversation_id, {"raw": "first"}, tool_name=PROBE_TOOL)
     middleware = _middleware(conversation_id)
 
@@ -235,9 +237,10 @@ async def test_artifact_ref_from_its_own_tool_creates_and_revises_the_artifact(c
     reviser = _middleware(conversation_id)
     await _stream(reviser, [f'<{PROBE_TYPE} id="{probe.id}" ref="{revised_id}" />'])
 
-    revised = await ArtifactService.get_artifact(probe.id)
-    assert revised is not None and revised.content == {"normalized": "second"}
-    assert revised.state["source_cache_id"] == revised_id
+    assert reviser.generation_feedback is not None
+    assert INLINE_RESULT_REVISION_UNSUPPORTED in reviser.generation_feedback
+    unchanged = await ArtifactService.get_artifact(probe.id)
+    assert unchanged is not None and unchanged.content == {"normalized": "first"}
     assert len(await ArtifactService.get_artifacts_by_conversation(conversation_id)) == 1
 
 

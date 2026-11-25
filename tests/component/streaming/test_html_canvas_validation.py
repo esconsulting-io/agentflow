@@ -41,18 +41,12 @@ def store(monkeypatch):
     monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", update)
     monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(side_effect=rows.get))
 
-    # This root-only store has no delegated revisions; writes resolve to its saved row.
-    async def get_artifact_for_write(artifact_id):
-        return await ArtifactService.get_artifact(artifact_id)
-
-    monkeypatch.setattr(ArtifactService, "get_artifact_for_write", get_artifact_for_write)
     return rows
 
 
-async def emit(content, *, chunk_size, artifact_id=None):
+async def emit(content, *, chunk_size):
     middleware = ArtifactMiddleware("conv_canvas", "msg_canvas", allowed_artifact_types={"html_canvas"})
-    attr = f' id="{artifact_id}"' if artifact_id else ""
-    text = f"<html_canvas{attr}>{json.dumps(content)}</html_canvas>Here is your rendered chart."
+    text = f"<html_canvas>{json.dumps(content)}</html_canvas>Here is your rendered chart."
     output = ""
     for start in range(0, len(text), chunk_size):
         output += await middleware.process_chunk(text[start : start + chunk_size])
@@ -104,16 +98,14 @@ async def test_rejected_canvas_records_only_the_violation_and_emits_nothing(
         assert diagnostic["reason"] == "html: Inline event handlers are not supported."
 
 
-async def test_valid_svg_persists_and_rejected_revision_preserves_it(store):
+async def test_valid_svg_persists_and_a_rejected_canvas_leaves_it_unchanged(store):
     output, _ = await emit({"title": "Locations", "html": _SVG}, chunk_size=17)
     assert 'id="art_canvas"' in output
     assert 'has_renderable_payload="true"' in output
     assert output.endswith("Here is your rendered chart.")
     assert store["art_canvas"].content["html"] == _SVG
 
-    output, middleware = await emit(
-        {"title": "Broken", "html": "<script></script>"}, chunk_size=17, artifact_id="art_canvas"
-    )
+    output, middleware = await emit({"title": "Broken", "html": "<script></script>"}, chunk_size=17)
     assert output == ""
     assert "html: Unsupported HTML tag" in middleware.generation_feedback
     assert "artifact-marker" not in output

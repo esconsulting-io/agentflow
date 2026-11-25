@@ -28,7 +28,7 @@ _ARTIFACT_INSTRUCTION = (
     "When the user names a saved artifact type, match its <label> to the corresponding <name>, "
     "load that type's spec, and emit its required runtime data in that exact tag. "
     "A generic canvas generator cannot instantiate a saved artifact renderer. "
-    "For revisions, use update_artifact when available after reading the complete saved content; "
+    "For revisions, read the saved content with read_artifact, then call update_artifact; "
     "pass its returned content_hash and wait for saved=true before claiming an edit. "
     "An artifact reference only presents existing content and cannot save changes. "
     "If the requested type is unavailable, explain that instead of substituting another type. "

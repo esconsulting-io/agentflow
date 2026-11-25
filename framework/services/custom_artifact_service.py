@@ -201,8 +201,7 @@ Outside explicit component-owned contracts, every row must retain the first exam
 
 Do not wrap the tag or its JSON body in a Markdown fence or blockquote. Do not emit nested XML field tags,
 A2MDX components, HTML, or Markdown in place of the JSON object. Use JSON escaping for quotes and line breaks
-inside string values. On a new artifact, omit the id attribute so the server assigns it; when revising, use only
-the exact server-issued artifact id from the conversation. Always close the outer tag with `</{name}>`.
+inside string values. Omit the id attribute so the server assigns it. Always close the outer tag with `</{name}>`.
 
 Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys
 outside the instance title and explicit row contracts below. Use only information supported by the conversation
@@ -216,12 +215,10 @@ Never emit or copy `<artifact-marker ...>` from conversation history: it is a se
 creation syntax. Do not use a self-closing tag. New creation must not include `ref`, `artifact_id`, `type`,
 or `stream_status` attributes.
 
-To revise an existing instance, read its complete saved content with `read_artifact`. When `update_artifact` is
-available, call it with the existing ID, the returned content_hash as expected_content_hash, and the complete revised
+To revise an existing instance, read its complete saved content with `read_artifact`, then call `update_artifact`
+with the existing ID, the returned content_hash as expected_content_hash, and a focused patch or the complete revised
 JSON object. Claim a save only after it returns saved=true. An artifact reference cannot save changes.
-If that tool is unavailable, emit
-`<{name} id="art_existing_id">` followed by the complete revised JSON and `</{name}>`.
-Use the exact existing artifact ID and preserve every field the user did not ask to change.
+Preserve every field the user did not ask to change.
 A self-closing `<artifact ref="art_existing_id" />` only presents saved content; it does not save a revision.
 
 {CUSTOM_ARTIFACT_TITLE_GUIDANCE}

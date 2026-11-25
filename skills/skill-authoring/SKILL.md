@@ -25,11 +25,11 @@ that action in the Settings editor.
    rules. Use double-quoted JSON strings with escaped quotes, backslashes and newlines; do not emit XML child
    fields or literal multiline strings. Encode angle brackets inside strings containing artifact tags as
    `\u003c` and `\u003e` so the stream cannot mistake them for envelope boundaries.
-   Before revising an existing draft, call `get_cached_result(cache_id="art_...")` with its exact server-issued
+   Before revising an existing draft, call `read_artifact` with its exact server-issued
    artifact id from the conversation's artifact summary. This reads the latest complete content, including the
    user's saved local edits. Artifact summaries do not have `summary_completeness`; that field is not required for
-   this artifact read. Then emit `<draft_skill id="art_...">{...}</draft_skill>` with the same id and complete updated
-   content. Preserve unchanged fields, support files, `required_tools` and the user's local edits.
+   this artifact read. Then call `update_artifact` with the same id, the returned `content_hash` and a focused
+   patch or the complete updated content. Preserve unchanged fields, support files, `required_tools` and the user's local edits.
    Update a support file by changing its string value in the JSON `files` map; encode newlines inside strings as `\n`.
    Conversation artifacts are not workspace files: do not use `edit_file` or `write_file`, or invent an
    `__artifact__/art_...` path. Do not ask the user to paste JSON when `get_cached_result` is available and the draft

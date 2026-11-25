@@ -38,11 +38,12 @@ from framework.tools.draft import ToolDraftGenerationError
     label="Update Artifact",
     description=(
         "Edit an existing authored artifact in this conversation, preserving its ID and open panel. "
-        "Read the relevant exact content with read_artifact and pass its content_hash as expected_content_hash. "
+        "Read it with read_artifact and pass its content_hash as expected_content_hash. "
+        "This is the only way to change a saved artifact; an artifact tag always creates a new one. "
         "Supply exactly one of patch or content. Prefer patch for focused edits: format=text uses operations "
         "with a JSON pointer path, unique old_text and new_text; format=json_patch uses RFC 6902 operations. "
         "All operations must succeed and the full candidate must validate before one conditional save. "
-        "Use content only for intentional complete rewrites after reading every page. "
+        "Use content only for intentional complete rewrites after reading the whole artifact. "
         "Returns saved=true only after persistence succeeds and refreshes the open panel. "
         "If content changed since the read, read it again before retrying. "
         "Use this tool for edits; an artifact reference only presents existing content and cannot save changes."

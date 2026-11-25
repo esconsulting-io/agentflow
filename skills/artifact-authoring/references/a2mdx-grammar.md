@@ -16,8 +16,7 @@ The `draft_artifact_renderer` content is one JSON object with exactly this shape
 ```
 
 `mdx` and `example_data` are the only top-level keys. `catalog_id` is inside `mdx`; `example_data` is its sibling. The
-`mdx` object contains only `catalog_id` and `source`. Keep a revision's server-issued `id` on the opening artifact XML
-tag, not in this JSON object.
+`mdx` object contains only `catalog_id` and `source`.
 
 ## Document shape
 

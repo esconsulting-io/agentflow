@@ -511,7 +511,9 @@ async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(child
     goals = await get_skill_by_id(db, uuid.UUID(skill_id_for("goal-management")), include_unavailable=False)
     assert goals is not None
     (report_id,) = (await harness.execute("SELECT id FROM artifacts WHERE name = 'report'")).scalars().all()
-    loaders = frozenset({"load_skill", "load_artifact_spec"}) | canvas.required_tools
+    loaders = (
+        frozenset({"load_skill", "load_artifact_spec", "read_artifact", "update_artifact"}) | canvas.required_tools
+    )
 
     def load_skill(name: str, *, goal_mode_active: bool = False) -> Callable[[], Awaitable[ToolOutcome]]:
         return lambda: harness.run_tool(

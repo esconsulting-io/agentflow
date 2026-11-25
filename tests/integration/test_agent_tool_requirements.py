@@ -55,6 +55,8 @@ async def state(monkeypatch):
         "read_kb_document",
         "load_skill",
         "load_artifact_spec",
+        "read_artifact",
+        "update_artifact",
         "search_web",
         "save_as_file",
         "create_artifact",
@@ -210,7 +212,8 @@ async def test_shared_skill_and_kb_requirements_survive_until_the_last_owner(sta
     assert rows["search_web"].assignment_source == "user"
 
 
-async def test_artifact_loader_is_managed_and_removed_with_the_last_artifact(state):
+async def test_artifact_authoring_tools_are_managed_and_removed_with_the_last_artifact(state):
+    """Fails when an agent holding only an authored artifact type cannot load its spec, read it or revise it."""
     db, root, _ = state
     artifact_id = uuid4()
     async with db.async_session_factory() as session:
@@ -218,12 +221,14 @@ async def test_artifact_loader_is_managed_and_removed_with_the_last_artifact(sta
         await session.commit()
     await attach_agent_resource_with_required_tools(db, root, resource_type="artifact", resource_id=str(artifact_id))
     rows = await assignments(db, root)
-    assert rows["load_artifact_spec"].assignment_source == "system_default"
-    assert rows["load_artifact_spec"].config["_required_by"] == ["Artifacts"]
+    authoring = ("load_artifact_spec", "read_artifact", "update_artifact")
+    assert [(rows[name].assignment_source, rows[name].config["_required_by"]) for name in authoring] == [
+        ("system_default", ["Artifacts"])
+    ] * 3
     async with db.async_session_factory() as session:
         await db.replace_agent_assignments_in_session(session, root, artifact_ids=[])
         await session.commit()
-    assert "load_artifact_spec" not in await assignments(db, root)
+    assert set(authoring).isdisjoint(await assignments(db, root))
 
 
 async def test_create_artifact_is_granted_only_by_a_capability_that_needs_an_id_mid_turn(state):

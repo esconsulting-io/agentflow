@@ -46,7 +46,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     `<motion_html_canvas><title>...</title><html>...complete HTML document with timed frames...</html></motion_html_canvas>`
     A timed, frame-based HTML motion artifact rendered inline.
     To attach the canvas to an outbound message, call `save_as_file(ref="<art_id>", format="html")` and pass the returned `{file_id, name}` into the message's attachments array.
-    To revise: add `id="art_xxx"` attribute.
+    To revise: read it with `read_artifact`, then call `update_artifact` with its id and the returned `content_hash`.
     """
     title = str(content.get("title") or "Motion Canvas").strip() or "Motion Canvas"
     duration = content.get("duration_seconds")

@@ -34,18 +34,17 @@ skill):
 </draft_skill>
 
 Load the `skill-authoring` skill before drafting. Ask only necessary clarification questions. Never create the catalog
-skill directly. Revise the same artifact id when the user asks for changes so their editable draft remains the single
-source of truth. On revision, emit `<draft_skill id="art_...">{...}</draft_skill>` with the exact server-issued id
-of that draft and its complete updated content. Preserve fields and support files the user did not ask to change,
-including their local edits and `required_tools`. Do not drop tool requirements when revising another field.
-Omit `id` for a new draft.
+skill directly. Revise the same draft when the user asks for changes so their editable draft remains the single
+source of truth: read it with `read_artifact` and call `update_artifact` with its exact server-issued id and the
+returned `content_hash`. Preserve fields and support files the user did not ask to change, including their local edits
+and `required_tools`. Do not drop tool requirements when revising another field.
 
 The artifact is stored in the conversation, not in the tool workspace. Do not call `edit_file` or `write_file` to
 revise it, and never invent paths such as `__artifact__/art_...`. A bundled support file is a string value in the
-JSON `files` map: change that value and emit the complete draft with the same id. Encode newlines inside JSON strings
+JSON `files` map: change that value with `update_artifact`. Encode newlines inside JSON strings
 as `\n`.
 
-Before revising, retrieve the latest complete draft with `get_cached_result(cache_id="art_...")`, using its exact
+Before revising, retrieve the latest complete draft with `read_artifact`, using its exact
 server-issued artifact id from the conversation's artifact summary. That summary is not the complete draft and
 does not include a `summary_completeness` field; this artifact read does not require that field. Use the retrieved
 content, including the user's saved local edits, as the base for the revision. Do not ask the user to paste JSON

@@ -8,6 +8,8 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from framework import ToolRuntimeContext
+from framework.artifacts import get_artifact
+from framework.database.connection import get_database
 from framework.decorators.tool import tool
 from framework.goals.models import SUMMARY_MAX_CHARS, GoalCheckpoint
 from framework.services.artifact_service import ArtifactService
@@ -144,6 +146,13 @@ async def wait_for_artifact_response(
     )
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
         raise _tool_error(_TOOL_NAME, f"Artifact {artifact.id!r} cannot be used as a goal response point")
+    spec = await get_artifact(await get_database(), artifact.artifact_type, include_unavailable=True)
+    if spec is None or not spec.requires_review:
+        raise _tool_error(
+            _TOOL_NAME,
+            f"Artifact type {artifact.artifact_type!r} has no user review, so no response to it will ever arrive. "
+            "Do not wait on it: create a draft of a type that requires review, or choose another next step.",
+        )
 
     result = await GoalService.record_checkpoint(
         snapshot.goal.id,

@@ -32,6 +32,7 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.artifacts import is_llm_authored_artifact_type
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 from framework.artifacts.child_drafts import (
     ArtifactAuthoringScope,
@@ -46,7 +47,6 @@ from framework.artifacts.data_views import (
 )
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.artifacts.generation_errors import artifact_content_error_message
-from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import (
     ARTIFACT_ID_PATTERN,
     ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN,
@@ -105,7 +105,16 @@ _GENERATED_ARTIFACT_ERRORS = (
 
 
 UNASSIGNED_ARTIFACT_NOTE = "\n\n*A {label} was left out because it is not enabled for this agent.*\n\n"
-ARTIFACT_REVISION_UNAVAILABLE = "The artifact revision ID is not available for this conversation and artifact type."
+INLINE_RESULT_REVISION_UNSUPPORTED = (
+    "An artifact tag cannot carry an id or supersedes attribute, and a tool-produced or cached-result artifact "
+    "cannot be revised in place. Emit the tag again without those attributes to show the refreshed result as a "
+    "new artifact."
+)
+INLINE_REVISION_UNSUPPORTED = (
+    "An artifact tag cannot carry an id or supersedes attribute. To change a saved artifact, call update_artifact "
+    "with its artifact_id and the content_hash from read_artifact. To make a separate artifact, emit the tag "
+    "without those attributes."
+)
 
 
 # Memo namespace for dataset lookups: every view tag over one cr_… shares one fetch.
@@ -260,8 +269,8 @@ MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
 BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
 PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES = 2048
 PARTIAL_CONTENT_UPDATE_INTERVAL_SECONDS = 0.75
-ID_ATTR_PATTERN = re.compile(r'(?:^|\s)id=["\']([^"\']+)["\']')
-SUPERSEDES_ATTR_PATTERN = re.compile(r'(?:^|\s)supersedes\s*=\s*["\']([^"\']*)["\']')
+INLINE_REVISION_ATTR_PATTERN = re.compile(r"(?:^|\s)(?:id|supersedes)\s*=")
+_QUOTED_ATTR_VALUE_PATTERN = re.compile(r"([\"']).*?\1", re.DOTALL)
 
 # Any complete self-closing tag; ``ref`` is read from its parsed attributes.
 SELF_CLOSING_TAG_PATTERN = re.compile(rf"<(\w+)({_TAG_REST})/>")
@@ -451,9 +460,6 @@ class ArtifactMiddleware:
         self.tag_type: str | None = None  # The current tag type being buffered
         self.tag_start: str | None = None  # The opening tag string
         self.active_artifact_id: str | None = None  # Existing/new artifact id for streaming artifacts
-        self.supersedes_artifact_id: str | None = None
-        self._is_artifact_revision = False
-        self._revision_has_saved_content = False
         # Every artifact id this stream created or wrote content to. Reflection
         # buffers a draft and discards it on rejection; the artifact rows the
         # draft persisted would otherwise survive as records the user never
@@ -952,9 +958,7 @@ class ArtifactMiddleware:
         self._reject_generated_tag(view, issue, tag_xml, cache_id=cache_id)
         return False
 
-    def _record_validation_failure(
-        self, tag_name: str, error: ValueError | str, rejected_xml: str | None, *, artifact_id: str | None = None
-    ) -> None:
+    def _record_validation_failure(self, tag_name: str, error: ValueError | str, rejected_xml: str | None) -> None:
         """Record the validation result the owning agent receives for a rejected tag or artifact.
 
         The result states facts only, so it reads the same when later turns replay it. The error
@@ -964,11 +968,6 @@ class ArtifactMiddleware:
             f"A <{tag_name}> you wrote failed server validation, so it was not saved or shown to the user. The "
             "text of the response that contained it was withdrawn and that response's tool calls did not run.\n"
             f"{redact_text(artifact_content_error_message(error), max_chars=4096)}"
-            + (
-                f"\nIts server-issued artifact ID is {artifact_id}; a corrected version reuses that ID."
-                if artifact_id is not None
-                else ""
-            )
         )
         self.rejected_output = rejected_xml
 
@@ -1375,17 +1374,26 @@ class ArtifactMiddleware:
                 self._reset_current_tag_state()
                 return prefix + output
 
+            # Artifacts change in place only through update_artifact; a tag always creates a new one.
+            if tag_type in self._known_artifact_types() and INLINE_REVISION_ATTR_PATTERN.search(
+                _QUOTED_ATTR_VALUE_PATTERN.sub("", tag_start)
+            ):
+                return (
+                    prefix
+                    + output
+                    + await self._reject_generated_artifact(
+                        AuthoredArtifactValidationError(
+                            INLINE_REVISION_UNSUPPORTED
+                            if is_llm_authored_artifact_type(tag_type)
+                            and not getattr(get_artifact_default(tag_type), "cache_ref_sources", None)
+                            else INLINE_RESULT_REVISION_UNSUPPORTED
+                        ),
+                        tag_start,
+                    )
+                )
             # Streaming artifact tags become visible immediately with an in-progress marker.
             if tag_type in self._known_artifact_types():
-                try:
-                    output += await self._emit_streaming_artifact_marker_if_needed(tag_start)
-                except ValueError as exc:
-                    logger.warning(
-                        f"Malformed artifact id on streaming <{tag_type}> tag: {exc}",
-                        event="artifact.stream.malformed_id",
-                        data={"conversation_id": self.conversation_id, "message_id": self.message_id},
-                    )
-                    return prefix + output + await self._rescue_partial_artifact("malformed_artifact_id")
+                output += await self._emit_streaming_artifact_marker_if_needed()
             elif self._find_closing_tag(f"</{tag_type}>") == -1:
                 output += tag_start
                 self._emitted_ui_opening_tag_len = len(tag_start)
@@ -1943,7 +1951,7 @@ class ArtifactMiddleware:
                         artifact_ref = await self._finalize_streaming_artifact(tag_xml)
                         output = artifact_ref
                     else:
-                        output = await self._create_or_update_artifact(tag_xml)
+                        output = await self._create_artifact_from_tag(tag_xml)
                 except _GENERATED_ARTIFACT_ERRORS as exc:
                     logger.warning(
                         "Generated artifact rejected before presentation",
@@ -2030,11 +2038,10 @@ class ArtifactMiddleware:
                 ARTIFACT_CONTENT_FAILURE_REASON,
                 extra_state={"failure_reason": ARTIFACT_CONTENT_FAILURE_REASON},
                 marker_failure_reason=ARTIFACT_CONTENT_FAILURE_REASON,
-                publish_result=False,
             )
         if self.tag_type is None:
             raise RuntimeError("An artifact was rejected outside any artifact tag")
-        self._record_validation_failure(self.tag_type, exc, tag_xml, artifact_id=artifact_id)
+        self._record_validation_failure(self.tag_type, exc, tag_xml)
         self.buffer = ""
         self._reset_current_tag_state()
         return ""
@@ -2258,7 +2265,7 @@ class ArtifactMiddleware:
             and partial_content_signature == self.last_partial_content_signature
         ):
             return ""
-        should_persist_partial = not self._is_artifact_revision
+        should_persist_partial = True
         now = time.monotonic()
         if (
             self.last_partial_persisted_at > 0
@@ -2321,10 +2328,7 @@ class ArtifactMiddleware:
             self._queued_live_stream_payloads.append(payload)
 
     def _terminal_artifact_state(self, name: str, stream_status: str) -> dict[str, Any]:
-        state = terminal_artifact_state(name, stream_status)
-        if self._is_artifact_revision and stream_status == "complete":
-            state.update({"failure_reason": None, "revision_failure_reason": None})
-        return state
+        return terminal_artifact_state(name, stream_status)
 
     def _track_streamed_artifact(self, artifact_id: str) -> None:
         """Record an artifact id this stream persisted, for reject cleanup."""
@@ -2470,7 +2474,6 @@ class ArtifactMiddleware:
         extra_state: dict[str, Any] | None = None,
         stream_status: str = "error",
         marker_failure_reason: str | None = None,
-        publish_result: bool = True,
     ) -> str:
         """Mark the active streaming artifact terminal and return its marker.
 
@@ -2482,7 +2485,6 @@ class ArtifactMiddleware:
         ``extra_state`` is merged into the persisted state alongside
         ``stream_status`` — use it to record a ``failure_reason`` so the draft
         can be inspected later.
-        Set ``publish_result=False`` when the response that authored the artifact is withdrawn after validation.
         """
         if not self._is_streaming_artifact() or not self.active_artifact_id:
             return ""
@@ -2501,25 +2503,12 @@ class ArtifactMiddleware:
         state_update = self._terminal_artifact_state(artifact_type, stream_status)
         if extra_state:
             state_update.update(extra_state)
-        if self._is_artifact_revision:
-            state_update["revision_failure_reason"] = reason
-            if self._revision_has_saved_content:
-                state_update["failure_reason"] = "revision_failed"
-                marker_failure_reason = "revision_failed"
 
-        has_renderable_payload = False
         try:
-            artifact = await ArtifactService.update_artifact_state(
+            await ArtifactService.update_artifact_state(
                 artifact_id=artifact_id,
                 state=state_update,
             )
-            if self._is_artifact_revision and artifact is not None:
-                has_renderable_payload, _ = self._compute_artifact_render_meta(
-                    artifact.content,
-                    artifact_type=artifact_type,
-                )
-                if publish_result and self._artifact_streams_result(artifact_type):
-                    self._queue_artifact_result_delta(artifact, content=artifact.content, state=artifact.state)
         except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(
                 f"Failed to mark incomplete streaming artifact as {stream_status} for "
@@ -2539,7 +2528,7 @@ class ArtifactMiddleware:
             artifact_type=artifact_type,
             artifact_id=artifact_id,
             stream_status=stream_status,
-            has_renderable_payload=has_renderable_payload,
+            has_renderable_payload=False,
             failure_reason=marker_failure_reason,
         )
 
@@ -2567,12 +2556,7 @@ class ArtifactMiddleware:
         path still emits a terminal marker so the client exits the loading
         state cleanly without replaying raw artifact XML.
         """
-        if (
-            self._is_artifact_revision
-            or not self._is_streaming_artifact()
-            or not self.active_artifact_id
-            or not self.tag_type
-        ):
+        if not self._is_streaming_artifact() or not self.active_artifact_id or not self.tag_type:
             return
         artifact_type = self.tag_type
         artifact_id = self.active_artifact_id
@@ -2623,7 +2607,6 @@ class ArtifactMiddleware:
             state=terminal_state,
             updated_by_part_id=self.message_id,
             validate_content=False,
-            supersedes_artifact_id=self.supersedes_artifact_id,
         )
         self._queue_artifact_result_delta(
             artifact_id=artifact_id,
@@ -2686,7 +2669,7 @@ class ArtifactMiddleware:
                 if re.search(re.escape(close), synthetic, re.IGNORECASE) is None:
                     synthetic = f"{synthetic}{close}"
                 try:
-                    output = await self._create_or_update_artifact(synthetic)
+                    output = await self._create_artifact_from_tag(synthetic)
                 except _GENERATED_ARTIFACT_ERRORS as exc:
                     return await self._reject_generated_artifact(exc, written)
                 except (ValueError, TypeError, RuntimeError, SQLAlchemyError):
@@ -2703,54 +2686,14 @@ class ArtifactMiddleware:
         self._reset_current_tag_state()
         return output
 
-    def _extract_artifact_id(self, xml_fragment: str) -> str | None:
-        opening_end = xml_fragment.find(">")
-        opening_tag = xml_fragment if opening_end == -1 else xml_fragment[:opening_end]
-        id_match = ID_ATTR_PATTERN.search(opening_tag)
-        if not id_match:
-            return None
-        artifact_id = id_match.group(1)
-        if not ARTIFACT_ID_PATTERN.fullmatch(artifact_id):
-            raise ValueError(f"Malformed artifact id {artifact_id!r}; expected art_ plus URL-safe characters")
-        return artifact_id
-
-    def _extract_supersedes_artifact_id(self, xml_fragment: str) -> str | None:
-        """Read an explicit revision reference without interpreting artifact content."""
-        opening_tag = xml_fragment.split(">", 1)[0]
-        matches = list(SUPERSEDES_ATTR_PATTERN.finditer(opening_tag))
-        if not matches:
-            if re.search(r"(?:^|\s)supersedes(?:\s|=|$)", opening_tag):
-                raise ValueError("supersedes requires a quoted artifact ID")
-            return None
-        if (
-            len(re.findall(r"(?:^|\s)supersedes(?:\s|=|$)", opening_tag)) != 1
-            or len(matches) != 1
-            or not ARTIFACT_ID_PATTERN.fullmatch(matches[0].group(1))
-        ):
-            raise ValueError("supersedes requires one exact artifact ID")
-        if self._extract_artifact_id(opening_tag) is not None:
-            raise ValueError("Use supersedes for a new revision or id for an in-place update, not both")
-        return matches[0].group(1)
-
-    async def _get_reusable_artifact(
-        self,
-        artifact_id: str,
-        *,
-        artifact_type: str | None = None,
-        for_write: bool = False,
-    ) -> tuple[ArtifactData | None, bool]:
-        """Return an artifact only when the current stream is allowed to reuse it.
+    async def _get_reusable_artifact(self, artifact_id: str) -> tuple[ArtifactData | None, bool]:
+        """Return an artifact only when the current stream is allowed to present it.
 
         Model-visible artifact ids are opaque references, not authorization
-        boundaries. Any stream-driven reuse or update must stay scoped to the
-        conversation whose assistant response is currently being persisted.
-        A revision (``for_write``) by a delegated execution resolves to its own draft.
+        boundaries. A presented reference must stay scoped to the conversation
+        whose assistant response is currently being persisted.
         """
-        artifact = await (
-            ArtifactService.get_artifact_for_write(artifact_id)
-            if for_write
-            else ArtifactService.get_artifact(artifact_id)
-        )
+        artifact = await ArtifactService.get_artifact(artifact_id)
         if artifact is None:
             return None, True
         if artifact.conversation_id != self.conversation_id:
@@ -2767,18 +2710,6 @@ class ArtifactMiddleware:
                 data={"artifact_id": artifact_id, "conversation_id": self.conversation_id},
             )
             return None, False
-        if artifact_type is not None and artifact.artifact_type != artifact_type:
-            logger.warning(
-                f"Artifact {artifact_id} has type {artifact.artifact_type}, expected {artifact_type}; ignoring reuse",
-                event="artifact.reuse.type_mismatch",
-                data={
-                    "artifact_id": artifact_id,
-                    "conversation_id": self.conversation_id,
-                    "artifact_type": artifact.artifact_type,
-                    "expected_artifact_type": artifact_type,
-                },
-            )
-            return None, False
         return artifact, True
 
     def _reset_current_tag_state(self) -> None:
@@ -2786,9 +2717,6 @@ class ArtifactMiddleware:
         self.tag_type = None
         self.tag_start = None
         self.active_artifact_id = None
-        self.supersedes_artifact_id = None
-        self._is_artifact_revision = False
-        self._revision_has_saved_content = False
         self.artifact_execution_marked = False
         self.last_emitted_artifact_marker = None
         self.last_partial_renderable_unit_count = 0
@@ -2810,7 +2738,7 @@ class ArtifactMiddleware:
         opening_tag_size = len(self.tag_start) if self.tag_start else 0
         return max(0, len(self.buffer) - opening_tag_size)
 
-    async def _emit_streaming_artifact_marker_if_needed(self, opening_tag: str) -> str:
+    async def _emit_streaming_artifact_marker_if_needed(self) -> str:
         if not self._is_streaming_artifact():
             return ""
         if self.active_artifact_id:
@@ -2829,45 +2757,15 @@ class ArtifactMiddleware:
             self._artifact_progress_index = 0
             initial_state.update(self._artifact_progress_state(artifact_default, 0))
 
-        artifact = None
-        existing_id = self._extract_artifact_id(opening_tag)
-        self.supersedes_artifact_id = self._extract_supersedes_artifact_id(opening_tag)
         try:
-            if existing_id:
-                artifact, can_create_with_id = await self._get_reusable_artifact(
-                    existing_id,
-                    artifact_type=artifact_type,
-                    for_write=True,
-                )
-                if artifact is None and (not can_create_with_id or artifact_type in INLINE_VISUAL_ARTIFACT_TYPES):
-                    return await self._reject_generated_artifact(
-                        AuthoredArtifactValidationError(ARTIFACT_REVISION_UNAVAILABLE), opening_tag
-                    )
-                if artifact is not None:
-                    artifact = await ArtifactService.update_artifact_state(
-                        artifact_id=artifact.id,
-                        state=initial_state,
-                    )
-                    self._is_artifact_revision = artifact is not None
-                if artifact is None:
-                    artifact = await ArtifactService.create_artifact(
-                        conversation_id=self.conversation_id,
-                        artifact_type=artifact_type,
-                        content={},
-                        created_by_part_id=self.message_id,
-                        artifact_id=existing_id if can_create_with_id else None,
-                        state=initial_state,
-                        validate_content=False,
-                    )
-            else:
-                artifact = await ArtifactService.create_artifact(
-                    conversation_id=self.conversation_id,
-                    artifact_type=artifact_type,
-                    content={},
-                    created_by_part_id=self.message_id,
-                    state=initial_state,
-                    validate_content=False,
-                )
+            artifact = await ArtifactService.create_artifact(
+                conversation_id=self.conversation_id,
+                artifact_type=artifact_type,
+                content={},
+                created_by_part_id=self.message_id,
+                state=initial_state,
+                validate_content=False,
+            )
         except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(f"Failed to initialize streaming artifact: {e}")
             return ""
@@ -2883,7 +2781,6 @@ class ArtifactMiddleware:
             artifact_content,
             artifact_type=artifact_type,
         )
-        self._revision_has_saved_content = self._is_artifact_revision and has_renderable_payload
         if self._artifact_streams_result(artifact_type):
             self._queue_artifact_result_delta(
                 artifact,
@@ -2911,7 +2808,7 @@ class ArtifactMiddleware:
         await self._await_partial_artifact_write()
         artifact_type = self.tag_type
         if not artifact_type:
-            return await self._create_or_update_artifact(artifact_xml, stream_status="complete")
+            return await self._create_artifact_from_tag(artifact_xml, stream_status="complete")
 
         content = parse_artifact_xml(artifact_type, artifact_xml)
         self._raise_if_parse_error(artifact_type, content)
@@ -2933,7 +2830,6 @@ class ArtifactMiddleware:
                 state=terminal_state,
                 updated_by_part_id=self.message_id,
                 write_context=write_context,
-                supersedes_artifact_id=self.supersedes_artifact_id,
             )
             if artifact:
                 persisted_content = artifact.content if isinstance(artifact.content, dict) else content
@@ -2961,27 +2857,19 @@ class ArtifactMiddleware:
             )
 
         # Fallback to close-time create/update if the streaming artifact id is unavailable.
-        return await self._create_or_update_artifact(artifact_xml, stream_status="complete")
+        return await self._create_artifact_from_tag(artifact_xml, stream_status="complete")
 
-    async def _create_or_update_artifact(
+    async def _create_artifact_from_tag(
         self,
         artifact_xml: str,
         stream_status: str | None = None,
     ) -> str:
-        """Parse artifact XML and create or update database record.
-
-        If the XML includes an `id` attribute (e.g., `<draft_email id="art_abc123">`),
-        the agent is signaling it wants to update an existing artifact. Otherwise,
-        a new artifact is created with a backend-assigned ID.
-
-        Returns:
-            The artifact reference marker string
-        """
+        """Parse a closed artifact tag, persist it as a new artifact and return its reference marker."""
         await self._await_partial_artifact_write()
         if not self.tag_type:
-            raise ValueError("Artifact tag type is required before create/update")
+            raise ValueError("Artifact tag type is required before create")
         if not self._artifact_type_is_allowed(self.tag_type):
-            raise RuntimeError(f"Unassigned artifact type {self.tag_type!r} reached create/update")
+            raise RuntimeError(f"Unassigned artifact type {self.tag_type!r} reached create")
 
         stream_status_to_emit = self._normalize_stream_status(stream_status) if stream_status else "complete"
         should_assert_stream_transition = self._is_streaming_artifact() and (
@@ -2991,77 +2879,13 @@ class ArtifactMiddleware:
         if should_assert_stream_transition:
             stream_status_to_commit = self._validate_stream_status_transition(stream_status_to_emit)
 
-        # Check if artifact has an id attribute (agent is updating an existing artifact)
-        existing_id = self._extract_artifact_id(artifact_xml)
-        supersedes_artifact_id = self._extract_supersedes_artifact_id(artifact_xml)
-        can_create_with_id = False
-
-        # Parse the artifact content
         content = parse_artifact_xml(self.tag_type, artifact_xml)
         self._raise_if_parse_error(self.tag_type, content)
         content = self._citation_content(content)
-        artifact = None
-        revision_condition: dict[str, str] = {}
-        if existing_id:
-            artifact, can_create_with_id = await self._get_reusable_artifact(
-                existing_id,
-                artifact_type=self.tag_type,
-                for_write=True,
-            )
-            if artifact is None and (not can_create_with_id or self.tag_type in INLINE_VISUAL_ARTIFACT_TYPES):
-                raise AuthoredArtifactValidationError(ARTIFACT_REVISION_UNAVAILABLE)
-            if artifact is not None and self.tag_type in INLINE_VISUAL_ARTIFACT_TYPES:
-                revision_condition["expected_content_hash"] = canonical_json_hash(artifact.content)
-        content = await self._authored_content.prepare(
-            self.tag_type, content, previous=artifact.content if artifact is not None else None
-        )
+        content = await self._authored_content.prepare(self.tag_type, content)
 
         cache_id = content.pop("_cache_id", None)
         write_context = not (isinstance(cache_id, str) and cache_id)
-
-        if existing_id:
-            # Agent is updating an existing artifact
-            if artifact is not None:
-                self._is_artifact_revision = True
-                state_update = (
-                    self._terminal_artifact_state(self.tag_type, stream_status_to_emit) if stream_status else {}
-                )
-                if isinstance(cache_id, str) and cache_id:
-                    state_update["source_cache_id"] = cache_id
-                artifact = await ArtifactService.update_artifact_content_state_with_context(
-                    artifact_id=artifact.id,
-                    content=content,
-                    state=state_update,
-                    updated_by_part_id=self.message_id,
-                    write_context=write_context,
-                    **revision_condition,
-                )
-            if artifact:
-                if stream_status_to_commit is not None:
-                    self.current_artifact_stream_status = stream_status_to_commit
-                self._track_streamed_artifact(artifact.id)
-                context_state = artifact.state
-                persisted_content = artifact.content if isinstance(artifact.content, dict) else content
-                has_renderable_payload, _ = self._compute_artifact_render_meta(
-                    persisted_content,
-                    artifact_type=self.tag_type,
-                )
-                # Buffered renderers still need the saved snapshot pushed to
-                # already-open panels; supports_streaming only gates partials.
-                if self._artifact_streams_result(self.tag_type):
-                    self._queue_artifact_result_delta(
-                        artifact,
-                        content=persisted_content,
-                        state=context_state,
-                    )
-                return self._emit_artifact_marker_if_changed(
-                    artifact_type=self.tag_type,
-                    artifact_id=artifact.id,
-                    stream_status=stream_status_to_emit,
-                    has_renderable_payload=has_renderable_payload,
-                )
-            else:
-                logger.warning(f"Artifact {existing_id} not found for update, creating new")
 
         # Create new artifact
         artifact = await ArtifactService.create_artifact_with_context(
@@ -3069,13 +2893,11 @@ class ArtifactMiddleware:
             artifact_type=self.tag_type,
             content=content,
             created_by_part_id=self.message_id,
-            artifact_id=existing_id if can_create_with_id else None,
             state={
                 **self._terminal_artifact_state(self.tag_type, stream_status_to_emit),
                 **({"source_cache_id": cache_id} if isinstance(cache_id, str) and cache_id else {}),
             },
             write_context=write_context,
-            supersedes_artifact_id=supersedes_artifact_id,
         )
         if stream_status_to_commit is not None:
             self.current_artifact_stream_status = stream_status_to_commit
@@ -3111,12 +2933,7 @@ class ArtifactMiddleware:
             # Models often omit the closing artifact tag after a complete draft.
             # If to/subject/body are already parseable, finalize as complete so
             # the user (and eval capture) keep the reviewable card.
-            if (
-                not self._is_artifact_revision
-                and self._is_streaming_artifact()
-                and self.active_artifact_id
-                and self.tag_type
-            ):
+            if self._is_streaming_artifact() and self.active_artifact_id and self.tag_type:
                 synthetic_xml = self.buffer + self._synthesize_close_tag()
                 try:
                     content = self._parse_partial_streaming_artifact_content(self.tag_type, synthetic_xml)

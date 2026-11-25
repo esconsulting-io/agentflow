@@ -48,7 +48,11 @@ def resource_dependencies() -> ResourceGraph:
     """
     from framework.artifacts.defaults import get_artifact_defaults
     from framework.registry import tool_registry
-    from framework.tools.catalog import ARTIFACT_CREATOR_TOOL_NAME, ARTIFACT_LOADER_TOOL_NAME
+    from framework.tools.catalog import (
+        ARTIFACT_CREATOR_TOOL_NAME,
+        ARTIFACT_EDITOR_TOOL_NAMES,
+        ARTIFACT_LOADER_TOOL_NAME,
+    )
 
     graph: ResourceGraph = {}
 
@@ -67,7 +71,7 @@ def resource_dependencies() -> ResourceGraph:
         add(ref, {("tool", name) for name in artifact.required_tools})
         add(ref, {("skill", name) for name in artifact.required_skills})
         if artifact.llm_authored:
-            add(ref, {("tool", ARTIFACT_LOADER_TOOL_NAME)})
+            add(ref, {("tool", name) for name in (ARTIFACT_LOADER_TOOL_NAME, *ARTIFACT_EDITOR_TOOL_NAMES)})
         # Outbound drafts attach other artifacts by id, which only create_artifact returns within the turn.
         if artifact.accepts_attachments:
             add(ref, {("tool", ARTIFACT_CREATOR_TOOL_NAME)})
@@ -75,6 +79,9 @@ def resource_dependencies() -> ResourceGraph:
 
 
 def dependency_rows() -> list[dict[str, str]]:
+    from framework.tools.catalog import ARTIFACT_EDITOR_TOOL_NAMES, ARTIFACT_LOADER_TOOL_NAME
+
+    authoring_tools = {("tool", name) for name in (ARTIFACT_LOADER_TOOL_NAME, *ARTIFACT_EDITOR_TOOL_NAMES)}
     return [
         {
             "owner_kind": owner[0],
@@ -82,7 +89,7 @@ def dependency_rows() -> list[dict[str, str]]:
             "kind": dependency[0],
             "name": dependency[1],
             "reason": "Artifacts"
-            if dependency == ("tool", "load_artifact_spec")
+            if dependency in authoring_tools
             else "Skills"
             if dependency == ("tool", "load_skill")
             else f"{owner[0].title()}: {owner[1]}",

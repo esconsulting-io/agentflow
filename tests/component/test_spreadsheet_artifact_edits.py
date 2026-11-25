@@ -5,7 +5,6 @@ from copy import deepcopy
 import csv
 from datetime import datetime, timezone
 from io import BytesIO, StringIO
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -140,7 +139,7 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
         result_budget_tokens=tool_result_budget_tokens("anthropic/claude-sonnet-4-5"),
     )
     page = await read_artifact(current.id, runtime=runtime)
-    assert "calculation" not in json.loads(page["content_fragment"])
+    assert "calculation" not in page["content"]
     events = [
         item
         async for item in update_artifact(
@@ -157,7 +156,7 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     assert events[0]["content"]["calculation"]["sheets"][1]["cells"]["B1"]["value"] == 500
     assert events[1]["saved"] is True
     result = await read_artifact(current.id, path="/calculation/sheets/1/cells/B1", runtime=runtime)
-    assert json.loads(result["content_fragment"])["value"] == 500
+    assert result["content"]["value"] == 500
     assert list(csv.reader(StringIO(workbook_csv(current.content, sheet_name="Forecast").decode())))[0] == [
         "Revenue",
         "500.0",

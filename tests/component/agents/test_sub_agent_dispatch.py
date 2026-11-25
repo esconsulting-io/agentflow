@@ -1382,7 +1382,7 @@ async def test_delegation_call_replays_with_the_arguments_it_was_sent_with():
         input_data=dict(sorted(persisted_arguments.items(), key=lambda item: (len(item[0]), item[0]))),
         extra_metadata={},
     )
-    replayed_call = tool_call_from_request_part(replayed_part)
+    replayed_call = tool_call_from_request_part(replayed_part, None)
     live_call = context.conversation_history[0]["tool_calls"][0]
 
     assert persisted_arguments["blocking"] is True

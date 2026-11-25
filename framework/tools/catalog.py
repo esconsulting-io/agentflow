@@ -25,6 +25,8 @@ ARTIFACT_LOADER_TOOL_NAME = "load_artifact_spec"
 # Inline content tags are the authoring path; this tool is granted only to capabilities that need a new
 # artifact's id within the same turn, to saved templates, and to runs whose structured output bypasses inline tags.
 ARTIFACT_CREATOR_TOOL_NAME = "create_artifact"
+# An agent that authors an artifact type revises it in place; update_artifact is the only revision path.
+ARTIFACT_EDITOR_TOOL_NAMES = ("read_artifact", "update_artifact")
 # Agents that can call a connected MCP server can also read the resources it publishes.
 MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
 

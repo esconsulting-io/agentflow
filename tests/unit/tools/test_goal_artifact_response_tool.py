@@ -53,6 +53,10 @@ async def test_wait_for_artifact_response_records_goal_review_checkpoint(
     monkeypatch.setattr(artifact_response.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(artifact_response.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(artifact_response.ArtifactService, "get_artifact", AsyncMock(return_value=_artifact()))
+    monkeypatch.setattr(artifact_response, "get_database", AsyncMock())
+    monkeypatch.setattr(
+        artifact_response, "get_artifact", AsyncMock(return_value=SimpleNamespace(requires_review=True))
+    )
 
     response = await wait_for_artifact_response(
         artifact_id="art_1",
@@ -94,6 +98,10 @@ async def test_wait_for_artifact_response_can_resolve_latest_artifact_by_type(
     monkeypatch.setattr(artifact_response.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(artifact_response.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(artifact_response.ArtifactService, "get_artifact", AsyncMock())
+    monkeypatch.setattr(artifact_response, "get_database", AsyncMock())
+    monkeypatch.setattr(
+        artifact_response, "get_artifact", AsyncMock(return_value=SimpleNamespace(requires_review=True))
+    )
     monkeypatch.setattr(
         artifact_response.ArtifactService,
         "get_artifacts_by_conversation",

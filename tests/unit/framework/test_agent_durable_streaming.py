@@ -2393,37 +2393,15 @@ def test_released_turn_checkpoints_resume_without_the_retired_artifact_repair_fl
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("revision", [False, True])
-async def test_streaming_validation_failure_ends_partial_state_and_gives_agent_the_same_id_to_repair(
-    monkeypatch, revision
-):
+async def test_streaming_validation_failure_ends_partial_state_and_feeds_back_only_the_violation(monkeypatch):
     from framework.artifacts.specs import ArtifactContentValidationError, normalize_artifact_content
 
     with pytest.raises(ArtifactContentValidationError) as invalid:
         normalize_artifact_content("report", {"content": None})
     captured = _install_agent_artifact_fakes(monkeypatch, artifact_id="art_repair_stream")
-    if revision:
-        artifact = SimpleNamespace(id="art_repair_stream", content={"title": "Saved", "content": "Keep this"})
-
-        async def reusable_artifact(*_args, **_kwargs):
-            return artifact, False
-
-        async def update_state(*, artifact_id, state):
-            captured["states"].append(state)
-            artifact.state = state
-            return artifact
-
-        monkeypatch.setattr(ArtifactMiddleware, "_get_reusable_artifact", reusable_artifact)
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state", update_state
-        )
 
     async def stream():
         async for chunk in _persistence_failure_stream():
-            if revision:
-                chunk.choices[0].delta.content = chunk.choices[0].delta.content.replace(
-                    "<report>", '<report id="art_repair_stream">'
-                )
             yield chunk
 
     monkeypatch.setattr(
@@ -2448,12 +2426,8 @@ async def test_streaming_validation_failure_ends_partial_state_and_gives_agent_t
     ]
     payload = next(payload for _event, payload in items if payload is not None)
     assert captured["states"][-1]["stream_status"] == "error"
-    assert captured["states"][-1]["failure_reason"] == ("revision_failed" if revision else "artifact_content_invalid")
-    if revision:
-        assert artifact.content == {"title": "Saved", "content": "Keep this"}
-        assert captured["states"][-1]["revision_failure_reason"] == "artifact_content_invalid"
-    assert "art_repair_stream" in payload.generation_feedback
-    assert "a corrected version reuses that ID" in payload.generation_feedback
+    assert captured["states"][-1]["failure_reason"] == "artifact_content_invalid"
+    assert "art_repair_stream" not in payload.generation_feedback
     assert "after the draft" not in payload.final_response
     assert "Validation issues" not in payload.final_response
     assert "Failed to persist" not in payload.final_response

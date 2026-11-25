@@ -24,8 +24,8 @@ user completes that action from the draft.
    a supported integration requirement.
 3. Check that the implementation fits the runtime capabilities below before emitting a draft. If the requested
    behavior needs an unavailable dependency, explain the limitation and ask only for the decision needed to proceed.
-4. Emit exactly one `draft_tool` artifact. On revision, update the existing artifact by id instead of creating a
-   second draft. Preserve agreed input names, required fields, ranges, and approval behavior unless the user changes them.
+4. Emit exactly one `draft_tool` artifact. On revision, call `update_artifact` on the existing artifact instead of
+   creating a second draft. Preserve agreed input names, required fields, ranges, and approval behavior unless the user changes them.
 
 ## Runtime capabilities and dependencies
 

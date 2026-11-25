@@ -46,7 +46,8 @@ Before emitting, check that the requested behavior can be implemented with these
 explain the missing capability and ask for an acceptable alternative or a supported saved API integration instead
 of emitting an unusable draft. Preserve the requested output format unless the user agrees to change it.
 
-Emit one draft only. Revise the same artifact id when the user asks for changes. Never claim the tool has been saved;
+Emit one draft only. To revise it when the user asks for changes, read it with `read_artifact` and call
+`update_artifact` with its id and the returned `content_hash`. Never claim the tool has been saved;
 registration happens only when the user explicitly selects Save tool.
 
 ## Callable input contract

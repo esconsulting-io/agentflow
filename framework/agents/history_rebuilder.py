@@ -336,6 +336,30 @@ def serialize_tool_call_arguments(arguments: dict[str, Any]) -> str:
     return json.dumps(arguments, ensure_ascii=False, sort_keys=True)
 
 
+_ARTIFACT_BODY_ARGUMENTS = {"create_artifact": ("content",), "update_artifact": ("content", "patch")}
+
+
+def replayed_tool_call_arguments(tool_name: str, arguments: dict[str, Any], response: Any | None) -> str:
+    """Render a persisted tool call's arguments for history replay.
+
+    Artifact bodies a completed ``create_artifact`` or ``update_artifact`` call
+    carried are saved on the artifact, so replay names the artifact instead of
+    repeating the body, as inline artifact tags replay as references. A call that
+    did not complete keeps its arguments so the model can see what it sent. Every
+    history rebuild routes persisted calls through here with their response part;
+    the live tool loop keeps the model's own arguments for the turn in flight.
+    """
+    elided = _ARTIFACT_BODY_ARGUMENTS.get(tool_name, ())
+    if getattr(response, "status", None) != "completed" or not any(key in arguments for key in elided):
+        return serialize_tool_call_arguments(arguments)
+    artifact_id = arguments.get("artifact_id")
+    saved_in = f"artifact {artifact_id}" if isinstance(artifact_id, str) else "the artifact this call's result names"
+    placeholder = f"[elided from history: saved in {saved_in}; read_artifact returns the current content]"
+    return serialize_tool_call_arguments(
+        {key: placeholder if key in elided else value for key, value in arguments.items()}
+    )
+
+
 def stamp_user_message(message: dict[str, Any], started_at: Any) -> None:
     """Stamp one user-role message with its persisted send time, in place.
 
@@ -1596,7 +1620,11 @@ class _HistoryRebuilder:
                 "type": "function",
                 "function": {
                     "name": tp.tool_name or "",
-                    "arguments": serialize_tool_call_arguments(tp.input_data) if tp.input_data else "{}",
+                    "arguments": replayed_tool_call_arguments(
+                        tp.tool_name or "", tp.input_data, self._response_part_for_request(tp)
+                    )
+                    if tp.input_data
+                    else "{}",
                 },
             }
             thought_signature = _thought_signature_from_part(tp)
@@ -1939,8 +1967,8 @@ def _thought_signature_from_part(part: Any) -> str | None:
     return signature if isinstance(signature, str) and signature else None
 
 
-def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
-    """Reconstruct an OpenAI-format tool_call dict from a persisted tool_request part."""
+def tool_call_from_request_part(part: Any, response: Any | None) -> dict[str, Any] | None:
+    """Reconstruct an OpenAI-format tool_call dict from a persisted tool_request part and its response part."""
     call_id = part.call_id or part.id
     if not call_id:
         return None
@@ -1959,7 +1987,7 @@ def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
             },
         )
         arguments = {}
-    arguments_json = serialize_tool_call_arguments(arguments)
+    arguments_json = replayed_tool_call_arguments(tool_name, arguments, response)
     tool_call: dict[str, Any] = {
         "id": call_id,
         "type": "function",
@@ -2249,7 +2277,8 @@ def build_sub_agent_scoped_history(
                     reasoning_items=None,
                 )
                 pending_reasoning = None
-            tool_call = tool_call_from_request_part(part)
+            responses = responses_by_call_id.get(part.call_id or "")
+            tool_call = tool_call_from_request_part(part, responses[-1] if responses else None)
             if tool_call is not None:
                 part_seq = getattr(part, "seq", None)
                 pending_tool_calls.append((tool_call, part_seq if isinstance(part_seq, int) else None))

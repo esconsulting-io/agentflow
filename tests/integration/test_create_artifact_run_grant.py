@@ -179,21 +179,31 @@ async def test_upgrading_a_seeded_main_agent_keeps_create_artifact_through_the_t
     )
 
 
-async def test_an_unattended_goal_turn_creates_its_review_draft_and_waits_on_it(
+@pytest.mark.parametrize(
+    ("artifact_type", "draft"),
+    [
+        ("draft_email", {"to": "dana@example.com", "subject": "Renewal", "body": "Can we meet Thursday?"}),
+        ("report", {"title": "Renewal", "content": "Dana's renewal is due Thursday."}),
+    ],
+)
+async def test_an_unattended_goal_turn_waits_only_on_a_draft_that_requires_review(
     tenant: str,
     monkeypatch: pytest.MonkeyPatch,
+    artifact_type: str,
+    draft: dict[str, str],
 ) -> None:
     """Fails when a goal wake-up, which runs as the goal owner with the hidden seed as its message, cannot create a
-    review draft through create_artifact or cannot arm wait_for_artifact_response on the returned id."""
+    draft through create_artifact and arm wait_for_artifact_response on a review type, or when it can park the goal
+    waiting on a type that has no review and so never resolves."""
     main, _research = await bootstrapped_agents()
-    draft = {"to": "dana@example.com", "subject": "Renewal", "body": "Can we meet Thursday?"}
     created: list[str] = []
+    wait_results: list[str] = []
 
     def create_draft(_messages: Any) -> tuple[None, list[SimpleNamespace]]:
         call = SimpleNamespace(
             id=f"call_{uuid4().hex}",
             function=SimpleNamespace(
-                name="create_artifact", arguments=json.dumps({"artifact_type": "draft_email", "content": draft})
+                name="create_artifact", arguments=json.dumps({"artifact_type": artifact_type, "content": draft})
             ),
         )
         return None, [call]
@@ -218,7 +228,11 @@ async def test_an_unattended_goal_turn_creates_its_review_draft_and_waits_on_it(
             step = self.steps.pop(0)
             return step(messages) if callable(step) else step
 
-    llm = _StepLLM(create_draft, wait_on_draft, ("Drafted the email for your review.", None))
+    def finish(messages: Any) -> tuple[str, None]:
+        wait_results.append(str(next(m for m in reversed(messages) if m.get("role") == "tool")["content"]))
+        return "Drafted it.", None
+
+    llm = _StepLLM(create_draft, wait_on_draft, finish)
     harness = ChatHarness(monkeypatch, llm, GuardrailModel())
     conversation_id = (
         await ConversationService.create_conversation(owner_user_id=harness.user_id, agent_id=main.id)
@@ -260,7 +274,13 @@ async def test_an_unattended_goal_turn_creates_its_review_draft_and_waits_on_it(
     assert not result.failed, result.error
     assert all("create_artifact" in names and "wait_for_artifact_response" in names for names in llm.tool_names)
     (saved,) = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-    assert (saved.id, saved.artifact_type, saved.content["subject"]) == (created[0], "draft_email", "Renewal")
-    waiting = await GoalService.get_active_goal(conversation_id)
-    assert waiting is not None and waiting.goal.status == "waiting"
-    assert waiting.goal.extra_metadata["waiting_on_artifact"]["artifact_id"] == saved.id
+    assert (saved.id, saved.artifact_type) == (created[0], artifact_type)
+    goal = await GoalService.get_active_goal(conversation_id)
+    assert goal is not None
+    if artifact_type == "draft_email":
+        assert goal.goal.status == "waiting"
+        assert goal.goal.extra_metadata["waiting_on_artifact"]["artifact_id"] == saved.id
+    else:
+        assert goal.goal.status != "waiting"
+        assert "waiting_on_artifact" not in goal.goal.extra_metadata
+        assert "Artifact type 'report' has no user review" in wait_results[0]

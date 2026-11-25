@@ -55,8 +55,8 @@ Existing 65,536-byte example-data and component row-count limits still apply.
    via `POST /api/v1/conversations` (`ConversationCreateRequest`).
 2. User chats with `ArtifactAuthorAgent`. The `artifact-authoring` skill
    (auto-loaded by the agent) drives it to emit exactly one
-   `<draft_artifact_renderer id="...">` whose JSON body is `{mdx, example_data}`.
-   Revisions re-emit the same id.
+   `<draft_artifact_renderer>` whose JSON body is `{mdx, example_data}`.
+   Revisions use `update_artifact` on the same id.
 3. SPA watches artifact-instance events on that conversation; on
    `artifact_type == "draft_artifact_renderer"`, renders a live preview from
    `content.mdx.source`.

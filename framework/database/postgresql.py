@@ -36,14 +36,13 @@ from sqlalchemy import (
     true,
     update,
 )
-from sqlalchemy.dialects.postgresql import JSONB, array as pg_array, insert as pg_insert
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
-from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.specs import normalize_artifact_state
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
@@ -2726,33 +2725,7 @@ class PostgreSQLDatabase(
             (typing_cast(str, marker.conversation_id), typing_cast(str, marker.source_id)): marker
             for marker in marker_result.scalars().all()
         }
-        # A failed or cancelled replacement may still owe its predecessor a restored review; one statement finds
-        # the predecessors still listing such a replacement, and only those replacements take the restore path,
-        # before any marker is projected so projections see the restored predecessors.
-        rejected_ids = sorted(
-            artifact.id
-            for artifact in artifacts
-            if artifact.draft is None and artifact.state.get("stream_status") in ("error", "cancelled")
-        )
-        pending_restores: set[str] = set()
-        if rejected_ids:
-            superseded_by = ConversationMarker.value["superseded_by_artifact_ids"]
-            restore_result = await session.execute(
-                select(superseded_by).where(
-                    ConversationMarker.kind == "needs_review",
-                    ConversationMarker.source_type == "artifact",
-                    superseded_by.has_any(pg_array(rejected_ids)),
-                )
-            )
-            listed = {artifact_id for (ids,) in restore_result.all() for artifact_id in ids}
-            pending_restores = listed.intersection(rejected_ids)
-
         changed_conversations: set[str] = set()
-        for artifact in artifacts:
-            if artifact.id in pending_restores and await self._restore_superseded_artifact_review(
-                session, artifact, projector
-            ):
-                changed_conversations.add(artifact.conversation_id)
         inserts: list[dict[str, Any]] = []
         updates: list[dict[str, Any]] = []
         for artifact in artifacts:
@@ -3519,17 +3492,10 @@ class PostgreSQLDatabase(
         session: AsyncSession,
         artifact: ArtifactData,
         projector: ArtifactReviewMarkerProjector | None,
-        *,
-        supersedes_artifact_id: str | None = None,
     ) -> bool:
-        if artifact.draft is not None:
+        if artifact.draft is not None or projector is None:
             # A draft is invisible to the user until published; publication projects its marker.
             return False
-        predecessor_changed = await self._resolve_superseded_artifact_review(session, artifact, supersedes_artifact_id)
-        if projector is None:
-            return predecessor_changed
-
-        restored_predecessor = await self._restore_superseded_artifact_review(session, artifact, projector)
         result = await session.execute(
             select(ConversationMarker)
             .where(
@@ -3544,7 +3510,7 @@ class PostgreSQLDatabase(
         existing = self._conversation_marker_to_data(db_marker) if db_marker is not None else None
         marker = projector(artifact, existing)
         if marker is None or marker == existing:
-            return restored_predecessor or predecessor_changed
+            return False
         self._validate_projected_review_marker(artifact, marker, db_marker)
         await session.merge(ConversationMarker(**marker.model_dump()))
         return True
@@ -3562,119 +3528,6 @@ class PostgreSQLDatabase(
             raise ValueError(f"Invalid review marker projection for artifact {artifact.id}")
         if db_marker is not None and typing_cast(str, db_marker.id) != marker.id:
             raise ValueError(f"Review marker id changed for artifact {artifact.id}")
-
-    async def _restore_superseded_artifact_review(
-        self,
-        session: AsyncSession,
-        replacement: ArtifactData,
-        projector: ArtifactReviewMarkerProjector,
-    ) -> bool:
-        """Keep the earlier review actionable if a completed draft is later rejected."""
-        if replacement.state.get("stream_status") not in ("error", "cancelled"):
-            return False
-        replacement_value = await session.scalar(
-            select(ConversationMarker.value).where(
-                ConversationMarker.conversation_id == replacement.conversation_id,
-                ConversationMarker.kind == "needs_review",
-                ConversationMarker.source_type == "artifact",
-                ConversationMarker.source_id == replacement.id,
-            )
-        )
-        # An older compare choice can reject an intermediate version while its
-        # newer revision remains usable. Keep the whole ancestor chain retired.
-        if replacement_value and replacement_value.get("superseded_by_artifact_ids"):
-            return False
-        result = await session.execute(
-            select(ConversationMarker)
-            .where(
-                ConversationMarker.conversation_id == replacement.conversation_id,
-                ConversationMarker.kind == "needs_review",
-                ConversationMarker.source_type == "artifact",
-                ConversationMarker.value["superseded_by_artifact_ids"].contains([replacement.id]),
-            )
-            .with_for_update()
-        )
-        db_marker = result.scalar_one_or_none()
-        if db_marker is None:
-            return False
-        value = dict(db_marker.value)
-        remaining = [
-            artifact_id for artifact_id in value["superseded_by_artifact_ids"] if artifact_id != replacement.id
-        ]
-        if remaining:
-            value["superseded_by_artifact_ids"] = remaining
-        else:
-            was_active = value.pop("superseded_review_was_active")
-            del value["superseded_by_artifact_ids"]
-            db_marker.value = value
-            # Never lock a second artifact after the conversation: an interaction
-            # on that artifact acquires its artifact lock before the conversation.
-            predecessor = await session.get(ArtifactInstance, db_marker.source_id)
-            if predecessor is not None:
-                await self._restore_superseded_artifact_review(session, self._artifact_to_data(predecessor), projector)
-            if was_active and predecessor is not None:
-                existing = self._conversation_marker_to_data(db_marker).model_copy(
-                    update={"state": "active", "resolved_at": None, "value": value}
-                )
-                restored = projector(self._artifact_to_data(predecessor), existing)
-                if restored is not None:
-                    db_marker.state = restored.state
-                    db_marker.resolved_at = restored.resolved_at
-        db_marker.value = value
-        db_marker.updated_at = utc_now_naive()
-        return True
-
-    @staticmethod
-    async def _resolve_superseded_artifact_review(
-        session: AsyncSession,
-        replacement: ArtifactData,
-        supersedes_artifact_id: str | None,
-    ) -> bool:
-        """Retire only an explicit predecessor, inside the replacement's write transaction."""
-        if supersedes_artifact_id is None:
-            return False
-        if type(supersedes_artifact_id) is not str or not ARTIFACT_ID_PATTERN.fullmatch(supersedes_artifact_id):
-            raise ValueError("Superseded artifact must be an exact artifact ID")
-        if supersedes_artifact_id == replacement.id:
-            raise ValueError("An artifact cannot supersede itself")
-        if replacement.state.get("stream_status") not in (None, "complete"):
-            return False
-
-        # Conversation/type membership is immutable; a read validates the
-        # reference without reversing the artifact -> conversation lock order.
-        predecessor = await session.scalar(
-            select(ArtifactInstance.id).where(
-                ArtifactInstance.id == supersedes_artifact_id,
-                ArtifactInstance.conversation_id == replacement.conversation_id,
-                ArtifactInstance.artifact_type == replacement.artifact_type,
-            )
-        )
-        if predecessor is None:
-            raise ValueError("Superseded artifact must exist in the same conversation and have the same type")
-
-        db_marker = await session.scalar(
-            select(ConversationMarker)
-            .where(
-                ConversationMarker.conversation_id == replacement.conversation_id,
-                ConversationMarker.kind == "needs_review",
-                ConversationMarker.source_type == "artifact",
-                ConversationMarker.source_id == supersedes_artifact_id,
-            )
-            .with_for_update()
-        )
-        if db_marker is None:
-            return False
-        value = dict(db_marker.value)
-        replacements = value.get("superseded_by_artifact_ids", [])
-        if replacement.id not in replacements:
-            value["superseded_by_artifact_ids"] = [*replacements, replacement.id]
-        value.setdefault("superseded_review_was_active", db_marker.state == "active")
-        now = utc_now_naive()
-        db_marker.value = value
-        db_marker.state = "resolved"
-        db_marker.resolved_at = db_marker.resolved_at or now
-        db_marker.updated_at = now
-        return True
 
     @staticmethod
     async def _project_terminal_approval_marker(
@@ -3781,14 +3634,12 @@ class PostgreSQLDatabase(
         artifact: ArtifactData,
         *,
         review_marker_projection: ArtifactPersistenceProjection,
-        supersedes_artifact_id: str | None = None,
     ) -> ArtifactData:
         """Create an artifact and its review markers in one transaction."""
         return await self.create_artifact_with_system_events(
             artifact,
             (),
             review_marker_projection=review_marker_projection,
-            supersedes_artifact_id=supersedes_artifact_id,
         )
 
     @staticmethod
@@ -3818,7 +3669,6 @@ class PostgreSQLDatabase(
         system_events: Sequence[dict[str, Any]],
         *,
         review_marker_projection: ArtifactPersistenceProjection,
-        supersedes_artifact_id: str | None = None,
     ) -> ArtifactData:
         """Create an artifact and its deterministic replay context in one transaction."""
         if artifact.artifact_type != review_marker_projection.artifact_type:
@@ -3859,7 +3709,6 @@ class PostgreSQLDatabase(
                     session,
                     created,
                     review_marker_projector,
-                    supersedes_artifact_id=supersedes_artifact_id,
                 )
                 await session.commit()
                 if marker_changed:
@@ -4530,7 +4379,6 @@ class PostgreSQLDatabase(
         ]
         | None = None,
         review_marker_projection: ArtifactReviewMarkerProjection,
-        supersedes_artifact_id: str | None = None,
         published_draft_revision_id: str | None = None,
         selected_draft: ArtifactData | None = None,
     ) -> ArtifactData | None:
@@ -4623,7 +4471,6 @@ class PostgreSQLDatabase(
                     session,
                     updated_artifact,
                     review_marker_projector,
-                    supersedes_artifact_id=supersedes_artifact_id,
                 )
                 if published_draft_revision_id is not None:
                     rebased = await session.execute(

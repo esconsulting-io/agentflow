@@ -29,45 +29,31 @@ snapshot fails without saving or publishing a panel update.
 
 Only a successful persistence result produces `saved=true`, the saved content hash, and the artifact ID. The same
 saved snapshot is sent to an open artifact panel. An `<artifact ref="art_..." />` only presents existing content and
-cannot save a revision. This tool is included in bundled general-agent and new-agent recommendations; explicit user
-tool selections remain authoritative. Existing authored XML remains the creation contract and supports revisions
-for agents without this optional capability.
+cannot save a revision. `update_artifact` is the only revision path: an inline artifact tag carrying `id` or
+`supersedes` is rejected with validation feedback naming `update_artifact`. Once an artifact reaches a state its type
+lists in `review_resolves_on` (for example a sent `draft_email`), every content write is refused with
+`ArtifactContentLocked`; author a new artifact instead. History replay elides the `content` and `patch` arguments of
+`create_artifact` and `update_artifact` calls, naming the artifact instead.
 
-Start with `read_artifact(artifact_id="art_...")`. The default page size (`max_chars`) is 4,096 characters; the maximum is the smaller
-of 8,192 and the configured tool-history string limit. Each response contains:
+`read_artifact(artifact_id="art_...")` returns the whole saved editable content in one call:
 
 | Field | Meaning |
 | --- | --- |
 | `artifact_id`, `artifact_type` | Exact identity of the saved artifact |
 | `content_hash` | SHA-256 of the complete, canonical JSON content |
 | `path` | Selected JSON Pointer within editable content; empty string selects the full projection |
-| `start_char` | First character of this page within that selected JSON representation |
-| `total_chars` | Length of the selected editable JSON representation |
-| `next_start_char` | `start_char` of the next page, or `null` after the last page |
-| `content_fragment` | Exact JSON substring; never a truncated preview |
+| `content` | The selected JSON value |
 
-Follow each non-null `next_start_char` with the same `content_hash` and `path`. Concatenate the fragments in order and decode that
-JSON to recover all content, including HTML/CSS, Unicode, unknown metadata, and arrays larger than the history
-serializer's normal preview limits. Read relevant exact content for a focused patch, and every page for a complete rewrite. Do not reconstruct unseen
-content from a summary. Use `update_artifact` for revisions when assigned; otherwise emit the registered content tag with
-its existing `id` through the authored XML path.
-
-A continuation without a hash is rejected. `ArtifactContentChanged` means the saved content changed between pages:
-discard the previous fragments and restart at `start_char=0`. The hash covers content, so viewed/downloaded state does
-not invalidate a read. It ensures consistent reads; it does not introduce a new write-locking contract.
-
-`ArtifactNotFound` covers both missing artifacts and artifacts in another conversation. Invalid IDs, hashes, `start_char`
-or `max_chars` values are rejected. `ArtifactPageTooLarge` requests a smaller explicit `max_chars` when the complete page envelope
-cannot fit the configured history budget; the tool never silently truncates it.
+The generic tool-result bounding fits an oversized result to the model's budget and pages the remainder through
+`get_cached_result`. Do not reconstruct unseen content from a summary. `ArtifactNotFound` covers both missing artifacts
+and artifacts in another conversation.
 
 The existing `get_cached_result` complete-result contract is unchanged. It still rejects values that cannot fit in
 one tool-history result. For a large saved artifact, use `read_artifact` instead of replaying its creation or rebuilding
 it from a preview. The reader is a bundled default for normal agents and ArtifactAuthorAgent, and a recommendation
 for new agents; explicit tenant tool choices remain authoritative.
 
-Regression coverage lives in `tests/unit/tools/test_read_artifact.py`: exact reconstruction through the real history
-serializer, rejection of mixed revisions and cross-conversation reads, strict tool arguments, and explicit budget
-failure. Removing the hash or scope guard makes the corresponding regression fail.
+
 
 Revision coverage in `tests/unit/tools/test_update_artifact.py` rejects read-only conversation access,
 cross-conversation IDs, unassigned or policy-excluded types, internal/tool-owned artifacts, and stale snapshots.

@@ -159,6 +159,18 @@ class ArtifactContentPermissionError(ValueError):
         super().__init__(f"Content keys are server-managed for artifact type '{artifact_type}': {keys}.")
 
 
+class ArtifactContentLockedError(ArtifactContentPermissionError):
+    """Raised when a write would change the content of an artifact whose review a user action resolved."""
+
+    def __init__(self, artifact_type: str, resolved_action: str, forbidden_keys: list[str]) -> None:
+        super().__init__(artifact_type, forbidden_keys)
+        self.resolved_action = resolved_action
+        self.args = (
+            f"This {artifact_type} artifact is already {resolved_action}, so its content can no longer change. "
+            "Create a new artifact for a different version.",
+        )
+
+
 def _reject_server_managed_user_state(artifact_type: str, state: dict[str, Any]) -> None:
     managed_keys = (
         _SERVER_MANAGED_STATE_KEYS
@@ -187,7 +199,16 @@ def _preserve_server_managed_content(
         )
         if state_key is not None
     )
-    if content_locked and not json_values_equal(next_content, current_content):
+    default = get_artifact_default(artifact_type)
+    resolved_action = next(
+        (
+            action
+            for action in (default.review_resolves_on if default is not None and default.requires_review else ())
+            if current_state.get(action) is True
+        ),
+        None,
+    )
+    if (content_locked or resolved_action is not None) and not json_values_equal(next_content, current_content):
         changed_keys = sorted(
             key
             for key in set(current_content) | set(next_content)
@@ -195,6 +216,8 @@ def _preserve_server_managed_content(
             or key not in next_content
             or not json_values_equal(current_content[key], next_content[key])
         )
+        if resolved_action is not None:
+            raise ArtifactContentLockedError(artifact_type, resolved_action, changed_keys)
         raise ArtifactContentPermissionError(artifact_type, changed_keys)
 
     managed_keys = artifact_server_managed_content_keys(artifact_type)
@@ -758,7 +781,6 @@ class ArtifactService:
         state: dict[str, Any] | None = None,
         validate_content: bool = True,
         write_context: bool = True,
-        supersedes_artifact_id: str | None = None,
     ) -> ArtifactData:
         """Create a new artifact and persist its replay summary in the same transaction."""
         db = await get_database()
@@ -787,12 +809,10 @@ class ArtifactService:
             return await db.create_artifact_with_system_events(
                 artifact,
                 system_events,
-                supersedes_artifact_id=supersedes_artifact_id,
                 review_marker_projection=review_marker_projection,
             )
         return await db.create_artifact(
             artifact,
-            supersedes_artifact_id=supersedes_artifact_id,
             review_marker_projection=review_marker_projection,
         )
 
@@ -816,15 +836,6 @@ class ArtifactService:
             if revision is not None:
                 return revision
         return artifact
-
-    @staticmethod
-    async def get_artifact_for_write(artifact_id: str) -> ArtifactData | None:
-        """The artifact a content write by the current execution lands on (a delegated execution's own draft)."""
-        target = await _content_write_target(await get_database(), artifact_id)
-        if target is None or target.draft is None:
-            return target
-        scope = current_artifact_authoring_scope()
-        return target if scope is not None and scope.agent_call_id == target.draft.owner_call_id else None
 
     @staticmethod
     async def present_artifact(artifact_id: str, *, presenter: ArtifactAuthoringScope) -> str:
@@ -1339,7 +1350,6 @@ class ArtifactService:
         *,
         validate_content: bool = True,
         write_context: bool = True,
-        supersedes_artifact_id: str | None = None,
         expected_content_hash: str | None = None,
         published_draft_revision_id: str | None = None,
         selected_draft: ArtifactData | None = None,
@@ -1398,7 +1408,6 @@ class ArtifactService:
             selected_draft.content if selected_draft is not None else normalized_content,
             state,
             updated_by_part_id,
-            supersedes_artifact_id=supersedes_artifact_id,
             expected_content_hash=expected_content_hash,
             published_draft_revision_id=published_draft_revision_id,
             selected_draft=selected_draft,

@@ -78,10 +78,11 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
     # small set of context tools: search and read conversations, load
     # artifact specs and skills, search the web/wiki for
-    # reference material, and recall memory. Knowledge-base tools come from
-    # the dependency graph once a KB is assigned to it. It MUST NOT
-    # receive tools that can render or write artifacts (no html_canvas /
-    # motion_html_canvas / write_file / save_as_file / etc.).
+    # reference material, recall memory, and revise its own draft with
+    # update_artifact. Knowledge-base tools come from the dependency graph
+    # once a KB is assigned to it. It MUST NOT receive tools that render or
+    # export artifacts (no html_canvas / motion_html_canvas / write_file /
+    # save_as_file / etc.).
     "ArtifactAuthorAgent": frozenset(
         {
             "load_artifact_spec",
@@ -94,6 +95,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "search_current_conversation",
             "search_past_conversations",
             "search_web",
+            "update_artifact",
         }
     ),
     # The council is an internal tool implementation, not a normal delegated

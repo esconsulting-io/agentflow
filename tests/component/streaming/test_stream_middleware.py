@@ -25,7 +25,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 
 import pytest
 
-from framework.artifacts.authored_content import AuthoredArtifactValidationError
 from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_default
 from framework.extensions import register_streaming_tags
 from framework.extensions.contributions import extension_contribution_registry
@@ -80,15 +79,8 @@ def _bridge_atomic_artifact_service(monkeypatch):
     still exercising the new middleware call sites.
     """
 
-    async def get_artifact_for_write(artifact_id):
-        return await ArtifactService.get_artifact(artifact_id)
-
-    monkeypatch.setattr(ArtifactService, "get_artifact_for_write", get_artifact_for_write)
-
     async def _create_artifact_with_context(**kwargs):
         kwargs.pop("write_context", None)
-        # These legacy persistence fakes model independent artifacts only.
-        assert kwargs.pop("supersedes_artifact_id", None) is None
         return await ArtifactService.create_artifact(**kwargs)
 
     async def _update_artifact_content_state_with_context(
@@ -99,9 +91,7 @@ def _bridge_atomic_artifact_service(monkeypatch):
         updated_by_part_id: str,
         validate_content: bool = True,
         write_context: bool = True,  # noqa: ARG001
-        supersedes_artifact_id: str | None = None,
     ):
-        assert supersedes_artifact_id is None
         artifact = await ArtifactService.update_artifact_content(
             artifact_id=artifact_id,
             content=content,
@@ -1056,55 +1046,6 @@ class TestStreamingArtifacts:
             allowed_artifact_types=_known_artifact_types(),
         )
 
-    @pytest.mark.asyncio
-    async def test_non_streaming_revision_publishes_saved_content_to_open_panels(self, monkeypatch):
-        type_name = "saved_renderer_fixture"
-        _register_test_artifact(type_name, supports_streaming=False)
-        middleware = ArtifactMiddleware(
-            conversation_id="conv_test_123",
-            message_id="msg_test_456",
-            allowed_artifact_types=_known_artifact_types(),
-        )
-        existing = SimpleNamespace(
-            id="art_delivery_123",
-            conversation_id="conv_test_123",
-            artifact_type=type_name,
-            content={"completion": 0.37},
-            state={"stream_status": "complete"},
-        )
-
-        async def get_artifact(artifact_id):
-            assert artifact_id == existing.id
-            return existing
-
-        async def persist_revision(**kwargs):
-            existing.content = kwargs["content"]
-            existing.state = {**existing.state, **kwargs["state"]}
-            return existing
-
-        monkeypatch.setattr(ArtifactService, "get_artifact", get_artifact)
-        monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", persist_revision)
-        try:
-            await middleware.process_chunk(
-                f'<{type_name} id="{existing.id}">{{"completion":1,"state":"awaiting sign-off"}}</{type_name}>'
-            )
-            assert existing.content == {"completion": 1, "state": "awaiting sign-off"}
-            updates = middleware.drain_live_stream_payloads()
-            assert len(updates) == 1
-            assert {
-                key: updates[0][key]
-                for key in ("type", "artifact_id", "artifact_type", "conversation_id", "content", "state")
-            } == {
-                "type": "artifact_result_delta",
-                "artifact_id": existing.id,
-                "artifact_type": type_name,
-                "conversation_id": "conv_test_123",
-                "content": existing.content,
-                "state": {"stream_status": "complete"},
-            }
-        finally:
-            _unregister_test_artifact(type_name)
-
     def test_stream_status_transition_guard_rejects_regression(self, middleware):
         middleware.tag_type = "draft_plan"
         middleware.active_artifact_id = "art_guard_123"
@@ -1232,107 +1173,8 @@ class TestStreamingArtifacts:
             fail_create_artifact,
         )
 
-        marker = await middleware._emit_streaming_artifact_marker_if_needed("<report>")
+        marker = await middleware._emit_streaming_artifact_marker_if_needed()
         assert marker == ""
-
-    @pytest.mark.asyncio
-    async def test_streaming_artifact_id_from_other_conversation_is_refused(self, middleware, monkeypatch):
-        middleware.tag_type = "report"
-        foreign = SimpleNamespace(id="art_foreign_123", conversation_id="conv_other", artifact_type="report", state={})
-        create, update = AsyncMock(), AsyncMock()
-        monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=foreign))
-        monkeypatch.setattr(ArtifactService, "create_artifact", create)
-        monkeypatch.setattr(ArtifactService, "update_artifact_state", update)
-
-        assert await middleware._emit_streaming_artifact_marker_if_needed('<report id="art_foreign_123">') == ""
-        assert "revision ID is not available" in middleware.generation_feedback
-        create.assert_not_awaited()
-        update.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_close_time_artifact_id_from_other_conversation_is_refused(self, middleware, monkeypatch):
-        middleware.tag_type = "report"
-        foreign = SimpleNamespace(id="art_foreign_123", conversation_id="conv_other", artifact_type="report", state={})
-        create, update = AsyncMock(), AsyncMock()
-        monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=foreign))
-        monkeypatch.setattr(ArtifactService, "create_artifact", create)
-        monkeypatch.setattr(ArtifactService, "update_artifact_content", update)
-
-        with pytest.raises(AuthoredArtifactValidationError, match="revision ID is not available"):
-            await middleware._create_or_update_artifact(
-                '<report id="art_foreign_123"><title>Safe copy</title><content>Body</content></report>'
-            )
-        create.assert_not_awaited()
-        update.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_close_time_preserves_model_requested_id_when_no_existing_artifact(
-        self,
-        middleware,
-        monkeypatch,
-    ):
-        middleware.tag_type = "report"
-        created = []
-
-        async def fake_get_artifact(artifact_id: str):
-            return None
-
-        async def fail_update_artifact_content(**_kwargs):
-            raise AssertionError("update_artifact_content should not be called when no existing artifact")
-
-        async def fake_create_artifact(
-            *,
-            conversation_id: str,
-            artifact_type: str,
-            content: dict,
-            created_by_part_id: str,
-            artifact_id: str | None = None,
-            state: dict | None = None,
-            validate_content: bool = True,
-        ):
-            created.append(
-                {
-                    "conversation_id": conversation_id,
-                    "artifact_type": artifact_type,
-                    "content": content,
-                    "artifact_id": artifact_id,
-                    "state": state or {},
-                }
-            )
-            return SimpleNamespace(id=artifact_id, content=content, state=state or {})
-
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
-            fake_get_artifact,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
-            fail_update_artifact_content,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
-            fake_create_artifact,
-        )
-
-        marker = await middleware._create_or_update_artifact(
-            '<report id="art_user_supplied_xyz"><title>Preserved id</title><content>Body</content></report>'
-        )
-
-        assert marker == artifact_marker(
-            artifact_type="report",
-            artifact_id="art_user_supplied_xyz",
-            stream_status="complete",
-            has_renderable_payload=True,
-        )
-        assert created == [
-            {
-                "conversation_id": "conv_test_123",
-                "artifact_type": "report",
-                "content": {"title": "Preserved id", "content": "Body"},
-                "artifact_id": "art_user_supplied_xyz",
-                "state": {"stream_status": "complete"},
-            }
-        ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -2492,24 +2334,6 @@ class TestArtifactWorkflowHardeningRegression:
             message_id="msg_harden_456",
             allowed_artifact_types=_known_artifact_types(),
         )
-
-    def test_extract_artifact_id_reads_opening_tag_only(self, middleware):
-        # Pristine es/main searched the whole fragment, so an inner
-        # ``<div id="...">`` in the body was mis-extracted as the artifact id
-        # and a later update silently overwrote the wrong artifact.
-        xml = '<report id="art_outer"><content><div id="inner_div">x</div></content></report>'
-        assert middleware._extract_artifact_id(xml) == "art_outer"
-
-        # No id on the opening tag → None, even though the body has an id.
-        xml_no_id = '<report><content><span id="heading">Title</span></content></report>'
-        assert middleware._extract_artifact_id(xml_no_id) is None
-
-        # Attribute names that merely end in ``id`` are not the artifact id contract.
-        assert middleware._extract_artifact_id('<report data-id="art_data_123">') is None
-        assert middleware._extract_artifact_id('<report artifact_id="art_attr_123">') is None
-
-        with pytest.raises(ValueError, match="Malformed artifact id"):
-            middleware._extract_artifact_id('<report id="art_bad/../id">')
 
     @pytest.mark.asyncio
     async def test_malformed_streaming_artifact_id_does_not_leak_raw_xml(self, middleware):

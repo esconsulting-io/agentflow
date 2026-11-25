@@ -70,7 +70,7 @@ from framework.services.markdown_render import (
 )
 from framework.services.pdf_export import prepare_report_pdf, render_report_pdf
 from framework.services.tool_service import ToolService
-from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
 from framework.tools.sandbox.deno_executor import deno_runtime_available
@@ -697,16 +697,6 @@ async def test_address_only_map_is_repaired_before_it_is_shown_or_persisted(harn
         await session.commit()
     old = await ArtifactService.get_artifact(legacy_id)
     assert old.content == legacy_content
-    await harness.turn(
-        conversation_id,
-        "Replace the saved location card with the country's boundary on a real map.",
-        lambda _messages: (f'<map id="{legacy_id}">' + json.dumps(country) + "</map>", None),
-    )
-    repaired = await ArtifactService.get_artifact(legacy_id)
-    assert repaired.id == legacy_id
-    assert (await ArtifactService.get_artifact(legacy_id)).content["datasets"]["country"]["rows"] == [
-        {"region": "ne:admin0:PNG"}
-    ]
 
 
 async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persisted(harness):
@@ -3740,12 +3730,12 @@ async def test_consecutive_report_charts_export_as_separate_blocks_within_the_pa
 
 
 def read_artifact_call(artifact_id: str) -> Script:
-    return lambda _messages: (None, tool_call("read_artifact", {"artifact_id": artifact_id, "max_chars": 8192}))
+    return lambda _messages: (None, tool_call("read_artifact", {"artifact_id": artifact_id}))
 
 
 def read_document(messages: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
     result = json.loads(tool_messages(messages)[-1])
-    return json.loads(result["content_fragment"]), result["content_hash"]
+    return result["content"], result["content_hash"]
 
 
 def text_patch(artifact_id: str, content_hash: str, old: str, new: str) -> list[Any]:
@@ -4971,3 +4961,58 @@ async def test_invalid_artifacts_until_the_turn_budget_ends_fail_the_turn_truthf
     assert "<html_canvas>{" not in json.dumps(replayed_request)
     assert {message["role"] for message in replayed_request} == {"user"}
     assert "What went wrong?" in str(replayed_request[-1]["content"])
+
+
+async def test_an_inline_revision_is_fed_back_and_revised_through_update_artifact_without_replaying_the_body(harness):
+    """Fails when a tag carrying id= saves anything or its feedback does not leave update_artifact usable in the same
+    turn, or when a later turn replays the update_artifact patch instead of naming the artifact."""
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Write the Q3 report.",
+        lambda _messages: ("<report><title>Q3</title><content>Draft body.</content></report>", None),
+    )
+    report = await only_report(conversation_id)
+    outcomes: list[str] = []
+
+    def inline_revision(_messages):
+        return f'<report id="{report.id}"><title>Q3</title><content>Final body.</content></report>', None
+
+    def read_after_feedback(messages):
+        assert any(INLINE_REVISION_UNSUPPORTED in str(message.get("content")) for message in messages)
+        assert "update_artifact" in {tool["function"]["name"] for tool in harness.llm.last_tools}
+        return read_artifact_call(report.id)(messages)
+
+    def patch(messages):
+        document, content_hash = read_document(messages)
+        assert document["content"] == "Draft body."
+        return None, text_patch(report.id, content_hash, "Draft body.", "Final body.")
+
+    def record(messages):
+        outcomes.append(tool_messages(messages)[-1])
+        return "Revised.", None
+
+    await harness.turn(conversation_id, "Make it final.", inline_revision, read_after_feedback, patch, record)
+    assert '"saved": true' in outcomes[-1]
+    assert [a.id for a in await ArtifactService.get_artifacts_by_conversation(conversation_id)] == [report.id]
+    assert (await only_report(conversation_id)).content["content"] == "Final body."
+
+    replayed: list[dict[str, Any]] = []
+
+    def inspect_history(messages):
+        replayed.extend(
+            call
+            for message in messages
+            for call in message.get("tool_calls") or []
+            if call["function"]["name"] == "update_artifact"
+        )
+        return "Done.", None
+
+    await harness.turn(conversation_id, "Thanks.", inspect_history)
+    (call,) = replayed
+    arguments = json.loads(call["function"]["arguments"])
+    assert arguments["artifact_id"] == report.id
+    assert arguments["patch"] == (
+        f"[elided from history: saved in artifact {report.id}; read_artifact returns the current content]"
+    )
+    assert "Draft body." not in call["function"]["arguments"]

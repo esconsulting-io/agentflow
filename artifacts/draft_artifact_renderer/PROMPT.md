@@ -16,10 +16,10 @@ contain real line breaks. The content keys are:
   rows for a useful preview. Generic arrays require at least one item and all rows must match the first item's recursive
   keys and JSON types. Timeline, Kanban, Calendar, Map, and Diagram datasets instead follow their explicit component schemas.
 
-Emit one draft only. For a new draft, omit the tag's `id` attribute so the server assigns its canonical artifact id.
+Emit one draft only, without an `id` attribute; the server assigns its canonical artifact id.
 Never emit or copy `<artifact-marker ...>` from history. That server transport marker does not create a draft.
-When revising, include only the exact `art_` id from the existing draft; never derive an id from the artifact name or
-user text. Never claim the artifact has been saved; creation happens only when the user explicitly selects Save artifact.
+To revise it, read it with `read_artifact` and call `update_artifact` with the exact `art_` id from the existing draft;
+never derive an id from the artifact name or user text. Never claim the artifact has been saved; creation happens only when the user explicitly selects Save artifact.
 The server validates the emitted body against its contract and A2MDX source structure and reports any errors to fix;
 this does not run the SPA renderer.
 

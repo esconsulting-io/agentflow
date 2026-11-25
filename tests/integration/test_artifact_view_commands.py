@@ -1,7 +1,6 @@
 """Real Redis proves view acknowledgments cannot cross tenant, user or browser scope."""
 
 import asyncio
-import json
 import os
 from uuid import UUID, uuid4
 
@@ -159,7 +158,7 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     )
     page = await read_artifact(artifact.id, runtime=runtime)
     assert [item["component_id"] for item in page["view_components"]] == ["offices", "customers"]
-    assert json.loads(page["content_fragment"])["places"][0]["id"] == "tokyo"
+    assert page["content"]["places"][0]["id"] == "tokyo"
     events = module.interact_artifact.get().run(
         runtime=runtime,
         call_id="call-view",

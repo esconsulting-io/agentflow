@@ -71,18 +71,12 @@ def storage(monkeypatch):
     monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", updated)
     monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(side_effect=rows.get))
 
-    # This root-only store has no delegated revisions; writes resolve to its saved row.
-    async def get_artifact_for_write(artifact_id):
-        return await ArtifactService.get_artifact(artifact_id)
-
-    monkeypatch.setattr(ArtifactService, "get_artifact_for_write", get_artifact_for_write)
     return rows, created, updated
 
 
-async def emit(content, *, artifact_id=None):
+async def emit(content):
     middleware = ArtifactMiddleware("conv_discount", "msg_discount", allowed_artifact_types={"draft_tool"})
-    attr = f' id="{artifact_id}"' if artifact_id else ""
-    xml = f"<draft_tool{attr}>{json.dumps(content)}</draft_tool>"
+    xml = f"<draft_tool>{json.dumps(content)}</draft_tool>"
     output = ""
     for start in range(0, len(xml), 37):
         output += await middleware.process_chunk(xml[start : start + 37])
@@ -142,7 +136,7 @@ async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, s
 
 
 @pytest.mark.asyncio
-async def test_generation_and_revision_preserve_one_draft_and_reject_a_broken_revision(calculator, storage):
+async def test_generation_persists_one_draft_and_rejects_a_broken_one(calculator, storage):
     rows, created, updated = storage
     output, _ = await emit(calculator)
     assert 'id="art_discount"' in output
@@ -150,21 +144,13 @@ async def test_generation_and_revision_preserve_one_draft_and_reject_a_broken_re
     assert rows["art_discount"].content == calculator
     assert rows["art_discount"].state == {"stream_status": "complete"}
 
-    revised = copy.deepcopy(calculator)
-    revised["description"] = "Calculate a discounted price, rounded to cents."
-    output, _ = await emit(revised, artifact_id="art_discount")
-    assert 'id="art_discount"' in output
-    assert rows["art_discount"].content == revised
-    assert created.await_count == 1
-    assert updated.await_count == 1
-
-    broken = copy.deepcopy(revised)
+    broken = copy.deepcopy(calculator)
     broken["function_code"] = "export function calculate_discount(args) { return args; }"
-    output, middleware = await emit(broken, artifact_id="art_discount")
+    output, middleware = await emit(broken)
     assert output == ""
     assert "Function parameters" in middleware.generation_feedback
-    assert rows["art_discount"].content == revised
-    assert updated.await_count == 1
+    assert rows["art_discount"].content == calculator
+    assert (created.await_count, updated.await_count) == (1, 0)
 
 
 @pytest.mark.asyncio
@@ -269,7 +255,7 @@ async def test_defaulted_parameters_survive_draft_registration_and_invocation(ca
 
     invalid = copy.deepcopy(calculator)
     invalid["args_schema"]["required"] = ["price", "discount_percent"]
-    output, middleware = await emit(invalid, artifact_id="art_discount")
+    output, middleware = await emit(invalid)
     assert 'Input rules require: ["discount_percent", "price"]' in middleware.generation_feedback
     assert 'Function requires: ["price"]' in middleware.generation_feedback
     assert storage[0]["art_discount"].content == calculator

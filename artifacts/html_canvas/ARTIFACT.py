@@ -42,7 +42,7 @@ tag directly using the contract above. Do not require a creator-only skill
 when that tool is unavailable. Never claim a rejected canvas was rendered.
 
 To attach the canvas to an outbound message, call `save_as_file(ref="<art_id>", format="html")` and pass the returned `{{file_id, name}}` into the message's attachments array.
-To revise: add `id="art_xxx"` attribute.
+To revise: read it with `read_artifact`, then call `update_artifact` with its id and the returned `content_hash`.
 """
 
 

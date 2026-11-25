@@ -1013,7 +1013,8 @@ async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custo
     assert errors[0]["error_category"] == "validation_error"
     assert errors[0]["retryable"] is False
     assert errors[0]["error_message"] == (
-        "Run tool scope excludes required tool dependencies: load_artifact_spec, load_skill"
+        "Run tool scope excludes required tool dependencies: load_artifact_spec, load_skill, read_artifact, "
+        "update_artifact"
     )
     assert reached_model_work == []
 

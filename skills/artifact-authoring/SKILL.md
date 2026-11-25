@@ -24,8 +24,8 @@ the user must explicitly select Save artifact in the artifact-lab app.
 2. Read `references/a2mdx-grammar.md` before drafting. Pick the smallest useful set of named components, choose A2MDX components that match each value, and write a
   representative example data object whose flat keys back any `{{/key}}` interpolations.
 3. Emit exactly one `draft_artifact_renderer` artifact whose tag body is the complete JSON object.
-   Omit `id` for a new draft so the server assigns it; on revision, include only the exact `art_` id from the existing
-   draft instead of creating a second draft.
+   Omit `id` so the server assigns it. To revise an existing draft, read it with `read_artifact` and call
+   `update_artifact` with its exact `art_` id and the returned `content_hash` instead of creating a second draft.
 4. The server validates the draft when saving it. If it reports errors, fix the reported fields and emit the draft again.
 
 ## Output contract
@@ -50,7 +50,7 @@ the opening XML tag, never in the JSON body. In JSON text, encode each A2MDX lin
 never `\\n` (two backslashes and n); after JSON parsing, `source` must contain real line breaks. Escape quotes inside
 `source` as `\"` so the body remains valid JSON.
 
-Add `id="art_..."` only when revising an existing draft, using the exact server-issued id from that draft. Never derive
+Revise an existing draft only with `update_artifact`, using the exact server-issued id from that draft. Never derive
 an id from the artifact name or user text.
 
 The first source line must declare a kebab-case surface id and the basic catalog, for example

@@ -4,14 +4,12 @@
 Covers the failure path where the XML stream is interrupted before the
 closing tag arrives. In every case the rescue path must:
 
-1. Preserve the saved content of revisions; keep partial content for new drafts.
+1. Keep partial content for new drafts.
 2. Emit a terminal error marker so clients leave the loading state.
 3. Avoid replaying raw artifact XML after the artifact has failed validation
    or rescue.
 """
 
-import asyncio
-from copy import deepcopy
 import os
 import sys
 from types import SimpleNamespace
@@ -20,8 +18,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 
 import pytest
 
-from framework.database.base import ArtifactData
-from framework.streaming.artifact_middleware import MAX_BUFFER_SIZE, ArtifactMiddleware, ArtifactService
+from framework.streaming.artifact_middleware import (
+    INLINE_REVISION_UNSUPPORTED,
+    MAX_BUFFER_SIZE,
+    ArtifactMiddleware,
+)
 from framework.streaming.artifact_parsers import get_artifact_types
 
 pytestmark = [
@@ -33,145 +34,6 @@ pytestmark = [
 def _known_artifact_types() -> frozenset[str]:
     """Allow every artifact type registered at construction time, as an agent assigned all of them."""
     return frozenset(get_artifact_types())
-
-
-def _install_saved_artifact(monkeypatch, artifact_type, original):
-    artifact = ArtifactData(
-        id="art_saved",
-        conversation_id="conv_revision",
-        artifact_type=artifact_type,
-        content=deepcopy(original),
-        state={
-            "stream_status": "complete",
-            "viewed": True,
-            "failure_reason": "previous_failure",
-            "revision_failure_reason": "Previous revision stopped",
-        },
-    )
-    writes = []
-
-    async def get_artifact(_artifact_id):
-        return artifact
-
-    async def update_state(*, artifact_id, state):
-        assert artifact_id == artifact.id
-        artifact.state.update(state)
-        return artifact
-
-    async def update_content(**kwargs):
-        writes.append(deepcopy(kwargs["content"]))
-        artifact.content = deepcopy(kwargs["content"])
-        if "state" in kwargs:
-            artifact.state.update(kwargs["state"])
-        return artifact
-
-    monkeypatch.setattr("framework.streaming.artifact_middleware.ArtifactService.get_artifact", get_artifact)
-    monkeypatch.setattr("framework.streaming.artifact_middleware.ArtifactService.update_artifact_state", update_state)
-    monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content", update_content
-    )
-    monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
-        update_content,
-    )
-
-    # This root-only store has no delegated revisions; writes resolve to its saved row.
-    async def get_artifact_for_write(artifact_id):
-        return await ArtifactService.get_artifact(artifact_id)
-
-    monkeypatch.setattr(ArtifactService, "get_artifact_for_write", get_artifact_for_write)
-    return artifact, writes
-
-
-@pytest.mark.parametrize("artifact_type", ["report", "magazine", "draft_email"])
-@pytest.mark.parametrize("ending", ["flush", "exception", "cancelled", "complete"])
-@pytest.mark.asyncio
-async def test_revision_keeps_saved_content_until_completion_and_restores_live_content_on_failure(
-    monkeypatch, artifact_type, ending
-):
-    original = {
-        "report": {"title": "Saved report", "content": "Original complete report"},
-        "magazine": {"title": "Saved magazine", "html": "<html><body>Original complete magazine</body></html>"},
-        "draft_email": {"to": ["qa@example.test"], "subject": "Saved subject", "body": "Original complete email"},
-    }[artifact_type]
-    artifact, writes = _install_saved_artifact(monkeypatch, artifact_type, original)
-    middleware = ArtifactMiddleware(
-        conversation_id=artifact.conversation_id,
-        message_id="msg_revision",
-        allowed_artifact_types=_known_artifact_types(),
-    )
-    await middleware.process_chunk(f'<{artifact_type} id="{artifact.id}">')
-    body = {
-        "report": "<title>New report</title><content>Replacement report</content>",
-        "magazine": "<html><head><title>New magazine</title></head><body>Replacement magazine</body></html>",
-        "draft_email": "<to>qa@example.test</to><subject>New subject</subject><body>Replacement email</body>",
-    }[artifact_type]
-    await middleware.process_chunk(body)
-    await middleware._await_partial_artifact_write()
-    assert writes == []
-    assert artifact.content == original
-    middleware.drain_live_stream_payloads()
-    if ending == "complete":
-        closing = f"</{artifact_type}>"
-        result = await middleware.process_chunk(closing)
-        assert result == artifact_marker(artifact_type, artifact.id, "complete", True)
-        assert len(writes) == 1
-        field, expected = {
-            "report": ("content", "Replacement report"),
-            "magazine": (
-                "html",
-                "<html><head><title>New magazine</title></head><body>Replacement magazine</body></html>",
-            ),
-            "draft_email": ("subject", "New subject"),
-        }[artifact_type]
-        assert artifact.content[field] == expected
-        assert artifact.state["stream_status"] == "complete"
-        assert artifact.state["failure_reason"] is None
-        assert artifact.state["revision_failure_reason"] is None
-    else:
-        if ending == "flush":
-            result = await middleware.flush()
-        else:
-            error = asyncio.CancelledError() if ending == "cancelled" else RuntimeError("connection lost")
-            result = await middleware.rescue_on_exception(error)
-        state = "cancelled" if ending == "cancelled" else "error"
-        assert result == artifact_marker(artifact_type, artifact.id, state, True, "revision_failed")
-        assert writes == []
-        assert artifact.content == original
-        assert artifact.state["stream_status"] == state
-        assert artifact.state["failure_reason"] == "revision_failed"
-        assert artifact.state["revision_failure_reason"] == (
-            "stream_end_with_incomplete_tag"
-            if ending == "flush"
-            else "stream_exception: CancelledError: "
-            if ending == "cancelled"
-            else "stream_exception: RuntimeError: connection lost"
-        )
-        restored = middleware.drain_live_stream_payloads()
-        if artifact_type != "magazine":
-            assert restored[-1]["content"] == original
-            assert restored[-1]["state"]["stream_status"] == state
-        else:
-            assert not any("content" in payload for payload in restored)
-    assert artifact.state["viewed"] is True
-    assert middleware.active_artifact_id is None
-
-
-@pytest.mark.asyncio
-async def test_interrupted_revision_of_empty_artifact_does_not_claim_saved_content(monkeypatch):
-    artifact, writes = _install_saved_artifact(monkeypatch, "report", {})
-    middleware = ArtifactMiddleware(
-        conversation_id=artifact.conversation_id,
-        message_id="msg_revision",
-        allowed_artifact_types=_known_artifact_types(),
-    )
-    await middleware.process_chunk(f'<report id="{artifact.id}"><title>Unfinished</title><content>Partial')
-    marker = await middleware.flush()
-    assert marker == artifact_marker("report", artifact.id, "error", False)
-    assert artifact.content == {}
-    assert writes == []
-    assert artifact.state["failure_reason"] == "stream_end_with_incomplete_tag"
-    assert artifact.state["revision_failure_reason"] == "stream_end_with_incomplete_tag"
 
 
 def artifact_marker(
@@ -243,9 +105,7 @@ def _install_artifact_fakes(
         updated_by_part_id,
         validate_content=True,
         write_context=True,
-        supersedes_artifact_id=None,
     ):
-        captured["supersedes_artifact_id"] = supersedes_artifact_id
         artifact = await fake_update_artifact_content(
             artifact_id=artifact_id,
             content=content,
@@ -277,47 +137,28 @@ def _install_artifact_fakes(
     return captured
 
 
-@pytest.mark.parametrize("closed", [True, False])
-async def test_ready_revision_carries_its_explicit_predecessor_through_stream_and_rescue(monkeypatch, closed):
-    captured = _install_artifact_fakes(monkeypatch, artifact_id="art_revision")
-    middleware = ArtifactMiddleware(
-        conversation_id="conv_revision", message_id="part_revision", allowed_artifact_types=_known_artifact_types()
-    )
-    xml = (
-        '<draft_email supersedes="art_original"><to>alex@example.com</to>'
-        "<subject>Revised coverage plan</subject><body>Could you cover Saturday?</body>"
-    )
-    if closed:
-        xml += "</draft_email>"
-
-    output = await middleware.process_chunk(xml)
-    output += await middleware.flush()
-
-    assert artifact_marker("draft_email", "art_revision", "complete", True) in output
-    assert captured["supersedes_artifact_id"] == "art_original"
-    assert captured["content_updates"][-1]["content"]["subject"] == "Revised coverage plan"
-
-
 @pytest.mark.parametrize(
     "attributes",
     [
-        'supersedes=""',
-        'supersedes="not-an-artifact"',
-        "supersedes=art_original",
-        'supersedes="art_one" supersedes="art_two"',
-        'supersedes="art_one" supersedes=art_two',
+        'id="art_inplace"',
+        'supersedes="art_original"',
         'id="art_inplace" supersedes="art_original"',
+        "supersedes=art_original",
     ],
 )
-async def test_invalid_revision_reference_is_rejected_before_stream_persistence(monkeypatch, attributes):
+async def test_inline_revision_attribute_is_rejected_as_validation_feedback_before_persistence(monkeypatch, attributes):
+    """Fails when a tag carrying id or supersedes persists anything or its feedback does not name update_artifact."""
     captured = _install_artifact_fakes(monkeypatch, artifact_id="art_revision")
     middleware = ArtifactMiddleware(
         conversation_id="conv_revision", message_id="part_revision", allowed_artifact_types=_known_artifact_types()
     )
 
-    assert await middleware.process_chunk("<draft_email " + attributes + ">") == ""
+    assert await middleware.process_chunk("<draft_email " + attributes + "><to>a@example.com</to>") == ""
+    assert await middleware.process_chunk("<subject>Revised</subject></draft_email>") == ""
 
-    assert captured["created"] == []
+    assert (captured["created"], captured["content_updates"]) == ([], [])
+    assert middleware.generation_feedback is not None
+    assert INLINE_REVISION_UNSUPPORTED in middleware.generation_feedback
 
 
 class TestRescueOnException:
