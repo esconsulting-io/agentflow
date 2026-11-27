@@ -18,6 +18,10 @@ _RETIRED_TOOL_MESSAGES = {
     ),
     "get_current_weather": _WEATHER_RETIRED_MESSAGE.format(tool_name="get_current_weather"),
     "get_weather_forecast": _WEATHER_RETIRED_MESSAGE.format(tool_name="get_weather_forecast"),
+    "get_user_location": (
+        "get_user_location was retired and no tool reads the user's position. Use the Location in <current_user> "
+        "if present; otherwise ask the user where they are."
+    ),
     "create_artifact_for_review": (
         "create_artifact_for_review was retired. Call create_artifact(artifact_type, content) with the complete "
         "artifact content; a type that requires review opens its review request when saved. Pass the returned "

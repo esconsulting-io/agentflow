@@ -164,7 +164,6 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
             automated=True,
             origin_type="workflow_chat",
             goal_mode_active=True,
-            browser_location={"pathname": "/accounts/1"},
             tool_approval_policies={"always": ["search_records"]},
             user_email="must-not-be-queued@example.com",
             user_timezone="America/New_York",
@@ -185,7 +184,6 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
         "automated",
         "origin_type",
         "goal_mode_active",
-        "browser_location",
         "tool_approval_policies",
         "user_timezone",
         "budget_context",
@@ -211,6 +209,16 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
 def test_tool_runtime_snapshot_rejects_missing_or_unknown_fields(payload: object, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         ToolRuntimeSnapshot.from_payload(payload)  # type: ignore[arg-type]
+
+
+def test_tool_runtime_snapshot_restores_a_queued_payload_carrying_browser_location() -> None:
+    """Fails when an async tool job queued while the SPA still sent browser coordinates can no longer restore."""
+    restored = ToolRuntimeSnapshot.from_payload(
+        {"automated": True, "browser_location": {"latitude": 42.75, "longitude": -71.44}, "memory_enabled": True}
+    )
+
+    assert restored.client.automated is True
+    assert "browser_location" not in restored.to_payload()
 
 
 def test_tool_runtime_scope_restores_scoped_values_and_preserves_other_cache_mutations() -> None:

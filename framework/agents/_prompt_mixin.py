@@ -906,17 +906,7 @@ class PromptMixin:
                 ):
                     context_lines.append(local_date)
             if personalization_location:
-                # A self-declared location takes precedence over the browser's
-                # coarse city/region/country; only one Location line is rendered.
                 context_lines.append(f"Location: {escape(personalization_location)}")
-            elif request_context.browser_location:
-                location_parts = [
-                    escape(str(request_context.browser_location[key]))
-                    for key in ("city", "region", "country")
-                    if request_context.browser_location.get(key)
-                ]
-                if location_parts:
-                    context_lines.append(f"Location: {', '.join(location_parts)}")
             if personalization_about_user:
                 context_lines.append(f"About: {escape(personalization_about_user.strip())}")
             if context_lines:

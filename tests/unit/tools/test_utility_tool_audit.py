@@ -4,24 +4,11 @@ import pytest
 
 from framework.exceptions import ToolValidationError
 from framework.services import sub_agent_messaging_service
-from tools.basic import calculator, location
+from tools.basic import calculator
 from tools.internal import background_sub_agents, load_skill, message_parent
 from tools.wiki import wiki_tools
 
 pytestmark = [pytest.mark.unit]
-
-
-def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
-    field = schema["properties"][field_name]
-    declared = field.get("type")
-    # Optional fields are emitted as ``type: [X, "null"]`` after schema
-    # compaction; the constraints stay on the same object.
-    if declared == schema_type or (isinstance(declared, list) and schema_type in declared):
-        return field
-    for branch in field.get("anyOf", []):
-        if isinstance(branch, dict) and branch.get("type") == schema_type:
-            return branch
-    raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
 
 
 def test_calculator_schema_and_approval_are_side_effect_free() -> None:
@@ -76,14 +63,6 @@ def test_calculator_rejects_inapplicable_second_operand_at_the_tool_boundary(arg
         calculator.calculator.get().validate_parameters(arguments)
 
     assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
-
-
-def test_location_schema_does_not_offer_ip_mode() -> None:
-    schema = location.get_user_location.get().input_schema_openai
-
-    assert "method" not in schema["properties"]
-    assert _schema_branch(schema, "latitude", "number")["minimum"] == -90
-    assert _schema_branch(schema, "longitude", "number")["maximum"] == 180
 
 
 @pytest.mark.parametrize(

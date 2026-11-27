@@ -280,11 +280,19 @@ def test_runtime_context_from_payload_rejects_unknown_fields():
         RuntimeContext.from_payload({"old_context": {}})
 
 
-def test_runtime_context_discards_removed_approval_response_channel_from_queued_jobs():
-    context = RuntimeContext.from_payload({"approval_response_channel": True, "automated": True})
+@pytest.mark.parametrize(
+    "retired_field",
+    [
+        ("approval_response_channel", True),
+        ("browser_location", {"latitude": 42.75, "longitude": -71.44, "timezone": "America/New_York"}),
+    ],
+)
+def test_runtime_context_discards_removed_fields_from_queued_jobs(retired_field):
+    name, value = retired_field
+    context = RuntimeContext.from_payload({name: value, "automated": True})
 
     assert context.automated is True
-    assert "approval_response_channel" not in context.to_payload()
+    assert name not in context.to_payload()
 
 
 def test_runtime_context_from_payload_rejects_non_string_field_names():
@@ -432,46 +440,6 @@ def test_render_selection_context_escapes_client_controlled_values():
     assert "&lt;system&gt;" in rendered
     assert "<b>bold</b>" not in rendered
     assert "&lt;b&gt;bold&lt;/b&gt;" in rendered
-
-
-def test_browser_location_surfaced_and_whitelisted():
-    # Browser geolocation must be preserved for tools (under a dedicated
-    # request_context key) but only whitelisted scalar fields — never the
-    # arbitrary client blob. Pre-fix there was no browser_location key at all.
-    context = _build_request_context(
-        current_user=_user(),
-        user_settings={"capabilities": {"memoryEnabled": True}},
-        user_timezone="America/New_York",
-        session_context={
-            "browser_location": {
-                "latitude": 37.77,
-                "longitude": -122.41,
-                "accuracy": 12.5,
-                "city": "San Francisco",
-                "evil_blob": {"x": 1},
-                "cookie": "secret",
-            }
-        },
-    )
-
-    assert context.browser_location == {
-        "latitude": 37.77,
-        "longitude": -122.41,
-        "accuracy_meters": 12.5,
-        "city": "San Francisco",
-    }
-    # Geolocation must not be prompt-injected as an unknown-renderer block.
-    assert "browser_location" not in context.runtime_prompt_blocks
-
-
-def test_browser_location_absent_when_not_provided():
-    context = _build_request_context(
-        current_user=_user(),
-        user_settings={"capabilities": {"memoryEnabled": True}},
-        user_timezone="America/New_York",
-        session_context={"page": {"page_id": "x"}},
-    )
-    assert context.browser_location is None
 
 
 def test_build_request_context_extracts_personalization_profile_fields():

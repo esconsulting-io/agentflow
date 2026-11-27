@@ -22,25 +22,6 @@ from framework.services.settings_service import get_settings_service
 
 logger = get_logger()
 
-_BROWSER_LOCATION_NAMESPACES = ("browser_location", "location", "geolocation")
-_BROWSER_LOCATION_COORD_ALIASES: dict[str, tuple[str, ...]] = {
-    "latitude": ("latitude", "lat"),
-    "longitude": ("longitude", "lon", "lng"),
-    "accuracy_meters": ("accuracy_meters", "accuracy"),
-}
-_BROWSER_LOCATION_PASSTHROUGH_FIELDS = frozenset(
-    {
-        "timezone",
-        "city",
-        "region",
-        "country",
-        "country_code",
-        "formatted_address",
-        "address",
-    }
-)
-_BROWSER_LOCATION_SCALAR_TYPES = (str, int, float, bool)
-
 
 async def _load_user_settings(user_id: str, *, session: AsyncSession | None = None) -> dict[str, Any]:
     """Load the canonical merged user settings document."""
@@ -142,17 +123,11 @@ def _build_request_context(
 
     if isinstance(session_context, dict) and session_context:
         request_context.artifact_viewer_id = session_context.get("artifact_viewer_id")
-        browser_location = _extract_browser_location_context(session_context)
-        if browser_location:
-            request_context.browser_location = browser_location
-
         for namespace, raw in session_context.items():
             if not isinstance(raw, dict):
                 continue
             renderer = _SESSION_CONTEXT_RENDERERS.get(namespace)
             if renderer is None:
-                if namespace in _BROWSER_LOCATION_NAMESPACES:
-                    continue
                 # Unknown namespace from the SPA; skip but log once per key
                 # so operators notice new fields that aren't wired into a
                 # renderer yet. Can't raise — that would break rollout when
@@ -169,39 +144,6 @@ def _build_request_context(
 def _prompt_escape(value: Any) -> str:
     """Escape client-provided scalar values before rendering XML-ish prompt context."""
     return escape(str(value))
-
-
-def _extract_browser_location_context(session_context: dict[str, Any]) -> dict[str, Any] | None:
-    """Preserve browser geolocation context for tools without prompt-injecting it.
-
-    Canonicalizes the coordinate aliases the SPA may send (``lat``/``latitude``,
-    ``lon``/``lng``/``longitude``, ``accuracy``/``accuracy_meters``) into a
-    single canonical key per concept so downstream tools never see the alias
-    set.
-    """
-    for namespace in _BROWSER_LOCATION_NAMESPACES:
-        raw = session_context.get(namespace)
-        if not isinstance(raw, dict):
-            continue
-        browser_location: dict[str, Any] = {}
-        for canonical, aliases in _BROWSER_LOCATION_COORD_ALIASES.items():
-            for alias in aliases:
-                if alias not in raw:
-                    continue
-                value = raw[alias]
-                if value is not None and not isinstance(value, _BROWSER_LOCATION_SCALAR_TYPES):
-                    continue
-                browser_location[canonical] = value
-                break
-        for key in _BROWSER_LOCATION_PASSTHROUGH_FIELDS:
-            if key not in raw:
-                continue
-            value = raw[key]
-            if value is None or isinstance(value, _BROWSER_LOCATION_SCALAR_TYPES):
-                browser_location[key] = value
-        if browser_location:
-            return browser_location
-    return None
 
 
 def _render_page_context(data: dict[str, Any]) -> str | None:

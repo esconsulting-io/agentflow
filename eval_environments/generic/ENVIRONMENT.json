@@ -28,7 +28,6 @@
     "wait_until"
   ],
   "tool_alternatives": {
-    "get_user_location": [],
     "model_council": []
   },
   "initial_state": {

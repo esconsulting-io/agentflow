@@ -1,7 +1,7 @@
 """A tool that takes ``runtime`` and fails keeps its own error through ``Tool.run``.
 
 ``Tool.run`` attaches ``redact_value(validated_args)`` to the execution error. Those arguments include the
-``ToolRuntimeContext`` dataclass, whose browser location and approval policies are ``MappingProxyType`` values and
+``ToolRuntimeContext`` dataclass, whose approval policies are a ``MappingProxyType`` value and
 whose cancellation token is an ``asyncio.Event``. Redaction must walk such a dataclass without deep-copying it, or the
 failure report itself raises (``cannot pickle 'mappingproxy' object``) and replaces the tool's real error.
 """
@@ -39,7 +39,6 @@ async def test_runtime_tool_failure_reports_its_own_error() -> None:
         call_id=f"call_{uuid.uuid4().hex[:16]}",
         request_context=RuntimeContext(
             memory_enabled=True,
-            browser_location={"city": "Austin", "coords": {"lat": 30.27, "lon": -97.74}},
             tool_approval_policies={"always": ["send_email"]},
         ),
     )

@@ -24,6 +24,11 @@ class AgentInvocationMode(StrEnum):
     DELEGATED = "delegated"
 
 
+# Fields of removed capabilities that async jobs queued before the removal may still carry; they are discarded so
+# those jobs stay runnable.
+RETIRED_RUNTIME_CONTEXT_FIELDS = frozenset({"approval_response_channel", "browser_location"})
+
+
 @dataclass
 class RuntimeContext:
     """Per-run context shared by prompt assembly, tools, and sub-agents."""
@@ -47,7 +52,6 @@ class RuntimeContext:
     memory_enabled: bool = field(kw_only=True)
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     artifact_viewer_id: str | None = None
-    browser_location: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None
     skills: list[str] | None = None
@@ -111,7 +115,6 @@ class RuntimeContext:
         self.memory_enabled = _required_bool(self.memory_enabled, "memory_enabled")
         self.set_archival_recall_items(self.archival_recall_items)
         self.artifact_viewer_id = _optional_string(self.artifact_viewer_id, "artifact_viewer_id")
-        self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
         self.knowledge_base_scope = _optional_knowledge_base_scope(self.knowledge_base_scope)
         self.skills = _optional_exact_string_list(self.skills, "skills")
@@ -175,8 +178,8 @@ class RuntimeContext:
             return cls(memory_enabled=False)
         raw_payload = dict(payload)
         raw_payload.setdefault("memory_enabled", True)
-        # Async jobs queued before this capability was removed must remain runnable.
-        raw_payload.pop("approval_response_channel", None)
+        for retired_field in RETIRED_RUNTIME_CONTEXT_FIELDS:
+            raw_payload.pop(retired_field, None)
         non_string_keys = [key for key in raw_payload if not isinstance(key, str)]
         if non_string_keys:
             raise ValueError("Runtime context field names must be strings")
@@ -222,7 +225,6 @@ class RuntimeContext:
             "prompt_configs",
             "retrieval_mode",
             "archival_recall_items",
-            "browser_location",
             "artifact_viewer_id",
             "context_snapshots",
             "context_blocks_injected",

@@ -38,7 +38,6 @@ def test_special_purpose_utility_tools_are_catalog_opt_ins_not_bundled_defaults(
     opt_in_tool_names = {
         "calculator",
         "forecast_timeseries",
-        "get_user_location",
         "get_youtube_transcript",
         "list_youtube_videos",
         "search_youtube_videos",

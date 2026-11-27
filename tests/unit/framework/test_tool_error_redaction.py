@@ -103,9 +103,12 @@ def test_redact_value_redacts_secret_keys_inside_read_only_mappings():
     from framework.security.redaction import redact_value
     from framework.tools.runtime_context import ToolClientContext
 
-    redacted = redact_value(ToolClientContext(browser_location=MappingProxyType({"password": "hunter2", "city": "x"})))
+    redacted = redact_value(
+        ToolClientContext(tool_approval_policies=MappingProxyType({"password": ("hunter2",), "always": ("x",)}))
+    )
 
-    assert redacted["browser_location"] == {"password": "[REDACTED]", "city": "x"}
+    assert redacted["tool_approval_policies"]["password"] == "[REDACTED]"
+    assert redacted["tool_approval_policies"]["always"] != "[REDACTED]"
 
 
 def test_redact_text_masks_inline_secret_pairs():

@@ -531,7 +531,6 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     assert context.user_is_manager is False
     assert context.user_timezone == ("America/New_York" if eval_environment else None)
     assert context.personalization is None
-    assert context.browser_location is None
     assert context.memory_enabled is False
     assert "private_enrichment" not in context.runtime_prompt_blocks
     assert "private_enrichment" not in context.prompt_block_overrides

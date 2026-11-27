@@ -25,7 +25,7 @@ from framework.context.tool_context import (
 )
 from framework.evals.context import eval_environment_scope
 from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import RETIRED_RUNTIME_CONTEXT_FIELDS, RuntimeContext
 from framework.goals.outbound_actions import GoalAutonomy
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.models.approval_models import ToolApprovalEvidence
@@ -103,7 +103,6 @@ class ToolClientContext:
     goal_unattended: bool = False
     goal_autonomy: GoalAutonomy | None = None
     artifact_viewer_id: str | None = None
-    browser_location: Mapping[str, Any] | None = None
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
     owner_pre_authorized_tools: tuple[str, ...] = ()
     eval_environment: str | None = None
@@ -165,7 +164,7 @@ class ToolRuntimeSnapshot:
         non_string_keys = [key for key in payload if not isinstance(key, str)]
         if non_string_keys:
             raise ValueError("tool_runtime field names must be strings")
-        unknown = sorted(set(payload) - _TOOL_RUNTIME_SNAPSHOT_FIELDS)
+        unknown = sorted(set(payload) - _TOOL_RUNTIME_SNAPSHOT_FIELDS - RETIRED_RUNTIME_CONTEXT_FIELDS)
         if unknown:
             raise ValueError(f"Unexpected tool_runtime fields: {', '.join(unknown)}")
         return cls.from_request_context(RuntimeContext.from_payload(payload))
@@ -191,9 +190,6 @@ class ToolRuntimeSnapshot:
             goal_unattended=self.client.goal_unattended,
             goal_autonomy=self.client.goal_autonomy,
             artifact_viewer_id=self.client.artifact_viewer_id,
-            browser_location=(
-                copy.deepcopy(dict(self.client.browser_location)) if self.client.browser_location is not None else None
-            ),
             tool_approval_policies=(
                 {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
             ),
@@ -221,7 +217,6 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "goal_mode_active",
         "goal_unattended",
         "goal_autonomy",
-        "browser_location",
         "artifact_viewer_id",
         "tool_approval_policies",
         "user_timezone",
@@ -266,9 +261,6 @@ def _project_request_context(
 ) -> tuple[ToolResourceScopes, ToolClientContext, BudgetContext | None, MemoryPolicy | None, bool]:
     # A call with no request context belongs to no run, so it carries no memory consent.
     request = request_context.copy() if request_context is not None else RuntimeContext(memory_enabled=False)
-    browser_location = (
-        MappingProxyType(copy.deepcopy(request.browser_location)) if request.browser_location is not None else None
-    )
     approval_policies: str | Mapping[str, tuple[str, ...]] | None
     if isinstance(request.tool_approval_policies, dict):
         approval_policies = MappingProxyType(
@@ -303,7 +295,6 @@ def _project_request_context(
             goal_mode_active=request.goal_mode_active,
             goal_unattended=request.goal_unattended,
             goal_autonomy=request.goal_autonomy,
-            browser_location=browser_location,
             artifact_viewer_id=request.artifact_viewer_id,
             tool_approval_policies=approval_policies,
             owner_pre_authorized_tools=tuple(request.owner_pre_authorized_tools or ()),

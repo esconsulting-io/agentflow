@@ -29,6 +29,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import clear_context, get_memory_enabled, get_memory_policy, set_memory_policy
+from framework.execution.request_preparation import _build_request_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
@@ -205,61 +206,46 @@ def test_session_context_omits_nickname_when_settings_nickname_is_empty():
     assert "Nickname:" not in result
 
 
-def test_session_context_block_renders_coarse_browser_location_only():
-    host = _MixinHost()
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        memory_policy=MemoryPolicy(),
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        user_name="Ada",
-        browser_location={
-            "city": "Austin",
-            "region": "Texas",
-            "country": "United States",
-            "latitude": 30.2672,
-            "longitude": -97.7431,
-            "formatted_address": "1100 Congress Ave, Austin, TX 78701",
-        },
+# The coordinates and place fields an SPA build that still reads browser geolocation sends in session_context.
+_OLD_SPA_BROWSER_LOCATION = {
+    "latitude": 30.2672,
+    "longitude": -97.7431,
+    "accuracy": 18,
+    "timezone": "America/Chicago",
+    "city": "Austin",
+    "region": "Texas",
+    "country": "United States",
+}
+
+
+@pytest.mark.parametrize(
+    ("personalization", "expected_location_lines"),
+    [
+        ({"location": "Remote (EU)"}, ["Location: Remote (EU)"]),
+        ({}, []),
+    ],
+)
+def test_current_user_location_comes_only_from_the_profile(personalization, expected_location_lines):
+    """Fails when <current_user> renders a Location from anything but the self-declared profile location, or when
+    browser coordinates or place fields sent in session_context reach the prompt."""
+    request_context = _build_request_context(
+        current_user=SimpleNamespace(
+            tenant_name="tenant-a", name="Ada", email="ada@example.com", runtime_budget_context=None
+        ),
+        user_settings={"capabilities": {"memoryEnabled": True}, "personalization": personalization},
+        user_timezone="America/New_York",
+        session_context={"browser_location": _OLD_SPA_BROWSER_LOCATION},
     )
-    result = host._build_session_context_block(request_context)
+    request_context.memory_policy = MemoryPolicy()
+
+    result = _MixinHost()._build_session_context_block(request_context)
+
     assert result is not None
-    assert "Location: Austin, Texas, United States" in result
-    # Precise coordinates stay tool-gated and must never reach the prompt.
-    assert "30.2672" not in result
-    assert "-97.7431" not in result
-    # A precise street address is coarse-excluded too.
-    assert "1100 Congress Ave" not in result
-
-
-def test_session_context_block_omits_location_without_browser_location():
-    host = _MixinHost()
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        memory_policy=MemoryPolicy(),
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        user_name="Ada",
-    )
-    result = host._build_session_context_block(request_context)
-    assert result is not None
-    assert "Location:" not in result
-
-
-def test_session_context_block_self_declared_location_wins_over_browser():
-    host = _MixinHost()
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        memory_policy=MemoryPolicy(),
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        user_name="Ada",
-        personalization={"location": "Remote (EU)"},
-        browser_location={"city": "Austin", "region": "Texas", "country": "United States"},
-    )
-    result = host._build_session_context_block(request_context)
-    assert result is not None
-    # Exactly one Location line, and the self-declared value takes precedence.
-    assert "Location: Remote (EU)" in result
-    assert result.count("Location:") == 1
-    assert "Austin" not in result
+    assert [line for line in result.splitlines() if line.startswith("Location:")] == expected_location_lines
+    assert "Timezone: America/New_York" in result
+    for leaked in ("Austin", "Texas", "30.2672", "-97.7431", "America/Chicago"):
+        assert leaked not in result
+    assert "browser_location" not in request_context.runtime_prompt_blocks
 
 
 def test_session_context_block_renders_personalization_nickname_and_role():

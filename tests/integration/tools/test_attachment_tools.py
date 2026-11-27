@@ -632,8 +632,9 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
     """Fails when MainAgent's executor runs a call replayed from a pre-split conversation, answers a re-issued
     read_file without its replacement call or a re-issued weather call without saying no weather tool replaces it,
     answers a re-issued create_artifact_for_review / validate_artifact without naming their replacement path,
-    keeps a TOOL_RETIRED redirect for the deleted list_directory / list_knowledge_bases, drops read_file's history
-    evictability, or makes stored weather results evictable."""
+    answers a re-issued get_user_location without pointing at the profile Location, keeps a TOOL_RETIRED redirect for
+    the deleted list_directory / list_knowledge_bases, drops read_file's history evictability, or makes stored weather
+    or location results evictable."""
     stored_cursor = (
         base64.urlsafe_b64encode(
             json.dumps({"file_id": world.trace_id, "offset": 5000}, separators=(",", ":")).encode()
@@ -651,6 +652,7 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "call_forecast": ("get_weather_forecast", {"location": "Boston, Massachusetts, US", "units": "metric"}),
         "call_review": ("create_artifact_for_review", {"artifact_type": "draft_email", "content": {"to": "a@b.c"}}),
         "call_validate": ("validate_artifact", {"definition": {"mdx": {"source": "", "catalog_id": "basic"}}}),
+        "call_location": ("get_user_location", {"latitude": 42.3601, "longitude": -71.0589}),
     }
     async with tenant_context(world.tenant):
         set_full_context_fixture(bearer_token=None, tenant_id=world.tenant, user_id=_U1)
@@ -688,6 +690,7 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "call_forecast": "TOOL_RETIRED",
         "call_review": "TOOL_RETIRED",
         "call_validate": "TOOL_RETIRED",
+        "call_location": "TOOL_RETIRED",
     }
     for call_id in ("call_read_file", "call_read_kb", "call_read_workspace"):
         assert results[call_id]["error_message"] == (
@@ -722,6 +725,10 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
             "when saving and returns any errors to fix."
         ),
     }
+    assert results["call_location"]["error_message"] == (
+        "get_user_location was retired and no tool reads the user's position. Use the Location in <current_user> "
+        "if present; otherwise ask the user where they are."
+    )
     retired_call_ids = (
         "call_read_file",
         "call_read_kb",
@@ -730,14 +737,15 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "call_forecast",
         "call_review",
         "call_validate",
+        "call_location",
     )
     assert all(results[call_id]["retryable"] is False for call_id in retired_call_ids)
     assert [tool_registry.get_tool(name) for name in ("list_directory", "list_knowledge_bases")] == [None, None]
     assert tool_registry.is_evictable("read_file") is True
-    assert [tool_registry.is_evictable(name) for name in ("get_current_weather", "get_weather_forecast")] == [
-        False,
-        False,
-    ]
+    assert [
+        tool_registry.is_evictable(name)
+        for name in ("get_current_weather", "get_weather_forecast", "get_user_location")
+    ] == [False, False, False]
 
 
 async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(

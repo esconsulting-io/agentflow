@@ -285,19 +285,3 @@ class Plan(BaseModel):
     updated_at: datetime = Field(default_factory=datetime.now)
     conversation_id: str | None = None
     original_query: str | None = None
-
-
-class LocationResult(BaseModel):
-    """Model for user location detection results."""
-
-    latitude: float
-    longitude: float
-    city: str | None = None
-    region: str | None = None
-    country: str | None = None
-    country_code: str | None = None
-    timezone: str | None = None
-    accuracy_meters: float | None = None
-    detection_method: str  # "browser_geolocation" or "manual"
-    formatted_address: str | None = None
-    map_url: str | None = None
