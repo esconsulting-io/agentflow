@@ -26,7 +26,7 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.history_rebuilder import rebuild
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.batch.processor import _approved_sub_agent_runner
+from framework.batch.processor import _approved_sub_agent_runner, _stored_sub_agent_arguments
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
@@ -160,11 +160,7 @@ async def test_a_delegation_that_supplies_a_caller_only_control_is_refused_and_t
 
     parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
     requests = {part.call_id: part for part in parts if part.part_type == "sub_agent_request"}
-    assert requests[accepted_id].input_data == {
-        "message": _CHILD_QUERY,
-        "blocking": True,
-        "completion_mode": "automatic",
-    }
+    assert requests[accepted_id].input_data == {"message": _CHILD_QUERY, "blocking": True}
 
 
 class _RecordingChild(SubAgent):
@@ -302,7 +298,7 @@ async def test_an_approver_edit_cannot_add_a_caller_only_control_to_a_background
                 async for event in _approved_sub_agent_runner(
                     sub_agent=child,
                     approval_config=ApprovalConfig(timeout_seconds=30),
-                    raw_args=raw_args,
+                    tool_args=_stored_sub_agent_arguments(child, tool_name=child.name, raw_args=raw_args),
                     tool_call_id=call_id,
                     tool_name=child.name,
                     conversation_id=conv.id,

@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from pydantic import BaseModel
 import pytest
 
 from framework.batch import processor
@@ -22,6 +23,9 @@ from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 
 class _NeverRunTool:
+    control_field_names = frozenset()
+    args_schema = BaseModel
+
     def __init__(self) -> None:
         self.called = False
 
@@ -33,6 +37,9 @@ class _NeverRunTool:
 
 
 class _LongRunningExecutable:
+    control_field_names = frozenset()
+    args_schema = BaseModel
+
     def __init__(self) -> None:
         self.kwargs = None
 

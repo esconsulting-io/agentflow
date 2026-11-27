@@ -76,7 +76,6 @@ def child_message_wake_request(
     child_job_id: Any,
     message_part_id: Any,
     knowledge_base_scope: Any = None,
-    completion_review: Any = None,
 ) -> dict[str, Any]:
     """The exact wake request; ``knowledge_base_scope`` is the child's KB authority payload, when it had one."""
     request = {
@@ -89,14 +88,6 @@ def child_message_wake_request(
         request[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = KnowledgeBaseScopeProjection.from_payload(
             knowledge_base_scope
         ).to_payload()
-    if completion_review is not None:
-        if (
-            not isinstance(completion_review, dict)
-            or set(completion_review) != {"proposal_part_id"}
-            or completion_review.get("proposal_part_id") != request["message_part_id"]
-        ):
-            raise ValueError("Completion-review wake must identify its exact saved proposal part")
-        request["completion_review"] = {"proposal_part_id": request["message_part_id"]}
     return request
 
 
@@ -210,18 +201,6 @@ async def _wake_source_in_session(
         or (part.extra_metadata or {}).get("message_kind") != "child_agent_message"
     ):
         raise PermissionError("Child-message wake does not identify its child's saved message")
-    review = request.get("completion_review")
-    if review is not None:
-        review_state = metadata.get("completion_review")
-        if (
-            config.get("completion_mode") != "parent_review"
-            or not isinstance(review, dict)
-            or review != {"proposal_part_id": part.id}
-            or not isinstance(review_state, dict)
-            or review_state.get("phase") != "awaiting_review"
-            or review_state.get("proposal_part_id") != part.id
-        ):
-            raise PermissionError("Completion-review wake does not match its current saved proposal")
     return source, part
 
 
@@ -269,7 +248,6 @@ async def _persist_child_message_receipt(
                 sender=sender,
                 message=part.content,
                 wants_reply=part.extra_metadata.get("message_mode") == "send_and_wait",
-                completion_review=request.get("completion_review"),
             ),
             metadata=child_notice_metadata(
                 trigger_type="background_sub_agent_message",
@@ -293,7 +271,6 @@ def child_message_wake_prompt(
     sender: str,
     message: str,
     wants_reply: bool,
-    completion_review: dict[str, str] | None = None,
 ) -> str:
     """The receipt body; immutable once saved, so it carries no changing task state."""
     from framework.prompts.system_context import data_provenance_disclosure, named_context_block
@@ -304,16 +281,10 @@ def child_message_wake_prompt(
         attrs={"sender": sender, "task_id": job_id, "call_id": child_call_id},
     )
     request = "The sub-agent requested a reply." if wants_reply else "The sub-agent sent a progress message."
-    review_instruction = (
-        f" This is the exact completion proposal {completion_review['proposal_part_id']}; use message_sub_agent "
-        "with completion_review disposition accept or revise."
-        if completion_review is not None
-        else ""
-    )
     return (
         f"{child_message}\n\n{request} "
         "Only surface something to the user's main chat if they need to know it now; otherwise just handle the "
-        f"sub-agent without writing to the user timeline.{review_instruction}"
+        "sub-agent without writing to the user timeline."
     )
 
 
@@ -405,7 +376,6 @@ async def wake_parent_with_child_message(
         message_kind="child_agent_message",
         tenant_id=tenant_id,
         user_id=user_id,
-        completion_review=request.get("completion_review"),
     )
     if delivery is ManagerDelivery.DELIVERED:
         return "completed"
@@ -454,7 +424,6 @@ async def wake_parent_with_child_message(
             sender=sender,
             message=saved.content,
             wants_reply=wants_reply,
-            completion_review=request.get("completion_review"),
         )
 
     follow_up = await trigger_agent_follow_up(
@@ -497,7 +466,6 @@ async def process_child_message_wake_job(
         child_job_id=request_payload.get("child_job_id"),
         message_part_id=await resolve_child_message_part_id(request_payload),
         knowledge_base_scope=request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY),
-        completion_review=request_payload.get("completion_review"),
     )
 
     async def work(ownership: BatchJobOwnership) -> str:

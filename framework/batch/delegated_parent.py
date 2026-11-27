@@ -21,7 +21,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.services.conversation_service import ConversationService
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.validation import require_non_empty_str
 
 MANAGER_NOTICE_KINDS = frozenset({"background_completion", "child_agent_message"})
@@ -62,7 +62,6 @@ async def deliver_to_delegated_manager(
     message_kind: str,
     tenant_id: str,
     user_id: str,
-    completion_review: dict[str, str] | None = None,
 ) -> ManagerDelivery:
     """Write one notice into its live manager's scope; any other outcome leaves the notice to the root.
 
@@ -122,56 +121,24 @@ async def deliver_to_delegated_manager(
         )
         if manager_job_id is None:
             return ManagerDelivery.MANAGER_FINISHED
-        manager_mode = await session.scalar(
-            sa.select(BatchJob.job_metadata["config"]["completion_mode"].astext).where(BatchJob.id == manager_job_id)
-        )
         extra_metadata: dict[str, Any] = {
             "injected": True,
             "ui_hidden": True,
             "message_kind": message_kind,
             "task_id": source_job_id,
-            **({"completion_review": completion_review} if completion_review is not None else {}),
         }
         notice_part = ConversationPartData(
             id=part_id,
             conversation_id=conversation_id,
             part_type="user",
             seq=seq,
-            content=(
-                f"{content}\n\nCompletion proposal {completion_review['proposal_part_id']} requires your "
-                "typed accept or revise decision."
-                if completion_review is not None
-                else content
-            ),
+            content=content,
             parent_call_id=manager_call_id,
             root_call_id=root_call_id,
             extra_metadata=extra_metadata,
             started_at=utc_now_naive(),
         )
-        if manager_mode == "parent_review":
-            if completion_review is not None:
-                source_state = await session.scalar(
-                    sa.select(BatchJob.job_metadata).where(BatchJob.id == source_job_id).with_for_update(read=True)
-                )
-                review_state = source_state.get("completion_review") if isinstance(source_state, dict) else None
-                if (
-                    set(completion_review) != {"proposal_part_id"}
-                    or not isinstance(review_state, dict)
-                    or review_state.get("phase") != "awaiting_review"
-                    or review_state.get("proposal_part_id") != completion_review["proposal_part_id"]
-                ):
-                    raise PermissionError("Completion proposal no longer matches its owned review task")
-            from framework.batch.completion_review import record_child_review_input_in_session
-
-            await record_child_review_input_in_session(
-                session,
-                manager_job_id,
-                child_job_id=source_job_id,
-                part=notice_part,
-                now=utc_now_aware(),
-            )
-        else:
-            await db.create_conversation_part(notice_part, session=session)
+        await db.create_conversation_part(notice_part, session=session)
     await notify_conversation_stream_changed(conversation_id)
     return ManagerDelivery.DELIVERED
 

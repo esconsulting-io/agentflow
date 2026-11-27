@@ -34,6 +34,11 @@ from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.tenant_model_policy import (
+    platform_model_policy,
+    use_platform_provider_keys,
+    use_tenant_model_policy,
+)
 from tests.integration.conftest import CompletionIntent, provider_user_text
 from tests.integration.test_parent_sub_agent_stop import stop, subtree_jobs
 from tests.integration.test_root_background_cancellation import ROOT, statuses
@@ -441,3 +446,94 @@ async def test_waiting_manager_survives_a_lost_worker_and_resumes_without_redisp
     assert {part: owner for part, owner in (await notices(tree)).items() if owner is not None} == {
         f"msg_bg_{child}": tree.manager_call for child in children
     }
+
+
+async def test_a_reclaimed_child_whose_final_answer_was_saved_completes_without_another_model_call(
+    completion_intent, monkeypatch
+):
+    """Fails if a child reclaimed after it saved its final answer calls the model again.
+
+    The resumed history ends with that answer, and providers such as Anthropic reject a request whose last message is
+    the assistant's, so the reclaimed attempt must complete with the saved answer instead.
+    """
+    from framework.batch import processor
+
+    state = completion_intent
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "manager-wait-internal-token")
+    manager_call, manager_job = await _create_manager_job(state)
+    provider_requests: list[dict] = []
+
+    async def provider(**kwargs):
+        if state.child_name in _tool_names(kwargs):
+            reply = "Root noted it."
+        else:
+            provider_requests.append(kwargs)
+            if len(provider_requests) > 1:
+                raise AssertionError("the reclaimed child called its model again")
+            reply = "SAVED FINAL ANSWER"
+        events = [SimpleNamespace(type="response.output_text.delta", output_index=0, delta=reply)]
+
+        async def chunks():
+            response = SimpleNamespace(
+                id=f"resp_saved_{uuid.uuid4().hex}",
+                status="completed",
+                output=[],
+                usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
+            )
+            yield SimpleNamespace(type="response.created", response=response)
+            for event in events:
+                yield event
+            yield SimpleNamespace(type="response.completed", response=response)
+
+        return chunks()
+
+    async def unexpected_completion(**_kwargs):
+        raise AssertionError("the reclaimed child called its model again")
+
+    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.aresponses", provider)
+    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.acompletion", unexpected_completion)
+    original_await_result = processor._await_background_runner_result
+    lost_once: list[bool] = []
+
+    async def lose_worker_after_the_answer(**kwargs):
+        result = await original_await_result(**kwargs)
+        if not lost_once:
+            lost_once.append(True)
+            # The worker dies after the child saved its answer and before the job reached a terminal state.
+            raise asyncio.CancelledError
+        return result
+
+    monkeypatch.setattr(processor, "_await_background_runner_result", lose_worker_after_the_answer)
+    tree = ManagerTree(state, "", manager_call, manager_job, BatchJobBackgroundCapacity(1))
+    worker = BatchJobWorker(tenant=state.tenant, background_capacity=tree.capacity)
+    try:
+
+        async def lost() -> bool:
+            return bool(lost_once) and tree.capacity.active_count == 0
+
+        await drive(tree, lost, worker=worker)
+        assert await manager_claim(tree) == ("processing", 1)
+        async with get_async_session() as session:
+            child_id = await session.scalar(sa.text("SELECT id FROM agents WHERE name=:n"), {"n": state.child_name})
+            await session.execute(
+                sa.text("UPDATE batch_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=:id"),
+                {"id": manager_job},
+            )
+            await session.commit()
+        # The reclaimed attempt runs on an Anthropic model, which rejects a request ending in an assistant message.
+        anthropic_model = "anthropic/claude-haiku-4-5-20251001"
+        use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", anthropic_model}))
+        use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+        await (await get_database()).update_agent(child_id, {"llm_config": {"model": anthropic_model}})
+
+        async def finished() -> bool:
+            return await job_status(manager_job) == "completed"
+
+        await drive(tree, finished, worker=worker)
+    finally:
+        await worker.shutdown_background_tasks()
+    await drain_background_tasks(timeout=15)
+
+    assert len(provider_requests) == 1
+    assert (await manager_claim(tree))[1] == 2
+    assert "SAVED FINAL ANSWER" in await manager_output(tree)

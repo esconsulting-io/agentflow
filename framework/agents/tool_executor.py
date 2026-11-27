@@ -3090,7 +3090,6 @@ class ToolExecutor:
             "voice": sa_voice_override,
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,
-            "completion_mode": tool_overrides.completion_mode,
             "request_context": child_context,
             "cancellation_token": context.cancellation_token,
             "persist_trace_phases": context.persist_trace_phases,
@@ -3126,7 +3125,6 @@ class ToolExecutor:
             "voice": sa_voice_override,
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,
-            "completion_mode": tool_overrides.completion_mode,
             "skip_initial_pending_injection_check": True,
             # The instant the delegated-query row records. The background worker
             # stamps the child's live turn from it, so a background delegation

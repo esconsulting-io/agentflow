@@ -225,12 +225,10 @@ class BatchJobOwnership:
     # re-locks and validates the current slot and exact claim before writing.
     has_native_event_wait: bool = False
     native_event_binding_id: str | None = None
-    has_native_completion_review: bool = False
     admitted_runtime_identity: dict[str, Any] | None = field(default=None, compare=False, repr=False)
     # Shared only by this attempt's executor/tool tasks. It is an I/O hint;
     # every checkpoint write still revalidates the actual PG claim and slot.
     native_wait_registered: asyncio.Event = field(default_factory=asyncio.Event, compare=False, repr=False)
-    native_review_registered: asyncio.Event = field(default_factory=asyncio.Event, compare=False, repr=False)
 
 
 _current_job_claim: contextvars.ContextVar[BatchJobOwnership | None] = contextvars.ContextVar(
@@ -405,7 +403,6 @@ def _ownership_from_row(row: Any) -> BatchJobOwnership:
         lease_expires_at=mapping["lease_expires_at"],
         has_native_event_wait=mapping["has_native_event_wait"],
         native_event_binding_id=mapping["native_event_binding_id"],
-        has_native_completion_review=mapping["has_native_completion_review"],
         admitted_runtime_identity=mapping["admitted_runtime_identity"],
     )
 
@@ -1201,17 +1198,6 @@ async def _claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership 
             RETURNING id, claim_token, claim_generation, claim_owner_id, lease_expires_at,
                       COALESCE(metadata->'config' ? 'event_wait', false) AS has_native_event_wait,
                       metadata->'config'->'event_wait'->>'binding_id' AS native_event_binding_id,
-                      COALESCE(
-                          metadata->'config'->'native_continuation'->>'kind' = 'completion_review'
-                          AND (
-                              metadata->'config'->'native_continuation'->>'state' IN ('parked', 'ready')
-                              OR (
-                                  metadata->'config'->'native_continuation'->>'state' = 'active'
-                                  AND metadata->'config'->'native_continuation'->'turn_budget_checkpoint' IS NOT NULL
-                              )
-                          ),
-                          false
-                      ) AS has_native_completion_review,
                       metadata->'config'->'admitted_runtime_identity' AS admitted_runtime_identity
             """
         ),

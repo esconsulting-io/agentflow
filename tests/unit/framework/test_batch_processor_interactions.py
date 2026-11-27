@@ -827,7 +827,7 @@ async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
         runner = processor._approved_sub_agent_runner(
             sub_agent=sub_agent,
             approval_config=ApprovalConfig(timeout_seconds=30),
-            raw_args='{"message":"go"}',
+            tool_args={"message": "go"},
             tool_call_id="call-child",
             tool_name="FakeSubAgent",
             conversation_id=None,

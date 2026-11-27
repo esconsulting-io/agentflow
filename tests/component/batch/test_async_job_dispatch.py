@@ -1088,7 +1088,6 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         ),
         approval_config=expected_approval,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
-        completion_mode="automatic",
     )
     clear_context_mock.assert_called_once()
 

@@ -75,17 +75,6 @@ async def bind_current_delegation_event_target(*, runtime: ToolRuntimeContext) -
         claim = current_job_claim()
         assert claim is not None  # Proven by _locked_current_delegation.
         config = metadata["config"]
-        review_slot = config.get("native_continuation")
-        if (
-            isinstance(metadata.get("completion_review"), dict)
-            and isinstance(review_slot, dict)
-            and review_slot.get("kind") == "completion_review"
-            and review_slot.get("turn_budget_checkpoint") is not None
-        ):
-            config = {
-                **config,
-                "native_continuation": {**review_slot, "turn_budget_checkpoint": None},
-            }
         creator_part_id = creator.id
         if "event_wait" in config:
             slot = config["event_wait"]
@@ -97,9 +86,6 @@ async def bind_current_delegation_event_target(*, runtime: ToolRuntimeContext) -
                 or slot["state"] != "bound"
             ):
                 raise DelegationEventConflict("This one-shot delegation already has an event binding")
-            if config is not metadata["config"]:
-                job.job_metadata = {**metadata, "config": config}
-                await session.commit()
             claim.native_wait_registered.set()
             return DelegatedExecutionTarget(type="delegated_execution", task_id=job.id, binding_id=slot["binding_id"])
         target = DelegatedExecutionTarget(type="delegated_execution", task_id=job.id, binding_id=str(uuid4()))
@@ -188,13 +174,6 @@ async def queue_drained_delegation_wait(claim: BatchJobOwnership) -> None:
         deadline = datetime.fromisoformat(slot["deadline"])
         if deadline.tzinfo is None:
             raise ValueError("Native event wait deadline must include its timezone")
-        metadata = cast(dict[str, Any], job.job_metadata)
-        review_state = metadata.get("completion_review")
-        if isinstance(review_state, dict) and isinstance(review_state.get("execution_deadline"), str):
-            review_deadline = datetime.fromisoformat(review_state["execution_deadline"])
-            if review_deadline.tzinfo is None:
-                raise ValueError("Native completion-review execution deadline must include its timezone")
-            deadline = min(deadline, review_deadline)
         from framework.services.response_write_fences import seal_job_writer_in_session
 
         await seal_job_writer_in_session(session, claim, outcome="parked")

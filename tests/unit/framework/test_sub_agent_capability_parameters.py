@@ -257,11 +257,9 @@ class TestSubAgentCapabilityParameters:
             "style",
             "verbosity",
             "blocking",
-            "completion_mode",
         }
         assert "message" not in schema["properties"]
         assert schema["properties"]["blocking"]["default"] is True
-        assert schema["properties"]["completion_mode"]["default"] == "automatic"
 
     def test_framework_exports_decorator_surface(self):
         """Test framework-level decorator imports for local extension code."""

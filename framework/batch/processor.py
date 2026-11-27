@@ -119,7 +119,6 @@ from framework.evals.context import optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.delegation_events import (
     DelegationParked,
-    DelegationResumeState,
     DelegationResumeUnavailable,
     delegation_resume_scope,
 )
@@ -2283,7 +2282,6 @@ async def process_async_job(
                     request_context=request_context,
                     approval_config=approval_config,
                     timeout_seconds=timeout_seconds,
-                    completion_mode=request_payload.get("completion_mode", "automatic"),
                     **sub_agent_guard_kwargs,
                 )
             return
@@ -3247,11 +3245,14 @@ def _stored_sub_agent_arguments(sub_agent: Any, *, tool_name: str, raw_args: str
 
     A job or a continued attempt stored before ``model``, ``reasoning`` and ``include_reasoning`` were caller-only
     can carry them in its arguments. They are left out here: the run takes its model and reasoning from the job's
-    saved configuration. Arguments an approver edits are validated as supplied.
+    saved configuration. Attempts stored while sub-agents had a ``completion_mode`` control carry that argument
+    too; it is left out unless the sub-agent's own input schema declares a field of that name. Arguments an
+    approver edits are validated as supplied.
     """
-    caller_only_field_names = sub_agent.control_field_names - sub_agent.args_schema.model_fields.keys()
+    schema_fields = sub_agent.args_schema.model_fields.keys()
+    omitted_field_names = (sub_agent.control_field_names | {"completion_mode"}) - schema_fields
     tool_args = parse_tool_input_to_args(tool_name=tool_name, raw_input=raw_args)
-    return {name: value for name, value in tool_args.items() if name not in caller_only_field_names}
+    return {name: value for name, value in tool_args.items() if name not in omitted_field_names}
 
 
 def _apply_sub_agent_controls(
@@ -3267,11 +3268,6 @@ def _apply_sub_agent_controls(
     supplied = overrides.supplied_fields
     if "temperature" in supplied:
         runner_kwargs["temperature"] = overrides.temperature
-    if "completion_mode" in supplied:
-        expected = runner_kwargs.get("completion_mode", "automatic")
-        if overrides.completion_mode != expected:
-            raise ValueError("completion_mode cannot change after background dispatch")
-        runner_kwargs["completion_mode"] = overrides.completion_mode
     if "voice" in supplied:
         runner_kwargs["voice"] = overrides.voice
     if "style" in supplied:
@@ -3284,7 +3280,7 @@ async def _approved_sub_agent_runner(
     *,
     sub_agent: Any,
     approval_config: ApprovalConfig,
-    raw_args: str,
+    tool_args: dict[str, Any],
     tool_call_id: str,
     tool_name: str,
     conversation_id: str | None,
@@ -3297,7 +3293,6 @@ async def _approved_sub_agent_runner(
     expected_relationship_fingerprints: dict[str, str] | None = None,
     unattended: bool,
 ) -> AsyncIterator[Event]:
-    tool_args = _stored_sub_agent_arguments(sub_agent, tool_name=tool_name, raw_args=raw_args)
     tool_args = _validate_sub_agent_approval_arguments(sub_agent, tool_name=tool_name, arguments=tool_args)
     approval_context = ExecutionContext(
         call_id=tool_call_id,
@@ -3754,7 +3749,6 @@ async def _execute_background_job(
     root_call_id: str | None,
     cancellation_token: asyncio.Event,
     timeout_seconds: float,
-    completion_mode: str = "automatic",
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> None:
     """Shared lifecycle for background tool and sub-agent jobs.
@@ -3767,7 +3761,6 @@ async def _execute_background_job(
     background_terminal_status: str | None = None
     scheduler_cancelled = False
     delegation_parked = False
-    delegation_parked_kind: str | None = None
     delegation_resume_unavailable = False
     normal_producer_phase = True
     heartbeat_stop = asyncio.Event()
@@ -3820,38 +3813,12 @@ async def _execute_background_job(
         try:
             try:
                 resume_state = None
-                execution_timeout = timeout_seconds
-                if completion_mode == "parent_review":
-                    from framework.batch.completion_review import start_review_attempt
-
-                    review_resume, execution_timeout = await start_review_attempt(
-                        ownership, timeout_seconds=timeout_seconds
-                    )
-                    resume_state = review_resume
-                else:
-                    review_resume = None
-                event_resume = None
                 if ownership.has_native_event_wait:
                     from framework.services.delegation_events import prepare_delegation_event_resume
 
-                    event_resume = await prepare_delegation_event_resume(ownership)
-                if event_resume is not None and completion_mode == "parent_review":
-                    resume_state = DelegationResumeState(
-                        ownership.job_id,
-                        ownership.token,
-                        ownership.generation,
-                        event_resume.turn_budget_checkpoint,
-                        wait_request_part_id=event_resume.wait_request_part_id,
-                        continuation_part_id=(
-                            review_resume.continuation_part_id if review_resume is not None else None
-                        ),
-                    )
-                elif event_resume is not None:
-                    resume_state = event_resume
+                    resume_state = await prepare_delegation_event_resume(ownership)
                 async with (
-                    asyncio.timeout(execution_timeout)
-                    if ownership.has_native_event_wait or completion_mode == "parent_review"
-                    else contextlib.nullcontext()
+                    asyncio.timeout(timeout_seconds) if ownership.has_native_event_wait else contextlib.nullcontext()
                 ):
                     with delegation_resume_scope(resume_state):
                         background_result, background_status = await _await_background_runner_result(
@@ -3895,7 +3862,6 @@ async def _execute_background_job(
                     raise ValueError("Native delegation park does not match the processing job") from exc
                 scheduler_cancelled = True
                 delegation_parked = True
-                delegation_parked_kind = exc.continuation_kind
             except DelegationResumeUnavailable as exc:
                 if exc.task_id != job_id or not ownership.has_native_event_wait:
                     raise ValueError("Native authorization deferral does not match the processing job") from exc
@@ -3986,14 +3952,9 @@ async def _execute_background_job(
                 )
 
             elif delegation_parked:
-                if delegation_parked_kind == "completion_review":
-                    from framework.batch.completion_review import queue_drained_review_continuation
+                from framework.services.delegation_events import queue_drained_delegation_wait
 
-                    await queue_drained_review_continuation(ownership)
-                else:
-                    from framework.services.delegation_events import queue_drained_delegation_wait
-
-                    await queue_drained_delegation_wait(ownership)
+                await queue_drained_delegation_wait(ownership)
             elif delegation_resume_unavailable:
                 from framework.batch.internal_wake_jobs import (
                     INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
@@ -4060,7 +4021,6 @@ async def process_sub_agent_job(
     request_context: RuntimeContext | None = None,
     approval_config: ApprovalConfig | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
-    completion_mode: str = "automatic",
     parent_agent_id: str | None = None,
     expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
@@ -4074,7 +4034,6 @@ async def process_sub_agent_job(
             "call_id": tool_call_id,
             "parent_call_id": parent_call_id,
             "root_call_id": root_call_id,
-            "completion_mode": completion_mode,
             "stream": False,
             "verbose": False,
             "conversation_id": conversation_id,
@@ -4103,16 +4062,13 @@ async def process_sub_agent_job(
         }
         if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
             runner_kwargs["blocking"] = False
-        _apply_sub_agent_controls(
-            sub_agent=sub_agent,
-            tool_args=parse_tool_input_to_args(tool_name=tool_name, raw_input=raw_args),
-            runner_kwargs=runner_kwargs,
-        )
+        tool_args = _stored_sub_agent_arguments(sub_agent, tool_name=tool_name, raw_args=raw_args)
+        _apply_sub_agent_controls(sub_agent=sub_agent, tool_args=tool_args, runner_kwargs=runner_kwargs)
         if approval_config and approval_config.enabled:
             runner = _approved_sub_agent_runner(
                 sub_agent=sub_agent,
                 approval_config=approval_config,
-                raw_args=raw_args,
+                tool_args=tool_args,
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
                 conversation_id=conversation_id,
@@ -4127,7 +4083,7 @@ async def process_sub_agent_job(
             )
         else:
             runner = sub_agent.execute_as_tool(
-                message=raw_args,
+                message=json.dumps(tool_args, ensure_ascii=False),
                 **runner_kwargs,
             )
             if parent_agent_id is not None:
@@ -4162,7 +4118,6 @@ async def process_sub_agent_job(
         root_call_id=root_call_id,
         cancellation_token=cancellation_token,
         timeout_seconds=timeout_seconds,
-        completion_mode=completion_mode,
         **execution_kwargs,
     )
 
