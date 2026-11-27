@@ -182,16 +182,27 @@ def create_sse_response(
             # knows how long to wait before reconnecting on disconnect.
             yield f"retry: {retry_timeout}\n\n"
 
-            queue: asyncio.Queue[Any] = asyncio.Queue()
+            # Keep socket backpressure attached to the producer. One queued
+            # event is enough to race heartbeat delivery without accumulating
+            # an entire run when the client stops reading.
+            queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
             end_of_stream = object()
 
             async def _pump_events() -> None:
                 try:
                     async for event in event_generator:
                         await queue.put(event)
+                except asyncio.CancelledError as exc:
+                    # Cleanup cancels the pump while the queue may be full.
+                    # Never wait to enqueue a cancellation or EOF in that case.
+                    if pump_task is not None and pump_task.cancelling():
+                        raise
+                    # A source can itself report cancellation; the consumer
+                    # must observe it rather than wait until connection timeout.
+                    await queue.put(exc)
                 except BaseException as exc:  # noqa: BLE001 — surface producer failures through the stream
                     await queue.put(exc)
-                finally:
+                else:
                     await queue.put(end_of_stream)
 
             pump_task = asyncio.create_task(_pump_events())

@@ -1337,3 +1337,50 @@ def _active_tool_assignment_authority(monkeypatch):
         "framework.agents.tool_executor.require_active_sub_agent_relationships",
         AsyncMock(return_value=None),
     )
+
+
+@pytest.mark.asyncio
+async def test_successful_batch_finishes_after_full_queue_drops_completion_sentinel(monkeypatch):
+    """A successful verbose tool must not incur the hung-tool timeout when delivery is slow."""
+    real_queue = asyncio.Queue
+    sentinel_attempted = asyncio.Event()
+
+    class ObservedQueue(real_queue):
+        def put_nowait(self, item):
+            if item is None:
+                sentinel_attempted.set()
+            return super().put_nowait(item)
+
+    monkeypatch.setattr("framework.agents.tool_executor.asyncio.Queue", ObservedQueue)
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager(), memory_manager=_FakeMemoryManager(), agent_name="MainAgent"
+    )
+    context = ExecutionContext(call_id="root-full-success", root_call_id="root-full-success")
+    release = asyncio.Event()
+
+    async def run_tool(call, batch):
+        await batch.event_queue.put(Event.delta(call_id=call["id"], content="first", seq=context.next_seq()))
+        await release.wait()
+        for index in range(200):
+            batch.event_queue.put_nowait(Event.delta(call_id=call["id"], content=str(index), seq=context.next_seq()))
+        batch.tool_results[call["id"]] = {"tool_name": "search_web", "result": {"ok": True}, "success": True}
+
+    monkeypatch.setattr(executor, "_run_single_tool", run_tool)
+    stream = executor.execute(
+        tool_calls=[{"id": "full-success", "type": "function", "function": {"name": "search_web", "arguments": "{}"}}],
+        context=context,
+    )
+    assert (await anext(stream)).content == "first"
+    release.set()
+    await asyncio.wait_for(sentinel_attempted.wait(), timeout=1)
+    try:
+        remaining = await asyncio.wait_for(_collect_stream(stream), timeout=1)
+        assert [event.content for event in remaining] == [str(index) for index in range(200)]
+        tool_results = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
+        assert json.loads(tool_results[0]["content"]) == {"ok": True}
+    finally:
+        await stream.aclose()
+
+
+async def _collect_stream(stream):
+    return [event async for event in stream]

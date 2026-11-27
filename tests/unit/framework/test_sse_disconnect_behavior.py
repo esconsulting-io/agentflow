@@ -1,4 +1,5 @@
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -80,3 +81,72 @@ async def test_sse_cancelled_disconnect_releases_slot_once(monkeypatch):
     assert next_lease is not None
     next_lease.release()
     cancel_call.assert_awaited_once_with("root-call")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["eof", "error", "disconnect", "disconnect_eof", "disconnect_error"])
+async def test_slow_sse_consumer_bounds_production_and_closes_source(monkeypatch, finish):
+    """A stalled socket cannot eagerly consume the source; full-buffer teardown must settle."""
+    cancel_call = AsyncMock(return_value=True)
+    monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
+    produced = []
+    source_closed = asyncio.Event()
+    release = asyncio.Event()
+
+    async def source():
+        try:
+            yield {"content": "first"}
+            await release.wait()
+            for index in range(1 if finish.startswith("disconnect_") else 20):
+                produced.append(index)
+                yield {"content": index}
+            if finish.endswith("error"):
+                raise ValueError("producer failed")
+        finally:
+            source_closed.set()
+
+    response = create_sse_response(source())
+    stream = response.body_iterator
+    await anext(stream)  # retry directive
+    assert '"first"' in await anext(stream)
+    release.set()
+    # A scheduling barrier lets the producer fill its buffer while delivery is paused.
+    barrier = asyncio.Event()
+    asyncio.get_running_loop().call_soon(barrier.set)
+    await barrier.wait()
+    try:
+        assert len(produced) <= 2  # one buffered event and one blocked producer item
+        if finish.startswith("disconnect"):
+            closing = asyncio.create_task(stream.aclose())
+            try:
+                done, _ = await asyncio.wait({closing}, timeout=1)
+                assert closing in done, "disconnect cleanup waited on a full event buffer"
+                await closing
+            finally:
+                if not closing.done():
+                    closing.cancel()
+                    await closing
+        else:
+            frames = [frame async for frame in stream]
+            values = [json.loads(frame.split("data: ", 1)[1]) for frame in frames]
+            assert [value["content"] for value in values[:20]] == list(range(20))
+            if finish == "error":
+                assert values[-1]["type"] == "error"
+            else:
+                assert len(values) == 20
+        await asyncio.wait_for(source_closed.wait(), timeout=1)
+    finally:
+        await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sse_source_cancellation_propagates_without_waiting_for_connection_timeout():
+    async def source():
+        yield {"content": "first"}
+        raise asyncio.CancelledError()
+
+    stream = create_sse_response(source()).body_iterator
+    await anext(stream)
+    await anext(stream)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(anext(stream), timeout=1)

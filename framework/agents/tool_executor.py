@@ -2197,8 +2197,8 @@ class ToolExecutor:
                     if all_tasks_complete:
                         # Best-effort, non-blocking: under the shielded finalize a
                         # blocking put on a full queue would stall teardown. The drain
-                        # loop also breaks on its own cancel/timeout, so a dropped
-                        # sentinel cannot wedge completion.
+                        # loop also observes completed_count after draining queued
+                        # events, so a dropped sentinel cannot wedge completion.
                         with contextlib.suppress(asyncio.QueueFull):
                             batch.event_queue.put_nowait(None)
 
@@ -2229,7 +2229,10 @@ class ToolExecutor:
             queue_drain_timeout = max_tool_timeout + 60
             abort = False
             pending_user_interactions: set[str] = set()
-            while True:
+            # A full queue can drop the best-effort completion sentinel. Once
+            # every task has finalized, drain the queued events and finish
+            # without waiting for a sentinel that can no longer arrive.
+            while batch.completed_count < batch.expected_tools or not batch.event_queue.empty():
                 try:
                     drain_timeout = None if pending_user_interactions else queue_drain_timeout
                     event = await asyncio.wait_for(batch.event_queue.get(), timeout=drain_timeout)
