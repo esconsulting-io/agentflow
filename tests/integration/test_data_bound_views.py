@@ -1969,29 +1969,49 @@ async def test_bounded_view_repairs_end_with_a_persisted_public_explanation(harn
     assert "couldn't create a valid result" not in json.dumps(response)
 
 
-async def test_series_of_very_different_magnitude_are_fed_back_as_separate_charts(harness):
+@pytest.mark.parametrize("bound_by_ref", [True, False], ids=["cached", "inline"])
+async def test_same_unit_series_with_different_magnitudes_save_without_repair(harness, monkeypatch, bound_by_ref):
     conversation_id = await harness.new_conversation()
-    feedback: list[str] = []
-    both = 'series=\'[{"key":"revenue","label":"Revenue"},{"key":"orders","label":"Orders"}]\''
-    orders = 'series=\'[{"key":"orders","label":"Orders"}]\''
+    data = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)
+    rows = [
+        {
+            "period": row["period"],
+            "month_index": index,
+            "revenue": row["revenue"],
+            "pilot_revenue": row["revenue"] / 1000,
+        }
+        for index, row in enumerate(data["rows"], start=1)
+    ]
+    data["rows"] = rows
+    data["columns"] = [
+        {"name": "period", "type_family": "temporal"},
+        {"name": "month_index", "type_family": "numeric"},
+        {"name": "revenue", "type_family": "numeric", "currency": "USD"},
+        {"name": "pilot_revenue", "type_family": "numeric", "currency": "USD"},
+    ]
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", lambda *_args: data)
+    series = 'series=\'[{"key":"revenue","label":"Enterprise"},{"key":"pilot_revenue","label":"Pilot"}]\''
+    tags: list[str] = []
 
-    def repair(messages):
-        feedback.extend(_feedbacks(messages))
-        cache_id = latest_cache_id(messages)
-        return (
-            f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />\n'
-            f'<line_chart ref="{cache_id}" label_key="period" {orders} />'
-        ), None
+    def chart(messages):
+        source = f'ref="{latest_cache_id(messages)}"' if bound_by_ref else _rows_attribute(rows)
+        tags.extend(
+            [
+                f'<bar_chart {source} label_key="period" {series} stacked="true" '
+                'value_format="currency" currency="USD" />',
+                f'<scatter_chart {source} label_key="month_index" {series} y_scale="log" />',
+            ]
+        )
+        return "\n".join(tags), None
 
     await harness.turn(
         conversation_id,
-        "Plot monthly revenue and orders.",
+        "Compare enterprise and pilot revenue in a stacked chart and on a logarithmic scatter plot.",
         fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {both} />'),
-        repair,
+        chart,
     )
-    assert "differ by more than 50x" in feedback[0] and "separate charts" in feedback[0]
-    assert len(await saved_views(await agent_text(conversation_id))) == 2
+    assert len(harness.llm.requests) == 2  # Fetch once and publish the requested views without a repair turn.
+    await assert_saved_views(await agent_text(conversation_id), tags)
 
 
 # ---------------------------------------------------------------------------
