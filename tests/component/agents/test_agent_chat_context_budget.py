@@ -16,8 +16,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from config.settings import DEFAULT_AGENT_MAX_TOKENS
-from framework.agents import agent as agent_module
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import (
@@ -33,6 +31,7 @@ from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.litellm_service import (
     LiteLLMService,
 )
+from framework.llm.model_registry import get_model_spec
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
@@ -575,52 +574,73 @@ async def test_context_guard_raises_when_compaction_cannot_fit_the_request(
     request.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_context_guard_clamps_output_reserve_for_an_unknown_context_window() -> None:
-    """An unregistered window must still leave a positive input budget."""
+async def _sent_output_limit(model: str, llm_config: dict[str, Any]) -> int:
+    """Run one real agent turn on ``model`` and return the ``max_tokens`` its provider request carries."""
     service = LiteLLMService(enable_cost_tracking=False)
     agent = Agent(
-        name="UnknownWindowGuardAgent",
+        name="OutputLimitAgent",
         llm_service=service,
-        llm_config={"model": "openai/gpt-5.4", "temperature": 1.0},
+        llm_config={"model": model, **llm_config},
         enable_reflection=False,
         max_turns=1,
     )
-    recovery = AsyncMock()
-    manage = AsyncMock()
-    agent.memory_manager.reactive_recovery = recovery
-    agent.memory_manager.manage_conversation_history = manage
-
-    with (
-        patch("framework.agents.conversation_memory.get_model_context_window", return_value=None),
-        patch.object(agent_module.logger, "warning") as log_warning,
-        patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request,
-    ):
+    with patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request:
         async for _event, _payload in agent.chat(
             messages=[{"role": "user", "content": "a short question"}],
-            context=ExecutionContext(call_id="unknown_window", root_call_id="unknown_window"),
-            params=LLMCallOverrides(model="openai/gpt-5.4"),
+            context=ExecutionContext(call_id="output_limit", root_call_id="output_limit"),
+            params=LLMCallOverrides(model=model),
             system_messages=[{"role": "system", "content": "assembled instructions"}],
         ):
             pass
-
-    # 16_000-token fallback window -> 14_400 policy limit; the 16_384 default
-    # reserve would make the budget negative and fail every single call.
     request.assert_awaited_once()
-    recovery.assert_not_awaited()
-    manage.assert_not_awaited()
+    return request.await_args.kwargs["max_tokens"]
 
-    clamp_calls = [
-        call
-        for call in log_warning.call_args_list
-        if call.kwargs.get("event") == "agent.context_guard_output_reserve_clamped"
-    ]
-    assert len(clamp_calls) == 1
-    clamp_data = clamp_calls[0].kwargs["data"]
-    assert clamp_data["model"] == "openai/gpt-5.4"
-    assert clamp_data["original_output_reserve_tokens"] == DEFAULT_AGENT_MAX_TOKENS
-    assert clamp_data["policy_limit_tokens"] == 14_400
-    assert clamp_data["clamped_output_reserve_tokens"] == 7_200
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "llm_config", "expected"),
+    [
+        # No max_tokens: the model's catalog maximum output.
+        ("openai/gpt-5.4", {}, 128_000),
+        ("anthropic/claude-opus-4-6", {}, 128_000),
+        ("anthropic/claude-sonnet-4-6", {}, 64_000),
+        ("gemini/gemini-3.1-pro-preview", {}, 65_536),
+        # An explicit max_tokens wins over the catalog maximum.
+        ("openai/gpt-5.4", {"max_tokens": 2_048}, 2_048),
+        # Catalog maxima near the context window are capped at half the 90%
+        # compaction limit, so input admitted by the guard plus output fits:
+        # 272,000 * 0.9 // 2 and 1,048,576 * 0.9 // 2.
+        ("openai/gpt-5.4-mini", {}, 122_400),
+        ("openrouter/moonshotai/kimi-k3", {}, 471_859),
+    ],
+)
+async def test_agent_turn_sends_resolved_output_limit(
+    monkeypatch: pytest.MonkeyPatch, model: str, llm_config: dict[str, Any], expected: int
+) -> None:
+    """A turn sends its explicit max_tokens, else the catalog maximum, fitted to the context window."""
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={model}), tenant_id="tenant-a")
+
+    assert await _sent_output_limit(model, llm_config) == expected
+
+
+@pytest.mark.asyncio
+async def test_agent_turn_without_catalog_output_limit_fails_before_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model whose catalog entry has no maximum output is never sent with a guessed limit."""
+    model = "openai/gpt-5.4"
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={model}), tenant_id="tenant-a")
+    monkeypatch.setattr(get_model_spec(model), "max_tokens", None)
+
+    with pytest.raises(ValueError, match="'openai/gpt-5.4' has no catalog maximum output tokens"):
+        await _sent_output_limit(model, {})
+
+
+@pytest.mark.asyncio
+async def test_context_guard_fits_output_limit_for_an_unknown_context_window() -> None:
+    """An unregistered window still leaves a positive input budget and a sendable output limit."""
+    with patch("framework.agents.conversation_memory.get_model_context_window", return_value=None):
+        # 16_000-token fallback window -> 14_400 policy limit; the 128_000
+        # catalog maximum would make the input budget negative.
+        assert await _sent_output_limit("openai/gpt-5.4", {"temperature": 1.0}) == 7_200
 
 
 @pytest.mark.asyncio

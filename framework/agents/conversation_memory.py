@@ -32,7 +32,7 @@ from framework.agents.message_seq import message_seq
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.llm.litellm_service import _litellm_token_counter, _preserve_reasoning_content_for_dispatch
-from framework.llm.model_registry import get_model_context_window
+from framework.llm.model_registry import get_model_context_window, model_max_output_tokens
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
@@ -455,6 +455,20 @@ class MemoryConfig(BaseModel):
         """Return the active context window and configured compaction limit."""
         window = self.context_window_for(model)
         return window, int(window * self.compaction_threshold_pct / 100)
+
+    def output_token_limit_for(self, model: str, max_tokens: int | None) -> int:
+        """Return the output limit an agent turn on ``model`` sends.
+
+        The limit is ``max_tokens`` when set, else the model's catalog maximum
+        output, capped at half the compaction limit. The outbound context guard
+        admits input up to the compaction limit minus this value, so the cap keeps
+        that input budget positive and input plus output inside the context
+        window, which OpenRouter and pre-4.5 Claude models enforce by rejecting
+        the request.
+        """
+        requested = max_tokens if max_tokens is not None else model_max_output_tokens(model)
+        _, policy_limit_tokens = self.compaction_limit_for(model)
+        return min(requested, policy_limit_tokens // 2)
 
     @staticmethod
     def context_window_for(model: str) -> int:

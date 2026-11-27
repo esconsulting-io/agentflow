@@ -116,9 +116,6 @@ def _web_base_url_env() -> str | None:
 # tenant model waterfall (explicit choice -> tenant Default model -> cheapest
 # enabled model with the call's capabilities). Temperature has no default: an
 # unset temperature is omitted so the provider default applies.
-#
-# Output budget of an agent turn whose ``llm_config`` sets no ``max_tokens``.
-DEFAULT_AGENT_MAX_TOKENS = 16384
 DEFAULT_GUARDRAIL_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_LLM_TIMEOUT_SECONDS", "15")
 DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_BACKGROUND_LLM_TIMEOUT_SECONDS", "120")
 

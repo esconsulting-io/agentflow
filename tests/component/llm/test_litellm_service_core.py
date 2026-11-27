@@ -1630,6 +1630,7 @@ async def test_new_direct_models_preserve_reasoning_when_remote_model_map_is_una
         supported_params=litellm.get_supported_openai_params(model=model),
         top_p=0.8,
         reasoning=ReasoningConfig.from_effort(effort),
+        max_tokens=4096,
     )
     if model.startswith("gemini/"):
         assert "temperature" not in request

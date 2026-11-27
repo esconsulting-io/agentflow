@@ -125,17 +125,6 @@ async def test_per_call_max_tokens_overrides_agent_config():
 
 
 @pytest.mark.asyncio
-async def test_agent_without_max_tokens_leaves_the_output_budget_to_the_llm_service():
-    service = _RecordingLLMService(responses=["ok"])
-    agent = Agent(name="DefaultAgent", llm_service=service, llm_config={"model": "openai/gpt-5.4"})
-
-    assert "max_tokens" not in agent.config.llm_config
-    await _run_chat(agent)
-
-    assert service.create_response_calls[0]["max_tokens"] is None
-
-
-@pytest.mark.asyncio
 async def test_response_format_reaches_provider_and_disables_model_fallback():
     service = _RecordingLLMService(responses=['{"answer":"ok"}'])
     agent = Agent(

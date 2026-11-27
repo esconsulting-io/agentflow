@@ -22,7 +22,6 @@ from typing import Any, ClassVar, cast
 import litellm.exceptions
 
 from config.settings import (
-    DEFAULT_AGENT_MAX_TOKENS,
     DEFAULT_LLM_TIMEOUT,
     TURN_BUDGET_WARNING_REMAINING_TURNS,
 )
@@ -2208,8 +2207,11 @@ class Agent(PromptMixin, Executable):
             # thing that knows whether this array is a window; the request
             # snapshot needs the fact, not a guess from the message shapes.
             "history_windowed": request_context.history_windowed,
-            # Per-call override > agent llm_config > None (no cap param sent).
-            "max_tokens": llm_config.get("max_tokens"),
+            # Per-call override > agent llm_config > the model's catalog maximum,
+            # fitted under the outbound context guard's input budget.
+            "max_tokens": self.memory_manager.config.output_token_limit_for(
+                effective_model, llm_config.get("max_tokens")
+            ),
             "top_p": params.top_p if params.top_p is not None else llm_config.get("top_p"),
             "frequency_penalty": (
                 params.frequency_penalty
@@ -2352,35 +2354,6 @@ class Agent(PromptMixin, Executable):
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
             _clear_response_metadata_for_reopen()
 
-        def _resolve_output_reserve(policy_limit_tokens: int) -> int:
-            """Size the output reserve so the input budget stays positive.
-
-            A reserve at or above the policy limit yields a negative input
-            budget, which fails the guard on every single call — the default
-            16k reserve against an unregistered model's 14.4k policy limit is
-            the pathological case, but any configured ``max_tokens`` past half
-            the window is equally unusable.
-            """
-            output_reserve = llm_config.get("max_tokens")
-            if output_reserve is None:
-                output_reserve = DEFAULT_AGENT_MAX_TOKENS
-            max_reserve = policy_limit_tokens // 2
-            if output_reserve <= max_reserve:
-                return output_reserve
-            logger.warning(
-                f"Output reserve of {output_reserve:,} tokens exceeds half the {policy_limit_tokens:,}-token "
-                f"compaction limit for model {effective_model!r}; clamping to {max_reserve:,} so the outbound "
-                "context budget stays positive.",
-                event="agent.context_guard_output_reserve_clamped",
-                data={
-                    "model": effective_model,
-                    "original_output_reserve_tokens": output_reserve,
-                    "clamped_output_reserve_tokens": max_reserve,
-                    "policy_limit_tokens": policy_limit_tokens,
-                },
-            )
-            return max_reserve
-
         async def _ensure_provider_context_budget() -> None:
             """Fit the exact assembled stateless request before opening it.
 
@@ -2399,7 +2372,7 @@ class Agent(PromptMixin, Executable):
                 return
 
             model_context_window, policy_limit_tokens = self.memory_manager.config.compaction_limit_for(effective_model)
-            output_reserve = _resolve_output_reserve(policy_limit_tokens)
+            output_reserve = create_response_kwargs["max_tokens"]
             available_tokens = policy_limit_tokens - output_reserve
 
             async def _projected_request_tokens() -> int:

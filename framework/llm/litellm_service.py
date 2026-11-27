@@ -69,7 +69,6 @@ from config.settings import (
     AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
     AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS,
     AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS,
-    DEFAULT_AGENT_MAX_TOKENS,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
     DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
@@ -181,6 +180,7 @@ from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     map_text_verbosity_for_model,
+    model_max_output_tokens,
     normalize_temperature_for_model,
     supports_top_p,
     validate_model_response_format,
@@ -6843,8 +6843,6 @@ class LiteLLMService:
         if tenant_id is None:
             tenant_id = get_tenant_id()
         require_provider_execution_accounting(enabled=self.enable_cost_tracking, tenant_id=tenant_id)
-        if max_tokens is None:
-            max_tokens = DEFAULT_AGENT_MAX_TOKENS
         if response_metadata is None:
             response_metadata = {}
 
@@ -7036,6 +7034,8 @@ class LiteLLMService:
         if mapped_verbosity is not None:
             litellm_params["verbosity"] = mapped_verbosity
 
+        if max_tokens is None:
+            max_tokens = model_max_output_tokens(target_model)
         litellm_params.update(
             _optional_generation_params(
                 max_tokens=max_tokens,
@@ -9004,8 +9004,6 @@ class LiteLLMService:
         if tenant_id is None:
             tenant_id = get_tenant_id()
         require_provider_execution_accounting(enabled=self.enable_cost_tracking, tenant_id=tenant_id)
-        if max_tokens is None:
-            max_tokens = DEFAULT_AGENT_MAX_TOKENS
 
         if response_metadata is None:
             response_metadata = {}
@@ -9307,6 +9305,8 @@ class LiteLLMService:
                 if tool_choice:
                     params["tool_choice"] = tool_choice
 
+            if max_tokens is None:
+                max_tokens = model_max_output_tokens(target_model)
             params.update(
                 _optional_generation_params(
                     max_tokens=max_tokens,

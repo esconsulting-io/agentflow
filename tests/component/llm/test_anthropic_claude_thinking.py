@@ -32,11 +32,12 @@ from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 from litellm.utils import get_optional_params
 import pytest
 
+from framework.agents.conversation_memory import MemoryConfig
 from framework.llm.model_registry import (
     get_model_spec,
     get_supported_model_ids,
 )
-from framework.llm.reasoning import ReasoningConfig
+from framework.llm.reasoning import REASONING_BUDGET_TOKENS, ReasoningConfig
 
 pytestmark = [
     pytest.mark.core,
@@ -406,14 +407,15 @@ async def test_xhigh_and_max_efforts_send_thinking(service, effort, budget):
 
     spec = get_model_spec(model)
     assert spec is not None and spec.max_tokens is not None
+    # No max_tokens: the catalog maximum is sent and the thinking budget fits under it.
     params = await _complete_and_capture_params(
         service,
         model=model,
         temperature=0.7,
         top_p=0.9,
-        max_tokens=spec.max_tokens,
         reasoning=ReasoningConfig.from_effort(effort),
     )
+    assert params["max_tokens"] == spec.max_tokens
     assert params["reasoning_effort"] == effort
     assert "temperature" not in params
     assert "top_p" not in params
@@ -501,6 +503,24 @@ def test_anthropic_family_thinking_spec_coverage():
         and spec.reasoning.state in {"supported", "mandatory"}
     ]
     assert sorted(declaring) == sorted(ANTHROPIC_THINKING_MODELS + ANTHROPIC_ADAPTIVE_MODELS + BEDROCK_THINKING_MODELS)
+
+
+def test_default_output_limit_fits_every_budget_thinking_effort():
+    """An agent turn with no max_tokens never sends a thinking budget the provider rejects.
+
+    Budget thinking requires ``budget_tokens < max_tokens``; the default limit is
+    the catalog maximum fitted to the context window, so it must exceed the
+    budget of every effort the model declares.
+    """
+    config = MemoryConfig()
+    unfit = {
+        model_id: (effort, config.output_token_limit_for(model_id, None))
+        for model_id in _anthropic_family_specs_with_mechanism("budget")
+        for effort in get_model_spec(model_id).reasoning.supported_efforts
+        if effort in REASONING_BUDGET_TOKENS
+        and config.output_token_limit_for(model_id, None) <= REASONING_BUDGET_TOKENS[effort]
+    }
+    assert unfit == {}
 
 
 def test_thinking_mechanism_matches_declared_efforts():

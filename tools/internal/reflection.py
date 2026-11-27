@@ -56,6 +56,7 @@ MAX_REFLECTION_QUERY_CHARS = AGENT_REQUEST_MESSAGE_MAX_CHARS
 # pathological number of parts can't blow up the request; the text portion is
 # still capped at ``MAX_REFLECTION_QUERY_CHARS``.
 MAX_REFLECTION_QUERY_PARTS = 64
+REFLECTION_JUDGE_MAX_TOKENS = 16384
 
 ReflectionResponse = Annotated[str, Field(min_length=1, max_length=MAX_REFLECTION_RESPONSE_CHARS)]
 # ``original_query`` is either a plain text query or a full multimodal
@@ -231,6 +232,7 @@ async def reflection(
         temperature=params.temperature,
         response_format=params.response_format,
         stream=False,
+        max_tokens=REFLECTION_JUDGE_MAX_TOKENS,
         # Pin background reasoning explicitly: this helper must never inherit a
         # chat-path reasoning default, whose change would silently move its
         # cost and latency budget.

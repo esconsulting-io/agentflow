@@ -213,7 +213,7 @@ async def _run_turn(
     agent = Agent(
         name="ResponsesStoreGateAgent",
         llm_service=LiteLLMService(),
-        llm_config={"model": model},
+        llm_config={"model": model, "max_tokens": 4096},
         enable_reflection=False,
         max_turns=4,
     )

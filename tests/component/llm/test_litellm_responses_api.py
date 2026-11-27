@@ -12,7 +12,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from litellm.exceptions import BadRequestError, ContextWindowExceededError, RateLimitError
 import pytest
 
-from config.settings import DEFAULT_AGENT_MAX_TOKENS
 from framework.llm.litellm_service import (
     InvalidPreviousResponseIdError,
     LiteLLMService,
@@ -2047,7 +2046,7 @@ class TestCreateResponse:
             async for _ in stream:
                 pass
 
-            assert mock_litellm.aresponses.call_args.kwargs["max_output_tokens"] == DEFAULT_AGENT_MAX_TOKENS
+            assert mock_litellm.aresponses.call_args.kwargs["max_output_tokens"] == 128_000
 
     @pytest.mark.asyncio
     async def test_previous_response_id_with_user_follow_up_sends_latest_user(self):
@@ -3397,6 +3396,7 @@ class TestCreateResponse:
                 temperature=1.0,
                 top_p=0.8,
                 stream=True,
+                max_tokens=2048,
                 _resolved_model=SimpleNamespace(model=model),
             )
             async for _ in stream:

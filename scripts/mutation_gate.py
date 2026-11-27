@@ -547,17 +547,15 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
-        "M20-output-reserve-unclamped",
-        "framework/agents/agent.py",
-        "            max_reserve = policy_limit_tokens // 2\n"
-        "            if output_reserve <= max_reserve:\n"
-        "                return output_reserve",
-        "            max_reserve = policy_limit_tokens // 2\n            return output_reserve",
-        "An output reserve larger than half the compaction limit yields a negative input budget, so every "
+        "M20-output-limit-unfitted",
+        "framework/agents/conversation_memory.py",
+        "        return min(requested, policy_limit_tokens // 2)",
+        "        return requested",
+        "An output limit larger than half the compaction limit yields a negative input budget, so every "
         "call on an unregistered model fails the guard before it is sent.",
         (
             "tests/component/agents/test_agent_chat_context_budget.py::"
-            "test_context_guard_clamps_output_reserve_for_an_unknown_context_window",
+            "test_context_guard_fits_output_limit_for_an_unknown_context_window",
         ),
     ),
     Mutation(

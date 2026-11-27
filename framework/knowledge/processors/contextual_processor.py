@@ -21,6 +21,8 @@ from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
 
+CONTEXTUAL_RETRIEVAL_MAX_TOKENS = 16384
+
 
 @dataclass
 class ContextualConfig:
@@ -129,6 +131,7 @@ class ContextualChunkProcessor:
             messages=[{"role": "user", "content": summary_prompt}],
             model=self.config.model,
             stream=False,
+            max_tokens=CONTEXTUAL_RETRIEVAL_MAX_TOKENS,
             # Pin background reasoning explicitly: this helper must never inherit a
             # chat-path reasoning default, whose change would silently move its
             # cost and latency budget.
@@ -198,6 +201,7 @@ document for search retrieval. Be specific and concise."""
             messages=[{"role": "user", "content": prompt}],
             model=self.config.model,
             stream=False,
+            max_tokens=CONTEXTUAL_RETRIEVAL_MAX_TOKENS,
             # Pin background reasoning explicitly: this helper must never inherit a
             # chat-path reasoning default, whose change would silently move its
             # cost and latency budget.

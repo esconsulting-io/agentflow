@@ -97,7 +97,7 @@ class _RecordingLLMService:
 
 def _stub_helper_model_resolver(monkeypatch) -> None:
     async def _resolve_helper_model(*_args, **_kwargs):
-        return types.SimpleNamespace(model="gpt-test")
+        return types.SimpleNamespace(model="openai/gpt-5.4-mini")
 
     tenant_service = types.SimpleNamespace(resolve_helper_model=_resolve_helper_model)
     monkeypatch.setattr(llm_endpoint, "get_tenant_llm_service", lambda: tenant_service)
@@ -243,6 +243,31 @@ async def test_agent_id_is_optional(
     assert _resolve_usage_agent_id(ctx) is None
 
 
+async def test_chat_rejects_a_model_without_a_catalog_output_limit(
+    llm_service: _RecordingLLMService,
+    monkeypatch,
+):
+    """/llm/chat answers 422 naming the model when its output limit cannot be resolved, before any dispatch."""
+
+    async def _resolve_helper_model(*_args, **_kwargs):
+        return types.SimpleNamespace(model="openai/uncatalogued-model")
+
+    monkeypatch.setattr(
+        llm_endpoint,
+        "get_tenant_llm_service",
+        lambda: types.SimpleNamespace(resolve_helper_model=_resolve_helper_model),
+    )
+
+    async with _client() as client:
+        response = await client.post("/llm/chat", json={**CHAT_PAYLOAD, "helper": "welcome_intro"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "Model 'openai/uncatalogued-model' is not in the model catalog, so it has no maximum output tokens"
+    )
+    assert llm_service.calls == []
+
+
 async def test_chat_source_emits_welcome_intro_observability(
     llm_service: _RecordingLLMService,
     monkeypatch,
@@ -278,7 +303,7 @@ async def test_chat_source_emits_welcome_intro_observability(
         )
 
     assert response.status_code == 200
-    expected_tags = ["source:welcome_intro", "model:gpt-test", "stream:false", "outcome:success"]
+    expected_tags = ["source:welcome_intro", "model:openai/gpt-5.4-mini", "stream:false", "outcome:success"]
     assert increment_calls == [("llm.chat.completed", expected_tags)]
     assert [call[0] for call in histogram_calls] == [
         "llm.chat.duration_ms",
@@ -291,7 +316,7 @@ async def test_chat_source_emits_welcome_intro_observability(
     assert event == "llm.chat.completed"
     assert data is not None
     assert data["source"] == "welcome_intro"
-    assert data["model"] == "gpt-test"
+    assert data["model"] == "openai/gpt-5.4-mini"
     assert data["agent_id"] == AGENT_ID
     assert data["tenant_id"] == "test-tenant"
     assert data["stream"] is False
@@ -333,7 +358,7 @@ async def test_chat_failure_emits_welcome_intro_observability(
         )
 
     assert response.status_code == 500
-    expected_tags = ["source:welcome_intro", "model:gpt-test", "stream:false", "outcome:failure"]
+    expected_tags = ["source:welcome_intro", "model:openai/gpt-5.4-mini", "stream:false", "outcome:failure"]
     assert increment_calls == [("llm.chat.completed", expected_tags)]
     assert [call[0] for call in histogram_calls] == [
         "llm.chat.duration_ms",
@@ -346,7 +371,7 @@ async def test_chat_failure_emits_welcome_intro_observability(
     assert event == "llm.chat.completed"
     assert data is not None
     assert data["source"] == "welcome_intro"
-    assert data["model"] == "gpt-test"
+    assert data["model"] == "openai/gpt-5.4-mini"
     assert data["agent_id"] == AGENT_ID
     assert data["tenant_id"] == "test-tenant"
     assert data["stream"] is False
@@ -398,7 +423,7 @@ async def test_llm_failures_include_agent_id_in_error_detail(
         response = await client.post(path, json={**payload, "agent_id": AGENT_ID})
 
     assert response.status_code == 500
-    model = "gpt-test" if path == "/llm/autocomplete" else "openai/gpt-5.4"
+    model = "openai/gpt-5.4-mini" if path == "/llm/autocomplete" else "openai/gpt-5.4"
     expected_detail = {
         "message": "We couldn't complete your request. Please try again.",
         "error_type": "TimeoutError",

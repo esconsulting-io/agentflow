@@ -995,7 +995,7 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
 
     grok_multi_agent = get_model_spec("xai/grok-4.20-multi-agent")
     assert grok_multi_agent is not None
-    assert grok_multi_agent.context_window == 2_000_000
+    assert grok_multi_agent.context_window == 1_000_000
     assert _flat_effort(grok_multi_agent, "xhigh") == "xhigh"
     assert _flat_effort(get_model_spec("xai/grok-4.20-multi-agent-0309"), "xhigh") == "xhigh"
 

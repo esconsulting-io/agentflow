@@ -19,6 +19,8 @@ from framework.vision.message_formatter import create_vision_message
 
 logger = get_logger()
 
+VISION_COMPLETION_MAX_TOKENS = 16384
+
 # Asks for a short, embedding-friendly description rather than an essay so the
 # caption can be folded into a KB-search query without diluting the text signal.
 _SEARCH_CAPTION_PROMPT = (
@@ -85,6 +87,7 @@ class VisionAnalyzer:
             messages=[{"role": "user", "content": content}],
             model=model,
             stream=False,
+            max_tokens=VISION_COMPLETION_MAX_TOKENS,
             # Pin background reasoning explicitly: this helper must never inherit a
             # chat-path reasoning default, whose change would silently move its
             # cost and latency budget.

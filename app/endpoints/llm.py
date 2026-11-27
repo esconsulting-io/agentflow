@@ -42,9 +42,9 @@ from app.middleware.auth0_middleware import (
     get_current_user,
 )
 from config.settings import (
-    DEFAULT_AGENT_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
+from framework.agents.conversation_memory import MemoryConfig
 from framework.billing.provider_billing_identity import byo_billing_scope_id
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.llm import provider_model_access
@@ -58,6 +58,7 @@ from framework.llm.model_registry import (
     MODEL_CAPABILITIES_CONTRACT_VERSION,
     ImageGenerationCapabilities,
     ImageGenerationModelId,
+    ModelOutputLimitUnavailableError,
     ResponsesAPIRequiredError,
     get_image_generation_model_ids,
     get_model_catalog_ids,
@@ -491,7 +492,6 @@ async def llm_chat(
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
 
-    max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
     messages: list[dict[str, Any]] = [msg.model_dump(exclude_none=True) for msg in request.messages]
 
     # Extract tenant_name from the authenticated principal for multi-tenant API key management.
@@ -519,6 +519,10 @@ async def llm_chat(
         )
     if resolved is not None:
         model = resolved.model
+    try:
+        max_tokens = MemoryConfig().output_token_limit_for(model, request.max_tokens)
+    except ModelOutputLimitUnavailableError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if request.top_p is not None:
         try:

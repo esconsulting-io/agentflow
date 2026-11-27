@@ -106,7 +106,7 @@ async def test_analyze_image_from_bytes_uses_tool_model(monkeypatch: pytest.Monk
     assert "model_" + "use_case" not in calls[0]
     assert calls[0]["require_vision_model"] is True
     assert calls[0]["stream"] is False
-    assert "max_tokens" not in calls[0]
+    assert calls[0]["max_tokens"] == analyzer_module.VISION_COMPLETION_MAX_TOKENS
     assert calls[0]["messages"] == [
         {
             "role": "user",

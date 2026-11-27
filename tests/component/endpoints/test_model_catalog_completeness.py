@@ -118,7 +118,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     }
     assert models_by_id["gemini/gemini-3.8-flash"]["supportedReasoningEfforts"] == ["low", "medium", "high"]
     assert models_by_id["anthropic/claude-haiku-5-5"]["maxTokens"] == 128000
-    assert "maxTokens" not in models_by_id["xai/grok-4.7"]
+    assert models_by_id["xai/grok-4.7"]["maxTokens"] == 500000
 
     tenant_policy = TenantModelPolicy(
         mode="platform",

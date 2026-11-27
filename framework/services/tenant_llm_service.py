@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings as config_settings
-from config.settings import DEFAULT_AGENT_MAX_TOKENS, DEFAULT_EMBEDDING_MODEL
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_pricing_model_id,
@@ -3571,8 +3571,9 @@ def resolved_agent_llm_config(policy: TenantModelPolicy, llm_config: Mapping[str
     explicit choice, and a stored ``response_format`` adds its JSON capability (with no fallback past a
     stored model, as at run time). Each sampling value is the stored one fitted to the model, else what the
     provider applies: the catalog default temperature, and the API defaults for ``top_p`` and penalties on
-    models that accept them (``None`` where the model does not). ``max_tokens`` is the stored budget, else
-    :data:`DEFAULT_AGENT_MAX_TOKENS`. ``model`` is ``None`` only when nothing can run the agent.
+    models that accept them (``None`` where the model does not). ``max_tokens`` is the output limit the turn sends:
+    the stored budget, else the model's catalog maximum, fitted under the context guard
+    (:meth:`MemoryConfig.output_token_limit_for`). ``model`` is ``None`` only when nothing can run the agent.
     """
     response_format = llm_config.get("response_format")
     response_format_type = response_format.get("type") if isinstance(response_format, Mapping) else None
@@ -3605,14 +3606,18 @@ def resolved_agent_llm_config(policy: TenantModelPolicy, llm_config: Mapping[str
             if spec is not None
             else None
         )
-    max_tokens = llm_config.get("max_tokens")
+    from framework.agents.conversation_memory import MemoryConfig
+
+    max_tokens = (
+        MemoryConfig().output_token_limit_for(model, llm_config.get("max_tokens")) if model is not None else None
+    )
     return {
         "model": model,
         "temperature": temperature,
         "top_p": sampling("top_p", PROVIDER_DEFAULT_TOP_P),
         "frequency_penalty": sampling("frequency_penalty", PROVIDER_DEFAULT_PENALTY),
         "presence_penalty": sampling("presence_penalty", PROVIDER_DEFAULT_PENALTY),
-        "max_tokens": max_tokens if max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS,
+        "max_tokens": max_tokens,
         "reasoning": (
             agent_turn_reasoning(llm_config, model).model_dump(mode="json", exclude_none=True)
             if model is not None

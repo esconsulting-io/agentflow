@@ -262,7 +262,9 @@ class ModelSpec:
     # supplied by the model catalog when upstream publishes them.
     service_tier_cost_per_1k_tokens: ServiceTierRateTables | None = None
     long_context_service_tier_cost_per_1k_tokens: ServiceTierRateTables | None = None
-    # Optional max output token limit (UI hint; model/runtime may enforce differently)
+    # Provider-published maximum output tokens per request. An agent turn that
+    # sets no ``max_tokens`` sends this value; ``None`` means the provider
+    # publishes no limit and such a turn fails at request build.
     max_tokens: int | None = None
     # Temperature configuration (set min=max to enforce a fixed temperature)
     default_temperature: float = 0.0
@@ -1190,6 +1192,35 @@ def get_model_context_window(model: str) -> int | None:
     """
     spec = get_model_spec(model)
     return spec.context_window if spec else None
+
+
+class ModelOutputLimitUnavailableError(ValueError):
+    """The model catalog publishes no maximum output tokens for the requested model."""
+
+    def __init__(self, model: str, message: str) -> None:
+        super().__init__(message)
+        self.model = model
+
+
+def model_max_output_tokens(model: str) -> int:
+    """Return the catalog's maximum output tokens for ``model``.
+
+    Raises :class:`ModelOutputLimitUnavailableError` when the model is unknown
+    or its catalog entry publishes no output limit, so a request without an
+    explicit ``max_tokens`` is never sent with a guessed one.
+    """
+    spec = get_model_spec(model)
+    if spec is None:
+        raise ModelOutputLimitUnavailableError(
+            model, f"Model {model!r} is not in the model catalog, so it has no maximum output tokens"
+        )
+    if spec.max_tokens is None:
+        raise ModelOutputLimitUnavailableError(
+            model,
+            f"Model {model!r} has no catalog maximum output tokens; set max_tokens explicitly or add the "
+            "provider-published limit to the model catalog",
+        )
+    return spec.max_tokens
 
 
 def public_rate_table(rates: RateTable | None) -> dict[str, float | None] | None:

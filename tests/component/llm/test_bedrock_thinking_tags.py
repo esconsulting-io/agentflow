@@ -104,6 +104,7 @@ async def _run_non_stream_completion_message(message: SimpleNamespace) -> Simple
             model="bedrock/us.amazon.nova-pro-v1:0",
             temperature=0.7,
             stream=False,
+            max_tokens=4096,
             tenant_id="tenant_test",
         )
 

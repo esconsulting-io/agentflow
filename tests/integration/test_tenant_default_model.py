@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from config.settings import DEFAULT_AGENT_MAX_TOKENS
 from framework.llm.model_registry import get_model_spec
 from framework.services.tenant_llm_service import (
     TenantLLMService,
@@ -96,12 +95,15 @@ async def test_resolved_agent_llm_config_reports_the_values_a_turn_uses(processi
     unset = resolved_agent_llm_config(policy, {})
     assert unset["model"] == _DEFAULT
     assert unset["temperature"] == get_model_spec(_DEFAULT).default_temperature
-    assert unset["max_tokens"] == DEFAULT_AGENT_MAX_TOKENS
+    assert unset["max_tokens"] == 128_000
     assert unset["reasoning"] is not None
 
     chosen = resolved_agent_llm_config(policy, {"model": _CHEAP, "max_tokens": 2048})
     assert chosen["model"] == _CHEAP
     assert chosen["max_tokens"] == 2048
+
+    # A catalog maximum near the window reports the limit the turn sends: half the 90% compaction limit.
+    assert resolved_agent_llm_config(policy, {"model": _CHEAP})["max_tokens"] == 122_400
 
     # A stored model the tenant disabled resolves like the turn does: down the waterfall.
     await _enable(service, processing_tenant, _DEFAULT)

@@ -269,6 +269,7 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="openai/unpriced-model",
             temperature=0.7,
@@ -304,6 +305,7 @@ async def test_create_chat_completion_blocks_unpriced_service_tier_before_provid
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="gemini/gemini-3.1-pro-preview",
             temperature=0.7,
@@ -338,6 +340,7 @@ async def test_create_response_blocks_unpriced_service_tier_before_provider_call
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_response(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-5.5",
             temperature=0.7,
@@ -403,6 +406,7 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
         pytest.raises(RuntimeError),
     ):
         await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-4o",
             temperature=0.7,
@@ -462,6 +466,7 @@ async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_s
         pytest.raises(RuntimeError, match="tenant (key missing|budget exceeded)"),
     ):
         await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-4o",
             temperature=0.7,
@@ -541,6 +546,7 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
         ) as completion,
     ):
         stream = await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-4o",
             temperature=0.7,
@@ -627,6 +633,7 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
         patch("framework.llm.litellm_service.litellm.acompletion", new=AsyncMock(return_value=raw_stream)),
     ):
         stream = await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-4o",
             temperature=0.7,
@@ -707,6 +714,7 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
         patch("framework.llm.litellm_service._litellm_any.aresponses", new=AsyncMock(return_value=raw_stream)),
     ):
         stream = await svc.create_response(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-4o",
             temperature=0.7,
@@ -794,6 +802,7 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-4o-mini",
             temperature=0.7,
@@ -825,6 +834,7 @@ async def test_create_chat_completion_checks_pricing_for_pre_resolved_model():
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="custom/byo-unpriced",
             temperature=0.7,
@@ -858,6 +868,7 @@ async def test_create_response_checks_pricing_for_pre_resolved_model():
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_response(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model="custom/byo-unpriced",
             temperature=0.7,
@@ -904,6 +915,7 @@ async def test_create_chat_completion_blocks_tenant_allowed_unpriced_bedrock_mod
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model=model,
             temperature=0.7,
@@ -948,6 +960,7 @@ async def test_create_chat_completion_rejects_missing_bedrock_region_before_netw
         pytest.raises(LLMUsageAccountingError, match="source_region"),
     ):
         await svc.create_chat_completion(
+            max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
             model=model,
             temperature=0.7,

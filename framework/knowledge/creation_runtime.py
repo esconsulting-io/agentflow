@@ -34,6 +34,8 @@ from framework.services.scoped_resource_binding_service import upsert_scoped_res
 
 logger = get_logger()
 
+KB_DESCRIPTION_MAX_TOKENS = 16384
+
 
 async def generate_and_persist_kb_description(
     kb: KnowledgeBase,
@@ -67,6 +69,7 @@ async def generate_and_persist_kb_description(
         messages=[{"role": "user", "content": prompt}],
         model=resolved.model,
         stream=False,
+        max_tokens=KB_DESCRIPTION_MAX_TOKENS,
         # Pin background reasoning explicitly: this helper must never inherit a
         # chat-path reasoning default, whose change would silently move its
         # cost and latency budget.
