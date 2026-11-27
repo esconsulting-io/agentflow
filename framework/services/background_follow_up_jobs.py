@@ -345,20 +345,13 @@ async def deliver_background_completion(
         run_context.memory_enabled = await load_follow_up_memory_enabled(request.conversation_id, request.user_id)
         return {"enable_reflection": False, "request_context": run_context}
 
-    async def review_goal_turn(follow_up: AgentFollowUpResult) -> None:
-        # Goal review and enforcement write against this root turn, so they run under its lease.
+    async def enforce_goal_turn(follow_up: AgentFollowUpResult) -> None:
+        # Goal enforcement writes against this root turn, so it runs under its lease.
         from framework.services.goal_turn_contract import enforce_goal_turn_contract
-        from framework.services.goal_turn_review import review_goal_turn_best_effort
 
         if goal_context is None:
             return
         root_call_id = require_non_empty_str(follow_up.root_call_id, "follow-up root_call_id")
-        await review_goal_turn_best_effort(
-            conversation_id=request.conversation_id,
-            root_call_id=root_call_id,
-            goal_id=goal_context.snapshot.goal.id,
-            expected_goal_version=goal_context.snapshot.goal.version,
-        )
         await enforce_goal_turn_contract(goal_context.snapshot.goal.id, root_call_id)
 
     # mark_processing supplies the UUID token and incremented generation. Receipt
@@ -381,7 +374,7 @@ async def deliver_background_completion(
         background=True,
         prepare_prompt=prepare_prompt,
         receipt=True,
-        after_turn=review_goal_turn,
+        after_turn=enforce_goal_turn,
     )
     if follow_up.error is not None:
         error_message = follow_up.error.get("error_message")

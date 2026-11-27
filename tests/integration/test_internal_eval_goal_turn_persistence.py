@@ -43,7 +43,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.goals import feature_policy
 from framework.identity.principal import PrincipalRef
-from framework.services import ServiceRegistry, goal_turn_review
+from framework.services import ServiceRegistry
 from framework.services.artifact_service import ArtifactService
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.services.goal_turn_contract import goal_turn_is_declared
@@ -121,7 +121,6 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
         frozenset({"contoso", os.environ["TENANT"]}),
     )
     register_runtime_catalog_modules()
-    monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
     db = await get_database()
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
@@ -295,7 +294,6 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     register_runtime_catalog_modules()
-    monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
     db = await get_database()
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")

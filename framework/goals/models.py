@@ -53,7 +53,6 @@ GoalEvidenceSourceType: TypeAlias = Literal[
     "user_confirmation",
     "system_check",
 ]
-GoalTurnReviewEvidenceSourceType: TypeAlias = Literal["conversation_part", "tool_result", "workflow_event"]
 
 GOAL_ACTIVE_STATUS_VALUES = ("in_progress", "waiting", "blocked")
 GOAL_OPEN_STATUS_VALUES = (*GOAL_ACTIVE_STATUS_VALUES, "paused")
@@ -188,31 +187,6 @@ class GoalEvidence(_StrictGoalModel):
     @classmethod
     def _validate_source_id(cls, value: str) -> str:
         return _validate_canonical_string(value, "evidence.source_id", max_chars=SHORT_TEXT_MAX_CHARS)
-
-
-class GoalTurnReviewEvidence(_StrictGoalModel):
-    """One persisted source cited by an advisory goal review."""
-
-    source_type: GoalTurnReviewEvidenceSourceType
-    source_id: str = Field(min_length=1, max_length=255)
-
-    @field_validator("source_id")
-    @classmethod
-    def _validate_source_id(cls, value: str) -> str:
-        return _validate_canonical_string(value, "review_evidence.source_id", max_chars=255)
-
-
-class GoalTurnReviewFinding(_StrictGoalModel):
-    """A validated advisory finding persisted with a drift flag."""
-
-    inconsistency: str = Field(min_length=1, max_length=1000)
-    recommendation: str = Field(min_length=1, max_length=1000)
-    evidence: list[GoalTurnReviewEvidence] = Field(min_length=1, max_length=5)
-
-    @field_validator("inconsistency", "recommendation")
-    @classmethod
-    def _validate_text(cls, value: str, info: Any) -> str:
-        return _validate_canonical_string(value, info.field_name, max_chars=1000)
 
 
 class GoalCriterionDraft(_StrictGoalModel):

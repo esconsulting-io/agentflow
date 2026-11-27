@@ -19,7 +19,6 @@ from framework.services.goal_background_run_guard import (
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
-from framework.services.goal_turn_review import review_goal_turn_best_effort
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
 logger = get_logger()
@@ -145,12 +144,6 @@ async def run_goal_progress_follow_up(
         )
     else:
         contract_root_call_id = follow_up.root_call_id
-        await review_goal_turn_best_effort(
-            conversation_id=current.goal.conversation_id,
-            root_call_id=contract_root_call_id,
-            goal_id=current.goal.id,
-            expected_goal_version=current.goal.version,
-        )
 
     try:
         return await enforce_goal_turn_contract(current.goal.id, contract_root_call_id)

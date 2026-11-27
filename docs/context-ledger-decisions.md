@@ -160,15 +160,8 @@ leading system message, so the Anthropic ordered-system-message validator --
 which rejects only a system/developer message after the first user turn -- is
 untouched.
 
-The every-10-turns re-anchor is not a reminder any more either, for the same
-reason the guidance stopped being one. It was an `active_goal_reminder` block
-appended to the live user turn, carrying a rendering of *current* goal state --
-so on roughly one turn in ten the live request and its own replay rendered
-different bytes, which is the exact divergence this program exists to remove,
-reintroduced by the mechanism that was supposed to be retired with it. It is
-now a persisted `goal_transition` event forced at the tail of the conversation,
-written by the same renderer through the same write path. Being persisted, it
-is byte-frozen the moment it lands and every later rebuild reproduces it.
+There is no periodic goal re-anchor: goal state reaches the model only through persisted `goal_transition`
+events.
 
 Offline attribution, `tests/component/context/test_prefix_stability_matrix.py` scenario 5:
 consecutive goal-mode requests are assembled through the real rebuild and

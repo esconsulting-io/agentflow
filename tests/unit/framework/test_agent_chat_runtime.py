@@ -39,18 +39,6 @@ async def _events(*events: Any):
         yield event
 
 
-@pytest.fixture(autouse=True)
-def _disable_goal_turn_review(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _noop_goal_review(**_kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(
-        agent_chat_runtime,
-        "review_goal_after_run_best_effort",
-        _noop_goal_review,
-    )
-
-
 @pytest.mark.asyncio
 async def test_conversation_run_starts_require_canonical_user_id() -> None:
     with pytest.raises(ValueError, match="user_id must be a non-empty canonical string"):
@@ -609,7 +597,6 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     finalized: dict[str, Any] = {}
     released: dict[str, Any] = {}
     scheduled: dict[str, Any] = {}
-    reviewed: dict[str, Any] = {}
     started_spans: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     annotated_spans: list[dict[str, Any]] = []
     closed_spans: list[bool] = []
@@ -634,9 +621,6 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         scheduled["args"] = args
         scheduled["kwargs"] = kwargs
 
-    async def review_goal_after_run(**kwargs: Any) -> None:
-        reviewed.update(kwargs)
-
     async def record_marker(**_kwargs: Any) -> None:
         return None
 
@@ -652,7 +636,6 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     monkeypatch.setattr(agent_chat_runtime, "start_llmobs_span", start_llmobs_span)
 
     sink = CollectingSink()
-    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", review_goal_after_run)
     result = await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=_events(
             Event(EventType.DELTA, call_id="root", content="hello"),
@@ -671,8 +654,6 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
             owner_token="owner-token",
         ),
         conversation_run_id="run_123",
-        active_goal_id="goal_1",
-        active_goal_version=2,
     )
 
     assert result.status == "completed"
@@ -686,15 +667,6 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert released["kwargs"] == {"owner_token": "owner-token"}
     assert scheduled["args"] == ("conv_123", "auth0|u", "tenant-a")
     assert scheduled["kwargs"] == {"agent_id": "agent_123"}
-    assert reviewed == {
-        "conversation_id": "conv_123",
-        "root_call_id": "root",
-        "status": "completed",
-        "goal_id": "goal_1",
-        "expected_goal_version": 2,
-        "user_id": "auth0|u",
-        "agent_id": "agent_123",
-    }
     assert started_spans == [
         (
             ("workflow",),
@@ -820,7 +792,6 @@ async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monk
 
     monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", AsyncMock(return_value=None))
     result = await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=_events(marker),
         sink=sink,
@@ -867,7 +838,6 @@ async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_
     sink = CollectingSink()
     monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", AsyncMock(return_value=None))
     result = await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=_events(cancelled_end),
         sink=sink,
@@ -926,7 +896,6 @@ async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypat
 
     monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", AsyncMock(return_value=None))
     result = await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=_events(failed_end),
         sink=CollectingSink(),
@@ -978,7 +947,6 @@ async def test_consume_agent_chat_stream_marks_finalization_failure_and_preserve
     with pytest.raises(RuntimeError, match="cleanup failed"):
         monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
         monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
-        monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", AsyncMock(return_value=None))
         await agent_chat_runtime.consume_agent_chat_stream(
             event_generator=_events(Event(EventType.END, call_id="root", content={"result": "ok"})),
             sink=CollectingSink(),
@@ -1000,92 +968,6 @@ async def test_consume_agent_chat_stream_marks_finalization_failure_and_preserve
     )
     llmobs_handle.close.assert_called_once_with()
     assert close_error_flags == [1]
-
-
-@pytest.mark.asyncio
-async def test_consume_agent_chat_stream_reviews_captured_active_goal(monkeypatch) -> None:
-    reviewed: dict[str, Any] = {}
-
-    async def review_goal_after_run(**kwargs: Any) -> None:
-        reviewed.update(kwargs)
-
-    monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
-    monkeypatch.setattr(
-        agent_chat_runtime,
-        "start_llmobs_span",
-        lambda *_args, **_kwargs: SimpleNamespace(annotate=lambda **_kw: None, close=lambda: None),
-    )
-
-    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", review_goal_after_run)
-    await agent_chat_runtime.consume_agent_chat_stream(
-        event_generator=_events(Event(EventType.END, call_id="root", content={"result": "ok"})),
-        sink=CollectingSink(),
-        conversation_id="conv_123",
-        user_id="auth0|u",
-        tenant_name="tenant-a",
-        agent_id="agent_123",
-        root_call_id="root",
-        lock_lease=None,
-        conversation_run_id="run_123",
-        active_goal_id="goal_old",
-        active_goal_version=2,
-    )
-
-    assert reviewed == {
-        "conversation_id": "conv_123",
-        "root_call_id": "root",
-        "status": "completed",
-        "goal_id": "goal_old",
-        "expected_goal_version": 2,
-        "user_id": "auth0|u",
-        "agent_id": "agent_123",
-    }
-
-
-@pytest.mark.asyncio
-async def test_consume_agent_chat_stream_uses_refreshed_goal_target(monkeypatch) -> None:
-    reviewed: dict[str, Any] = {}
-    active_goal_target = SimpleNamespace(goal_id="goal_new", goal_version=7)
-
-    async def review_goal_after_run(**kwargs: Any) -> None:
-        reviewed.update(kwargs)
-
-    monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
-    monkeypatch.setattr(
-        agent_chat_runtime,
-        "start_llmobs_span",
-        lambda *_args, **_kwargs: SimpleNamespace(annotate=lambda **_kw: None, close=lambda: None),
-    )
-
-    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", review_goal_after_run)
-    await agent_chat_runtime.consume_agent_chat_stream(
-        event_generator=_events(Event(EventType.END, call_id="root", content={"result": "ok"})),
-        sink=CollectingSink(),
-        conversation_id="conv_123",
-        user_id="auth0|u",
-        tenant_name="tenant-a",
-        agent_id="agent_123",
-        root_call_id="root",
-        lock_lease=None,
-        conversation_run_id="run_123",
-        active_goal_id="goal_old",
-        active_goal_version=2,
-        active_goal_target=active_goal_target,
-    )
-
-    assert reviewed == {
-        "conversation_id": "conv_123",
-        "root_call_id": "root",
-        "status": "completed",
-        "goal_id": "goal_new",
-        "expected_goal_version": 7,
-        "user_id": "auth0|u",
-        "agent_id": "agent_123",
-    }
 
 
 @pytest.mark.asyncio

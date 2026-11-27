@@ -1134,8 +1134,6 @@ async def run_sub_agent_directly(
             build_non_stream_response=_build_direct_sub_agent_response,
             detached_description=f"detached direct sub-agent execution {conversation_id}",
             include_trace_phases=request.debug,
-            active_goal_id=prepared_run.active_goal_id,
-            active_goal_version=prepared_run.active_goal_version,
         )
     except OperationCancelled as exc:
         await _fail_unhanded_chat_turn(lifecycle, status="cancelled", error_info=None)

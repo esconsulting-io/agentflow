@@ -30,7 +30,6 @@ from framework.services.goal_follow_up_context import load_goal_follow_up_contex
 from framework.services.goal_progress_follow_up import record_goal_progress_busy_failure, run_goal_progress_follow_up
 from framework.services.goal_service import GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
-from framework.services.goal_turn_review import review_goal_turn_best_effort
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
 logger = get_logger()
@@ -317,10 +316,7 @@ async def trigger_artifact_action_follow_up(
             },
         )
     elif goal_context is not None and not result.skipped and result.root_call_id is not None:
-        await _review_goal_after_artifact_follow_up(
-            goal_context.snapshot,
-            root_call_id=result.root_call_id,
-        )
+        await enforce_goal_turn_contract(goal_context.snapshot.goal.id, result.root_call_id)
     elif goal_context is not None and not result.skipped:
         await _record_goal_follow_up_failure_or_raise(
             goal_context.snapshot,
@@ -400,20 +396,6 @@ def _artifact_action_matches_waiting_goal(snapshot: GoalSnapshot, artifact_actio
     if not isinstance(artifact_id, str) or not artifact_id:
         return False
     return artifact_action_part_id.startswith(f"{ARTIFACT_ACTION_PART_ID_PREFIX}{artifact_id}_")
-
-
-async def _review_goal_after_artifact_follow_up(
-    snapshot: GoalSnapshot,
-    *,
-    root_call_id: str,
-) -> GoalSnapshot | None:
-    await review_goal_turn_best_effort(
-        conversation_id=snapshot.goal.conversation_id,
-        root_call_id=root_call_id,
-        goal_id=snapshot.goal.id,
-        expected_goal_version=snapshot.goal.version,
-    )
-    return await enforce_goal_turn_contract(snapshot.goal.id, root_call_id)
 
 
 async def _record_goal_follow_up_failure(

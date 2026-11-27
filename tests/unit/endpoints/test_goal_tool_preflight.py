@@ -250,7 +250,7 @@ async def test_origin_create_race_reloads_goal_visibility_before_staged_sync(
             duration_ms=1.0,
         )
 
-    monkeypatch.setattr(execution_module, "_prepare_active_goal_review_target", prepare_active_goal)
+    monkeypatch.setattr(execution_module, "_prepare_active_goal", prepare_active_goal)
     await execution_module._complete_tool_preflight_and_origin_sync(
         existing,
         state=state,

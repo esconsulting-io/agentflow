@@ -41,7 +41,7 @@ The goal runtime gives you durable state:
 
 Do not invent hidden criteria.
 
-The advisory judge may flag drift after a completed run, but it never corrects goal state for you. Unpersisted work is lost work: if you learn something material, persist it before ending the turn.
+Unpersisted work is lost work: if you learn something material, persist it before ending the turn.
 
 ## Intake
 

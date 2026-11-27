@@ -310,14 +310,12 @@ async def goal_runtime_catalog(processing_tool_catalog):
     await _sync_resource_catalog(await get_database(), get_current_tenant())
 
 
-async def test_goal_review_and_enforcement_run_under_the_root_turn(
-    completion_intent, goal_runtime_catalog, monkeypatch
-):
-    """Fails if the active goal's review or contract enforcement runs after the root turn is released."""
+async def test_goal_enforcement_runs_under_the_root_turn(completion_intent, goal_runtime_catalog, monkeypatch):
+    """Fails if the active goal's contract enforcement runs after the root turn is released."""
     from framework.budget.context import BudgetContext, BudgetSubject
     from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
     from framework.goals.models import GoalCreate
-    from framework.services import goal_turn_contract, goal_turn_review
+    from framework.services import goal_turn_contract
     from framework.services.conversation_root_turn_service import current_root_turn
     from framework.services.goal_service import GoalService
 
@@ -338,26 +336,14 @@ async def test_goal_review_and_enforcement_run_under_the_root_turn(
             )
         )
     observed: list[tuple[str, str | None]] = []
-    real_review = goal_turn_review.review_goal_turn_best_effort
     real_enforce = goal_turn_contract.enforce_goal_turn_contract
 
-    # Pass-through observers: the real review and enforcement run unchanged.
-    async def observe_review(**kwargs):
-        lease = current_root_turn()
-        observed.append(("review", lease.authority.conversation_id if lease is not None else None))
-        return await real_review(**kwargs)
-
+    # Pass-through observer: the real enforcement runs unchanged.
     async def observe_enforce(goal_id, root_call_id):
         lease = current_root_turn()
         observed.append(("enforce", lease.authority.conversation_id if lease is not None else None))
         return await real_enforce(goal_id, root_call_id)
 
-    async def judge_unavailable(**_kwargs):
-        raise TimeoutError("goal judge provider timed out")
-
-    # The advisory judge is best-effort; its provider SDK is the only substitute.
-    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.acompletion", judge_unavailable)
-    monkeypatch.setattr(goal_turn_review, "review_goal_turn_best_effort", observe_review)
     monkeypatch.setattr(goal_turn_contract, "enforce_goal_turn_contract", observe_enforce)
 
     await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, state.payload, apply_inline=False)
@@ -366,5 +352,5 @@ async def test_goal_review_and_enforcement_run_under_the_root_turn(
 
     job_id = background_follow_up_jobs.background_follow_up_job_id(state.source_id)
     assert (await job_store.get_status(job_id))["status"] == "completed"
-    assert observed == [("review", state.cid), ("enforce", state.cid)]
+    assert observed == [("enforce", state.cid)]
     assert goal.goal.conversation_id == state.cid

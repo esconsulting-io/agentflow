@@ -60,7 +60,6 @@ from framework.goals.models import (
     GoalRunData,
     GoalRunStatus,
     GoalSnapshot,
-    GoalTurnReviewFinding,
     goal_status_for_checkpoint,
     merge_json_objects,
     validate_completed_checkpoint,
@@ -92,7 +91,6 @@ _CONTINUATION_FOLLOW_UP_STATUSES = frozenset({"in_progress", "waiting"})
 _ACTIVE_CONTINUATION_STATUS_SQL = (
     "(" + ", ".join(f"'{status}'" for status in GOAL_ACTIVE_CONTINUATION_STATUS_VALUES) + ")"
 )
-GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY = "goal_reminder_last_message_count"
 _GOAL_STATE_DIGEST_METADATA_KEY = "goal_state_digest"
 _USER_GOAL_ACTION_ACTOR_TYPE = "user"
 
@@ -113,17 +111,6 @@ def _goal_transition_part_id(goal_id: str, event_sequence: int) -> str:
     duplicate. That is what keeps a rebuilt history byte-stable.
     """
     return f"{_goal_transition_part_id_prefix(goal_id)}{event_sequence}"
-
-
-def _goal_state_reanchor_part_id(goal_id: str, visible_message_count: int) -> str:
-    """Derive one durable part id per periodic re-anchor.
-
-    Shares the transition prefix so a re-anchor counts as the goal's newest
-    transition event for digest purposes, and is keyed by the visible message
-    count that made it due, which is monotonic and already computed -- so a
-    retried turn rewrites the same row instead of appending a second copy.
-    """
-    return f"{_goal_transition_part_id_prefix(goal_id)}reanchor_{visible_message_count}"
 
 
 def _goal_duration_seconds(started_at: datetime, ended_at: datetime) -> int:
@@ -152,10 +139,6 @@ def _goal_duration_label(duration_seconds: int) -> str:
     if remaining_hours:
         return f"{_pluralize_count(days, 'day')} {_pluralize_count(remaining_hours, 'hour')}"
     return _pluralize_count(days, "day")
-
-
-def _drift_finding_lines(findings: Sequence[GoalTurnReviewFinding]) -> list[str]:
-    return [f"- {finding.inconsistency} → {finding.recommendation}" for finding in findings]
 
 
 def _log_goal_state_change(
@@ -1238,68 +1221,6 @@ class GoalService:
             raise
 
     @staticmethod
-    async def try_mark_goal_reminder_injected(goal_id: str, *, message_count: int, interval: int) -> bool:
-        """Atomically mark a due prompt reminder for an active goal.
-
-        The reminder itself is transient prompt steering. Only the cadence
-        counter is persisted so concurrent turns do not duplicate reminders.
-        """
-        if message_count < 0:
-            raise ValueError("message_count must be non-negative")
-        if interval <= 0:
-            return False
-
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.text(
-                    f"""
-                    SELECT extra_metadata
-                    FROM goal_runs
-                    WHERE id = :goal_id
-                      AND {_ACTIVE_GOAL_WHERE_SQL}
-                    FOR UPDATE
-                    """
-                ),
-                {
-                    "goal_id": goal_id,
-                },
-            )
-            row = result.mappings().one_or_none()
-            if row is None:
-                await session.commit()
-                return False
-
-            metadata = _json_object_from_db(row.get("extra_metadata"), "goal_runs.extra_metadata")
-            last_message_count = metadata.get(GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY)
-            if isinstance(last_message_count, bool) or not isinstance(last_message_count, int):
-                metadata[GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY] = message_count
-                due = False
-                metadata_changed = True
-            else:
-                due = message_count - last_message_count >= interval
-                if due:
-                    metadata[GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY] = message_count
-                metadata_changed = due
-
-            if metadata_changed:
-                await session.execute(
-                    sa.text(
-                        """
-                        UPDATE goal_runs
-                        SET extra_metadata = CAST(:extra_metadata AS jsonb)
-                        WHERE id = :goal_id
-                        """
-                    ),
-                    {
-                        "goal_id": goal_id,
-                        "extra_metadata": _json_dumps(metadata),
-                    },
-                )
-            await session.commit()
-            return due
-
-    @staticmethod
     async def create_continuation(payload: GoalContinuationCreate) -> GoalContinuationData:
         reject_reserved_goal_autonomy_metadata(payload.metadata)
         now = utc_now_naive()
@@ -2059,100 +1980,6 @@ class GoalService:
             raise
 
     @staticmethod
-    async def record_drift_flag(
-        goal_id: str,
-        *,
-        expected_version: int,
-        summary: str,
-        findings: list[GoalTurnReviewFinding],
-        source_event_id: str,
-        idempotency_key: str,
-    ) -> None:
-        if not summary or summary != summary.strip():
-            raise GoalServiceError("Goal drift summary must be non-empty without surrounding whitespace")
-        if not findings:
-            raise GoalServiceError("Goal drift findings cannot be empty")
-        finding_payloads = [finding.model_dump(mode="json") for finding in findings]
-
-        now = utc_now_naive()
-        db = await get_database()
-        try:
-            async with db.async_session_factory() as session:
-                goal = await GoalService._fetch_goal_for_update(session, goal_id)
-                if await GoalService._has_event_idempotency_key(
-                    session,
-                    goal_id=goal_id,
-                    idempotency_key=idempotency_key,
-                ):
-                    await session.commit()
-                    return
-                if goal.version != expected_version:
-                    raise GoalVersionConflictError(goal_id, expected_version, goal.version)
-
-                event_sequence = await GoalService._append_event(
-                    session,
-                    event_type="drift_flagged",
-                    goal_id=goal_id,
-                    conversation_id=goal.conversation_id,
-                    actor_type="system",
-                    actor_id="goal_judge",
-                    from_status=goal.status,
-                    to_status=goal.status,
-                    from_version=goal.version,
-                    to_version=goal.version,
-                    source_event_id=source_event_id,
-                    idempotency_key=idempotency_key,
-                    payload={"summary": summary, "findings": finding_payloads},
-                    evidence=[],
-                    now=now,
-                )
-                await GoalService._refresh_conversation_goal_summary(
-                    session,
-                    conversation_id=goal.conversation_id,
-                    goal_id=goal.id,
-                    status=goal.status,
-                    version=goal.version,
-                    event_sequence=event_sequence,
-                    now=now,
-                )
-                conversation_id = goal.conversation_id
-                goal_version = goal.version
-                after_state = await GoalService._capture_transition_state(session, goal_id)
-                await session.commit()
-        except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
-            raise
-        except SQLAlchemyError:
-            logger.error(
-                "Failed to record goal drift flag",
-                event="goal_drift_flag_record_failed",
-                data={"goal_id": goal_id},
-                exc_info=True,
-            )
-            raise
-
-        logger.info(
-            "Recorded advisory goal drift flag",
-            event="goal_drift_flag_recorded",
-            data={
-                "goal_id": goal_id,
-                "conversation_id": conversation_id,
-                "goal_version": goal_version,
-                "event_sequence": event_sequence,
-            },
-        )
-        # A drift flag changes no durable goal field, so the state rendering is
-        # identical either side of it. The findings are the whole point of the
-        # event, so it renders unconditionally.
-        await GoalService._write_goal_transition_event(
-            event_type="drift_flagged",
-            after=after_state,
-            event_sequence=event_sequence,
-            detail_lines=[summary, *_drift_finding_lines(findings)],
-            force=True,
-        )
-        await notify_conversation_stream_changed(conversation_id)
-
-    @staticmethod
     async def record_checkpoint(
         goal_id: str,
         payload: GoalCheckpoint,
@@ -2417,16 +2244,10 @@ class GoalService:
         )
 
     @staticmethod
-    async def reconcile_goal_state_event(
-        snapshot: GoalSnapshot,
-        *,
-        reanchor_at_message_count: int | None = None,
-    ) -> None:
+    async def reconcile_goal_state_event(snapshot: GoalSnapshot) -> None:
         """Make the conversation's newest goal event describe the current state.
 
-        Two jobs, one comparison.
-
-        **Reconcile.** Writing a transition event is best-effort after the goal
+        Writing a transition event is best-effort after the goal
         transaction commits, so it can fail -- and the part id it would have
         used is derived from that event's sequence, so no later transition ever
         rewrites it. Before this, a lost write meant the model never learned
@@ -2434,30 +2255,11 @@ class GoalService:
         comparing the current rendering against the digest on the newest
         persisted event catches exactly that, and costs one indexed read on a
         turn that is already loading the goal.
-
-        **Re-anchor.** ``reanchor_at_message_count`` additionally forces a write
-        when the goal has been quiet: a long conversation pushes the newest
-        transition event far back in the window, and the re-anchor repeats the
-        current state at the tail. It is persisted rather than injected as a
-        live-turn reminder, because a reminder is not written into the turn's
-        replay input -- the next rebuild of that same turn would drop it, so the
-        live request and its replay would render different bytes and break the
-        prompt-cache prefix on the very next request.
         """
         db = await get_database()
         async with db.async_session_factory() as session:
             state = await GoalService._capture_transition_state(session, snapshot.goal.id, snapshot=snapshot)
         if state is None:
-            return
-        if reanchor_at_message_count is not None:
-            await GoalService._write_goal_transition_event(
-                event_type="checkpointed",
-                after=state,
-                event_sequence=None,
-                part_id=_goal_state_reanchor_part_id(snapshot.goal.id, reanchor_at_message_count),
-                force=True,
-                trigger_display="Goal status",
-            )
             return
         latest = await GoalService.list_recent_events(snapshot.goal.id, limit=1)
         if not latest:
@@ -2497,10 +2299,6 @@ class GoalService:
         event_type: GoalEventType,
         after: GoalTransitionState | None,
         event_sequence: int | None,
-        part_id: str | None = None,
-        detail_lines: Sequence[str] = (),
-        force: bool = False,
-        trigger_display: str | None = None,
     ) -> None:
         """Persist one goal state transition into conversation history.
 
@@ -2517,25 +2315,21 @@ class GoalService:
         transition (or the next goal-mode turn's reconcile) sees a difference
         and writes the current state.
         """
-        if after is None or (event_sequence is None and part_id is None):
+        if after is None or event_sequence is None:
             return
         goal = after.snapshot.goal
-        resolved_part_id = part_id if part_id is not None else _goal_transition_part_id(goal.id, event_sequence)
         try:
             previous_state_digest = await GoalService._last_persisted_transition_state_digest(goal)
             rendered = render_goal_transition(
                 event_type=event_type,
                 previous_state_digest=previous_state_digest,
                 after=after,
-                detail_lines=detail_lines,
-                force=force,
-                trigger_display=trigger_display,
             )
             if rendered is None:
                 return
             await write_system_event(
                 conversation_id=goal.conversation_id,
-                part_id=resolved_part_id,
+                part_id=_goal_transition_part_id(goal.id, event_sequence),
                 kind=SystemEventKind.GOAL_TRANSITION,
                 trigger_display=rendered.trigger_display,
                 body=rendered.body,
@@ -2667,37 +2461,6 @@ class GoalService:
             )
             row = result.mappings().one_or_none()
             return GoalService._event_from_row(row) if row is not None else None
-
-    @staticmethod
-    async def list_events_after_version(goal_id: str, *, after_version: int) -> list[GoalEventData]:
-        if after_version < 0:
-            raise ValueError("after_version must be non-negative")
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.text(
-                    """
-                    SELECT *
-                    FROM goal_events
-                    WHERE goal_id = :goal_id
-                      AND to_version IS NOT NULL
-                      AND to_version > :after_version
-                    ORDER BY sequence ASC
-                    """
-                ),
-                {"goal_id": goal_id, "after_version": after_version},
-            )
-            return [GoalService._event_from_row(row) for row in result.mappings().all()]
-
-    @staticmethod
-    async def has_event_idempotency_key(goal_id: str, idempotency_key: str) -> bool:
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            return await GoalService._has_event_idempotency_key(
-                session,
-                goal_id=goal_id,
-                idempotency_key=idempotency_key,
-            )
 
     @staticmethod
     async def _insert_criteria(

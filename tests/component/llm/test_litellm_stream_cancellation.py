@@ -183,7 +183,6 @@ async def test_stop_during_usage_write_finishes_run_before_accounting(monkeypatc
     turn = ChatTurn(name="CancellationTest")
     monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock())
-    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", AsyncMock())
     task = asyncio.create_task(
         consume_agent_chat_stream(
             event_generator=turn.run("go", call_id="root", cancellation_token=token),

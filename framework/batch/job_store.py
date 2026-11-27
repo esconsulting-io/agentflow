@@ -61,7 +61,6 @@ ASYNC_JOB_OPERATIONS = {
     "goal_continuation_follow_up",
     "goal_progress_follow_up",
     "goal_start_follow_up",
-    "goal_turn_review",
     "goal_timer",
     "agent_lab_recommendation",
     "slide_deck_prepare",

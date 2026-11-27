@@ -263,97 +263,6 @@ def _patch_automated_in_progress_response(monkeypatch, exec_mod) -> None:
 
 
 @pytest.mark.asyncio
-async def test_finish_conversation_run_reviews_captured_active_goal(monkeypatch):
-    from app.endpoints import execution as exec_mod
-
-    reviewed: dict[str, Any] = {}
-
-    monkeypatch.setattr(exec_mod.agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock())
-    monkeypatch.setattr(
-        exec_mod.agent_chat_runtime,
-        "derive_run_status_from_events",
-        Mock(return_value=("completed", None)),
-    )
-    monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
-
-    async def _review_goal_after_run(**kwargs: Any) -> None:
-        reviewed.update(kwargs)
-
-    monkeypatch.setattr(
-        exec_mod,
-        "review_goal_after_run_best_effort",
-        _review_goal_after_run,
-    )
-
-    await exec_mod._finish_conversation_run_from_events(
-        events=[],
-        conversation_id="conv_1",
-        user_id=canonical_test_user_id("auth0|user"),
-        agent_id="agent_1",
-        run_id="run_1",
-        root_call_id="root_1",
-        active_goal_id="goal_old",
-        active_goal_version=3,
-    )
-
-    assert reviewed == {
-        "conversation_id": "conv_1",
-        "root_call_id": "root_1",
-        "status": "completed",
-        "goal_id": "goal_old",
-        "expected_goal_version": 3,
-        "user_id": canonical_test_user_id("auth0|user"),
-        "agent_id": "agent_1",
-    }
-
-
-@pytest.mark.asyncio
-async def test_finish_conversation_run_uses_refreshed_goal_target(monkeypatch):
-    from app.endpoints import execution as exec_mod
-
-    reviewed: dict[str, Any] = {}
-
-    monkeypatch.setattr(exec_mod.agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock())
-    monkeypatch.setattr(
-        exec_mod.agent_chat_runtime,
-        "derive_run_status_from_events",
-        Mock(return_value=("completed", None)),
-    )
-    monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
-
-    async def _review_goal_after_run(**kwargs: Any) -> None:
-        reviewed.update(kwargs)
-
-    monkeypatch.setattr(
-        exec_mod,
-        "review_goal_after_run_best_effort",
-        _review_goal_after_run,
-    )
-
-    await exec_mod._finish_conversation_run_from_events(
-        events=[],
-        conversation_id="conv_1",
-        user_id=canonical_test_user_id("auth0|user"),
-        agent_id="agent_1",
-        run_id="run_1",
-        root_call_id="root_1",
-        active_goal_id="goal_old",
-        active_goal_version=3,
-        goal_review_target=exec_mod._GoalReviewTarget("goal_new", 7),
-    )
-
-    assert reviewed == {
-        "conversation_id": "conv_1",
-        "root_call_id": "root_1",
-        "status": "completed",
-        "goal_id": "goal_new",
-        "expected_goal_version": 7,
-        "user_id": canonical_test_user_id("auth0|user"),
-        "agent_id": "agent_1",
-    }
-
-
-@pytest.mark.asyncio
 async def test_agent_text_response_payload_filters_query_to_root_agent_text(monkeypatch):
     from app.endpoints import execution as exec_mod
 
@@ -5015,7 +4924,6 @@ async def test_non_stream_run_event_finalized_failure_persists_error_message(mon
     persist_error_mock = AsyncMock(side_effect=lambda *_args, **_kwargs: persistence_order.append("persist"))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "conversation_run_freshness", _noop_freshness)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "derive_run_status_from_events", derive_status)
-    monkeypatch.setattr(exec_mod, "review_goal_after_run_best_effort", AsyncMock())
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", finish_run_best_effort_mock)
     monkeypatch.setattr(exec_mod, "_persist_error_assistant_message", persist_error_mock)
 
@@ -5719,8 +5627,6 @@ def _patch_direct_subagent_execution_deps(
     exec_mod,
     *,
     prepare_error=None,
-    active_goal_id: str | None = None,
-    active_goal_version: int | None = None,
 ):
     """Patch run_sub_agent_directly's dependencies up to and through execution.
 
@@ -5786,8 +5692,6 @@ def _patch_direct_subagent_execution_deps(
             schedule_memory=False,
             initial_seq=0,
             user_seq=-1,
-            active_goal_id=active_goal_id,
-            active_goal_version=active_goal_version,
         )
 
     async def _fake_admit(**kwargs):
@@ -5834,15 +5738,10 @@ def _patch_direct_subagent_execution_deps(
 
 
 @pytest.mark.asyncio
-async def test_direct_subagent_passes_prepared_goal_context_to_execution(monkeypatch):
+async def test_direct_subagent_executes_the_prepared_run_with_prompt_guardrails(monkeypatch):
     from app.endpoints import execution as exec_mod
 
-    _patch_direct_subagent_execution_deps(
-        monkeypatch,
-        exec_mod,
-        active_goal_id="goal_1",
-        active_goal_version=4,
-    )
+    _patch_direct_subagent_execution_deps(monkeypatch, exec_mod)
 
     async def _execute_prepared_run(**kwargs):
         async for _event in kwargs["event_generator"]:
@@ -5868,8 +5767,6 @@ async def test_direct_subagent_passes_prepared_goal_context_to_execution(monkeyp
     start_run_call = exec_mod.agent_chat_runtime.start_conversation_run.await_args
     assert prepared_root_call_id == start_run_call.kwargs["root_call_id"]
     assert prepared_root_call_id.startswith("subagent_")
-    assert execute_prepared_run.await_args.kwargs["active_goal_id"] == "goal_1"
-    assert execute_prepared_run.await_args.kwargs["active_goal_version"] == 4
     guardrail_call = direct_run_mod.prepare_prompt_guardrails.await_args
     assert guardrail_call.kwargs["user_id"] == TEST_USER.user_id
     assert guardrail_call.kwargs["agent_id"] == "sub-agent-db-id"
@@ -6245,7 +6142,7 @@ async def test_slot_error_behind_a_duplicate_refusal_is_logged(monkeypatch, capl
 async def test_active_goal_read_runs_inside_the_preparation_gather(monkeypatch):
     """The goal read must overlap the gather, not queue up behind it.
 
-    ``_prepare_active_goal_review_target`` needs only the conversation row and
+    ``_prepare_active_goal`` needs only the conversation row and
     its id, both already in hand before the gather starts, so running it after
     the gather added a full DB round trip to the serial part of the TTFT path.
     Here the seq reservation -- an ordinary gather member -- blocks until the
@@ -6269,7 +6166,7 @@ async def test_active_goal_read_runs_inside_the_preparation_gather(monkeypatch):
         waited = True
         await asyncio.wait_for(goal_started.wait(), timeout=2)
 
-    monkeypatch.setattr(prep_mod, "_prepare_active_goal_review_target", _goal)
+    monkeypatch.setattr(prep_mod, "_prepare_active_goal", _goal)
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _user_profile)
 
     response = await exec_mod.chat_with_agent(

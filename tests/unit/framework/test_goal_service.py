@@ -39,7 +39,6 @@ from framework.goals.transition_events import (
 from framework.services import conversation_service as conversation_service_module, goal_service as goal_service_module
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
-    GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY,
     GoalContinuationFollowUpEnqueueError,
     GoalContinuationRequestRecord,
     GoalNotFoundError,
@@ -482,98 +481,6 @@ async def test_update_goal_details_updates_definition_and_records_event(
         },
     }
     assert calls[2][1]["resolve_when_absent"] is False
-
-
-async def test_try_mark_goal_reminder_injected_updates_cadence_metadata(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _ReminderSession(_Session):
-        def __init__(self) -> None:
-            super().__init__()
-            self.calls: list[tuple[str, dict[str, Any]]] = []
-
-        async def execute(self, statement: Any, params: dict[str, Any]) -> _MappingResult:
-            self.calls.append((str(statement), dict(params)))
-            if len(self.calls) == 1:
-                return _MappingResult({"extra_metadata": {GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY: 1}})
-            return _MappingResult(None)
-
-    session = _ReminderSession()
-
-    async def _get_database() -> _Db:
-        return _Db(session)
-
-    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-
-    marked = await GoalService.try_mark_goal_reminder_injected("goal_1", message_count=12, interval=10)
-
-    assert marked is True
-    assert session.committed is True
-    assert len(session.calls) == 2
-    assert session.calls[0][1] == {"goal_id": "goal_1"}
-    assert session.calls[1][1] == {
-        "goal_id": "goal_1",
-        "extra_metadata": json.dumps(
-            {GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY: 12},
-            separators=(",", ":"),
-            sort_keys=True,
-        ),
-    }
-    assert "UPDATE goal_runs" in session.calls[1][0]
-
-
-async def test_try_mark_goal_reminder_injected_returns_false_when_not_due(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _ReminderSession(_Session):
-        def __init__(self) -> None:
-            super().__init__()
-            self.calls = 0
-
-        async def execute(self, _statement: Any, _params: dict[str, Any]) -> _MappingResult:
-            self.calls += 1
-            return _MappingResult({"extra_metadata": {GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY: 1}})
-
-    session = _ReminderSession()
-
-    async def _get_database() -> _Db:
-        return _Db(session)
-
-    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-
-    marked = await GoalService.try_mark_goal_reminder_injected("goal_1", message_count=5, interval=10)
-
-    assert marked is False
-    assert session.committed is True
-    assert session.calls == 1
-
-
-async def test_try_mark_goal_reminder_injected_initializes_missing_cadence_without_reminder(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _ReminderSession(_Session):
-        def __init__(self) -> None:
-            super().__init__()
-            self.calls: list[tuple[str, dict[str, Any]]] = []
-
-        async def execute(self, statement: Any, params: dict[str, Any]) -> _MappingResult:
-            self.calls.append((str(statement), dict(params)))
-            if len(self.calls) == 1:
-                return _MappingResult({"extra_metadata": {}})
-            return _MappingResult(None)
-
-    session = _ReminderSession()
-
-    async def _get_database() -> _Db:
-        return _Db(session)
-
-    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-
-    marked = await GoalService.try_mark_goal_reminder_injected("goal_1", message_count=5, interval=10)
-
-    assert marked is False
-    assert session.committed is True
-    assert len(session.calls) == 2
 
 
 async def test_pause_then_resume_cancels_wait_and_enqueues_one_reassessment(
@@ -3114,61 +3021,6 @@ async def test_get_next_status_event_reads_first_newer_status(monkeypatch: pytes
     assert "ORDER BY sequence ASC" in session.sql
     assert "LIMIT 1" in session.sql
     assert session.params == {"goal_id": "goal_1", "after_sequence": 40}
-
-
-async def test_list_events_after_version_reads_versioned_events(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = _ListEventsSession()
-
-    async def _get_database() -> _Db:
-        return _Db(session)
-
-    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-
-    assert await GoalService.list_events_after_version("goal_1", after_version=12) == []
-    assert session.sql is not None
-    assert "to_version > :after_version" in session.sql
-    assert "ORDER BY sequence ASC" in session.sql
-    assert "LIMIT" not in session.sql
-    assert session.params == {"goal_id": "goal_1", "after_version": 12}
-
-
-class _ScalarResult:
-    def __init__(self, value: object | None) -> None:
-        self._value = value
-
-    def scalar_one_or_none(self) -> object | None:
-        return self._value
-
-    def scalar_one(self) -> object:
-        return self._value
-
-
-class _ScalarSession(_Session):
-    def __init__(self, value: object | None) -> None:
-        super().__init__()
-        self.value = value
-        self.sql: str | None = None
-        self.params: dict[str, Any] | None = None
-
-    async def execute(self, statement: Any, params: dict[str, Any]) -> _ScalarResult:
-        self.sql = str(statement)
-        self.params = dict(params)
-        return _ScalarResult(self.value)
-
-
-async def test_has_event_idempotency_key_reads_committed_goal_event(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = _ScalarSession(value=1)
-
-    async def _get_database() -> _Db:
-        return _Db(session)
-
-    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-
-    assert await GoalService.has_event_idempotency_key("goal_1", "goal_turn_1") is True
-    assert session.sql is not None
-    assert "FROM goal_events" in session.sql
-    assert "idempotency_key = :idempotency_key" in session.sql
-    assert session.params == {"goal_id": "goal_1", "idempotency_key": "goal_turn_1"}
 
 
 class _UpdateGoalResult:

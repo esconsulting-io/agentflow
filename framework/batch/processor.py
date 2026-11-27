@@ -2024,7 +2024,6 @@ async def process_async_job(
         "goal_continuation_follow_up",
         GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         "goal_start_follow_up",
-        "goal_turn_review",
         "goal_timer",
     }:
         _require_async_job_internal_auth_marker(request_payload)
@@ -2187,24 +2186,6 @@ async def process_async_job(
                     wake_payload=wake_payload,
                 )
             return
-        if operation == "goal_turn_review":
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal turn review job")
-            expected_goal_version = request_payload.get("expected_goal_version")
-            if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):
-                raise ValueError("expected_goal_version must be a positive integer")
-            if expected_goal_version <= 0:
-                raise ValueError("expected_goal_version must be a positive integer")
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_goal_turn_review_job(
-                    job_id=job_id,
-                    conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                    root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
-                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                    expected_goal_version=expected_goal_version,
-                    agent_id=resolved_agent_id,
-                )
-            return
-
         parent_agent = await _load_async_job_parent_agent(resolved_agent_id)
         set_agent_name(parent_agent.name)
         tool_assignment_agent_id = getattr(parent_agent, "_tool_assignment_agent_id", None) or getattr(
@@ -2870,83 +2851,6 @@ async def process_goal_timer_job(
         )
         await mark_failed(ownership, str(exc))
         return None
-
-
-async def process_goal_turn_review_job(
-    *,
-    job_id: str,
-    conversation_id: str,
-    root_call_id: str,
-    goal_id: str,
-    expected_goal_version: int,
-    agent_id: str,
-) -> None:
-    """Run a persisted advisory review of a completed goal turn."""
-    try:
-        ownership = await mark_processing(job_id)
-    except (TypeError, ValueError, RuntimeError):
-        logger.warning(
-            "mark_processing raised for goal turn review job",
-            event="goal_turn_review_mark_processing_failed",
-            data={"job_id": job_id},
-            exc_info=True,
-        )
-        return
-    if ownership is None:
-        logger.info(
-            "Skipping goal turn review job because job is not queued",
-            event="goal_turn_review_job_skipped",
-            data={"job_id": job_id},
-        )
-        return
-
-    heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership, role="goal-turn-review", stop_event=heartbeat_stop
-    )
-    try:
-        from framework.services.goal_turn_review import review_goal_turn
-
-        await review_goal_turn(
-            conversation_id=conversation_id,
-            root_call_id=root_call_id,
-            goal_id=goal_id,
-            expected_goal_version=expected_goal_version,
-            agent_id=agent_id,
-        )
-        await mark_completed(ownership)
-    except BatchJobClaimLost:
-        return
-    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
-        from config.settings import GOAL_BACKGROUND_JOB_MAX_ATTEMPTS
-
-        retry_outcome = await retry_processing_job(
-            ownership,
-            str(exc),
-            max_attempts=GOAL_BACKGROUND_JOB_MAX_ATTEMPTS,
-            retry_backoff_seconds=30,
-        )
-        if retry_outcome is RetryProcessingOutcome.REQUEUED:
-            logger.warning(
-                "Goal turn review job failed and was requeued",
-                event="goal_turn_review_job_requeued",
-                data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
-                exc_info=True,
-            )
-            return
-        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
-            return
-        logger.error(
-            "Goal turn review job failed",
-            event="goal_turn_review_job_failed",
-            data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
-            exc_info=True,
-        )
-        await mark_failed(ownership, str(exc))
-    finally:
-        heartbeat_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat_task
 
 
 def _validate_goal_continuation_job_owner(record: Any, user_id: str) -> None:
@@ -4624,7 +4528,6 @@ __all__ = [
     "process_goal_continuation_follow_up_job",
     "process_goal_start_follow_up_job",
     "process_goal_timer_job",
-    "process_goal_turn_review_job",
     "process_artifact_goal_follow_up_job",
     "process_sub_agent_job",
     "process_tool_job",

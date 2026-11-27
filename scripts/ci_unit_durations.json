@@ -85,7 +85,6 @@
   "tests/unit/config/test_settings_env.py::test_evaluation_chat_timeout_defaults_to_ten_minutes_and_is_configurable[0-None]": 0.2,
   "tests/unit/config/test_settings_env.py::test_evaluation_chat_timeout_defaults_to_ten_minutes_and_is_configurable[900-900]": 0.4,
   "tests/unit/config/test_settings_env.py::test_evaluation_chat_timeout_defaults_to_ten_minutes_and_is_configurable[None-600]": 0.5,
-  "tests/unit/config/test_settings_env.py::test_goal_judge_settings_reject_invalid_contracts": 0.2,
   "tests/unit/config/test_settings_env.py::test_goals_are_on_for_every_tenant_unless_an_allowlist_restricts_them[-None]": 0.4,
   "tests/unit/config/test_settings_env.py::test_goals_are_on_for_every_tenant_unless_an_allowlist_restricts_them[None-contoso=True fabrikam=True]": 0.7,
   "tests/unit/config/test_settings_env.py::test_goals_are_on_for_every_tenant_unless_an_allowlist_restricts_them[contoso, fabrikam-None]": 0.3,

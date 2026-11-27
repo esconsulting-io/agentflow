@@ -664,9 +664,6 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
         # The owner dies after END reached the client but before the run is finalized.
         await _expire(conversation.id)
 
-    async def no_goal_review(**_kwargs) -> None:
-        return None
-
     monkeypatch.setattr(
         agent_chat_runtime,
         "schedule_memory_creation",
@@ -674,7 +671,6 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
     )
     async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run_id) as lease:
         with bind_root_turn(lease):
-            monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", no_goal_review)
             result = await consume_agent_chat_stream(
                 event_generator=completed_turn(),
                 sink=sink,

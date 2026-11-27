@@ -106,14 +106,12 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
         )
     )
     checkpoint_snapshot = _snapshot()
-    review = AsyncMock()
     progress_snapshot = checkpoint_snapshot.model_copy(
         update={"goal": checkpoint_snapshot.goal.model_copy(update={"status": "completed", "version": 2})}
     )
     enforce_contract = AsyncMock(return_value=progress_snapshot)
     finish_run = AsyncMock()
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_start_follow_up, "review_goal_turn_best_effort", review)
     monkeypatch.setattr(goal_start_follow_up, "enforce_goal_turn_contract", enforce_contract)
     monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", finish_run)
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
@@ -145,12 +143,6 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
     assert list(request_context.runtime_prompt_blocks) == [GOAL_MODE_PROMPT_BLOCK_NAME]
     assert request_context.user_prompt_reminder_blocks == []
 
-    review.assert_awaited_once_with(
-        conversation_id="conv_1",
-        root_call_id="root_1",
-        goal_id="goal_1",
-        expected_goal_version=1,
-    )
     enforce_contract.assert_awaited_once_with("goal_1", "root_1")
     assert result is progress_snapshot
     # trigger_agent_follow_up settles the run before it releases the root turn.
@@ -175,11 +167,6 @@ async def test_run_goal_start_follow_up_blocks_when_turn_contract_setup_fails(
                 root_call_id="root_1",
             )
         ),
-    )
-    monkeypatch.setattr(
-        goal_start_follow_up,
-        "review_goal_turn_best_effort",
-        AsyncMock(),
     )
     monkeypatch.setattr(
         goal_start_follow_up,
@@ -217,10 +204,8 @@ async def test_run_goal_start_follow_up_returns_terminal_checkpoint_without_prog
     terminal_snapshot = snapshot.model_copy(
         update={"goal": snapshot.goal.model_copy(update={"status": "completed", "version": 2})}
     )
-    review = AsyncMock()
     enforce_contract = AsyncMock(return_value=terminal_snapshot)
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_start_follow_up, "review_goal_turn_best_effort", review)
     monkeypatch.setattr(goal_start_follow_up, "enforce_goal_turn_contract", enforce_contract)
     monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", AsyncMock())
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)

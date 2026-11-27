@@ -24,7 +24,6 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from config.settings import GOAL_REMINDER_USER_TURN_INTERVAL
 from framework.agents.conversation_memory import (
     MemoryCheckpoint,
     conversation_summary_message,
@@ -1036,33 +1035,15 @@ async def _enter_goal_mode_for_turn(
     the session region of the system prefix and is byte-identical on every
     request while the goal is active. Durable state reaches the model entirely
     through the conversation's persisted ``<goal_transition>`` events, so this
-    also reconciles those events against the goal before the turn is assembled:
-    it repairs a transition whose best-effort write was lost, and when the goal
-    has been quiet for ``GOAL_REMINDER_USER_TURN_INTERVAL`` visible messages it
-    appends a re-anchor carrying the current state.
+    also reconciles those events against the goal before the turn is assembled,
+    repairing a transition whose best-effort write was lost.
     """
-    reminder_interval = GOAL_REMINDER_USER_TURN_INTERVAL
-    if reminder_interval > 0:
-        snapshot, visible_message_count = await asyncio.gather(
-            GoalService.get_active_goal(conversation_id),
-            ConversationService.count_visible_root_message_parts(conversation_id),
-        )
-    else:
-        snapshot = await GoalService.get_active_goal(conversation_id)
-        visible_message_count = 0
+    snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None:
         return None
     assert snapshot.goal is not None
 
-    reanchor_due = await _mark_goal_reminder_if_due(
-        snapshot=snapshot,
-        visible_message_count=visible_message_count,
-        interval=reminder_interval,
-    )
-    await GoalService.reconcile_goal_state_event(
-        snapshot,
-        reanchor_at_message_count=(visible_message_count + 1) if reanchor_due else None,
-    )
+    await GoalService.reconcile_goal_state_event(snapshot)
     add_goal_prompt_blocks(request_context, snapshot=snapshot)
     return snapshot
 
@@ -1100,13 +1081,13 @@ class _PreparedActiveGoal(NamedTuple):
     duration_ms: float | None
 
 
-async def _prepare_active_goal_review_target(
+async def _prepare_active_goal(
     conversation: ConversationData,
     *,
     conversation_id: str,
     surface: str,
 ) -> _PreparedActiveGoal:
-    """Prepare the goal snapshot that controls tool visibility and post-run review."""
+    """Prepare the goal snapshot that controls tool visibility."""
     if not _conversation_has_agent_active_goal(conversation):
         return _PreparedActiveGoal(snapshot=None, duration_ms=None)
     started_at = time.perf_counter()
@@ -1114,21 +1095,6 @@ async def _prepare_active_goal_review_target(
     duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
     _emit_preparation_timing("active_goal", duration_ms, surface=surface)
     return _PreparedActiveGoal(snapshot=snapshot, duration_ms=duration_ms)
-
-
-async def _mark_goal_reminder_if_due(
-    *,
-    snapshot: GoalSnapshot,
-    visible_message_count: int,
-    interval: int,
-) -> bool:
-    if interval <= 0:
-        return False
-    return await GoalService.try_mark_goal_reminder_injected(
-        snapshot.goal.id,
-        message_count=visible_message_count + 1,
-        interval=interval,
-    )
 
 
 class ChatRunPreparation(NamedTuple):
@@ -1143,8 +1109,6 @@ class ChatRunPreparation(NamedTuple):
     # The persisted user message this run answers. A fresh turn's message sits
     # just before ``initial_seq``; a failed-turn retry reuses an earlier one.
     user_seq: int
-    active_goal_id: str | None = None
-    active_goal_version: int | None = None
     user_turn_started_at: datetime | None = None
     regenerated_root_agent_event: ConversationPartData | None = None
 
@@ -1710,7 +1674,7 @@ async def _prepare_agent_chat_run(
         """
         if preflight_active_goal is not None:
             return preflight_active_goal
-        return await _prepare_active_goal_review_target(
+        return await _prepare_active_goal(
             conversation,
             conversation_id=conversation_id,
             surface=gather_label,
@@ -2247,8 +2211,6 @@ async def _prepare_agent_chat_run(
         schedule_memory=schedule_memory,
         initial_seq=initial_seq,
         user_seq=user_seq,
-        active_goal_id=active_goal_snapshot.goal.id if active_goal_snapshot is not None else None,
-        active_goal_version=active_goal_snapshot.goal.version if active_goal_snapshot is not None else None,
         user_turn_started_at=user_turn_started_at,
         regenerated_root_agent_event=regenerated_root_agent_event,
     )

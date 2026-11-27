@@ -159,9 +159,6 @@ def render_goal_transition(
     event_type: GoalEventType,
     previous_state_digest: str | None,
     after: GoalTransitionState,
-    detail_lines: Sequence[str] = (),
-    force: bool = False,
-    trigger_display: str | None = None,
 ) -> GoalTransitionEvent | None:
     """Render one transition, or ``None`` when nothing model-visible changed.
 
@@ -174,27 +171,15 @@ def render_goal_transition(
     ``previous_state_digest`` is the digest carried by the newest goal
     transition event already in the conversation, or ``None`` when the goal has
     none yet.
-
-    ``force`` renders unconditionally. Two callers need it and both have a
-    reason the state rendering cannot express: a drift flag changes no durable
-    goal field but its findings are the entire point of the event, and the
-    periodic re-anchor exists precisely to repeat unchanged state at a newer
-    position in a long conversation. Previously the drift caller reached this
-    by passing the same state as both ``before`` and ``after``, which reads as
-    an accident rather than an intent.
-
-    ``trigger_display`` overrides the line derived from ``event_type`` for
-    events that are not a lifecycle transition.
     """
     rendered_after = render_goal_state(after)
     digest = goal_state_digest(rendered_after)
-    details = [line for line in detail_lines if line]
-    if not force and not details and previous_state_digest == digest:
+    if previous_state_digest == digest:
         return None
-    display = trigger_display if trigger_display is not None else _transition_display(event_type, after)
+    display = _transition_display(event_type, after)
     return GoalTransitionEvent(
         trigger_display=display,
-        body="\n".join([display, *details, "", rendered_after]),
+        body="\n".join([display, "", rendered_after]),
         state_digest=digest,
     )
 

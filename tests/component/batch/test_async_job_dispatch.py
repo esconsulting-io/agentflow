@@ -401,44 +401,6 @@ async def test_process_async_job_dispatches_goal_progress_payload():
 
 
 @pytest.mark.asyncio
-async def test_process_async_job_dispatches_goal_turn_review_with_agent_attribution():
-    payload = {
-        "operation": "goal_turn_review",
-        "background_auth_mode": "internal_proxy",
-        "agent_id": "agent_db_1",
-        "conversation_id": "conv_1",
-        "root_call_id": "root_1",
-        "goal_id": "goal_1",
-        "expected_goal_version": 4,
-    }
-
-    with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch(
-            "framework.batch.processor.process_goal_turn_review_job",
-            new=AsyncMock(),
-        ) as process_review_mock,
-    ):
-        await _process_unrestricted_async_job(
-            job_id="job_goal_review_1",
-            request_payload=payload,
-            tenant_id="tenant_a",
-            user_id=_USER_123,
-        )
-
-    process_review_mock.assert_awaited_once_with(
-        job_id="job_goal_review_1",
-        conversation_id="conv_1",
-        root_call_id="root_1",
-        goal_id="goal_1",
-        expected_goal_version=4,
-        agent_id="agent_db_1",
-    )
-
-
-@pytest.mark.asyncio
 async def test_process_async_job_dispatches_goal_timer_wake():
     wake_payload = {"purpose": "System re-check", "root_call_id": "root_1"}
     payload = {

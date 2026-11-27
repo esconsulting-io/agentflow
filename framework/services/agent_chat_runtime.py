@@ -46,7 +46,6 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     terminal_outcome_from_metadata,
 )
-from framework.services.goal_turn_review import review_goal_after_run_best_effort
 from framework.services.question_manager import get_question_manager
 
 logger = get_logger()
@@ -797,9 +796,6 @@ async def consume_agent_chat_stream(
     lock_lease: RequestLockLease | None,
     conversation_run_id: str | None,
     schedule_memory: bool = True,
-    active_goal_id: str | None = None,
-    active_goal_version: int | None = None,
-    active_goal_target: Any | None = None,
     note_progress_func: Callable[[str], Awaitable[None]] | None = None,
     finish_watchdog: Any | None = None,
     error_event_factory: Callable[[str, dict[str, Any]], Any] | None = None,
@@ -1043,23 +1039,6 @@ async def consume_agent_chat_stream(
                             f"Compare terminal event sink failed for conversation_id={conversation_id}: {sink_exc}",
                             exc_info=True,
                         )
-                review_goal_id = (
-                    getattr(active_goal_target, "goal_id", None) if active_goal_target is not None else active_goal_id
-                )
-                review_goal_version = (
-                    getattr(active_goal_target, "goal_version", None)
-                    if active_goal_target is not None
-                    else active_goal_version
-                )
-                await review_goal_after_run_best_effort(
-                    conversation_id=conversation_id,
-                    root_call_id=root_call_id,
-                    status=final_status,
-                    goal_id=review_goal_id,
-                    expected_goal_version=review_goal_version,
-                    user_id=user_id,
-                    agent_id=agent_id,
-                )
             finally:
                 if lock_lease is not None:
                     try:

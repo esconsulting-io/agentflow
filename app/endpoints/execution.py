@@ -34,7 +34,7 @@ from app.endpoints.chat_preparation import (
     AdmittedChatInput,
     ChatRunPreparation,
     _cancel_and_drain_tasks,
-    _prepare_active_goal_review_target,
+    _prepare_active_goal,
     _prepare_agent_chat_run,
     _PreparedActiveGoal,
     admit_agent_chat_input,
@@ -228,7 +228,6 @@ from framework.services.conversation_root_turn_service import (
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn, check_failed_turn_retry
-from framework.services.goal_turn_review import review_goal_after_run_best_effort
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.services.tool_pre_authorization import effective_pre_authorized_tools
@@ -1426,7 +1425,7 @@ async def _prepare_tool_preflight(
     if conversation is None:
         state.prepared_active_goal = _PreparedActiveGoal(snapshot=None, duration_ms=None)
     else:
-        state.prepared_active_goal = await _prepare_active_goal_review_target(
+        state.prepared_active_goal = await _prepare_active_goal(
             conversation,
             conversation_id=conversation.id,
             surface=surface,
@@ -1514,12 +1513,6 @@ async def _complete_tool_preflight_and_origin_sync(
         )
 
 
-@dataclass(slots=True)
-class _GoalReviewTarget:
-    goal_id: str | None = None
-    goal_version: int | None = None
-
-
 async def _acquire_request_lock_and_slot(
     *,
     current_user: AuthenticatedPrincipal,
@@ -1600,9 +1593,6 @@ async def _finish_conversation_run_from_events(
     agent_id: str | None,
     run_id: str | None,
     root_call_id: str,
-    active_goal_id: str | None = None,
-    active_goal_version: int | None = None,
-    goal_review_target: _GoalReviewTarget | None = None,
     persist_error_on_failure: bool = False,
 ) -> tuple[str, dict[str, Any] | None]:
     final_status, error_info = agent_chat_runtime.derive_run_status_from_events(events, root_call_id=root_call_id)
@@ -1628,17 +1618,6 @@ async def _finish_conversation_run_from_events(
         )
     if settlement_failure is not None:
         final_status, error_info = "failed", settlement_failure
-    review_goal_id = goal_review_target.goal_id if goal_review_target is not None else active_goal_id
-    review_goal_version = goal_review_target.goal_version if goal_review_target is not None else active_goal_version
-    await review_goal_after_run_best_effort(
-        conversation_id=conversation_id,
-        root_call_id=root_call_id,
-        status=final_status,
-        goal_id=review_goal_id,
-        expected_goal_version=review_goal_version,
-        user_id=user_id,
-        agent_id=agent_id,
-    )
     return final_status, error_info
 
 
@@ -2168,7 +2147,6 @@ async def _serialized_chat_run(
     event_generator: AsyncIterator[Any],
     turn_lease: RootTurnLease,
     request_context: RuntimeContext | None = None,
-    goal_review_target: _GoalReviewTarget | None = None,
 ) -> AsyncIterator[Any]:
     """Consume a /chat run under the root-turn lease its turn already holds.
 
@@ -2179,13 +2157,10 @@ async def _serialized_chat_run(
     with bind_root_turn(turn_lease):
         async with contextlib.aclosing(event_generator) as guarded:
             if request_context is not None and request_context.goal_mode_active:
-                snapshot = await refresh_goal_mode_for_turn(
+                await refresh_goal_mode_for_turn(
                     request_context,
                     conversation_id=conversation_id,
                 )
-                if goal_review_target is not None:
-                    goal_review_target.goal_id = snapshot.goal.id if snapshot is not None else None
-                    goal_review_target.goal_version = snapshot.goal.version if snapshot is not None else None
             async for event in guarded:
                 check_current_root_turn()
                 yield event
@@ -2598,9 +2573,6 @@ async def _execute_non_stream_run(
     persist_error_on_failure: bool,
     build_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     include_trace_phases: bool = False,
-    active_goal_id: str | None = None,
-    active_goal_version: int | None = None,
-    goal_review_target: _GoalReviewTarget | None = None,
     execution_resources: contextlib.AsyncExitStack | None = None,
 ) -> dict[str, Any]:
     """Consume a non-stream agent run and finalize its durable state.
@@ -2652,9 +2624,6 @@ async def _execute_non_stream_run(
             agent_id=agent_id,
             run_id=run_id,
             root_call_id=root_call_id,
-            active_goal_id=active_goal_id,
-            active_goal_version=active_goal_version,
-            goal_review_target=goal_review_target,
             persist_error_on_failure=persist_error_on_failure,
         )
         run_finalized = True
@@ -2741,9 +2710,6 @@ async def _execute_prepared_run(
     build_in_progress_response: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     build_accepted_response: Callable[[], Awaitable[Any]] | None = None,
     include_trace_phases: bool = False,
-    active_goal_id: str | None = None,
-    active_goal_version: int | None = None,
-    goal_review_target: _GoalReviewTarget | None = None,
     cancel_on_request_cancel: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
     """Run an already-prepared agent generator to a terminal HTTP response.
@@ -2790,9 +2756,6 @@ async def _execute_prepared_run(
                 lock_lease=lifecycle.lock_lease,
                 conversation_run_id=lifecycle.run_id,
                 schedule_memory=schedule_memory,
-                active_goal_id=active_goal_id,
-                active_goal_version=active_goal_version,
-                active_goal_target=goal_review_target,
                 execution_resources=lifecycle.execution_resources,
             ),
             description=detached_description,
@@ -2815,9 +2778,6 @@ async def _execute_prepared_run(
             root_call_id=lifecycle.runtime_call_id,
             run_id=lifecycle.run_id,
             schedule_memory=schedule_memory,
-            active_goal_id=active_goal_id,
-            active_goal_version=active_goal_version,
-            goal_review_target=goal_review_target,
             execution_resources=lifecycle.execution_resources,
             lock_lease=lifecycle.lock_lease,
             persist_error_on_failure=persist_error_on_failure,
@@ -3798,17 +3758,12 @@ async def _chat_with_agent_impl(
                         turn_cancellation_token=turn_token,
                     )
                     consume_started = True
-                    goal_review_target = _GoalReviewTarget(
-                        prepared_run.active_goal_id,
-                        prepared_run.active_goal_version,
-                    )
                     await _consume_detached_chat_stream(
                         event_generator=_serialized_chat_run(
                             conversation_id=conversation_id,
                             event_generator=event_generator,
                             turn_lease=turn_lease,
                             request_context=prepared_run.request_context,
-                            goal_review_target=goal_review_target,
                         ),
                         relay=relay,
                         conversation_id=conversation_id,
@@ -3819,9 +3774,6 @@ async def _chat_with_agent_impl(
                         lock_lease=background_lock_lease,
                         conversation_run_id=conversation_run_id,
                         schedule_memory=prepared_run.schedule_memory,
-                        active_goal_id=prepared_run.active_goal_id,
-                        active_goal_version=prepared_run.active_goal_version,
-                        active_goal_target=goal_review_target,
                         budget_warning_preflight=budget_warning_preflight,
                     )
                 except BaseException as exc:
@@ -4083,10 +4035,6 @@ async def _chat_with_agent_impl(
                 origin_type=EXPERIMENT_ORIGIN_TYPE,
             )
 
-        goal_review_target = _GoalReviewTarget(
-            prepared_run.active_goal_id,
-            prepared_run.active_goal_version,
-        )
         return await _execute_prepared_run(
             lifecycle=lifecycle,
             conversation_id=conversation_id,
@@ -4101,7 +4049,6 @@ async def _chat_with_agent_impl(
                 event_generator=event_generator,
                 turn_lease=turn_lease,
                 request_context=prepared_run.request_context,
-                goal_review_target=goal_review_target,
             ),
             schedule_memory=prepared_run.schedule_memory,
             persist_error_on_failure=True,
@@ -4116,9 +4063,6 @@ async def _chat_with_agent_impl(
                 run_id=lifecycle.run_id,
             ),
             include_trace_phases=request.debug,
-            active_goal_id=prepared_run.active_goal_id,
-            active_goal_version=prepared_run.active_goal_version,
-            goal_review_target=goal_review_target,
             cancel_on_request_cancel=_cancel_experiment_run if experiment_id is not None else None,
         )
 

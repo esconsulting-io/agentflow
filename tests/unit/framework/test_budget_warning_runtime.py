@@ -23,7 +23,6 @@ async def test_completed_root_terminal_event_carries_budget_warning(monkeypatch:
     sink = Sink()
     monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", AsyncMock())
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock())
-    monkeypatch.setattr(agent_chat_runtime, "review_goal_after_run_best_effort", AsyncMock())
     await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=_events(event),
         sink=sink,

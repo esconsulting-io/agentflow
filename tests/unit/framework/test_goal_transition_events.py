@@ -12,8 +12,6 @@ from framework.goals.models import (
     GoalEvidence,
     GoalRunData,
     GoalSnapshot,
-    GoalTurnReviewEvidence,
-    GoalTurnReviewFinding,
 )
 from framework.goals.transition_events import (
     GoalTransitionState,
@@ -267,30 +265,6 @@ def test_every_non_checkpoint_event_type_has_its_own_display(event_type: GoalEve
 
     assert event is not None
     assert event.trigger_display == expected
-
-
-def test_drift_findings_persist_even_though_no_durable_goal_field_moved() -> None:
-    state = _state()
-    finding = GoalTurnReviewFinding(
-        inconsistency="No durable wait is armed.",
-        recommendation="Persist a durable wait.",
-        evidence=[GoalTurnReviewEvidence(source_type="tool_result", source_id="mail_1")],
-    )
-
-    event = render_goal_transition(
-        event_type="drift_flagged",
-        previous_state_digest=_digest(state),
-        after=state,
-        force=True,
-        detail_lines=[
-            "The response promised monitoring without an active wait.",
-            f"- {finding.inconsistency} → {finding.recommendation}",
-        ],
-    )
-
-    assert event is not None
-    assert "The response promised monitoring without an active wait." in event.body
-    assert "- No durable wait is armed. → Persist a durable wait." in event.body
 
 
 def test_rendering_never_reads_a_clock_so_two_renders_are_byte_identical() -> None:

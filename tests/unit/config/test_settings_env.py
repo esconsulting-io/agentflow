@@ -165,25 +165,6 @@ def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypa
         )
 
 
-def test_goal_judge_settings_reject_invalid_contracts(monkeypatch):
-    from config import settings as config_settings
-
-    result = subprocess.run(
-        [sys.executable, "-c", "import config.settings"],
-        cwd=Path(__file__).parents[3],
-        env={**os.environ, "GOAL_JUDGE_MODE": "sometimes"},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "GOAL_JUDGE_MODE must be one of always, sample, off" in result.stderr
-
-    monkeypatch.setenv("GOAL_JUDGE_SAMPLE_RATE", "1.1")
-    with pytest.raises(ValueError, match=r"GOAL_JUDGE_SAMPLE_RATE must be a float in \[0.0, 1.0\]"):
-        config_settings._unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")
-
-
 @pytest.mark.parametrize("invalid_value", ["nan", "inf", "-1"])
 def test_llm_budget_caps_reject_non_finite_and_non_positive_values(monkeypatch, invalid_value):
     """``float()`` happily returns inf/nan, and either one silently disables enforcement."""

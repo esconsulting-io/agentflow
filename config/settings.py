@@ -42,14 +42,6 @@ def _bounded_positive_int_env(name: str, default: str, *, maximum: int) -> int:
     return value
 
 
-def _unit_fraction_env(name: str, default: str) -> float:
-    """Read a float in the inclusive ``[0.0, 1.0]`` range, failing fast on bad values."""
-    value = float(os.getenv(name, default))
-    if not 0.0 <= value <= 1.0:
-        raise ValueError(f"{name} must be a float in [0.0, 1.0]")
-    return value
-
-
 def _positive_finite_float_env(name: str, default: str) -> float:
     """Read a strictly positive, finite float setting, failing fast on bad values.
 
@@ -159,10 +151,6 @@ GOAL_BACKGROUND_JOB_MAX_ATTEMPTS = int(os.getenv("GOAL_BACKGROUND_JOB_MAX_ATTEMP
 GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS = _positive_int_env("GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS", "3600")
 GOAL_MAX_BACKGROUND_TURNS_PER_DAY = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_PER_DAY", "20")
 GOAL_MAX_BACKGROUND_TURNS_TOTAL = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_TOTAL", "200")
-GOAL_JUDGE_MODE = os.getenv("GOAL_JUDGE_MODE", "always")
-if GOAL_JUDGE_MODE not in {"always", "sample", "off"}:
-    raise ValueError("GOAL_JUDGE_MODE must be one of always, sample, off")
-GOAL_JUDGE_SAMPLE_RATE = _unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")
 
 
 # ============ CONCURRENCY DEFAULTS ============
@@ -508,10 +496,6 @@ HISTORY_RECENT_TAIL_PCT = float(os.getenv("HISTORY_RECENT_TAIL_PCT", "0.40"))
 # output; ``SUMMARY_TIMEOUT_SECONDS`` is the hard timeout per summary call.
 HISTORY_SUMMARY_MAX_TOKENS = int(os.getenv("HISTORY_SUMMARY_MAX_TOKENS", "10000"))
 HISTORY_SUMMARY_TIMEOUT_SECONDS = float(os.getenv("HISTORY_SUMMARY_TIMEOUT_SECONDS", "30"))
-
-# Active goal reminders are prompt-only steering. Values <= 0 disable the
-# cadence without changing durable goal state.
-GOAL_REMINDER_USER_TURN_INTERVAL = int(os.getenv("GOAL_REMINDER_USER_TURN_INTERVAL", "10"))
 
 # ============ RETRIEVAL DEFAULTS ============
 DEFAULT_RETRIEVAL_TOP_K = 10

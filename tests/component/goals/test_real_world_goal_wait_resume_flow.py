@@ -198,7 +198,6 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
             root_call_id="root_after_calendar_acceptance",
         )
     )
-    review_goal = AsyncMock()
     enforce_contract = AsyncMock(return_value=completed_snapshot)
     complete_continuation = AsyncMock()
     get_record = AsyncMock(return_value=record)
@@ -228,7 +227,6 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     )
     monkeypatch.setattr(goal_continuation_runner, "_create_continuation_run", create_run)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_continuation_runner, "review_goal_turn_best_effort", review_goal)
     monkeypatch.setattr(goal_continuation_runner, "enforce_goal_turn_contract", enforce_contract)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
 
@@ -252,12 +250,6 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     assert "Alex accepted the calendar invitation." in follow_up_kwargs["prompt"]
     assert "google_calendar" in follow_up_kwargs["prompt"]
     assert "accepted" in follow_up_kwargs["prompt"]
-    review_goal.assert_awaited_once_with(
-        conversation_id="conv_1",
-        root_call_id="root_after_calendar_acceptance",
-        goal_id="goal_1",
-        expected_goal_version=2,
-    )
     enforce_contract.assert_awaited_once_with("goal_1", "root_after_calendar_acceptance")
     complete_continuation.assert_awaited_once()
     save_results.assert_awaited_once()

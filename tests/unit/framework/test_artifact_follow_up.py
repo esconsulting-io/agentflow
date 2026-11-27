@@ -260,9 +260,9 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.artifacts.follow_up._review_goal_after_artifact_follow_up",
+            "framework.artifacts.follow_up.enforce_goal_turn_contract",
             new=AsyncMock(),
-        ) as review_mock,
+        ) as enforce_mock,
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -303,10 +303,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
     assert "request_context" in runner_kwargs["run_kwargs"]
     assert runner_kwargs["run_kwargs"]["request_context"].knowledge_base_scope == _kb_scope()
     assert '"choice": "Plan A"' in runner_kwargs["prompt"]
-    review_mock.assert_awaited_once_with(
-        snapshot,
-        root_call_id="root_1",
-    )
+    enforce_mock.assert_awaited_once_with(snapshot.goal.id, "root_1")
     assert result.error is None
 
 
@@ -363,13 +360,9 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.artifacts.follow_up.review_goal_turn_best_effort",
-            new=AsyncMock(),
-        ) as checkpoint_mock,
-        patch(
             "framework.artifacts.follow_up.enforce_goal_turn_contract",
             new=AsyncMock(return_value=checkpoint_snapshot),
-        ),
+        ) as checkpoint_mock,
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -384,12 +377,7 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
         )
 
     assert result.error is None
-    checkpoint_mock.assert_awaited_once_with(
-        conversation_id="conv_123",
-        root_call_id="root_1",
-        goal_id="goal_1",
-        expected_goal_version=2,
-    )
+    checkpoint_mock.assert_awaited_once_with("goal_1", "root_1")
 
 
 @pytest.mark.asyncio
