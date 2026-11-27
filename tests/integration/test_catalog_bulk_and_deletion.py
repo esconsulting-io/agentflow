@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework.database import connection
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     Agent,
@@ -15,24 +16,46 @@ from framework.database.migration_models import (
     ConversationPart,
     ToolModel,
 )
+from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.services import outbox_handlers, outbox_service
 from framework.services.conversation_service import ConversationService
 from framework.services.subagent_service import SubAgentService
+from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
+@pytest.fixture
+async def cleanup_database(processing_tenant, monkeypatch):
+    original = await get_database()
+    config = original.config.model_copy(update={"pool_size": 1, "max_overflow": 0})
+    registry = TenantDatabaseRegistry(
+        create_database=lambda _tenant: PostgreSQLDatabase(config),
+        max_instances=1,
+        settings=TenantDatabaseRegistrySettings(enabled=True, tenant_admission_limit=1, admission_timeout_seconds=0.05),
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(connection, "_tenant_database_registry", registry)
+        db = await get_database()
+        try:
+            yield db
+        finally:
+            await drain_background_tasks()
+            await registry.shutdown()
+
+
 @pytest.mark.parametrize("fail_after_delete", [True, False])
 async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
-    processing_tenant, monkeypatch, fail_after_delete
+    processing_tenant, cleanup_database, monkeypatch, fail_after_delete
 ):
-    db = await get_database()
+    db = cleanup_database
     parent, child, other, part = [str(uuid4()) for _ in range(4)]
     owner = canonical_test_user_id(str(uuid4()))
     from framework.agents import history_rebuilder
     from framework.context.tool_context import current_tenant_id
-    from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
+    from framework.tools.result_cache import CACHED_RESULTS_TABLE
 
     cached_id, unrelated_cached_id = ["cr_" + uuid4().hex[:12] for _ in range(2)]
     async with db.async_session_factory() as session, session.begin():
@@ -76,11 +99,15 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
     history_rebuilder._sub_agent_history_cache.set_local(sub_key, {"history": ["owned child"]})
     history_rebuilder._history_cache.set_local(other_key, {"history": ["other conversation"]})
     scheduled = []
+    apply_inline = outbox_service._apply_with_claim
 
-    async def schedule(*args):
-        scheduled.append(args)
+    async def defer_cleanup(outbox_id, handler, payload):
+        if handler == outbox_handlers.HANDLER_CLEANUP_DELETED_CONVERSATIONS:
+            scheduled.append((outbox_id, handler, payload))
+        else:
+            await apply_inline(outbox_id, handler, payload)
 
-    monkeypatch.setattr(outbox_service, "schedule_outbox_apply", schedule)
+    monkeypatch.setattr(outbox_service, "_apply_with_claim", defer_cleanup)
     enqueue = outbox_service.enqueue_outbox_in_session
     if fail_after_delete:
 
@@ -107,9 +134,10 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
         monkeypatch.setattr(outbox_service, "enqueue_outbox_in_session", enqueue)
     else:
         # Cleanup failure must leave a retryable durable row, without resurrecting data.
-        cache = get_result_cache()
-        clear = cache.clear_conversation
-        monkeypatch.setattr(cache, "clear_conversation", AsyncMock(side_effect=RuntimeError("cache unavailable")))
+        invalidate = history_rebuilder.invalidate_history_caches
+        monkeypatch.setattr(
+            history_rebuilder, "invalidate_history_caches", AsyncMock(side_effect=RuntimeError("cache unavailable"))
+        )
         assert await outbox_service.drain_outbox() == 0
         async with db.async_session_factory() as session:
             row = (
@@ -119,7 +147,11 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
                 )
             ).one()
             assert row.attempts == 1
-        monkeypatch.setattr(cache, "clear_conversation", clear)
+            assert set((await session.scalars(sa.select(CACHED_RESULTS_TABLE.c.id))).all()) == {
+                cached_id,
+                unrelated_cached_id,
+            }
+        monkeypatch.setattr(history_rebuilder, "invalidate_history_caches", invalidate)
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
                 sa.text("UPDATE persistence_outbox SET next_retry_at = NOW() WHERE handler = :handler"),
@@ -255,3 +287,36 @@ async def test_parent_reconciliation_cost_counts_and_cycle_rollback(processing_t
             )
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
+
+
+@pytest.mark.parametrize("count", [1, 20])
+async def test_deleted_conversation_cache_cleanup_uses_one_sql_statement(processing_tenant, cleanup_database, count):
+    from framework.tools.result_cache import CACHED_RESULTS_TABLE
+
+    db = cleanup_database
+    ids = [str(uuid4()) for _ in range(count)]
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.insert(CACHED_RESULTS_TABLE),
+            [
+                {"id": "cr_" + uuid4().hex[:12], "tenant_id": processing_tenant, "conversation_id": ident, "data": {}}
+                for ident in ids
+            ],
+        )
+    await outbox_service.enqueue_outbox(
+        outbox_handlers.HANDLER_CLEANUP_DELETED_CONVERSATIONS, {"conversation_ids": ids}, apply_inline=False
+    )
+    statements = []
+
+    def record(_conn, _cursor, statement, _params, _context, _many):
+        if statement.startswith("DELETE FROM cached_results"):
+            statements.append(statement)
+
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record)
+    try:
+        assert await outbox_service.drain_outbox() == 1
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
+    assert len(statements) == 1
+    async with db.async_session_factory() as session:
+        assert await session.scalar(sa.select(sa.func.count()).select_from(CACHED_RESULTS_TABLE)) == 0

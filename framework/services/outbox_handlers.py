@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
@@ -183,10 +184,10 @@ HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
 HANDLER_CLEANUP_DELETED_CONVERSATIONS = "cleanup_deleted_conversations"
 
 
-async def _cleanup_deleted_conversations(payload: dict[str, Any]) -> OutboxPostCommit:
+async def _cleanup_deleted_conversations(payload: dict[str, Any], *, session: AsyncSession) -> OutboxPostCommit:
     from framework.agents.history_rebuilder import invalidate_history_caches
     from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
-    from framework.tools.result_cache import get_result_cache
+    from framework.tools.result_cache import CACHED_RESULTS_TABLE
 
     ids = payload["conversation_ids"]
     if not isinstance(ids, list) or not ids or any(not isinstance(value, str) or not value for value in ids):
@@ -194,8 +195,13 @@ async def _cleanup_deleted_conversations(payload: dict[str, Any]) -> OutboxPostC
     tenant_id = get_current_tenant()
     if tenant_id is None:
         raise RuntimeError("Deleted conversation cleanup requires the worker's tenant database scope")
+    await session.execute(
+        sa.delete(CACHED_RESULTS_TABLE).where(
+            CACHED_RESULTS_TABLE.c.tenant_id == tenant_id,
+            CACHED_RESULTS_TABLE.c.conversation_id.in_(ids),
+        )
+    )
     for conversation_id in ids:
-        await get_result_cache().clear_conversation(conversation_id, tenant_id=tenant_id)
         await invalidate_history_caches(conversation_id)
 
     async def notify() -> None:

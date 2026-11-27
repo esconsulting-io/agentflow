@@ -4,6 +4,7 @@
 
 - Deleting an Agent Lab experiment, its owned candidates and dependent rows in one transaction. Failure to record cleanup must roll back every deletion. Candidate references cannot delete another experiment's conversations.
 - Retrying cache cleanup through the existing persistence outbox after deletion commits. Cache outages cannot resurrect conversations or lose cleanup intent.
+- Cleanup works with one admitted tenant session and one pool slot. Its tenant-scoped cache deletion uses one SQL statement for one or twenty conversations, shares the outbox transaction, and rolls back when history invalidation fails. Stream notifications remain after commit.
 - Assigning one tool to one or twenty agents with the same SQL statement count. User assignment ownership and saved overrides survive; a missing agent rolls back the entire requested selection.
 - Replacing parent relationships using at most one insert, one removal and one count update, independent of parent count. Existing graph locking, cycle rejection and tool-requirement convergence remain authoritative.
 
