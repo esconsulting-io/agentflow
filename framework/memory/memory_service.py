@@ -15,6 +15,7 @@ from framework.database.base import (
     MemoryCreateResult,
     MemoryData,
     MemoryMutationData,
+    validate_memory_reviewed_version,
 )
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_personal_scope_partition
@@ -120,10 +121,13 @@ class MemoryOperation:
 
     ``set_valid_until`` is meaningful only on ``update``: false preserves the row's expiry, true replaces it with
     ``valid_until`` (null clears it).
+    Updates and deletes require the reviewed row's ``expected_updated_at`` so a delayed review cannot erase a later
+    edit.
     """
 
     action: Literal["add", "update", "delete"]
     id: str | None = None
+    expected_updated_at: datetime | None = None
     content: str | None = None
     kind: MemoryKind | None = None
     scope: Scope = "user"
@@ -142,6 +146,7 @@ class MemoryOperation:
             raise ValueError("updating valid_until requires set_valid_until=true")
         if self.id is not None:
             self.id = validate_memory_id(self.id)
+        validate_memory_reviewed_version(self.action, self.expected_updated_at)
         if self.kind is not None:
             self.kind = _validate_kind(self.kind)
         self.scope = _validate_scope(self.scope, self.agent_id)
@@ -530,6 +535,7 @@ async def apply_memory_operations(
         MemoryMutationData(
             action=operation.action,
             id=operation.id,
+            expected_updated_at=operation.expected_updated_at,
             scope=operation.scope,
             agent_id=operation.agent_id,
             kind=operation.kind,

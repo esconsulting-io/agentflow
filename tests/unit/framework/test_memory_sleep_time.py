@@ -486,7 +486,9 @@ async def test_generated_delete_is_valid_and_applied_to_reviewed_memory(monkeypa
     validate_json_schema_response(json.dumps({"operations": [operation]}), schema)
     apply_mock.assert_awaited_once()
     assert apply_mock.await_args.args[1] == [
-        MemoryOperation(action="delete", id=TEST_MEMORY_ID, scope=scope, agent_id=agent_id)
+        MemoryOperation(
+            action="delete", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), scope=scope, agent_id=agent_id
+        )
     ]
     assert outcomes == ["updated"]
 

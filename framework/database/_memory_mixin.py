@@ -992,6 +992,12 @@ class _MemoryMixin:
                     missing_ids = [target_id for target_id in target_ids if target_id not in existing_by_id]
                     if missing_ids:
                         raise ValueError(f"memory operation target not found: {', '.join(missing_ids)}")
+                    for operation in operations:
+                        if operation.id is not None and (
+                            typing_cast(datetime, existing_by_id[operation.id].updated_at)
+                            != operation.expected_updated_at
+                        ):
+                            raise MemoryContentConflict("Memory changed since review; review it again before retrying.")
 
                 rejections = await self._shorthand_rejections(
                     session,

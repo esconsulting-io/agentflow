@@ -938,11 +938,23 @@ def shorthand_terms(content: str) -> tuple[frozenset[str], str] | None:
     return terms, canonical_meaning
 
 
+def validate_memory_reviewed_version(
+    action: Literal["add", "update", "delete"], expected_updated_at: datetime | None
+) -> None:
+    """Destructive batch writes identify the exact reviewed row version; adds have no prior version."""
+    if action == "add":
+        if expected_updated_at is not None:
+            raise ValueError("add memory operation must not include expected_updated_at")
+    elif not isinstance(expected_updated_at, datetime) or expected_updated_at.tzinfo is not None:
+        raise ValueError("update and delete require the reviewed memory's naive UTC expected_updated_at")
+
+
 class MemoryMutationData(BaseModel):
     """Validated memory write operation for database batch application."""
 
     action: Literal["add", "update", "delete"]
     id: str | None = None
+    expected_updated_at: datetime | None = Field(default=None, strict=True)
     scope: Literal["user", "agent"] = "user"
     agent_id: str | None = None
     kind: Literal["core", "archival"] | None = None
@@ -955,6 +967,11 @@ class MemoryMutationData(BaseModel):
     # service before the write so provenance and vector land in one transaction.
     content_embedding: list[float] | None = None
     content_embedding_model: str | None = None
+
+    @model_validator(mode="after")
+    def validate_reviewed_version(self) -> Self:
+        validate_memory_reviewed_version(self.action, self.expected_updated_at)
+        return self
 
 
 class RejectedMemoryOperation(BaseModel):

@@ -86,6 +86,18 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M130-memory-reviewed-version",
+        "framework/database/_memory_mixin.py",
+        "!= operation.expected_updated_at",
+        "!= operation.expected_updated_at and False",
+        "A delayed memory review overwrites or deletes a newer explicit user correction.",
+        (
+            "tests/integration/test_memory_consolidation_batch.py::"
+            "test_memory_review_cannot_replace_or_delete_a_newer_user_correction",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M120-empty-kb-search-hides-partial-failures",
         "framework/knowledge/automatic_search.py",
         '    return result if result["results"] or result["search_metadata"].get("errors") else None\n',

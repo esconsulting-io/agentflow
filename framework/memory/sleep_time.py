@@ -173,9 +173,15 @@ ARCHIVAL_QUERY_TOKEN_BUDGET = 8_000
 
 _CONTRADICTION_POLICY = """\
 CONTRADICTIONS AND CHANGES:
-- Treat an explicit current-user statement as newer evidence than a stored memory.
-- An explicit user request to forget a memory takes precedence: DELETE that row,
-  even for a cancelled or rescheduled event. Do not ADD a replacement for it.
+- Compare transcript statement timestamps with each stored row's updated_at (UTC).
+  A conflicting statement older than the stored row must not UPDATE or DELETE it,
+  or ADD a contradictory replacement: this may be a delayed review of an old slice.
+  A newer explicit user correction can replace the stored fact. When chronology
+  is uncertain, leave the conflicting memory unchanged.
+- An explicit user request to forget a memory takes precedence only when it is
+  current or newer than the stored row's updated_at: DELETE that row, even for a
+  cancelled or rescheduled event. Do not ADD a replacement for it. An older forget
+  request must not delete a memory the user subsequently saved again.
 - If it clearly corrects or replaces a stored fact, UPDATE the matching row by its
   memory_number. Do not DELETE then ADD a replacement, or ADD another row for the same fact.
 - Prefer UPDATE over DELETE when the replacement fact is known. DELETE only when
@@ -962,6 +968,7 @@ def _format_current_memories(memories: list[MemoryData]) -> str:
             f"scope={memory.scope}; "
             f"agent_id={agent_value}; "
             f"kind={memory.kind}; "
+            f"updated_at={json.dumps(iso_or_none(memory.updated_at, assume_utc=True))}; "
             f"valid_until={json.dumps(iso_or_none(memory.valid_until, assume_utc=True))}; "
             f"content={json.dumps(memory.content)}"
         )
@@ -1024,6 +1031,7 @@ def _parse_memory_operations(
             operation = MemoryOperation(
                 action=raw_operation["action"],
                 id=reviewed_memory.id if reviewed_memory is not None else None,
+                expected_updated_at=reviewed_memory.updated_at if reviewed_memory is not None else None,
                 content=raw_operation["content"],
                 kind=raw_operation["kind"],
                 scope=scope,

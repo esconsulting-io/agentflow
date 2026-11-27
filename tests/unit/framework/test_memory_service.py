@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.base import MemoryBatchResult, MemoryCreateResult, MemoryData
+from framework.database.base import MemoryBatchResult, MemoryCreateResult, MemoryData, MemoryMutationData
 from framework.memory import memory_service
 from framework.memory.memory_service import MemoryOperation
 
@@ -31,6 +31,19 @@ def _make_memory(
         created_at="2026-01-01T00:00:00",
         updated_at="2026-01-01T00:00:00",
     )
+
+
+@pytest.mark.parametrize("operation", [MemoryOperation, MemoryMutationData])
+@pytest.mark.parametrize("action", ["update", "delete"])
+@pytest.mark.parametrize("version", [None, "2026-01-01T00:00:00", datetime(2026, 1, 1, tzinfo=timezone.utc)])
+async def test_batch_mutations_reject_missing_or_noncanonical_reviewed_versions(operation, action, version):
+    with pytest.raises(ValueError):
+        operation(
+            action=action,
+            id=TEST_MEMORY_ID,
+            content="corrected" if action == "update" else None,
+            expected_updated_at=version,
+        )
 
 
 async def test_create_memory_validates_kind():
@@ -370,8 +383,10 @@ async def test_apply_memory_operations_add_update_delete():
             "u1",
             [
                 MemoryOperation(action="add", kind="core", content="added"),
-                MemoryOperation(action="update", id=TEST_MEMORY_ID, content="updated"),
-                MemoryOperation(action="delete", id=TEST_OTHER_MEMORY_ID),
+                MemoryOperation(
+                    action="update", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), content="updated"
+                ),
+                MemoryOperation(action="delete", id=TEST_OTHER_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1)),
             ],
         )
 
@@ -451,7 +466,9 @@ async def test_apply_memory_operations_preflights_before_first_write():
             "u1",
             [
                 MemoryOperation(action="add", kind="core", content="added"),
-                MemoryOperation(action="update", id=TEST_MEMORY_ID, kind="core"),
+                MemoryOperation(
+                    action="update", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), kind="core"
+                ),
             ],
         )
 
@@ -469,7 +486,11 @@ async def test_apply_memory_operations_rejects_missing_existing_row_before_write
     ):
         await memory_service.apply_memory_operations(
             "u1",
-            [MemoryOperation(action="update", id=TEST_MEMORY_ID, content="updated")],
+            [
+                MemoryOperation(
+                    action="update", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), content="updated"
+                )
+            ],
         )
 
     mock_db.apply_memory_operations.assert_not_awaited()
@@ -485,8 +506,14 @@ async def test_apply_memory_operations_rejects_duplicate_existing_row_targets():
         await memory_service.apply_memory_operations(
             "u1",
             [
-                MemoryOperation(action="update", id=TEST_MEMORY_ID, content="updated", kind="core"),
-                MemoryOperation(action="delete", id=TEST_MEMORY_ID),
+                MemoryOperation(
+                    action="update",
+                    id=TEST_MEMORY_ID,
+                    expected_updated_at=datetime(2026, 1, 1),
+                    content="updated",
+                    kind="core",
+                ),
+                MemoryOperation(action="delete", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1)),
             ],
         )
 
@@ -503,7 +530,11 @@ async def test_apply_memory_operations_rejects_scope_mismatch_before_write():
     ):
         await memory_service.apply_memory_operations(
             "u1",
-            [MemoryOperation(action="delete", id=TEST_MEMORY_ID, scope="user")],
+            [
+                MemoryOperation(
+                    action="delete", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), scope="user"
+                )
+            ],
         )
 
     mock_db.apply_memory_operations.assert_not_called()

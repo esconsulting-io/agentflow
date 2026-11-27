@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -21,9 +22,10 @@ from framework.database._memory_mixin import vector_literal
 from framework.database.base import MemoryData, MemoryMutationData
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.memory import memory_service
+from framework.memory import memory_service, sleep_time
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
 from framework.utils.datetime_utils import utc_now_naive
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
     pytest.mark.integration,
@@ -88,6 +90,81 @@ async def _seed(
     return (await database.apply_memory_operations(user_id, operations)).rows
 
 
+@pytest.mark.parametrize("action", ["update", "delete"])
+@pytest.mark.parametrize("racing_correction", [False, True])
+async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
+    memory_case: MemoryTestCase, monkeypatch: pytest.MonkeyPatch, action: str, racing_correction: bool
+) -> None:
+    """The reviewed version reaches PostgreSQL; a later user edit rejects every operation in the stale batch."""
+    database, user_id = memory_case.database, memory_case.user_id
+    [reviewed] = await _seed(
+        database, user_id, [MemoryMutationData(action="add", kind="core", content="Friday meeting")]
+    )
+
+    async def review(**_kwargs):
+        if racing_correction:
+            await database.update_memory(
+                user_id, reviewed.id, content="Monday meeting", expected_updated_at=reviewed.updated_at
+            )
+        operations = [
+            {
+                "action": "add",
+                "memory_number": None,
+                "scope": "user",
+                "agent_id": None,
+                "kind": "core",
+                "content": "Other fact from the review",
+                "valid_until": None,
+                "set_valid_until": False,
+            },
+            {
+                "action": action,
+                "memory_number": 1,
+                "scope": "user",
+                "agent_id": None,
+                "kind": None,
+                "content": "Saturday meeting" if action == "update" else None,
+                "valid_until": None,
+                "set_valid_until": False,
+            },
+        ]
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"operations": operations})))]
+        )
+
+    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
+    monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "framework.services.tenant_llm_service.resolve_task_model",
+        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+    )
+    monkeypatch.setattr(
+        "framework.services.service_registry.ServiceRegistry.get",
+        lambda _name: SimpleNamespace(create_chat_completion=review),
+    )
+    outcomes = []
+    await sleep_time._run_sleep_time_creation(
+        conversation_id=RealTestDataFactory.create_unique_id("memory-review"),
+        user_id=user_id,
+        outcome=lambda name, **_: outcomes.append(name),
+        prompt="Review the settled conversation",
+        current_memories=[reviewed],
+        active_agent_id=None,
+        on_provider_dispatch=lambda: None,
+        partition=MemoryScopePartition(None),
+    )
+    persisted = await database.list_memories(user_id)
+    if racing_correction:
+        assert outcomes == ["skipped_invariant"]
+        assert [(row.id, row.content) for row in persisted] == [(reviewed.id, "Monday meeting")]
+    else:
+        assert outcomes == ["updated"]
+        assert {row.content for row in persisted} == (
+            {"Other fact from the review", "Saturday meeting"} if action == "update" else {"Other fact from the review"}
+        )
+
+
 async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partition(
     memory_case: MemoryTestCase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -112,7 +189,15 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
     created = result.memory
     await memory_service.apply_memory_operations(
         user_id,
-        [MemoryOperation(action="update", id=created.id, scope="user", content="updated fact")],
+        [
+            MemoryOperation(
+                action="update",
+                id=created.id,
+                expected_updated_at=created.updated_at,
+                scope="user",
+                content="updated fact",
+            )
+        ],
         partition=partition,
     )
     await database.create_memory(
@@ -421,9 +506,11 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
     update_id, clear_id, delete_id, redirect_id = (row.id for row in seeded)
     operations = [
         MemoryOperation(action="add", kind="core", content="new core"),
-        MemoryOperation(action="update", id=update_id, content="updated core"),
-        MemoryOperation(action="update", id=clear_id, kind="core"),
-        MemoryOperation(action="delete", id=delete_id),
+        MemoryOperation(
+            action="update", id=update_id, expected_updated_at=seeded[0].updated_at, content="updated core"
+        ),
+        MemoryOperation(action="update", id=clear_id, expected_updated_at=seeded[1].updated_at, kind="core"),
+        MemoryOperation(action="delete", id=delete_id, expected_updated_at=seeded[2].updated_at),
         MemoryOperation(action="add", kind="archival", content="existing duplicate"),
         MemoryOperation(action="add", kind="archival", content="separate fact with the same embedding"),
     ]
@@ -580,6 +667,7 @@ async def test_archival_mutation_waits_for_exact_duplicate_lookup(
                         MemoryMutationData(
                             action="update",
                             id=existing.id,
+                            expected_updated_at=existing.updated_at,
                             scope="user",
                             content="explicit update",
                             content_embedding=vector,
@@ -755,7 +843,15 @@ async def test_batch_core_update_retires_exact_duplicate(memory_case: MemoryTest
     results = (
         await database.apply_memory_operations(
             user_id,
-            [MemoryMutationData(action="update", id=target.id, kind="core", content=duplicate.content)],
+            [
+                MemoryMutationData(
+                    action="update",
+                    id=target.id,
+                    expected_updated_at=target.updated_at,
+                    kind="core",
+                    content=duplicate.content,
+                )
+            ],
         )
     ).rows
 
@@ -781,8 +877,20 @@ async def test_batch_rejects_converging_core_updates_without_partial_write(memor
         await database.apply_memory_operations(
             user_id,
             [
-                MemoryMutationData(action="update", id=first.id, kind="core", content="same preference"),
-                MemoryMutationData(action="update", id=second.id, kind="core", content="same preference"),
+                MemoryMutationData(
+                    action="update",
+                    id=first.id,
+                    expected_updated_at=first.updated_at,
+                    kind="core",
+                    content="same preference",
+                ),
+                MemoryMutationData(
+                    action="update",
+                    id=second.id,
+                    expected_updated_at=second.updated_at,
+                    kind="core",
+                    content="same preference",
+                ),
             ],
         )
 
@@ -867,6 +975,7 @@ async def test_explicit_core_correction_updates_the_canonical_row(memory_case: M
                 MemoryMutationData(
                     action="update",
                     id=existing.id,
+                    expected_updated_at=existing.updated_at,
                     scope="user",
                     kind="core",
                     content="I live in New York.",
@@ -898,8 +1007,10 @@ async def test_duplicate_targets_fail_before_any_database_query(memory_case: Mem
         await memory_service.apply_memory_operations(
             user_id,
             [
-                MemoryOperation(action="update", id=existing.id, content="changed"),
-                MemoryOperation(action="delete", id=existing.id),
+                MemoryOperation(
+                    action="update", id=existing.id, expected_updated_at=existing.updated_at, content="changed"
+                ),
+                MemoryOperation(action="delete", id=existing.id, expected_updated_at=existing.updated_at),
             ],
         )
 
@@ -942,8 +1053,10 @@ async def test_embedding_payload_failure_rolls_back_every_mutation(memory_case: 
         await database.apply_memory_operations(
             user_id,
             [
-                MemoryMutationData(action="update", id=seeded[0].id, content="must roll back"),
-                MemoryMutationData(action="delete", id=seeded[1].id),
+                MemoryMutationData(
+                    action="update", id=seeded[0].id, expected_updated_at=seeded[0].updated_at, content="must roll back"
+                ),
+                MemoryMutationData(action="delete", id=seeded[1].id, expected_updated_at=seeded[1].updated_at),
                 # A one-dimensional vector cannot be assigned to vector(1536).
                 MemoryMutationData(
                     action="add",

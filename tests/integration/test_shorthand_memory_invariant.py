@@ -118,7 +118,14 @@ async def test_update_into_another_rows_term_is_rejected(user_id: str) -> None:
     with pytest.raises(ShorthandMemoryError, match=f"shorthand for 'psr' already exists as id={psr.id}"):
         await memory_service.apply_memory_operations(
             user_id,
-            [MemoryOperation(action="update", id=rdx.id, content="Shorthand: RDX, PSR = Revenue Desk Exchange")],
+            [
+                MemoryOperation(
+                    action="update",
+                    id=rdx.id,
+                    expected_updated_at=rdx.updated_at,
+                    content="Shorthand: RDX, PSR = Revenue Desk Exchange",
+                )
+            ],
         )
 
     assert await _active_contents(user_id) == sorted(
