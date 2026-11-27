@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from hashlib import sha256
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ from uuid import UUID
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))
 
-_TLC_SHA256 = "67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928"
+_TLC = json.loads((_ROOT / "verification/tlc.json").read_text())
 
 
 async def rejected_responses_release() -> bool:
@@ -119,8 +120,8 @@ def main() -> int:
     mode.add_argument("--check-replays", action="store_true")
     args = parser.parse_args()
     jar = args.jar.resolve()
-    if sha256(jar.read_bytes()).hexdigest() != _TLC_SHA256:
-        parser.error("Expected the unmodified tla2tools.jar from TLA+ v1.8.0.")
+    if sha256(jar.read_bytes()).hexdigest() != _TLC["sha256"]:
+        parser.error(f"Expected the unmodified tla2tools.jar from {_TLC['url']}.")
     cases = [("current", args.replay_pr_1458, args.replay_rejected_response, None)]
     if args.check_replays:
         cases += [

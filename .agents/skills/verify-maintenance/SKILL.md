@@ -9,14 +9,14 @@ A completed maintenance cursor requires a committed effect or validated no-op. A
 
 ## Run the checks
 
-Use Java 17 and the repository's locked Python environment. Download the pinned checker once:
+Use Java 17 and the repository's locked Python environment. Download the checker pinned in `verification/tlc.json` once:
 
 ```sh
-curl --fail --location https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar --output /tmp/agentflow-tla2tools-1.8.0.jar
-uv run python scripts/verify_maintenance_model.py --jar /tmp/agentflow-tla2tools-1.8.0.jar --check-replays --output /tmp/agentflow-maintenance-verification
+curl --fail --location "$(jq -r .url verification/tlc.json)" --output /tmp/agentflow-tla2tools.jar
+uv run python scripts/verify_maintenance_model.py --jar /tmp/agentflow-tla2tools.jar --check-replays --output /tmp/agentflow-maintenance-verification
 ```
 
-The runner checks the JAR's SHA-256 before execution. Use `--java` when Java is outside PATH.
+The runner checks the JAR against the pinned `sha256` before execution. Use `--java` when Java is outside PATH.
 The current model must pass. The aggregate CI `test` job also requires the model job to succeed. The two historical replays must fail their named invariants; syntax errors and unrelated failures do not count.
 Use `$statechart` when installed to read each result. Give it the generated model, configuration, and policy from the output directory. Do not copy that skill's launcher commands into this skill.
 

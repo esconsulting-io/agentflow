@@ -11,13 +11,13 @@ A Redis lease expiring while refresh is running must not permit the same rotatin
 
 Use the locked Python environment, PostgreSQL with pgvector, Redis, and Java 17. Set `DATABASE_URL` to a disposable PostgreSQL server and `OAUTH_TEST_REDIS_URL` to disposable Redis. `REDIS_URL` is also accepted when present during test collection. Set `OPENAI_API_KEY=dummy-openai-key-for-testing` and `AWS_EC2_METADATA_DISABLED=true`. The test creates its own database and serves a local HTTPS token endpoint with a generated, trusted certificate; no external provider is called.
 
-Download TLC 1.8.0 from `https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar` to `/tmp/agentflow-tla2tools-1.8.0.jar`, then run:
+Download the TLC JAR at the `url` pinned in `verification/tlc.json` to `/tmp/agentflow-tla2tools.jar`, then run:
 
 ```bash
-OAUTH_REFRESH_TLC_JAR=/tmp/agentflow-tla2tools-1.8.0.jar uv run pytest tests/integration/verify_oauth_refresh.py -q -s --no-cov
+OAUTH_REFRESH_TLC_JAR=/tmp/agentflow-tla2tools.jar uv run pytest tests/integration/verify_oauth_refresh.py -q -s --no-cov
 ```
 
-The runner verifies SHA-256 `67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928`. `OAUTH_REFRESH_JAVA` selects Java when needed. `OAUTH_REFRESH_MODEL_OUTPUT` preserves observations, generated `RefreshOwnership.tla`, and separate TLC results for both invariants. Required CI runs this command.
+The runner verifies that file's `sha256`. `OAUTH_REFRESH_JAVA` selects Java when needed. `OAUTH_REFRESH_MODEL_OUTPUT` preserves observations, generated `RefreshOwnership.tla`, and separate TLC results for both invariants. Required CI runs this command.
 
 The current implementation must pass both invariants and retain an active fresh credential with one provider call. The historical implementation must make two calls and end with a fresh token marked `needs_reauth`; both invariants must fail. Setup errors, skipped tests, checker failures, and TLS failures do not count as counterexamples.
 

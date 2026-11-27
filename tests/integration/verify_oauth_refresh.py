@@ -14,7 +14,7 @@ from tests.fixtures.oauth_refresh_ownership import observe_expired_refresh_lease
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 _MODEL = Path(__file__).resolve().parents[2] / "verification/oauth_refresh"
-_TLC_SHA256 = "67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928"
+_TLC_SHA256 = json.loads((Path(__file__).resolve().parents[2] / "verification/tlc.json").read_text())["sha256"]
 
 
 @pytest.mark.parametrize("historical", [False, True])

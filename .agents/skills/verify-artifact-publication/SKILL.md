@@ -11,7 +11,7 @@ A candidate must not create or change a public artifact before acceptance; rejec
 
 Use Python 3.11 and the locked dependencies. Set `DATABASE_URL` to a disposable PostgreSQL 16/pgvector server with permission to create test databases. Set `REDIS_URL`, `BUDGET_TEST_REDIS_URL`, and `PROVIDER_ACCOUNTING_TEST_REDIS_URL` to an isolated Redis database. The chat and judge adapters are scripted; use `OPENAI_API_KEY=dummy-openai-key-for-testing` and `AWS_EC2_METADATA_DISABLED=true`, with no external provider traffic. Set `CI_FAIL_ON_SKIP=1`.
 
-Set `ARTIFACT_PUBLICATION_TLC_JAR` to TLC 1.8.0 from the official TLA+ release. The runner verifies SHA-256 `67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928`. Java 17 must be on PATH, or set `ARTIFACT_PUBLICATION_JAVA` to its executable. `ARTIFACT_PUBLICATION_OUTPUT` optionally retains observations and counterexamples in a chosen directory.
+Set `ARTIFACT_PUBLICATION_TLC_JAR` to the TLC JAR pinned in `verification/tlc.json` (download its `url`). The runner verifies that file's `sha256`. Java 17 must be on PATH, or set `ARTIFACT_PUBLICATION_JAVA` to its executable. `ARTIFACT_PUBLICATION_OUTPUT` optionally retains observations and counterexamples in a chosen directory.
 
 ```sh
 uv run pytest tests/integration/verify_artifact_publication.py -q -s

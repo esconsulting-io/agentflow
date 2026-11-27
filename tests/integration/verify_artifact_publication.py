@@ -18,7 +18,7 @@ from tests.integration.test_agent_guardrail_turns import (
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 _ROOT = Path(__file__).resolve().parents[2]
 _SOURCE = _ROOT / "verification/artifact_publication"
-_TLC_SHA256 = "67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928"
+_TLC_SHA256 = json.loads((_ROOT / "verification/tlc.json").read_text())["sha256"]
 
 
 def visibility(before, after):

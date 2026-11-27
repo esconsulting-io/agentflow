@@ -73,7 +73,7 @@ jobs:
           cache-dependency-glob: "uv.lock"
       - run: uv sync --locked
       - name: Fetch pinned TLC
-        run: curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar --output "$RUNNER_TEMP/tla2tools.jar"
+        run: curl --fail --location --retry 3 "$(jq -r .url verification/tlc.json)" --output "$RUNNER_TEMP/tla2tools.jar"
       - name: Check production policy and reproduce past bugs
         run: uv run python scripts/verify_maintenance_model.py --jar "$RUNNER_TEMP/tla2tools.jar" --check-replays
       - name: Verify private artifact publication against real chat and PostgreSQL
