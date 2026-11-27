@@ -9,13 +9,14 @@ public URL, never by a server path.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import uuid
 
 from config.settings import settings
 from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.exceptions import ToolError
-from framework.knowledge.citation_locator import parse_kb_document_locator
+from framework.knowledge.citation_locator import build_kb_document_locator, parse_kb_document_locator
 from framework.knowledge.document_source import WEB_SOURCE_TYPES, resolve_document_source_type
 from framework.knowledge.kb_search_model_view import UNTRUSTED_REFERENCE_CONTENT
 from framework.knowledge.kb_source_objects import (
@@ -139,6 +140,21 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
         f"**KB ID:** {kb_id}",
         f"**Document ID:** {reference['document_id']}",
     ]
+    if page.lines:
+        header.append(
+            "**Citation:** "
+            + json.dumps(
+                {
+                    "type": "kb_document",
+                    "url": build_kb_document_locator(kb_id, document_id),
+                    "file": name,
+                    "kb_name": record.name,
+                    "start_line": str(page.start_line),
+                    "end_line": str(page.end_line),
+                },
+                ensure_ascii=False,
+            )
+        )
     if web_sourced:
         header.append(f"**Content trust:** {UNTRUSTED_REFERENCE_CONTENT}")
     # Model-context fitting remains owned by the executor; the source reader only chooses whole lines.

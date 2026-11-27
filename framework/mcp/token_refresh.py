@@ -1,32 +1,18 @@
-"""Single-flight MCP OAuth token refresh.
-
-AgentFlow runs many workers/processes per tenant sharing one credential row.
-The MCP SDK's ``OAuthClientProvider`` refreshes in-request without cross-process
-coordination, which races on rotating refresh tokens — a lost race invalidates
-the grant for the whole tenant. So we refresh OURSELVES, under a distributed
-single-flight lock, and keep the existing Bearer-header injection.
-
-The refresh POST reuses the stored ``token_endpoint`` from the credential
-payload (persisted at exchange time) and the stored ``client_info`` for
-token-endpoint client authentication, so no metadata re-discovery is needed.
-Every outbound URL is SSRF-guarded exactly like the authorization flow.
-
-All externally visible error messages are redaction-safe; tokens, refresh
-tokens, and client secrets are never logged.
-"""
-
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta, timezone
 from typing import Any
 import uuid
 
 import httpx
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_current_tenant
+from framework.database.connection import get_current_tenant, get_database
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import McpCredentialRecord
@@ -38,14 +24,10 @@ from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
 
-# Lock TTL covers a single token-endpoint round trip plus DB write. Kept short so
-# a crashed holder doesn't block a legitimate refresh for long.
 _REFRESH_LOCK_TTL_SECONDS = 30.0
 _HTTP_TIMEOUT_SECONDS = 15.0
 _DEFAULT_SKEW_SECONDS = 60
 
-# Per-process fallback locks keyed identically to the Redis key, used when Redis
-# is unavailable. Degraded (single-process only) but safe for local dev.
 _local_locks: dict[str, asyncio.Lock] = {}
 
 
@@ -226,6 +208,21 @@ async def _read_credential(
     )
 
 
+@asynccontextmanager
+async def _refresh_session(session: AsyncSession | None) -> AsyncIterator[AsyncSession]:
+    if session is not None:
+        yield session
+        return
+    async with (await get_database()).async_session_factory() as active:
+        try:
+            yield active
+        except McpReauthRequiredError:
+            await active.commit()
+            raise
+        else:
+            await active.commit()
+
+
 async def _perform_refresh(
     *,
     server: McpServerRecord,
@@ -235,8 +232,31 @@ async def _perform_refresh(
     session: AsyncSession | None,
     http: httpx.AsyncClient | None,
 ) -> McpCredentialRecord:
-    """Re-read, short-circuit, POST the refresh grant, and persist — inside the lock."""
-    # Re-read: another worker may have already refreshed while we waited.
+    identity = f"mcp-oauth-refresh:{server.id}:{credential.credential_scope}:{credential.user_id or ''}"
+    async with _refresh_session(session) as active:
+        await active.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:refresh_identity))"),
+            {"refresh_identity": identity},
+        )
+        return await _refresh_credential_after_lock(
+            server=server,
+            credential=credential,
+            reason=reason,
+            skew_seconds=skew_seconds,
+            session=active,
+            http=http,
+        )
+
+
+async def _refresh_credential_after_lock(
+    *,
+    server: McpServerRecord,
+    credential: McpCredentialRecord,
+    reason: str,
+    skew_seconds: int,
+    session: AsyncSession | None,
+    http: httpx.AsyncClient | None,
+) -> McpCredentialRecord:
     current = await _read_credential(server=server, credential=credential, session=session)
     if current is None:
         raise McpTokenRefreshError(f"MCP credential for server '{server.name}' was removed before refresh")
@@ -422,16 +442,6 @@ async def refresh_oauth_credential(
     skew_seconds: int = _DEFAULT_SKEW_SECONDS,
     http: httpx.AsyncClient | None = None,
 ) -> McpCredentialRecord:
-    """Refresh an oauth credential under a single-flight lock.
-
-    Acquires a distributed lock; inside it re-reads the row (another worker may
-    have already refreshed), short-circuits when the re-read token is fresh, then
-    POSTs the refresh grant and persists the new payload via ``McpService``.
-
-    Raises ``McpReauthRequiredError`` on a definitive invalid_grant-class
-    rejection (after flipping the credential to ``needs_reauth``), and
-    ``McpTokenRefreshError`` on transient failures (status left unchanged).
-    """
     key = _refresh_lock_key(credential)
     redis_client = await _get_redis()
     if redis_client is not None:
@@ -464,7 +474,6 @@ async def refresh_oauth_credential(
             finally:
                 await _release_redis_lock(redis_client, key, owner_token)
 
-    # Redis unavailable: per-process fallback lock (degraded, single-process safe).
     lock = _local_locks.setdefault(key, asyncio.Lock())
     async with lock:
         return await _perform_refresh(

@@ -1,12 +1,4 @@
-"""Artifacts a delegated execution writes stay drafts until its parent presents them.
-
-A sub-agent's artifacts are its working output for the parent, not output for the user. Each one is persisted as a
-draft owned by the sub-agent call, hidden from every user-visible read, until the parent agent presents it in its own
-reply. A root presentation publishes it; a nested manager's presentation hands it one level up to that manager.
-
-This module owns the authoring scope binding, the user-facing placeholder that replaces draft output, and the
-projection that withholds draft references from persisted rows and stream events.
-"""
+"""Execution-scoped private artifact authoring and user-visible projections."""
 
 from __future__ import annotations
 
@@ -39,10 +31,15 @@ class ArtifactAuthoringScope:
     conversation_id: str
     agent_call_id: str
     root_call_id: str
+    defer_publication: bool = False
 
     @property
     def delegated(self) -> bool:
         return self.agent_call_id != self.root_call_id
+
+    @property
+    def writes_drafts(self) -> bool:
+        return self.delegated or self.defer_publication
 
 
 _authoring_scope: ContextVar[ArtifactAuthoringScope | None] = ContextVar("artifact_authoring_scope", default=None)

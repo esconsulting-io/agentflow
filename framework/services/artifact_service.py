@@ -576,19 +576,20 @@ class ArtifactDraftConflictError(ArtifactPresentationContractError):
     """A child draft cannot be presented without overwriting a newer published version."""
 
 
-def _delegated_scope(conversation_id: str) -> ArtifactAuthoringScope | None:
+def _draft_write_scope(conversation_id: str) -> ArtifactAuthoringScope | None:
     scope = current_artifact_authoring_scope()
-    if scope is None or not scope.delegated:
+    if scope is None or not scope.writes_drafts:
         return None
     if scope.conversation_id != conversation_id:
         raise ValueError(
-            f"Delegated execution {scope.agent_call_id!r} cannot write artifacts in conversation {conversation_id!r}"
+            f"Execution {scope.agent_call_id!r} cannot write artifacts in conversation {conversation_id!r}"
         )
     return scope
 
 
-async def _delegated_publisher_call_id(scope: ArtifactAuthoringScope) -> str | None:
-    """The call that may present this execution's drafts: its parent agent, or None for the conversation root."""
+async def _draft_publisher_call_id(scope: ArtifactAuthoringScope) -> str | None:
+    if not scope.delegated:
+        return None
     async with get_async_session() as session:
         request = (
             await session.execute(
@@ -608,21 +609,20 @@ async def _delegated_publisher_call_id(scope: ArtifactAuthoringScope) -> str | N
 async def _new_artifact_draft(conversation_id: str, artifact_type: str) -> ArtifactDraftData | None:
     if artifact_type in INTERNAL_ARTIFACT_TYPES:
         return None
-    scope = _delegated_scope(conversation_id)
+    scope = _draft_write_scope(conversation_id)
     if scope is None:
         return None
     return ArtifactDraftData(
         owner_call_id=scope.agent_call_id,
-        publisher_call_id=await _delegated_publisher_call_id(scope),
+        publisher_call_id=await _draft_publisher_call_id(scope),
     )
 
 
 async def _content_write_target(db: Any, artifact_id: str) -> ArtifactData | None:
-    """The row a content write lands on: a delegated execution edits its own draft, never a published row."""
     current = await db.get_artifact(artifact_id)
     if current is None or current.artifact_type in INTERNAL_ARTIFACT_TYPES:
         return current
-    scope = _delegated_scope(current.conversation_id)
+    scope = _draft_write_scope(current.conversation_id)
     if scope is None:
         return current
     if current.draft is not None:
@@ -637,7 +637,7 @@ async def _content_write_target(db: Any, artifact_id: str) -> ArtifactData | Non
         draft_id=_new_artifact_id(),
         conversation_id=scope.conversation_id,
         owner_call_id=scope.agent_call_id,
-        publisher_call_id=await _delegated_publisher_call_id(scope),
+        publisher_call_id=await _draft_publisher_call_id(scope),
     )
 
 
@@ -831,7 +831,7 @@ class ArtifactService:
         if artifact.draft is not None:
             owned = scope is not None and scope.agent_call_id == artifact.draft.owner_call_id
             return artifact if owned else None
-        if scope is not None and scope.delegated and scope.conversation_id == artifact.conversation_id:
+        if scope is not None and scope.writes_drafts and scope.conversation_id == artifact.conversation_id:
             revision = await db.get_artifact_draft_revision(artifact_id, scope.agent_call_id)
             if revision is not None:
                 return revision
@@ -839,26 +839,51 @@ class ArtifactService:
 
     @staticmethod
     async def present_artifact(artifact_id: str, *, presenter: ArtifactAuthoringScope) -> str:
-        """Publish what an agent's reply presents and return the id its presentation renders.
+        if presenter.defer_publication:
+            raise ValueError("Publish private response artifacts only after the candidate is accepted")
+        artifact = await ArtifactService.select_artifact_for_presentation(artifact_id, presenter=presenter)
+        if artifact is None:
+            return artifact_id
+        return await ArtifactService.publish_selected_artifact(artifact, presenter=presenter)
 
-        Presenting a direct child's draft publishes its selected revision: the root makes it visible to the user
-        (a draft revision updates its published artifact in place, guarded by the content hash it was based on),
-        while a nested manager takes it over so its own parent can present it next. Any other id is returned as is.
-        """
+    @staticmethod
+    async def select_artifact_for_presentation(
+        artifact_id: str, *, presenter: ArtifactAuthoringScope
+    ) -> ArtifactData | None:
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
-        if artifact is None or artifact.draft is None or artifact.conversation_id != presenter.conversation_id:
-            return artifact_id
+        if artifact is None or artifact.conversation_id != presenter.conversation_id:
+            return None
         artifact = artifact.model_copy(deep=True)
         draft = artifact.draft
+        if draft is None:
+            return artifact
         if draft.owner_call_id == presenter.agent_call_id:
-            return artifact_id
+            return artifact
         expected_publisher = presenter.agent_call_id if presenter.delegated else None
         if draft.publisher_call_id != expected_publisher:
             raise ArtifactPresentationContractError(
                 f"Artifact {artifact_id!r} is a draft of a sub-agent you did not delegate to; "
                 "only that sub-agent's caller can present it."
             )
+        return artifact
+
+    @staticmethod
+    async def publish_selected_artifact(artifact: ArtifactData, *, presenter: ArtifactAuthoringScope) -> str:
+        if presenter.defer_publication:
+            raise ValueError("Publish private response artifacts only after the candidate is accepted")
+        if artifact.conversation_id != presenter.conversation_id:
+            raise ArtifactPresentationContractError("An artifact can only be published in its own conversation")
+        artifact_id = artifact.id
+        draft = artifact.draft
+        if draft is None:
+            return artifact_id
+        if draft.owner_call_id == presenter.agent_call_id and presenter.delegated:
+            return artifact_id
+        expected_publisher = presenter.agent_call_id if presenter.delegated else None
+        if draft.owner_call_id != presenter.agent_call_id and draft.publisher_call_id != expected_publisher:
+            raise ArtifactPresentationContractError("Only the owning execution or its caller may publish a draft")
+        db = await get_database()
         try:
             if presenter.delegated:
                 await db.promote_artifact_draft(
@@ -866,7 +891,7 @@ class ArtifactService:
                     owner_call_id=draft.owner_call_id,
                     selected_draft=artifact,
                     presenter_call_id=presenter.agent_call_id,
-                    publisher_call_id=await _delegated_publisher_call_id(presenter),
+                    publisher_call_id=await _draft_publisher_call_id(presenter),
                 )
                 return artifact_id
             if draft.of_artifact_id is None:

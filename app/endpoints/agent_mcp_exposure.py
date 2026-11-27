@@ -1,0 +1,195 @@
+"""Tenant-admin management of an agent's MCP server exposure."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from config.settings import settings
+from framework.agent_mcp.contract import (
+    AGENT_MCP_TOOL_NAMES,
+    AgentMcpToolName,
+    agent_mcp_resource_url,
+    default_server_name,
+)
+from framework.agent_mcp.exposure_service import (
+    AgentMcpExposure,
+    AgentMcpExposureView,
+    delete_agent_mcp_exposure,
+    load_agent_mcp_exposure_view,
+    upsert_agent_mcp_exposure,
+    validate_enabled_tools,
+    validate_server_name,
+)
+from framework.services.admin_audit_log_service import record_audit_event
+
+_ADMIN_MESSAGE = "Tenant admin permission required for agent changes."
+
+router = APIRouter(prefix="/agents", tags=["agent-mcp-server"], dependencies=[Depends(get_current_user)])
+
+
+class AgentMcpExposureUpdate(BaseModel):
+    """Full replacement of an agent's MCP exposure."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    enabled_tools: list[AgentMcpToolName] = Field(min_length=1)
+    server_name: str
+    instructions: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("enabled_tools")
+    @classmethod
+    def _validate_tools(cls, value: list[str]) -> list[str]:
+        return list(validate_enabled_tools(value))
+
+    @field_validator("server_name")
+    @classmethod
+    def _validate_server_name(cls, value: str) -> str:
+        return validate_server_name(value)
+
+    @field_validator("instructions")
+    @classmethod
+    def _validate_instructions(cls, value: str | None) -> str | None:
+        if value is not None and (not value or value != value.strip()):
+            raise ValueError("instructions must be non-empty without leading or trailing whitespace, or null")
+        return value
+
+
+class AgentMcpInstallSnippets(BaseModel):
+    claude_code: str
+    claude_desktop_connector_url: str
+    json_config: dict
+
+
+class AgentMcpExposureResponse(BaseModel):
+    agent_id: str
+    server_available: bool = Field(description="Whether agent MCP servers are enabled in this deployment.")
+    enabled: bool
+    enabled_tools: list[AgentMcpToolName]
+    available_tools: list[AgentMcpToolName]
+    server_name: str
+    instructions: str | None
+    url: str | None = Field(
+        description="MCP server URL. Null until the exposure exists, or when the deployment has no MCP server."
+    )
+    install: AgentMcpInstallSnippets | None
+    updated_at: datetime | None
+    updated_by_user_id: str | None
+
+
+async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
+    if getattr(current_user, "token_use", None) == "runtime_session":
+        raise HTTPException(status_code=403, detail=_ADMIN_MESSAGE)
+    await require_tenant_admin_principal(current_user, detail=_ADMIN_MESSAGE)
+
+
+async def _require_exposure_view(agent_ref: str) -> AgentMcpExposureView:
+    """Resolve the agent and its exposure with a single checkout (read-path budget)."""
+    if not agent_ref or agent_ref != agent_ref.strip():
+        raise HTTPException(status_code=400, detail="Agent ID is required")
+    view = await load_agent_mcp_exposure_view(agent_ref)
+    if view is None:
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_ref}' not found")
+    return view
+
+
+def _response(*, agent_db_id: str, agent_name: str, exposure: AgentMcpExposure | None) -> AgentMcpExposureResponse:
+    base_url = (settings.AGENT_MCP_PUBLIC_BASE_URL or "").strip().rstrip("/")
+    server_available = settings.AGENT_MCP_SERVER_ENABLED and bool(base_url)
+    server_name = exposure.server_name if exposure else default_server_name(agent_name)
+    # The URL exists once the exposure does; it carries no tenant (the access token does).
+    url = agent_mcp_resource_url(base_url, exposure.public_id) if server_available and exposure else None
+    install = (
+        AgentMcpInstallSnippets(
+            claude_code=f"claude mcp add --transport http {server_name} {url}",
+            claude_desktop_connector_url=url,
+            json_config={"mcpServers": {server_name: {"type": "http", "url": url}}},
+        )
+        if url
+        else None
+    )
+    return AgentMcpExposureResponse(
+        agent_id=agent_db_id,
+        server_available=server_available,
+        enabled=bool(exposure and exposure.enabled),
+        enabled_tools=list(exposure.enabled_tools) if exposure else [],
+        available_tools=list(AGENT_MCP_TOOL_NAMES),
+        server_name=server_name,
+        instructions=exposure.instructions if exposure else None,
+        url=url,
+        install=install,
+        updated_at=exposure.updated_at if exposure else None,
+        updated_by_user_id=exposure.updated_by_user_id if exposure else None,
+    )
+
+
+@router.get("/{agent_id}/mcp-server", response_model=AgentMcpExposureResponse)
+async def get_agent_mcp_server(
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> AgentMcpExposureResponse:
+    """Show whether this agent is exposed as an MCP server, with its URL and install snippets."""
+    await _require_admin(current_user)
+    view = await _require_exposure_view(agent_id)
+    return _response(agent_db_id=view.agent_id, agent_name=view.agent_name, exposure=view.exposure)
+
+
+@router.put("/{agent_id}/mcp-server", response_model=AgentMcpExposureResponse)
+async def put_agent_mcp_server(
+    update: AgentMcpExposureUpdate,
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> AgentMcpExposureResponse:
+    """Enable, disable, or reconfigure this agent's MCP server (full replacement)."""
+    await _require_admin(current_user)
+    view = await _require_exposure_view(agent_id)
+    agent_db_id, agent_name, before = view.agent_id, view.agent_name, view.exposure
+    exposure = await upsert_agent_mcp_exposure(
+        agent_id=agent_db_id,
+        enabled=update.enabled,
+        enabled_tools=validate_enabled_tools(update.enabled_tools),
+        server_name=update.server_name,
+        instructions=update.instructions,
+        user_id=current_user.user_id,
+    )
+    response = _response(agent_db_id=agent_db_id, agent_name=agent_name, exposure=exposure)
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.user_id,
+        actor_principal_kind=current_user.principal_kind,
+        action="agent.mcp_server.update",
+        resource_type="agent",
+        resource_id=agent_db_id,
+        before=_response(agent_db_id=agent_db_id, agent_name=agent_name, exposure=before).model_dump(mode="json")
+        if before
+        else None,
+        after=response.model_dump(mode="json"),
+    )
+    return response
+
+
+@router.delete("/{agent_id}/mcp-server", status_code=204)
+async def delete_agent_mcp_server(
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> None:
+    """Remove this agent's MCP exposure. Connected clients get 404 on their next request."""
+    await _require_admin(current_user)
+    agent_db_id = (await _require_exposure_view(agent_id)).agent_id
+    if not await delete_agent_mcp_exposure(agent_db_id):
+        raise HTTPException(status_code=404, detail="MCP server exposure not found")
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.user_id,
+        actor_principal_kind=current_user.principal_kind,
+        action="agent.mcp_server.delete",
+        resource_type="agent",
+        resource_id=agent_db_id,
+        before=None,
+        after=None,
+    )

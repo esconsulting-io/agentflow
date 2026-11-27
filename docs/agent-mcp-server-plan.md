@@ -1,0 +1,134 @@
+# Agent MCP servers
+
+Status: implemented on `claude/agentflow-agent-mcp-server-azvzrm`, behind `AGENT_MCP_SERVER_ENABLED` (default off).
+
+## What it does
+
+An admin can expose an AgentFlow agent as a remote MCP server. MCP clients such as Claude Code, Claude Desktop and
+claude.ai connect to it, sign in in the browser with their normal Syncly login, and get tools over that agent's own
+material, plus (when the admin enables it) the agent itself:
+
+| Tool | Returns | Backed by |
+|---|---|---|
+| `get_prompt` (also the MCP prompt `agent-system-prompt`) | The agent's system prompt as rendered for the caller | context-block builder |
+| `list_skills`, `get_skill` | The agent's assigned skills and their files | `load_skill` |
+| `list_knowledgebases` | KBs the agent can read, filtered by what the caller may read | `retrieval` KB policy |
+| `search_knowledgebase`, `read_knowledgebase_document` | Passages with `kb://` sources, then the full document | `retrieval`, `read_kb_document` |
+| `ask_agent` (opt-in), `get_agent_run` | A full agent turn, as the signed-in user; can create and change records | SPA chat pipeline |
+
+The read tools run the agent's own tool through an explicit `ToolRuntimeContext`, so access rules never drift from
+the agent.
+
+### `ask_agent`
+
+`ask_agent` runs one turn through the same pipeline as SPA chat (`_chat_with_agent_impl`), so the agent uses all of
+its tools, can write, spends budget, and records a normal conversation the user can open in the SPA. An admin must
+add it to the exposure's `enabled_tools`; the consent page then states that the agent will act as the user.
+
+- **Acts as the user.** With `ask_agent` enabled, the Auth0 login also requests `offline_access`, and the consent
+  step stores the user's Auth0 refresh token on the grant, encrypted with `ENCRYPTION_KEY`. Each run mints a fresh
+  Auth0 access token (audience = the Syncly API) from it, verifies it with the normal user verifier, checks it is the
+  grant's user and tenant, and passes it as the run's bearer. Syncly tools therefore reach the Syncly API with the
+  user's own token: their record permissions and their audit identity, exactly as in SPA chat. Auth0 rotation is
+  persisted; an Auth0 rejection drops the stored token and tells the user to reconnect. Revoking the grant clears
+  it (and `/oauth/revoke` also revokes it at Auth0). The MCP access token is still never forwarded.
+- **No duplicate turns.** Runs live in `agent_mcp_runs`, keyed by grant plus a hash of (conversation, message,
+  optional `request_id`). A retried or repeated identical call within 15 minutes returns the existing run instead of
+  starting another; the run id is also the chat `message_id`, so core's per-message dedupe agrees. A concurrent
+  duplicate is serialized by an advisory lock.
+- **Outlives one call.** The turn runs detached from the HTTP request. `ask_agent` waits up to 45 s; a slower turn
+  returns `status: running` and a `run_id`, and `get_agent_run` returns the recorded result from any API instance.
+  A run still `running` after 30 minutes is reported as interrupted.
+- **No approval prompts.** MCP clients cannot answer them mid-turn, so the turn runs non-interactive (a server-only
+  flag on the chat request that no JSON body can set) and steps that need approval are declined.
+
+## URLs
+
+Each exposure has an opaque `public_id` (`agx_` + 22 URL-safe characters) minted when it is created:
+
+```
+{AGENT_MCP_PUBLIC_BASE_URL}/mcp/x/{public_id}                                   MCP endpoint (stateless Streamable HTTP)
+{AGENT_MCP_PUBLIC_BASE_URL}/.well-known/oauth-protected-resource/mcp/x/{public_id}   RFC 9728 metadata
+```
+
+- One URL per agent, so a client can enable an agent per project (Claude Code `.mcp.json`, claude.ai per chat).
+- No tenant in the URL. The tenant comes from the verified access token. Built-in agent IDs repeat across tenants,
+  which is why the URL uses the exposure ID instead of the agent ID.
+- Unauthenticated requests never touch a database, so nothing reveals whether an exposure exists. After the token is
+  verified, a revoked grant or a disabled or re-created exposure is a 401 `invalid_token`, so the client re-authorizes
+  and the authorize page explains why; an agent the user can no longer load is a 404.
+- Reconfiguring an exposure keeps its URL; deleting and re-creating it mints a new one and invalidates every grant.
+
+## Authorization
+
+AgentFlow is the OAuth 2.1 authorization server for these URLs (issuer = `AGENT_MCP_PUBLIC_BASE_URL`). Claude
+requires each server URL's `resource` to match exactly, so every exposure needs its own token audience; minting
+those here keeps all per-agent state in the tenant database. Auth0 is only the upstream login and holds one
+first-party web client, nothing per agent.
+
+```
+Claude                 AgentFlow (/oauth)                                   Auth0 (Syncly tenant)
+ | POST /mcp/x/agx_… -> 401 WWW-Authenticate: resource_metadata=…
+ | GET PRM + /.well-known/oauth-authorization-server
+ | GET /oauth/authorize?client_id=<CIMD URL>&redirect_uri&code_challenge(S256)&resource&state
+ |                      validate client + redirect URI, sign transaction ticket, set binding cookie
+ |                      302 -> /authorize (audience = Syncly API, state = ticket) -------->| Universal Login
+ |                      <------------------------ /oauth/callback/auth0?code&state --------| post-login Action sets tenant claim
+ |                      exchange code, verify the Auth0 token with the normal user verifier,
+ |                      load the exposure in that tenant, check the user may use the agent
+ |                      consent page  [Allow] -> POST /oauth/consent -> grant row + one-time code
+ |<-------------------- 303 redirect_uri?code&state&iss
+ | POST /oauth/token (code + code_verifier) -> access token (15 min) + rotating refresh token
+```
+
+- **Clients:** Client ID Metadata Documents (Claude Code and claude.ai publish one), fetched with SSRF guards and
+  cached for 5 minutes. Stateless dynamic registration (`/oauth/register`) is kept for older clients; its client
+  names are shown as unverified. Redirect URIs must be registered by the client and allowed by policy: loopback on any
+  port, or an exact entry of `AGENT_MCP_ALLOWED_REDIRECT_URIS` (the Claude callbacks by default).
+- **Consent:** a per-client consent page is mandatory because one Auth0 client fronts every MCP client.
+  Transaction and consent tickets are short-lived (10 min) HS256 tickets bound to an HttpOnly browser cookie.
+- **Access tokens:** HS256 JWTs (`typ: at+jwt`) signed with `AGENT_MCP_TOKEN_SECRET`, `aud` = the exact MCP URL,
+  15 minutes. They carry the tenant, grant ID and an identity snapshot (sub, email, name, permissions). REST routes
+  never trust this issuer or algorithm, and the MCP bearer is never forwarded downstream.
+- **Refresh tokens and codes:** opaque `<tenant>.<random + HMAC>` values stored only as SHA-256 hashes in
+  `agent_mcp_grants`. Codes are single-use (60 s). Refresh tokens rotate; replaying a rotated one revokes the grant.
+- **Revocation:** every MCP request re-reads the exposure and grant in one query, so disabling an exposure, deleting
+  it, or revoking a grant (`/oauth/revoke`) takes effect on the next call.
+
+## Data
+
+Migration `0375_agent_mcp_exposures` creates three tenant tables and changes nothing else:
+
+- `agent_mcp_exposures`: `agent_id` (PK, FK agents), `public_id` (unique), `enabled`, `enabled_tools`,
+  `server_name`, `instructions`, audit columns.
+- `agent_mcp_grants`: one row per approved client connection: user snapshot, client, redirect URI, scope, hashed
+  code/refresh tokens, expiry, `revoked_at`, and the encrypted upstream Auth0 refresh token (only for `ask_agent`).
+- `agent_mcp_runs`: one row per `ask_agent` turn: grant, request key, conversation, status, recorded result.
+
+## Management API
+
+`GET|PUT|DELETE /api/v1/agents/{agent_id}/mcp-server` (tenant admins, audit-logged). The response includes the URL and a
+`claude mcp add --transport http <name> <url>` snippet.
+
+## Settings
+
+| Setting | Purpose |
+|---|---|
+| `AGENT_MCP_SERVER_ENABLED` | Mounts `/mcp/x`, `/oauth` and the well-known routes |
+| `AGENT_MCP_PUBLIC_BASE_URL` | Canonical origin; issuer and resource URLs are built from it, never from `Host` |
+| `AGENT_MCP_TOKEN_SECRET` | ≥ 32-byte HMAC key; rotating it invalidates all tokens |
+| `AGENT_MCP_AUTH0_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_AUDIENCE` | Upstream login client (Syncly API audience) |
+| `AGENT_MCP_ALLOWED_REDIRECT_URIS` | Exact non-loopback redirect URIs |
+| `AGENT_MCP_ALLOWED_ORIGINS` | Browser `Origin`s allowed on the MCP endpoint (DNS-rebinding guard) |
+| `AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS`, `AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS` | 900 s and 30 days by default |
+| `ENCRYPTION_KEY` (existing) | Required: encrypts stored upstream Auth0 refresh tokens |
+
+Infrastructure: `SynclyUS/infrastructure` creates the Auth0 login client (authorization code + rotating refresh
+tokens, 30-day idle / 90-day absolute) and the two secrets, and sets these values (enabled on dev-next, off on
+prod-next).
+
+## Not in this version
+
+- Xplor: startup fails if `AGENT_MCP_SERVER_ENABLED` is set on a scoped installation (`RUNTIME_SCOPE_PARTITIONING_ENABLED`
+  or a non-default runtime-auth / scope provider). Scoped runtime identity must come from the Xplor extension first.
+- SPA toggle, install snippets and a connected-apps list built on `agent_mcp_grants`.

@@ -1872,3 +1872,71 @@ async def test_eval_worker_does_not_separately_fail_job_if_atomic_run_failure_ra
         )
 
     evals.mark_failed.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failures,retry_after,dispatched,submissions,status",
+    [(1, 1, False, 2, "completed"), (3, 1, False, 3, "failed"), (1, 6, False, 1, "failed"), (1, 1, True, 1, "unknown")],
+    ids=["recovers", "exhausted", "ambiguous-lease", "dispatch-observed"],
+)
+async def test_candidate_coordination_recovery_preserves_attempt_and_never_replays_dispatch(
+    monkeypatch, failures, retry_after, dispatched, submissions, status
+):
+    principal = _user_principal()
+    attempt = _candidate_attempt()
+    run = _run(status="running", attempts=[attempt])
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=run))
+    monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=True))
+    monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", AsyncMock(return_value=False))
+    monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
+    monkeypatch.setattr(
+        evals.EvaluationRunService, "get_work_item_contexts", _work_item_context_loader([attempt], run.questions[0])
+    )
+    monkeypatch.setattr(evals, "save_results", AsyncMock())
+    record = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record)
+    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+    monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
+    armed = []
+
+    @contextmanager
+    def observe():
+        yield armed
+
+    monkeypatch.setattr(evals, "observe_provider_dispatch_attempts", observe)
+    monkeypatch.setattr(evals, "provider_charge_outstanding", AsyncMock(return_value=dispatched))
+    sleep = AsyncMock()
+    monkeypatch.setattr(evals.asyncio, "sleep", sleep)
+    calls = []
+
+    async def submit(**kwargs):
+        calls.append((kwargs["request"].message_id, kwargs["experiment_id"]))
+        if len(calls) <= failures:
+            if dispatched:
+                armed.append(
+                    ProviderDispatchAttempt(
+                        attempt_id=str(UUID(int=1)), tenant_id=principal.tenant_name, usage_event_key="candidate-charge"
+                    )
+                )
+            raise RequestLockUnavailable(retry_after_seconds=retry_after)
+        return {"conversation_id": "candidate-conversation", "assistant_message": "42", "run_status": "completed"}
+
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", submit)
+    await evals._execute_evaluation_run(
+        run_id=run.id,
+        current_user=principal,
+        pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
+        ownership=make_batch_job_ownership("job-1"),
+    )
+    assert calls == [(evals._turn_message_id(attempt.id, 1), attempt.id)] * submissions
+    assert [call.args for call in sleep.await_args_list] == [(retry_after,)] * (submissions - 1)
+    record.assert_awaited_once()
+    outcome = record.await_args.kwargs["outcome"]
+    assert outcome.status == status
+    if status == "completed":
+        assert outcome.candidate_answer == "42"
+        assert outcome.error_category is None
+    else:
+        assert outcome.error_category == "request_coordination"
+        assert outcome.failed_turn == 1
+        assert outcome.candidate_answer is None

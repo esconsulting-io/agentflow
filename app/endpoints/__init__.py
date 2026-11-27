@@ -12,6 +12,7 @@ from app.endpoints.admin import router as admin_router
 from app.endpoints.admin_scopes import router as admin_scopes_router, runtime_router as scopes_runtime_router
 from app.endpoints.agent_lab import router as agent_lab_router
 from app.endpoints.agent_lab_evaluations import router as agent_lab_evaluations_router
+from app.endpoints.agent_mcp_exposure import router as agent_mcp_exposure_router
 from app.endpoints.agents import router as agents_router
 from app.endpoints.artifact_types import router as artifact_types_router
 from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
@@ -64,6 +65,7 @@ __all__ = [
     "agent_lab_router",
     "agents_router",
     "agent_lab_evaluations_router",
+    "agent_mcp_exposure_router",
     "manifests_router",
     "meta_router",
     "memory_router",

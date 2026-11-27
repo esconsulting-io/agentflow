@@ -86,6 +86,82 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M94-private-candidate-writes-public-artifacts",
+        "framework/services/artifact_service.py",
+        "    if scope is None or not scope.writes_drafts:\n",
+        "    if scope is None or not scope.delegated:\n",
+        "A root candidate becomes public before reflection accepts it, reproducing the historical authoring policy.",
+        (
+            "tests/integration/test_agent_guardrail_turns.py::"
+            "test_artifact_writes_remain_private_until_accepted[False-reflection-pending-rejected-new]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M95-accepted-candidate-never-publishes-artifacts",
+        "framework/agents/agent.py",
+        "        if not turn_result.artifact_publications:\n",
+        "        if True or not turn_result.artifact_publications:\n",
+        "An accepted response points at a private artifact that the user cannot retrieve.",
+        (
+            "tests/integration/test_agent_guardrail_turns.py::"
+            "test_artifact_writes_remain_private_until_accepted[False-reflection-settled-accepted-new]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M91-rejected-artifact-aborts-remaining-cleanup",
+        "framework/streaming/artifact_middleware.py",
+        "        except Exception as e:  # noqa: BLE001\n",
+        "        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:\n",
+        "A database I/O failure leaves later rejected artifacts actionable because cleanup stops at the failed row.",
+        (
+            "tests/integration/test_rejected_artifact_cleanup.py::"
+            "test_rejected_artifact_cleanup_continues_after_database_io_failure[OSError-UPDATE]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M92-rejected-artifact-swallows-cancellation",
+        "framework/streaming/artifact_middleware.py",
+        "        except OperationCancelled:\n            raise\n",
+        "",
+        "Rejected artifact cleanup ignores an operation cancellation and continues changing later rows.",
+        (
+            "tests/integration/test_rejected_artifact_cleanup.py::"
+            "test_rejected_artifact_cleanup_propagates_cancellation[operation]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M103-oauth-refresh-outlives-redis-lease",
+        "framework/mcp/token_refresh.py",
+        "        await active.execute(\n"
+        '            text("SELECT pg_advisory_xact_lock(hashtext(:refresh_identity))"),\n'
+        '            {"refresh_identity": identity},\n'
+        "        )\n",
+        "",
+        "An expired lease permits duplicate token rotation; "
+        "the late invalid_grant disables the freshly saved credential.",
+        (
+            "tests/integration/test_oauth_refresh_ownership.py::"
+            "test_expired_refresh_lease_cannot_disable_a_successful_rotation",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M104-oauth-terminal-rejection-is-durable",
+        "framework/mcp/token_refresh.py",
+        "        except McpReauthRequiredError:\n            await active.commit()\n            raise\n",
+        "        except McpReauthRequiredError:\n            raise\n",
+        "A rejected OAuth grant remains active because raising the reauthorization error rolls back its status change.",
+        (
+            "tests/integration/test_oauth_refresh_ownership.py::"
+            "test_owned_refresh_transaction_persists_only_terminal_rejection",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M59-a2mdx-runtime-selection",
         "framework/artifacts/a2mdx_contract.py",
         'and not any(option["value"] == value for option in attributes["options"])',

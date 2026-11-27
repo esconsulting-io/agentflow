@@ -19,16 +19,25 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import cancellation as cancellation_endpoints
+from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
+from framework.artifacts.defaults import artifact_id_for
+from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.connection import get_database
+from framework.execution.root_turn import hold_root_turn
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.catalog import assign_agent_guardrail, create_guardrail
 from framework.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
 from framework.llm.response_formats import strict_json_schema
+from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import (
+    CLEAR_VERDICT,
     ChatHarness,
     GuardrailModel,
     block_verdict,
@@ -153,6 +162,130 @@ async def _assign_workspace_guardrail(
 
 async def _conversation(harness: ChatHarness, agent_id: str) -> str:
     return (await ConversationService.create_conversation(owner_user_id=harness.user_id, agent_id=agent_id)).id
+
+
+@pytest.mark.parametrize("revision", [False, True], ids=["new", "revision"])
+@pytest.mark.parametrize("accepted", [False, True], ids=["rejected", "accepted"])
+@pytest.mark.parametrize("checkpoint", ["pending", "settled"])
+@pytest.mark.parametrize("gate", ["reflection", "response_guardrail"])
+@pytest.mark.parametrize("forced_final", [False, True])
+async def test_artifact_writes_remain_private_until_accepted(
+    tenant, monkeypatch, revision, accepted, checkpoint, gate, forced_final
+):
+    before, pending, after = await artifact_publication_observation(
+        monkeypatch,
+        revision=revision,
+        outcome="accepted" if accepted else "rejected",
+        gate=gate,
+        forced_final=forced_final,
+    )
+    if checkpoint == "pending":
+        assert visible_artifacts(pending) == visible_artifacts(before)
+    if accepted:
+        assert len(after) == 1
+        assert after[0].content["content"] == "Unreviewed proposal."
+        assert after[0].state["stream_status"] == "complete"
+        if revision:
+            assert after[0].id == before[0].id
+    else:
+        assert visible_artifacts(after) == visible_artifacts(before)
+
+
+def visible_artifacts(artifacts):
+    return [(artifact.id, artifact.content, artifact.state) for artifact in artifacts]
+
+
+async def artifact_publication_observation(monkeypatch, *, revision, outcome, gate="reflection", forced_final=False):
+    accepted = outcome == "accepted"
+    main, _research = await bootstrapped_agents()
+    db = await get_database()
+    await attach_agent_resource_with_required_tools(
+        db, main.id, resource_type="artifact", resource_id=artifact_id_for("report")
+    )
+    artifact_id = "art_" + uuid4().hex
+    proposed = "<report><title>Plan</title><content>Unreviewed proposal.</content></report>"
+    llm = _TurnLLM(
+        proposed,
+        "The existing plan remains unchanged.",
+        delegate_first=forced_final,
+        reflections=(
+            {"outcome": "failed" if outcome == "rejected" else "passed", "critique": "Reject the proposed plan."},
+        ),
+    )
+    release = asyncio.Event()
+    if gate == "reflection":
+        llm.hold_reflection = release
+        started = llm.reflection_started
+        guardrail_model = GuardrailModel()
+    else:
+        guardrail_id = await _assign_workspace_guardrail(
+            main.id, monkeypatch, stage="response", execution_mode="blocking"
+        )
+        guardrail_model = _GatedGuardrailModel(release, CLEAR_VERDICT if accepted else block_verdict(guardrail_id))
+        started = guardrail_model.started
+    harness = ChatHarness(monkeypatch, llm, guardrail_model)
+    conversation_id = await _conversation(harness, main.id)
+    if revision:
+        original = await ArtifactService.create_artifact_with_context(
+            conversation_id=conversation_id,
+            artifact_type="report",
+            artifact_id=artifact_id,
+            content={"title": "Plan", "content": "Previously accepted plan."},
+            state={"stream_status": "complete"},
+            created_by_part_id="part_previous_plan",
+        )
+        root, child = f"call_root_{uuid4().hex}", f"call_child_{uuid4().hex}"
+        run = await ConversationService.create_run(
+            conversation_id=conversation_id, root_call_id=root, user_id=harness.user_id
+        )
+        async with hold_root_turn(tenant_id=harness.tenant, conversation_id=conversation_id, run_id=run.id) as lease:
+            with bind_root_turn(lease):
+                child_part = await ExecutionService.start_execution_part(
+                    call_id=child,
+                    conversation_id=conversation_id,
+                    tool_name="ResearchAgent",
+                    part_type="sub_agent_request",
+                    input_data={"message": "Revise the plan."},
+                    parent_call_id=root,
+                    root_call_id=root,
+                    seq=1,
+                    status="running",
+                )
+                with artifact_authoring_scope(ArtifactAuthoringScope(conversation_id, child, root)):
+                    draft = await ArtifactService.update_artifact_content_state_with_context(
+                        original.id,
+                        {"title": "Plan", "content": "Unreviewed proposal."},
+                        {"stream_status": "complete"},
+                        child,
+                        expected_content_hash=canonical_json_hash(original.content),
+                    )
+                assert draft is not None and draft.draft is not None
+                llm._answers[0] = f'<artifact ref="{draft.id}" />'
+                await ExecutionService.complete_execution_part(
+                    child_part.id, output_data={"artifact_ids": [draft.id]}, seq=2
+                )
+                await ConversationService.finalize_run(run.id, status="completed")
+    before = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    turn = asyncio.create_task(
+        harness.respond(
+            main.id,
+            _QUESTION,
+            conversation_id=conversation_id,
+            enable_reflection=gate == "reflection",
+            max_turns=1 if forced_final else 4,
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=10)
+        pending = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+        if outcome == "stopped":
+            await _stop(harness, conversation_id)
+    finally:
+        release.set()
+        await turn
+    after = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+
+    return before, pending, after
 
 
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "not_streamed"])
@@ -385,8 +518,8 @@ async def test_reflection_and_a_response_guardrail_judge_the_draft_together_and_
 
 
 async def _stop(harness: ChatHarness, conversation_id: str) -> None:
-    """Press Stop on the conversation's only run through the cancellation endpoint, as the authenticated owner."""
-    (run,) = await ConversationService.list_runs(conversation_id, limit=None)
+    runs = await ConversationService.list_runs(conversation_id, limit=None)
+    (run,) = [run for run in runs if run.status == "running"]
     set_full_context_fixture(None, harness.tenant, harness.user_id, auth_principal=harness.principal)
     app = FastAPI()
     app.include_router(cancellation_endpoints.router, prefix="/api/v1")
@@ -401,16 +534,26 @@ async def _stop(harness: ChatHarness, conversation_id: str) -> None:
     [("response_guardrail", False), ("reflection", False), ("reflection", True)],
     ids=["response_guardrail", "reflection", "reflection_streamed"],
 )
+@pytest.mark.parametrize("artifact", [False, True], ids=["text", "artifact"])
 async def test_a_stop_cancels_a_pending_response_check_at_once_and_the_run_ends_cancelled(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
     pending: str,
     stream: bool,
+    artifact: bool,
 ) -> None:
     """Fails when a stopped turn waits for its pending blocking response guardrail or reflection check to answer
     instead of cancelling it, publishes the draft, or ends as anything but cancelled."""
     main, _research = await bootstrapped_agents()
-    llm = _TurnLLM("A draft the user stopped.")
+    if artifact:
+        await attach_agent_resource_with_required_tools(
+            await get_database(), main.id, resource_type="artifact", resource_id=artifact_id_for("report")
+        )
+    llm = _TurnLLM(
+        "<report><title>Plan</title><content>A draft the user stopped.</content></report>"
+        if artifact
+        else "A draft the user stopped."
+    )
     if pending == "response_guardrail":
         await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
         guardrail_model = _GatedGuardrailModel(None)
@@ -434,6 +577,7 @@ async def test_a_stop_cancels_a_pending_response_check_at_once_and_the_run_ends_
     assert check_cancelled.is_set()
     assert "A draft the user stopped." not in json.dumps(received)
     assert await root_answers(conversation_id) == []
+    assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
     (run,) = await ConversationService.list_runs(conversation_id, limit=None)
     assert run.status == "cancelled"
 

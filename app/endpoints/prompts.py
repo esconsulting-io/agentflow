@@ -652,9 +652,14 @@ async def _preview_system_prompt_for_agent(
     http_request: Request | None = None,
     prospective_agent: AgentPromptPreviewDefinition | None = None,
     prospective_context_blocks: dict[str, str] | None = None,
+    is_tenant_admin: bool = True,
 ) -> SystemPromptPreviewResponse:
     """
     Preview the outbound LLM messages for an agent request.
+
+    ``is_tenant_admin`` is the authority the prompt renders with. The Prompt Builder routes are tenant-admin only; the
+    agent MCP ``get_prompt`` tool passes the caller's own authority, so admin-only knowledge bases stay out of a
+    non-admin's prompt.
 
     ``user_settings`` are the previewing user's settings with the principal's scoped runtime settings merged over
     them, as a chat turn reads them, so the preview resolves memory, timezone and personalization as chat does.
@@ -674,7 +679,7 @@ async def _preview_system_prompt_for_agent(
         set_resolved_request_tool_context(
             current_user=current_user,
             credentials=credentials,
-            is_tenant_admin=True,
+            is_tenant_admin=is_tenant_admin,
         )
         await bind_knowledge_base_scope_authority(http_request, current_user)
         settings_service = await get_settings_service()

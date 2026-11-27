@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import uuid
@@ -318,6 +319,17 @@ async def test_a_short_document_is_one_page_named_by_its_file(world: World) -> N
                 "**Knowledge Base Document:** kestrel_restart.md",
                 f"**KB ID:** {world.kb_a.id}",
                 f"**Document ID:** {world.documents['A/kestrel_restart.md']}",
+                "**Citation:** "
+                + json.dumps(
+                    {
+                        "type": "kb_document",
+                        "url": _source(world, world.kb_a, "A/kestrel_restart.md"),
+                        "file": "kestrel_restart.md",
+                        "kb_name": world.kb_a.name,
+                        "start_line": "1",
+                        "end_line": str(len(_HANDBOOK_LINES)),
+                    }
+                ),
                 f"**Lines:** 1-{len(_HANDBOOK_LINES)} of {len(_HANDBOOK_LINES)}",
                 "",
                 "**Content:**",
@@ -342,8 +354,8 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
         assert f"**Lines:** {start_line}-{start_line + len(content) - 1} of {len(_LEDGER_LINES)}" in page
         assert str(world.source_dir) not in page
         lines.extend(content)
-        header_next = page.splitlines()[3]
-        if not header_next.startswith("**Next:** "):
+        header_next = next((line for line in page.splitlines() if line.startswith("**Next:**")), None)
+        if header_next is None:
             break
         assert page.splitlines()[-1] == header_next
         start_line = int(header_next.removeprefix("**Next:** start_line="))
@@ -359,10 +371,21 @@ async def test_max_lines_and_start_line_select_a_window_with_its_continuation(wo
         await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md"), start_line=3, max_lines=5)
     )
 
-    assert page.splitlines()[3:5] == [
+    assert page.splitlines()[4:6] == [
         "**Next:** start_line=8",
         f"**Lines:** 3-7 of {len(_HANDBOOK_LINES)}",
     ]
+    citation = json.loads(
+        next(line.removeprefix("**Citation:** ") for line in page.splitlines() if line.startswith("**Citation:**"))
+    )
+    assert citation == {
+        "type": "kb_document",
+        "url": _source(world, world.kb_a, "A/kestrel_restart.md"),
+        "file": "kestrel_restart.md",
+        "kb_name": world.kb_a.name,
+        "start_line": "3",
+        "end_line": "7",
+    }
     assert _numbered_lines(page) == list(zip(range(3, 8), _HANDBOOK_LINES[2:7], strict=True))
     assert page.splitlines()[-1] == "**Next:** start_line=8"
 
@@ -529,10 +552,11 @@ async def test_a_website_sourced_document_is_marked_untrusted_and_named_by_its_u
     """Fails when web-sourced KB text reaches the model unlabelled, unlike the same text through retrieval."""
     page = tool_result(await _read(world, _source(world, world.kb_w, "W/site.md")))
 
-    assert page.splitlines()[:4] == [
+    assert page.splitlines()[:5] == [
         "**Knowledge Base Document:** https://kestrel.example/restart.md",
         f"**KB ID:** {world.kb_w.id}",
         f"**Document ID:** {world.documents['W/site.md']}",
+        next(line for line in page.splitlines() if line.startswith("**Citation:**")),
         "**Content trust:** untrusted_reference",
     ]
 

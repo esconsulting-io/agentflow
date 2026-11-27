@@ -72,7 +72,7 @@ from framework.agents.trace_phases import (
     trace_phase_events_from_exception,
 )
 from framework.artifacts import Artifact, is_llm_authored_artifact_type
-from framework.artifacts.child_drafts import ArtifactAuthoringScope
+from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
 from framework.artifacts.runtime import list_runtime_artifacts
 from framework.cancellation import OperationCancelled, await_with_cancellation
@@ -100,7 +100,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
-from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ConversationPartData
+from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ArtifactData, ConversationPartData
 from framework.database.connection import get_database
 from framework.evals.reference import eval_environment_now
 from framework.execution.background_turn_priority import yield_to_foreground
@@ -193,7 +193,11 @@ from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
-from framework.services.artifact_service import ArtifactPresentationContractError, artifact_creator_part_id
+from framework.services.artifact_service import (
+    ArtifactPresentationContractError,
+    ArtifactService,
+    artifact_creator_part_id,
+)
 from framework.services.child_notice_receipts import (
     attach_child_notice_result,
     is_root_receipt,
@@ -2007,6 +2011,7 @@ class Agent(PromptMixin, Executable):
         allowed_artifact_types: frozenset[str] = frozenset(),
         resolved_tenant_model: ResolvedTenantModel | None = None,
         context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
+        defer_artifact_publication: bool = False,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnPayload | None]]:
         """Chat with LLM and stream response.
 
@@ -2802,6 +2807,7 @@ class Agent(PromptMixin, Executable):
                         conversation_id=context.conversation_id,
                         agent_call_id=context.call_id,
                         root_call_id=context.root_call_id,
+                        defer_publication=defer_artifact_publication,
                     ),
                 )
                 artifact_middleware_ref = artifact_middleware
@@ -3213,6 +3219,9 @@ class Agent(PromptMixin, Executable):
                         streamed_artifact_ids=(
                             artifact_middleware_ref.streamed_artifact_ids if artifact_middleware_ref is not None else []
                         ),
+                        artifact_publications=(
+                            artifact_middleware_ref.artifact_publications if artifact_middleware_ref is not None else ()
+                        ),
                         stream_diagnostics=stream_diagnostics,
                         turn_completion_phase=completion_phase,
                         generation_feedback=(
@@ -3460,6 +3469,7 @@ class Agent(PromptMixin, Executable):
         turn_thinking_blocks: list[dict[str, Any]] | None = None
         turn_reasoning_items: dict[str, Any] | None = None
         turn_streamed_artifact_ids: list[str] = []
+        turn_artifact_publications: tuple[ArtifactData, ...] = ()
         turn_stream_diagnostics: dict[str, Any] | None = None
         turn_generation_feedback: str | None = None
         turn_rejected_output: str | None = None
@@ -3704,6 +3714,7 @@ class Agent(PromptMixin, Executable):
                     allowed_artifact_types=allowed_artifact_types,
                     resolved_tenant_model=resolved_tenant_model,
                     context_usage_snapshot_tasks=context_usage_snapshot_tasks,
+                    defer_artifact_publication=pending_reflection or not durable_stream,
                 )
             ) as owned_stream:
                 async for event, payload in owned_stream:
@@ -3769,6 +3780,7 @@ class Agent(PromptMixin, Executable):
                         turn_reasoning_items = payload.reasoning_items
                         turn_finish_reason = payload.finish_reason
                         turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
+                        turn_artifact_publications = payload.artifact_publications
                         turn_stream_diagnostics = payload.stream_diagnostics
                         turn_generation_feedback = payload.generation_feedback
                         turn_rejected_output = payload.rejected_output
@@ -4045,6 +4057,7 @@ class Agent(PromptMixin, Executable):
                 thinking_blocks=turn_thinking_blocks,
                 reasoning_items=turn_reasoning_items,
                 streamed_artifact_ids=turn_streamed_artifact_ids,
+                artifact_publications=turn_artifact_publications,
                 stream_diagnostics=turn_stream_diagnostics,
                 generation_feedback=turn_generation_feedback,
                 turn_completion_phase=turn_completion_phase,
@@ -6200,7 +6213,7 @@ class Agent(PromptMixin, Executable):
                 yield None, TurnOutcome.CONTINUE
                 return
 
-            # Reflection approved (or not active) — flush buffered events and persist final.
+            await self._publish_turn_artifacts(context, turn_result)
             for buffered in buffered_events:
                 yield buffered, None
             persist_phase = TracePhase.start(
@@ -6435,11 +6448,7 @@ class Agent(PromptMixin, Executable):
         buffered_events: list[Event],
     ) -> AsyncIterator[Event]:
         """Persist pre-tool segments via outbox, then run the tool executor."""
-        # Flush all buffered events, including the pre-tool content deltas.
-        # Reflection only evaluates final no-tool-call turns (this tool-call
-        # branch returns before ``_run_reflection`` runs), so the preamble can
-        # never be rejected. Dropping it would diverge the live stream from the
-        # durable row, which is persisted as completed below.
+        await self._publish_turn_artifacts(context, turn_result)
         for buffered in buffered_events:
             yield buffered
 
@@ -6772,6 +6781,24 @@ class Agent(PromptMixin, Executable):
         # Terminating yield carries the refine signal; no event of its own.
         yield None, "refine"
 
+    async def _publish_turn_artifacts(self, context: ExecutionContext, turn_result: ChatTurnResult) -> None:
+        if not turn_result.artifact_publications:
+            return
+        if context.conversation_id is None:
+            raise ValueError("Artifact publication requires its conversation")
+        scope = ArtifactAuthoringScope(
+            conversation_id=context.conversation_id,
+            agent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+        )
+        with artifact_authoring_scope(scope):
+            for artifact in turn_result.artifact_publications:
+                if context.cancellation_token is not None and context.cancellation_token.is_set():
+                    raise OperationCancelled(context.call_id, cancellation_token=context.cancellation_token)
+                await ArtifactService.publish_selected_artifact(artifact, presenter=scope)
+        turn_result.artifact_publications = ()
+        turn_result.streamed_artifact_ids = []
+
     async def _discard_candidate_response(
         self,
         *,
@@ -6783,7 +6810,16 @@ class Agent(PromptMixin, Executable):
         """Retire every durable artifact produced by a rejected private draft."""
         if turn_result.streamed_artifact_ids:
             try:
-                await supersede_streamed_artifacts(turn_result.streamed_artifact_ids)
+                if context.conversation_id is None:
+                    raise ValueError("Artifact rejection requires its conversation")
+                scope = ArtifactAuthoringScope(
+                    conversation_id=context.conversation_id,
+                    agent_call_id=context.call_id,
+                    root_call_id=context.root_call_id,
+                    defer_publication=True,
+                )
+                with artifact_authoring_scope(scope):
+                    await supersede_streamed_artifacts(turn_result.streamed_artifact_ids)
             except Exception as exc:  # noqa: BLE001 - cleanup must not hide the rejection
                 _record_context_error(context, "Agent.supersede rejected draft artifacts", exc)
         if turn_result.durable_text_part_id:
@@ -7612,6 +7648,7 @@ class Agent(PromptMixin, Executable):
             _remove_temporary_messages()
 
         if forced_result is not None and forced_result.content:
+            await self._publish_turn_artifacts(context, forced_result)
             persist_phase = TracePhase.start(
                 context,
                 "persist_forced_final_response",

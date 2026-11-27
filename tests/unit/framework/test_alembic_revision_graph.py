@@ -84,7 +84,10 @@ def test_core_pending_revisions_carry_each_declaration() -> None:
     assert [item for item in pending if item.revision == "0271_financial_projection_queue"] == [
         PendingRevision(revision="0271_financial_projection_queue", backward_compatible=False)
     ]
-    assert pending[-1] == PendingRevision(revision=core.head, backward_compatible=False)
+    assert [item for item in pending if item.revision == "0374_shared_alpha"] == [
+        PendingRevision(revision="0374_shared_alpha", backward_compatible=False)
+    ]
+    assert pending[-1] == PendingRevision(revision=core.head, backward_compatible=True)
     assert pending_revisions(core, [core.head]) == ()
 
 

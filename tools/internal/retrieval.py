@@ -162,6 +162,11 @@ async def _resolve_searchable_knowledge_bases(
     return _KnowledgeBaseResolution(knowledge_bases, load_failures, unresolved_ids)
 
 
+async def available_knowledge_bases_for_agent(agent_id: str) -> list[KnowledgeBase]:
+    """Knowledge bases ``agent_id`` may search for the bound principal, using the same policy as ``retrieval``."""
+    return (await _resolve_searchable_knowledge_bases(None, agent_id=agent_id)).knowledge_bases
+
+
 @tool(
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],

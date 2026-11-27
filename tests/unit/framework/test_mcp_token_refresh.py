@@ -206,6 +206,7 @@ class _FakeStore:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         store = self
+        monkeypatch.setattr(token_refresh, "_perform_refresh", token_refresh._refresh_credential_after_lock)
 
         async def _get_runtime_credential(*, server_id, credential_scope, user_id, session=None):  # noqa: ANN001
             return store.by_key.get((credential_scope, user_id))

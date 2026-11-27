@@ -22,6 +22,7 @@ from app.endpoints import (
     admin_scopes_router,
     agent_lab_evaluations_router,
     agent_lab_router,
+    agent_mcp_exposure_router,
     agents_router,
     artifact_types_router,
     attachments_router,
@@ -84,7 +85,7 @@ from app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_ma
 from app.middleware.tracing_middleware import TracingMiddleware
 from app.schemas.errors import ApiErrorEnvelope
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
-from config.settings import local_development_features_enabled
+from config.settings import local_development_features_enabled, settings
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.database.errors import DatabaseBusyError
@@ -755,6 +756,7 @@ _V1_ROUTERS = (
     agent_lab_router,
     agents_router,
     agent_lab_evaluations_router,
+    agent_mcp_exposure_router,
     approval_router,
     artifact_types_router,
     artifacts_router,
@@ -816,6 +818,17 @@ def _mount_routers() -> None:
         app.include_router(router, prefix="/api/v1")
     for router in _INTERNAL_ROUTERS:
         app.include_router(router)
+    if settings.AGENT_MCP_SERVER_ENABLED:
+        # Agent MCP servers and their OAuth authorization server live at the origin root (/mcp/x/..., /oauth/...,
+        # /.well-known/...) because MCP clients derive RFC 9728 / RFC 8414 metadata URLs from the resource URL.
+        from app.mcp_server.oauth.config import load_oauth_server_config
+        from app.mcp_server.oauth.routes import router as agent_mcp_oauth_router
+        from app.mcp_server.routes import router as agent_mcp_router
+
+        # Fail at startup, not on the first request, when the issuer, token secret, or Auth0 login is misconfigured.
+        load_oauth_server_config()
+        app.include_router(agent_mcp_router)
+        app.include_router(agent_mcp_oauth_router)
 
 
 _mount_routers()

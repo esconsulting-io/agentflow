@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import AsyncIterator
 import contextlib
 from contextlib import asynccontextmanager
 import os
@@ -82,6 +83,18 @@ def _enable_llmobs() -> None:
             data={"error_type": type(error).__name__},
             exc_info=True,
         )
+
+
+@asynccontextmanager
+async def _agent_mcp_server_lifespan() -> AsyncIterator[None]:
+    """Run the agent MCP transport task group only when agent MCP servers are enabled."""
+    if not settings.AGENT_MCP_SERVER_ENABLED:
+        yield
+        return
+    from app.mcp_server.server import agent_mcp_lifespan
+
+    async with agent_mcp_lifespan():
+        yield
 
 
 @asynccontextmanager
@@ -218,7 +231,8 @@ async def lifespan(app: FastAPI):
         from framework.budget.funder_runtime import start_funder_runtime
 
         await start_funder_runtime()
-        yield
+        async with _agent_mcp_server_lifespan():
+            yield
     finally:
         logger.info("Starting application shutdown cleanup...")
 

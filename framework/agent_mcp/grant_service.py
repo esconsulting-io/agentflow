@@ -1,0 +1,413 @@
+"""Persistence for OAuth grants issued for agent MCP servers (tenant ``agent_mcp_grants`` table).
+
+A grant is one user's consent for one client to use one exposed agent URL. It starts with a single-use authorization
+code and, once that code is redeemed, holds a rotating refresh token. Every function here runs against the tenant
+database the caller has already bound with ``set_current_tenant``, and each opens exactly one session.
+
+A redeemed code keeps its hash (with ``code_challenge`` cleared) so a replay is recognised and revokes the grant
+(RFC 6749 §4.1.2). A rotated refresh token is kept as ``previous_refresh_token_hash`` so presenting it again revokes
+the grant (OAuth 2.1 refresh-token rotation).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+import json
+from typing import Any
+import uuid
+
+from sqlalchemy import text as sa_text
+
+from framework.agent_mcp.exposure_service import AgentMcpExposure, _row_to_exposure
+from framework.agent_mcp.tokens import pkce_s256_matches
+from framework.database.connection import get_async_session
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+_GRANT_COLUMNS = (
+    "id",
+    "agent_id",
+    "public_id",
+    "user_id",
+    "user_email",
+    "user_name",
+    "user_permissions",
+    "client_id",
+    "client_name",
+    "redirect_uri",
+    "scope",
+    "refresh_expires_at",
+    "created_at",
+    "last_used_at",
+    "revoked_at",
+)
+_GRANT_SELECT = ", ".join(f"g.{column} AS g_{column}" for column in _GRANT_COLUMNS)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentMcpGrant:
+    id: str
+    agent_id: str
+    public_id: str
+    user_id: str
+    user_email: str | None
+    user_name: str | None
+    user_permissions: tuple[str, ...]
+    client_id: str
+    client_name: str | None
+    redirect_uri: str
+    scope: str
+    refresh_expires_at: datetime | None
+    created_at: datetime
+    last_used_at: datetime
+    revoked_at: datetime | None
+
+
+class GrantRejected(Exception):
+    """A code or refresh token cannot be exchanged. ``reason`` is for logs; clients only see ``invalid_grant``."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _row_to_grant(row: Any) -> AgentMcpGrant:
+    mapping = row._mapping
+    permissions = mapping["g_user_permissions"]
+    if not isinstance(permissions, list) or not all(isinstance(item, str) for item in permissions):
+        raise ValueError("agent_mcp_grants.user_permissions must be a JSON array of strings")
+    return AgentMcpGrant(
+        id=mapping["g_id"],
+        agent_id=mapping["g_agent_id"],
+        public_id=mapping["g_public_id"],
+        user_id=mapping["g_user_id"],
+        user_email=mapping["g_user_email"],
+        user_name=mapping["g_user_name"],
+        user_permissions=tuple(permissions),
+        client_id=mapping["g_client_id"],
+        client_name=mapping["g_client_name"],
+        redirect_uri=mapping["g_redirect_uri"],
+        scope=mapping["g_scope"],
+        refresh_expires_at=mapping["g_refresh_expires_at"],
+        created_at=mapping["g_created_at"],
+        last_used_at=mapping["g_last_used_at"],
+        revoked_at=mapping["g_revoked_at"],
+    )
+
+
+async def get_active_grant_for_exposure(
+    *, public_id: str, grant_id: str
+) -> tuple[AgentMcpExposure, AgentMcpGrant] | None:
+    """The enabled exposure at ``public_id`` and its unrevoked grant ``grant_id``, in one read-only query."""
+    async with get_async_session() as session:
+        result = await session.execute(
+            sa_text(
+                f"SELECT e.*, {_GRANT_SELECT} "  # nosec B608 - column list is a module constant
+                "FROM agent_mcp_grants g JOIN agent_mcp_exposures e ON e.agent_id = g.agent_id "
+                "WHERE g.id = :grant_id AND g.public_id = :public_id AND e.public_id = :public_id "
+                "AND e.enabled AND g.revoked_at IS NULL"
+            ),
+            {"grant_id": grant_id, "public_id": public_id},
+        )
+        row = result.first()
+    if row is None:
+        return None
+    return _row_to_exposure(row), _row_to_grant(row)
+
+
+async def get_enabled_exposure_by_public_id(public_id: str) -> AgentMcpExposure | None:
+    async with get_async_session() as session:
+        result = await session.execute(
+            sa_text("SELECT * FROM agent_mcp_exposures WHERE public_id = :public_id AND enabled"),
+            {"public_id": public_id},
+        )
+        row = result.first()
+    return _row_to_exposure(row) if row is not None else None
+
+
+async def create_grant_with_code(
+    *,
+    public_id: str,
+    agent_id: str,
+    user_id: str,
+    user_email: str | None,
+    user_name: str | None,
+    user_permissions: tuple[str, ...],
+    client_id: str,
+    client_name: str | None,
+    redirect_uri: str,
+    scope: str,
+    code_hash: str,
+    code_challenge: str,
+    code_ttl_seconds: int,
+    upstream_refresh_token_encrypted: str | None = None,
+) -> str | None:
+    """Insert a grant holding a fresh authorization code.
+
+    The insert only happens while ``agent_id`` is still enabled at ``public_id``, so consent cannot outlive a
+    disable or re-create that raced it. Returns the grant id, or ``None`` when the exposure no longer matches.
+    """
+    async with get_async_session() as session, session.begin():
+        result = await session.execute(
+            sa_text(
+                "INSERT INTO agent_mcp_grants "
+                "(id, agent_id, public_id, user_id, user_email, user_name, user_permissions, client_id, client_name, "
+                "redirect_uri, scope, code_hash, code_challenge, code_expires_at, upstream_refresh_token_encrypted) "
+                "SELECT :id, e.agent_id, e.public_id, :user_id, :user_email, :user_name, "
+                "CAST(:user_permissions AS jsonb), :client_id, :client_name, :redirect_uri, :scope, :code_hash, "
+                ":code_challenge, now() + make_interval(secs => CAST(:code_ttl_seconds AS integer)), "
+                ":upstream_refresh_token_encrypted "
+                "FROM agent_mcp_exposures e "
+                "WHERE e.agent_id = :agent_id AND e.public_id = :public_id AND e.enabled "
+                "RETURNING id"
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "agent_id": agent_id,
+                "public_id": public_id,
+                "user_id": user_id,
+                "user_email": user_email,
+                "user_name": user_name,
+                "user_permissions": json.dumps(list(user_permissions)),
+                "client_id": client_id,
+                "client_name": client_name,
+                "redirect_uri": redirect_uri,
+                "scope": scope,
+                "code_hash": code_hash,
+                "code_challenge": code_challenge,
+                "code_ttl_seconds": code_ttl_seconds,
+                "upstream_refresh_token_encrypted": upstream_refresh_token_encrypted,
+            },
+        )
+        row = result.first()
+    return str(row._mapping["id"]) if row is not None else None
+
+
+_LOCK_GRANT_WITH_EXPOSURE = (
+    f"SELECT {_GRANT_SELECT}, g.code_challenge AS g_code_challenge, "  # nosec B608 - column list is a module constant
+    "g.code_expires_at AS g_code_expires_at, g.refresh_token_hash AS g_refresh_token_hash, "
+    "e.enabled AS exposure_enabled, e.public_id AS exposure_public_id, now() AS db_now "
+    "FROM agent_mcp_grants g JOIN agent_mcp_exposures e ON e.agent_id = g.agent_id "
+)
+
+
+async def redeem_authorization_code(
+    *,
+    code_hash: str,
+    client_id: str,
+    redirect_uri: str,
+    public_id: str | None,
+    code_verifier: str,
+    refresh_token_hash: str,
+    refresh_ttl_seconds: int,
+) -> AgentMcpGrant:
+    """Exchange an authorization code for the grant's first refresh token, in one transaction.
+
+    ``public_id`` is the resource the client named, or ``None`` when it sent none. The code is consumed whatever
+    the outcome. A replayed code, or any mismatch (client, redirect URI, resource,
+    PKCE, expiry, exposure), revokes the grant. Raises ``GrantRejected`` on every failure.
+    """
+    async with get_async_session() as session, session.begin():
+        result = await session.execute(
+            sa_text(_LOCK_GRANT_WITH_EXPOSURE + "WHERE g.code_hash = :code_hash FOR UPDATE OF g"),
+            {"code_hash": code_hash},
+        )
+        row = result.first()
+        if row is None:
+            raise GrantRejected("unknown authorization code")
+        mapping = row._mapping
+        grant = _row_to_grant(row)
+
+        reason: str | None = None
+        if mapping["g_code_challenge"] is None:
+            reason = "authorization code replayed"
+        elif grant.revoked_at is not None:
+            reason = "grant revoked"
+        elif mapping["g_code_expires_at"] is None or mapping["g_code_expires_at"] <= mapping["db_now"]:
+            reason = "authorization code expired"
+        elif grant.client_id != client_id:
+            reason = "client_id mismatch"
+        elif grant.redirect_uri != redirect_uri:
+            reason = "redirect_uri mismatch"
+        elif public_id is not None and grant.public_id != public_id:
+            reason = "resource mismatch"
+        elif not mapping["exposure_enabled"] or mapping["exposure_public_id"] != grant.public_id:
+            reason = "exposure disabled or re-created"
+        elif not pkce_s256_matches(verifier=code_verifier, challenge=mapping["g_code_challenge"]):
+            reason = "PKCE verification failed"
+
+        if reason is None:
+            updated = await session.execute(
+                sa_text(
+                    "UPDATE agent_mcp_grants g SET code_challenge = NULL, code_expires_at = NULL, "
+                    "refresh_token_hash = :refresh_token_hash, previous_refresh_token_hash = NULL, "
+                    "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "
+                    "last_used_at = now() "
+                    f"WHERE g.id = :id RETURNING {_GRANT_SELECT}"  # nosec B608 - column list is a module constant
+                ),
+                {"id": grant.id, "refresh_token_hash": refresh_token_hash, "refresh_ttl_seconds": refresh_ttl_seconds},
+            )
+            return _row_to_grant(updated.one())
+
+        await session.execute(
+            sa_text(
+                "UPDATE agent_mcp_grants SET code_challenge = NULL, code_expires_at = NULL, "
+                "revoked_at = COALESCE(revoked_at, now()), upstream_refresh_token_encrypted = NULL WHERE id = :id"
+            ),
+            {"id": grant.id},
+        )
+    # Raise only after the transaction commits: raising inside ``session.begin()`` would roll back the revocation.
+    logger.warning(
+        f"Agent MCP authorization code rejected: {reason}",
+        event="agent_mcp.oauth.code_rejected",
+        data={"grant_id": grant.id, "reason": reason},
+    )
+    raise GrantRejected(reason)
+
+
+async def rotate_refresh_token(
+    *,
+    refresh_token_hash: str,
+    client_id: str,
+    public_id: str | None,
+    new_refresh_token_hash: str,
+    refresh_ttl_seconds: int,
+) -> AgentMcpGrant:
+    """Rotate a refresh token, re-checking that the grant's exposure is still enabled at the same URL.
+
+    ``public_id`` is the resource the client asked for, or ``None`` when it sent none. Presenting an already
+    rotated token, a token for another client, or a token whose exposure was disabled or re-created revokes the
+    grant. Raises ``GrantRejected`` on every failure.
+    """
+    async with get_async_session() as session, session.begin():
+        result = await session.execute(
+            sa_text(
+                _LOCK_GRANT_WITH_EXPOSURE
+                + "WHERE g.refresh_token_hash = :hash OR g.previous_refresh_token_hash = :hash "
+                "FOR UPDATE OF g"
+            ),
+            {"hash": refresh_token_hash},
+        )
+        row = result.first()
+        if row is None:
+            raise GrantRejected("unknown refresh token")
+        mapping = row._mapping
+        grant = _row_to_grant(row)
+
+        reason: str | None = None
+        revoke = True
+        if grant.revoked_at is not None:
+            reason = "grant revoked"
+        elif mapping["g_refresh_token_hash"] != refresh_token_hash:
+            reason = "rotated refresh token reused"
+        elif grant.refresh_expires_at is None or grant.refresh_expires_at <= mapping["db_now"]:
+            reason = "refresh token expired"
+        elif grant.client_id != client_id:
+            reason = "client_id mismatch"
+        elif not mapping["exposure_enabled"] or mapping["exposure_public_id"] != grant.public_id:
+            reason = "exposure disabled or re-created"
+        elif public_id is not None and public_id != grant.public_id:
+            reason = "resource mismatch"
+            revoke = False
+
+        if reason is None:
+            updated = await session.execute(
+                sa_text(
+                    "UPDATE agent_mcp_grants g SET previous_refresh_token_hash = g.refresh_token_hash, "
+                    "refresh_token_hash = :new_hash, "
+                    "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "
+                    "last_used_at = now() "
+                    f"WHERE g.id = :id RETURNING {_GRANT_SELECT}"  # nosec B608 - column list is a module constant
+                ),
+                {"id": grant.id, "new_hash": new_refresh_token_hash, "refresh_ttl_seconds": refresh_ttl_seconds},
+            )
+            return _row_to_grant(updated.one())
+
+        if revoke:
+            await session.execute(
+                sa_text(
+                    "UPDATE agent_mcp_grants SET revoked_at = COALESCE(revoked_at, now()), "
+                    "upstream_refresh_token_encrypted = NULL WHERE id = :id"
+                ),
+                {"id": grant.id},
+            )
+    # Raise only after the transaction commits: raising inside ``session.begin()`` would roll back the revocation.
+    logger.warning(
+        f"Agent MCP refresh token rejected: {reason}",
+        event="agent_mcp.oauth.refresh_rejected",
+        data={"grant_id": grant.id, "reason": reason, "revoked": revoke},
+    )
+    raise GrantRejected(reason)
+
+
+@dataclass(frozen=True, slots=True)
+class RevokedGrant:
+    grant_id: str
+    # The stored upstream credential as it was before revocation cleared it, so the caller can end the Auth0 session.
+    upstream_refresh_token_encrypted: str | None
+
+
+_REVOKE_RETURNING_OLD_UPSTREAM = (
+    "WITH target AS (SELECT id, upstream_refresh_token_encrypted AS upstream FROM agent_mcp_grants "
+    "WHERE {where} AND revoked_at IS NULL FOR UPDATE) "
+    "UPDATE agent_mcp_grants g SET revoked_at = now(), upstream_refresh_token_encrypted = NULL "
+    "FROM target WHERE g.id = target.id RETURNING g.id AS id, target.upstream AS upstream"
+)
+
+
+async def _revoke_where(where: str, params: dict[str, Any]) -> RevokedGrant | None:
+    async with get_async_session() as session, session.begin():
+        result = await session.execute(
+            sa_text(_REVOKE_RETURNING_OLD_UPSTREAM.format(where=where)),  # nosec B608 - fixed module predicates
+            params,
+        )
+        row = result.first()
+    if row is None:
+        return None
+    return RevokedGrant(grant_id=str(row._mapping["id"]), upstream_refresh_token_encrypted=row._mapping["upstream"])
+
+
+async def revoke_grant_by_refresh_token(*, refresh_token_hash: str, client_id: str) -> RevokedGrant | None:
+    """RFC 7009 revocation by refresh token (current or rotated). Only the owning client may revoke."""
+    return await _revoke_where(
+        "(refresh_token_hash = :hash OR previous_refresh_token_hash = :hash) AND client_id = :client_id",
+        {"hash": refresh_token_hash, "client_id": client_id},
+    )
+
+
+async def revoke_grant(*, grant_id: str, client_id: str) -> RevokedGrant | None:
+    """Revoke a grant by id (RFC 7009 revocation of an access token). Only the owning client may revoke."""
+    return await _revoke_where(
+        "id = :grant_id AND client_id = :client_id", {"grant_id": grant_id, "client_id": client_id}
+    )
+
+
+async def get_upstream_refresh_token(grant_id: str) -> str | None:
+    """The encrypted Auth0 refresh token of an unrevoked grant, or ``None``."""
+    async with get_async_session() as session:
+        result = await session.execute(
+            sa_text(
+                "SELECT upstream_refresh_token_encrypted FROM agent_mcp_grants "
+                "WHERE id = :grant_id AND revoked_at IS NULL"
+            ),
+            {"grant_id": grant_id},
+        )
+        row = result.first()
+    return row._mapping["upstream_refresh_token_encrypted"] if row is not None else None
+
+
+async def replace_upstream_refresh_token(*, grant_id: str, expected: str, replacement: str | None) -> bool:
+    """Compare-and-swap the stored upstream token (Auth0 rotation, or clearing one Auth0 rejected)."""
+    async with get_async_session() as session, session.begin():
+        result = await session.execute(
+            sa_text(
+                "UPDATE agent_mcp_grants SET upstream_refresh_token_encrypted = :replacement "
+                "WHERE id = :grant_id AND revoked_at IS NULL AND upstream_refresh_token_encrypted = :expected "
+                "RETURNING id"
+            ),
+            {"grant_id": grant_id, "expected": expected, "replacement": replacement},
+        )
+        swapped = result.first() is not None
+    return swapped

@@ -211,6 +211,7 @@ make db-shell     # psql shell
 | `app/endpoints/tenant_settings.py` | Tenant-level brand asset URLs consumed by the brand skill and KB templates |
 | `app/endpoints/document_viewer.py` | Canonical document viewer for KB documents and uploaded attachments |
 | `app/endpoints/artifact_action_routes.py` | Specialized artifact action routes (podcast_episode) |
+| `app/mcp_server/` | Agent-as-MCP-server (`/mcp/x/{public_id}`, gated by `AGENT_MCP_SERVER_ENABLED`); read tools plus opt-in `ask_agent` run as the user via their stored Auth0 session (`delegation.py`); AgentFlow is the OAuth server (`oauth/`), Auth0 only the upstream login |
 | `framework/artifacts/follow_up.py` | Hidden root-agent follow-up trigger for `EventAction(triggers_follow_up=True)` |
 | `framework/artifacts/html_safety.py` | Sandbox-contract validation for `html_canvas` / `motion_html_canvas` artifacts |
 | `framework/services/root_agent_follow_up_service.py` | Shared root-agent follow-up helper (deterministic seed, idempotent re-run) |

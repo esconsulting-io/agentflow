@@ -14,7 +14,7 @@ from uuid import UUID
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))
 
-_TLC_SHA256 = "fdffef247f563ef6edbfd44958d2a82db79e7564e07cb673262d896353fa6713"
+_TLC_SHA256 = "67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928"
 
 
 async def rejected_responses_release() -> bool:

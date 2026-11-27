@@ -15,6 +15,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictStr,
     ValidationError,
@@ -960,6 +961,10 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     # Hard-breaking: reject unknown fields at the API boundary.
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
+
+    # Server-only: set by in-process callers whose client cannot answer approval or question prompts mid-turn
+    # (agent MCP ``ask_agent``). A private attribute, so no JSON body can set it.
+    _non_interactive_client: bool = PrivateAttr(default=False)
 
     @field_validator("retrieval_mode", mode="before")
     @classmethod

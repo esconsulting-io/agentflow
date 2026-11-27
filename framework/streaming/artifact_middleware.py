@@ -339,10 +339,6 @@ ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
     "error": {"error"},
     "cancelled": {"cancelled"},
 }
-# Stream statuses an artifact must NOT linger in to be a real, user-facing
-# record. ``framework.services.artifact_review_markers`` mirrors this set as
-# its review-marker suppression gate: an artifact in one of these states is
-# never projected as an actionable draft.
 TERMINAL_UNUSABLE_STREAM_STATUS = "error"
 ARTIFACT_PERSISTENCE_FAILURE_REASON = "artifact_persistence_failed"
 ARTIFACT_CONTENT_FAILURE_REASON = "artifact_content_invalid"
@@ -354,20 +350,6 @@ class ArtifactFinalizationError(RuntimeError):
 
 
 async def supersede_streamed_artifacts(artifact_ids: list[str]) -> None:
-    """Drive each given artifact row to a terminal ``error`` status.
-
-    Used when reflection rejects a buffered draft: the rows the draft
-    persisted while streaming were never delivered to the user, so they must
-    not linger as real/in-progress records. Driving them to ``error`` reuses
-    the same review-marker suppression gate the cancel / idle-timeout rescue
-    path relies on (``artifact_review_markers._UNUSABLE_STREAM_STATUSES``), so
-    a rejected draft's artifacts are never projected as actionable.
-
-    The middleware's ``complete -> complete`` transition lock does not apply:
-    that lock constrains the middleware's own emission, and the rejected
-    draft's middleware is already finished. Best-effort per row — one failure
-    must not abort the others or the refine turn.
-    """
     for artifact_id in artifact_ids:
         try:
             artifact = await ArtifactService.get_artifact(artifact_id)
@@ -380,7 +362,9 @@ async def supersede_streamed_artifacts(artifact_ids: list[str]) -> None:
                 artifact_id=artifact_id,
                 state=terminal_artifact_state(artifact.artifact_type, TERMINAL_UNUSABLE_STREAM_STATUS),
             )
-        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
+        except OperationCancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
             logger.warning(
                 f"Failed to supersede rejected-draft artifact {artifact_id}: {e}",
                 exc_info=True,
@@ -460,12 +444,9 @@ class ArtifactMiddleware:
         self.tag_type: str | None = None  # The current tag type being buffered
         self.tag_start: str | None = None  # The opening tag string
         self.active_artifact_id: str | None = None  # Existing/new artifact id for streaming artifacts
-        # Every artifact id this stream created or wrote content to. Reflection
-        # buffers a draft and discards it on rejection; the artifact rows the
-        # draft persisted would otherwise survive as records the user never
-        # saw. The reject path walks this set and drives each row terminal.
-        # Insertion-ordered (dict keys) so supersede is deterministic.
         self._streamed_artifact_ids: dict[str, None] = {}
+        self._artifact_publications: dict[str, ArtifactData] = {}
+        self._artifact_public_ids: dict[str, str] = {}
         self.artifact_execution_marked = False  # Whether "executing" state has been persisted
         self.last_emitted_artifact_marker: str | None = None
         self.last_partial_renderable_unit_count = 0
@@ -608,7 +589,7 @@ class ArtifactMiddleware:
 
         payload = artifact_result_delta_payload(
             artifact=artifact,
-            artifact_id=artifact_id,
+            artifact_id=self._artifact_public_ids.get(artifact_id, artifact_id),
             artifact_type=artifact_type,
             content=content,
             state=state,
@@ -1030,12 +1011,26 @@ class ArtifactMiddleware:
 
         if ids_to_fetch:
             presented_ids = list(ids_to_fetch)
-            if self.authoring_scope is not None:
+            if self.authoring_scope is not None and self.authoring_scope.defer_publication:
+                selected = [
+                    await ArtifactService.select_artifact_for_presentation(art_id, presenter=self.authoring_scope)
+                    for art_id in ids_to_fetch
+                ]
+                results = []
+                for artifact in selected:
+                    if artifact is not None and ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+                        artifact = None
+                    if artifact is not None:
+                        self._select_artifact_publication(artifact)
+                    results.append((artifact, False))
+            elif self.authoring_scope is not None:
                 presented_ids = [
                     await ArtifactService.present_artifact(art_id, presenter=self.authoring_scope)
                     for art_id in ids_to_fetch
                 ]
-            results = await asyncio.gather(*(self._get_reusable_artifact(art_id) for art_id in presented_ids))
+                results = await asyncio.gather(*(self._get_reusable_artifact(art_id) for art_id in presented_ids))
+            else:
+                results = await asyncio.gather(*(self._get_reusable_artifact(art_id) for art_id in presented_ids))
             for art_id, (artifact, can_create_with_id) in zip(ids_to_fetch, results, strict=True):
                 if artifact is None:
                     reason = "does not exist" if can_create_with_id else "is not reusable in this conversation"
@@ -2161,6 +2156,7 @@ class ArtifactMiddleware:
     ) -> str:
         if not artifact_type or not artifact_id:
             raise ValueError("artifact_type and artifact_id are required for artifact markers")
+        artifact_id = self._artifact_public_ids.get(artifact_id, artifact_id)
 
         normalized_status = self._normalize_stream_status(stream_status)
         failure_attribute = f' failure_reason="{html.escape(failure_reason, quote=True)}"' if failure_reason else ""
@@ -2319,7 +2315,7 @@ class ArtifactMiddleware:
         if not self.active_artifact_id or not self.tag_type:
             return
         payload = artifact_progress_payload(
-            artifact_id=self.active_artifact_id,
+            artifact_id=self._artifact_public_ids.get(self.active_artifact_id, self.active_artifact_id),
             name=self.tag_type,
             artifact_default=artifact_default,
             index=index,
@@ -2330,10 +2326,24 @@ class ArtifactMiddleware:
     def _terminal_artifact_state(self, name: str, stream_status: str) -> dict[str, Any]:
         return terminal_artifact_state(name, stream_status)
 
-    def _track_streamed_artifact(self, artifact_id: str) -> None:
-        """Record an artifact id this stream persisted, for reject cleanup."""
-        if artifact_id:
-            self._streamed_artifact_ids[artifact_id] = None
+    def _track_streamed_artifact(self, artifact: ArtifactData) -> None:
+        self._streamed_artifact_ids[artifact.id] = None
+        self._remember_artifact_public_id(artifact)
+
+    def _remember_artifact_public_id(self, artifact: ArtifactData) -> None:
+        scope = self.authoring_scope
+        if scope is not None and scope.defer_publication and not scope.delegated and artifact.draft is not None:
+            self._artifact_public_ids[artifact.id] = artifact.draft.of_artifact_id or artifact.id
+
+    def _select_artifact_publication(self, artifact: ArtifactData) -> None:
+        scope = self.authoring_scope
+        if scope is not None and scope.defer_publication and artifact.draft is not None:
+            self._artifact_publications[artifact.id] = artifact.model_copy(deep=True)
+            self._remember_artifact_public_id(artifact)
+
+    @property
+    def artifact_publications(self) -> tuple[ArtifactData, ...]:
+        return tuple(self._artifact_publications.values())
 
     async def _persist_partial_artifact_update(
         self,
@@ -2601,13 +2611,18 @@ class ArtifactMiddleware:
 
         terminal_stream_status = self._validate_stream_status_transition("complete")
         terminal_state = self._terminal_artifact_state(artifact_type, "complete")
-        await ArtifactService.update_artifact_content_state_with_context(
+        artifact = await ArtifactService.update_artifact_content_state_with_context(
             artifact_id=artifact_id,
             content=content,
             state=terminal_state,
             updated_by_part_id=self.message_id,
             validate_content=False,
         )
+        if artifact is None:
+            raise ArtifactFinalizationError(
+                f"Active streaming artifact {artifact_id!r} disappeared during finalization"
+            )
+        self._select_artifact_publication(artifact)
         self._queue_artifact_result_delta(
             artifact_id=artifact_id,
             artifact_type=artifact_type,
@@ -2772,7 +2787,7 @@ class ArtifactMiddleware:
 
         self._assert_stream_status_transition("in_progress")
         self.active_artifact_id = artifact.id
-        self._track_streamed_artifact(artifact.id)
+        self._track_streamed_artifact(artifact)
         if self._artifact_uses_progress_stream(artifact_default):
             self._queue_artifact_progress(artifact_default=artifact_default, index=0)
         raw_artifact_content = getattr(artifact, "content", {})
@@ -2832,6 +2847,7 @@ class ArtifactMiddleware:
                 write_context=write_context,
             )
             if artifact:
+                self._select_artifact_publication(artifact)
                 persisted_content = artifact.content if isinstance(artifact.content, dict) else content
                 persisted_state = artifact.state if isinstance(artifact.state, dict) else terminal_state
                 has_renderable_payload, _ = self._compute_artifact_render_meta(
@@ -2901,7 +2917,8 @@ class ArtifactMiddleware:
         )
         if stream_status_to_commit is not None:
             self.current_artifact_stream_status = stream_status_to_commit
-        self._track_streamed_artifact(artifact.id)
+        self._track_streamed_artifact(artifact)
+        self._select_artifact_publication(artifact)
 
         persisted_content = artifact.content if isinstance(artifact.content, dict) else content
         has_renderable_payload, _ = self._compute_artifact_render_meta(

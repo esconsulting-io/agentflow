@@ -2096,6 +2096,7 @@ async def _prepare_agent_chat_run(
         principal_kind=current_user.principal_kind,
         automated=automated_turn,
         origin_type=conversation_origin_type,
+        requested_interactive=False if request._non_interactive_client else None,
     )
     request_context.origin_type = conversation_origin_type
     request_context.history_windowed = history_windowed

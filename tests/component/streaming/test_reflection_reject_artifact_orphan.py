@@ -1,25 +1,4 @@
-"""Reflection-rejected drafts must not orphan persisted artifact rows.
-
-When ``will_reflect`` is on, the draft turn streams through the real
-``ArtifactMiddleware``, which persists artifact rows *immediately* as the
-``<report>`` tag opens/closes. The report's client-facing events are
-buffered and discarded if reflection rejects the draft — but the artifact
-rows it wrote were not. That leaves a persisted artifact for content the
-user never received.
-
-These tests drive the real agent turn loop + real ``ArtifactMiddleware``
-(via a fake LLM stream) against a stateful in-memory ``ArtifactService``,
-and assert the persisted artifact's terminal ``stream_status``:
-
-- reject  -> ``error`` (excluded from the ``needs_review`` marker gate,
-  ``artifact_review_markers._UNUSABLE_STREAM_STATUSES`` — never an
-  actionable draft the user can see/act on)
-- accept  -> ``complete`` (a real reviewable artifact; no regression)
-- no reflection -> ``complete`` (path unchanged)
-- cancel mid-draft-with-artifact under ``will_reflect`` -> the supersede
-  path is never entered (reflection never ran), so the artifact is rescued
-  into the terminal ``cancelled`` state instead of remaining reviewable.
-"""
+"""Rejected and cancelled candidate artifacts stay private and terminal; accepted artifacts become public."""
 
 from __future__ import annotations
 
@@ -34,6 +13,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.agent import Agent
+from framework.artifacts.child_drafts import ArtifactAuthoringScope, current_artifact_authoring_scope
+from framework.database.base import ArtifactData, ArtifactDraftData
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
@@ -78,11 +59,12 @@ class _FakeArtifactStore:
     """
 
     def __init__(self) -> None:
-        self.artifacts: dict[str, SimpleNamespace] = {}
+        self.artifacts: dict[str, ArtifactData] = {}
         self._counter = 0
 
-    def _row(self, artifact_id: str, artifact_type: str, content: dict, state: dict) -> SimpleNamespace:
-        return SimpleNamespace(
+    def _row(self, artifact_id: str, artifact_type: str, content: dict, state: dict) -> ArtifactData:
+        scope = current_artifact_authoring_scope()
+        return ArtifactData(
             id=artifact_id,
             conversation_id="conv_reflect_orphan",
             artifact_type=artifact_type,
@@ -90,6 +72,11 @@ class _FakeArtifactStore:
             state=state,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
+            draft=(
+                ArtifactDraftData(owner_call_id=scope.agent_call_id, publisher_call_id=None)
+                if scope is not None and scope.writes_drafts
+                else None
+            ),
         )
 
     async def create_artifact(
@@ -102,18 +89,23 @@ class _FakeArtifactStore:
         artifact_id: str | None = None,
         state: dict | None = None,
         validate_content: bool = True,  # noqa: ARG002
-    ) -> SimpleNamespace:
+    ) -> ArtifactData:
         self._counter += 1
         aid = artifact_id or f"art_fake_{self._counter:03d}"
         row = self._row(aid, artifact_type, dict(content), dict(state or {}))
         self.artifacts[aid] = row
         return row
 
-    async def create_artifact_with_context(self, **kwargs: Any) -> SimpleNamespace:
+    async def create_artifact_with_context(self, **kwargs: Any) -> ArtifactData:
         return await self.create_artifact(**kwargs)
 
-    async def get_artifact(self, artifact_id: str) -> SimpleNamespace | None:
+    async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
         return self.artifacts.get(artifact_id)
+
+    async def publish_selected_artifact(self, artifact: ArtifactData, *, presenter: ArtifactAuthoringScope) -> str:
+        assert not presenter.defer_publication
+        self.artifacts[artifact.id].draft = None
+        return artifact.id
 
     async def update_artifact_content(
         self,
@@ -124,7 +116,7 @@ class _FakeArtifactStore:
         expected_version: int | None = None,  # noqa: ARG002
         validate_content: bool = True,  # noqa: ARG002
         bump_conversation_activity: bool = True,  # noqa: ARG002
-    ) -> SimpleNamespace | None:
+    ) -> ArtifactData | None:
         row = self.artifacts.get(artifact_id)
         if row is None:
             return None
@@ -141,7 +133,7 @@ class _FakeArtifactStore:
         updated_by_part_id: str,
         validate_content: bool = True,
         write_context: bool = True,  # noqa: ARG002
-    ) -> SimpleNamespace | None:
+    ) -> ArtifactData | None:
         row = await self.update_artifact_content(
             artifact_id=artifact_id,
             content=content,
@@ -153,7 +145,7 @@ class _FakeArtifactStore:
         await self.update_artifact_state(artifact_id, state)
         return row
 
-    async def update_artifact_state(self, artifact_id: str, state: dict) -> SimpleNamespace | None:
+    async def update_artifact_state(self, artifact_id: str, state: dict) -> ArtifactData | None:
         row = self.artifacts.get(artifact_id)
         if row is None:
             return None
@@ -164,7 +156,7 @@ class _FakeArtifactStore:
     def is_internal_artifact_type(self, artifact_type: str) -> bool:  # noqa: ARG002
         return False
 
-    def sole_artifact(self) -> SimpleNamespace:
+    def sole_artifact(self) -> ArtifactData:
         assert len(self.artifacts) == 1, f"expected exactly one artifact, got {list(self.artifacts)}"
         return next(iter(self.artifacts.values()))
 
@@ -287,6 +279,10 @@ def fake_store(monkeypatch) -> _FakeArtifactStore:
         "framework.streaming.artifact_middleware.ArtifactService.is_internal_artifact_type",
         store.is_internal_artifact_type,
     )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.publish_selected_artifact",
+        store.publish_selected_artifact,
+    )
     return store
 
 
@@ -376,6 +372,7 @@ async def test_rejected_draft_artifact_is_not_left_user_visible(fake_store):
     # which is exactly the state the needs_review projection refuses to
     # surface as an actionable draft.
     artifact = fake_store.sole_artifact()
+    assert artifact.draft is not None
     assert artifact.state.get("stream_status") == "error", (
         f"rejected-draft artifact must be terminal-error, got state={artifact.state}"
     )
@@ -406,6 +403,7 @@ async def test_accepted_draft_artifact_is_persisted_complete(fake_store):
     events = await _run(agent)
 
     artifact = fake_store.sole_artifact()
+    assert artifact.draft is None
     assert artifact.state.get("stream_status") == "complete", (
         f"accepted-draft artifact must be complete, got state={artifact.state}"
     )
@@ -521,5 +519,6 @@ async def test_cancel_mid_draft_under_reflection_does_not_introduce_orphan(fake_
     # still marks the in-flight artifact terminal and non-reviewable.
     assert agent._reflect_outcomes == [(True, "")], "reflect() must not have been consumed — cancel precedes reflection"
     artifact = fake_store.sole_artifact()
+    assert artifact.draft is not None
     assert artifact.state.get("stream_status") == "cancelled"
     assert artifact.state.get("failure_reason", "").startswith("stream_exception: OperationCancelled")

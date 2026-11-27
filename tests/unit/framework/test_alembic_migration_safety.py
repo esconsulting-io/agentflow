@@ -297,3 +297,41 @@ def test_trace_phase_downgrade_rejects_conversation_part_data_loss(monkeypatch: 
         migration.downgrade()
 
     assert fake_op.destructive_calls == []
+
+
+class _RecordingOp:
+    """Records every schema operation a migration issues, by operation and target table."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def execute(self, statement: object) -> None:
+        self.calls.append(("execute", str(statement)))
+
+    def create_table(self, name: str, *_args: object, **_kwargs: object) -> None:
+        self.calls.append(("create_table", name))
+
+    def create_index(self, _name: str, table_name: str, *_args: object, **_kwargs: object) -> None:
+        self.calls.append(("create_index", table_name))
+
+    def __getattr__(self, name: str) -> Any:
+        return lambda *args, **_kwargs: self.calls.append((name, str(args[1] if len(args) > 1 else args[0])))
+
+
+def test_agent_mcp_migration_only_creates_its_own_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = _migration("0375_agent_mcp_exposures")
+    fake_op = _RecordingOp()
+    monkeypatch.setattr(migration, "op", fake_op)
+
+    migration.upgrade()
+
+    assert fake_op.calls == [
+        ("execute", "SET LOCAL lock_timeout = '5s'"),
+        ("create_table", "agent_mcp_exposures"),
+        ("create_table", "agent_mcp_grants"),
+        ("create_index", "agent_mcp_grants"),
+        ("create_index", "agent_mcp_grants"),
+        ("create_index", "agent_mcp_grants"),
+        ("create_table", "agent_mcp_runs"),
+        ("create_index", "agent_mcp_runs"),
+    ]

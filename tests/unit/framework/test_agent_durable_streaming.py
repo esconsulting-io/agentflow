@@ -1240,6 +1240,7 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
 
         def __init__(self, *_args, **_kwargs):
             self._buffer = ""
+            self.artifact_publications = ()
             self.generation_feedback = None
             self.rejected_output = None
 
@@ -1262,7 +1263,6 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
 
         @property
         def streamed_artifact_ids(self) -> list[str]:
-            # Passthrough persists no artifact rows.
             return []
 
     agent = Agent(

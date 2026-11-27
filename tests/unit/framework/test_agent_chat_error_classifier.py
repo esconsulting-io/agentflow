@@ -635,3 +635,24 @@ def test_classifies_evaluation_run_and_user_cap_refusals() -> None:
     assert user_cap["user_message"] == (
         "Your monthly AI budget has been reached. Contact an admin to request an increased budget."
     )
+
+
+@pytest.mark.parametrize("transported", [False, True])
+def test_coordination_unavailability_keeps_retry_delay_and_specific_category(transported):
+    from framework.execution.request_lock import RequestLockUnavailable
+
+    exc = RequestLockUnavailable(retry_after_seconds=60)
+    result = classify_agent_chat_error(
+        **(
+            {"error_type": type(exc).__name__, "error_message": str(exc), "retry_after_seconds": 60}
+            if transported
+            else {"exc": exc}
+        )
+    )
+    assert result == {
+        "error_source": "agentflow",
+        "error_category": "request_coordination",
+        "retryable": True,
+        "user_message": "Request coordination is temporarily unavailable. Retry shortly.",
+        "retry_after_seconds": 60,
+    }

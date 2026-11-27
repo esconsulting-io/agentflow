@@ -27,6 +27,35 @@ jobs:
     name: maintenance / model and historical counterexamples
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
+      REDIS_URL: redis://localhost:6379/1
+      OPENAI_API_KEY: dummy-openai-key-for-testing
+      AWS_EC2_METADATA_DISABLED: "true"
+      CI_FAIL_ON_SKIP: "1"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -47,6 +76,20 @@ jobs:
         run: curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar --output "$RUNNER_TEMP/tla2tools.jar"
       - name: Check production policy and reproduce past bugs
         run: uv run python scripts/verify_maintenance_model.py --jar "$RUNNER_TEMP/tla2tools.jar" --check-replays
+      - name: Verify private artifact publication against real chat and PostgreSQL
+        env:
+          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
+          REDIS_URL: redis://localhost:6379/0
+          BUDGET_TEST_REDIS_URL: redis://localhost:6379/0
+          PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
+          OPENAI_API_KEY: dummy-openai-key-for-testing
+          AWS_EC2_METADATA_DISABLED: 'true'
+          CI_FAIL_ON_SKIP: '1'
+          ARTIFACT_PUBLICATION_TLC_JAR: ${{ runner.temp }}/tla2tools.jar
+        run: uv run pytest tests/integration/verify_artifact_publication.py -q -s
+
+      - name: Check OAuth refresh ownership and replay expired-lease rotation
+        run: OAUTH_REFRESH_TLC_JAR="$RUNNER_TEMP/tla2tools.jar" uv run pytest tests/integration/verify_oauth_refresh.py -q -s --no-cov
 
   migration-base-freshness:
     if: github.event_name == 'pull_request'
@@ -275,6 +318,8 @@ jobs:
 
       - name: Check first-party import layering
         run: python scripts/check_import_layering.py
+      - name: Retain identified security tests
+        run: python scripts/check_protected_tests.py
 
       - name: Determine changed Python files
         id: changed-python

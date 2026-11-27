@@ -32,6 +32,7 @@ AgentChatErrorCategory = Literal[
     "provider_timeout",
     "provider_unavailable",
     "request_cancelled",
+    "request_coordination",
     "request_too_large",
     "required_context",
     "response_format",
@@ -267,6 +268,7 @@ def _default_retryable(category: str) -> bool:
         "response_format",
         "generation_failed",
         "required_context",
+        "request_coordination",
     }
 
 
@@ -327,6 +329,8 @@ def _category_from_error(
         return "model_policy"
     if error_type in _CHARGE_UNKNOWN_ERROR_TYPES:
         return "charge_unknown"
+    if error_type == "RequestLockUnavailable":
+        return "request_coordination"
     if error_type == "PromptConfigReadTimeout":
         return "required_context"
     if error_type == "HistoryBudgetExceeded":
@@ -461,6 +465,10 @@ def classify_agent_chat_error(
         result["user_message"] = (
             "Your monthly AI budget has been reached. Contact an admin to request an increased budget."
         )
+    elif effective_error_type == "RequestLockUnavailable":
+        if retry_after_seconds is None and exc is not None:
+            retry_after_seconds = getattr(exc, "retry_after_seconds", None)
+        result["user_message"] = "Request coordination is temporarily unavailable. Retry shortly."
     elif effective_error_type == "PromptConfigReadTimeout":
         result["user_message"] = PROMPT_CONFIG_UNAVAILABLE_MESSAGE
         if retry_after_seconds is None:

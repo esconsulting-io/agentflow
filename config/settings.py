@@ -680,6 +680,26 @@ class Settings(BaseSettings):
     AUTH_SERVICE_AUDIENCE: str | None = None
     AUTH_SERVICE_JWKS_URL: str | None = None
     AUTH_SERVICE_ALGORITHMS: Annotated[list[str], NoDecode] = ["RS256"]
+    # Agent-as-MCP-server: each opted-in agent is served at {AGENT_MCP_PUBLIC_BASE_URL}/mcp/x/{public_id}.
+    # AgentFlow is the OAuth authorization server for those URLs (issuer = AGENT_MCP_PUBLIC_BASE_URL) and signs
+    # its own audience-bound access tokens; Auth0 (AGENT_MCP_AUTH0_*) is only the upstream user login.
+    AGENT_MCP_SERVER_ENABLED: bool = False
+    AGENT_MCP_PUBLIC_BASE_URL: str | None = None
+    # HMAC key (>= 32 bytes) for MCP access tokens and signed OAuth transaction state. Rotate to revoke everything.
+    AGENT_MCP_TOKEN_SECRET: str | None = None
+    # Upstream login: a first-party Auth0 web client whose tokens carry the AgentFlow tenant claim.
+    AGENT_MCP_AUTH0_ISSUER: str | None = None
+    AGENT_MCP_AUTH0_CLIENT_ID: str | None = None
+    AGENT_MCP_AUTH0_CLIENT_SECRET: str | None = None
+    AGENT_MCP_AUTH0_AUDIENCE: str | None = None
+    # Exact non-loopback redirect URIs public MCP clients may use. Loopback (http://localhost|127.0.0.1, any port)
+    # is always allowed for native clients such as Claude Code.
+    AGENT_MCP_ALLOWED_REDIRECT_URIS: str = (
+        "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
+    )
+    AGENT_MCP_ALLOWED_ORIGINS: str = ""
+    AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS: int = 900
+    AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS: int = 30 * 24 * 3600
     AGENTFLOW_RUNTIME_SESSION_SECRET: str | None = None
     AGENTFLOW_RUNTIME_SESSION_ISSUER: str | None = None
     AGENTFLOW_RUNTIME_SESSION_AUDIENCE: str | None = None

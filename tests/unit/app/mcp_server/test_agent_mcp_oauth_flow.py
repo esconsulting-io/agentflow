@@ -1,0 +1,471 @@
+"""HTTP contract of the agent MCP authorization server: the full browser flow plus its CSRF / redirect guards.
+
+Ownership boundaries replaced here: the Auth0 token endpoint (``httpx`` mock transport), Auth0 token verification
+(``resolve_upstream_user``), the exposure/agent lookups, and grant persistence (an in-memory store with the same
+contract; the persistence decisions themselves are covered in ``test_agent_mcp_oauth_grants.py``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+import html
+import re
+from types import SimpleNamespace
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi import FastAPI
+import httpx
+import pytest
+
+from app.mcp_server.oauth import routes, upstream
+from app.mcp_server.oauth.upstream import UpstreamUser
+from framework.agent_mcp.grant_service import AgentMcpGrant, GrantRejected
+from framework.agent_mcp.tokens import new_opaque_token, pkce_s256_challenge, verify_access_token
+from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
+    AUTH0_ISSUER,
+    BASE_URL,
+    CLAUDE_CALLBACK,
+    OTHER_PUBLIC_ID,
+    PUBLIC_ID,
+    RESOURCE,
+    TENANT,
+)
+
+VERIFIER = "x" * 64
+LOOPBACK_REDIRECT = "http://localhost:4567/callback"
+
+
+@dataclass
+class _Store:
+    """In-memory stand-in for grant persistence, keyed by token hashes exactly like the real table."""
+
+    by_code: dict[str, dict[str, Any]] = field(default_factory=dict)
+    by_refresh: dict[str, AgentMcpGrant] = field(default_factory=dict)
+    created: int = 0
+
+    async def create_grant_with_code(self, **kwargs: Any) -> str | None:
+        self.created += 1
+        self.by_code[kwargs["code_hash"]] = kwargs
+        return f"grant-{self.created}"
+
+    async def redeem_authorization_code(self, **kwargs: Any) -> AgentMcpGrant:
+        record = self.by_code.pop(kwargs["code_hash"], None)
+        if record is None or record["code_challenge"] != pkce_s256_challenge(kwargs["code_verifier"]):
+            raise GrantRejected("rejected")
+        if (record["client_id"], record["redirect_uri"]) != (kwargs["client_id"], kwargs["redirect_uri"]):
+            raise GrantRejected("rejected")
+        now = datetime.now(UTC)
+        grant = AgentMcpGrant(
+            id=f"grant-{self.created}",
+            agent_id=record["agent_id"],
+            public_id=record["public_id"],
+            user_id=record["user_id"],
+            user_email=record["user_email"],
+            user_name=record["user_name"],
+            user_permissions=record["user_permissions"],
+            client_id=record["client_id"],
+            client_name=record["client_name"],
+            redirect_uri=record["redirect_uri"],
+            scope=record["scope"],
+            refresh_expires_at=now + timedelta(hours=1),
+            created_at=now,
+            last_used_at=now,
+            revoked_at=None,
+        )
+        self.by_refresh[kwargs["refresh_token_hash"]] = grant
+        return grant
+
+    async def rotate_refresh_token(self, **kwargs: Any) -> AgentMcpGrant:
+        grant = self.by_refresh.pop(kwargs["refresh_token_hash"], None)
+        if grant is None or grant.client_id != kwargs["client_id"]:
+            raise GrantRejected("rejected")
+        self.by_refresh[kwargs["new_refresh_token_hash"]] = grant
+        return grant
+
+
+@dataclass
+class _World:
+    store: _Store
+    auth0_exchanges: list[dict[str, list[str]]] = field(default_factory=list)
+    agent_accessible: bool = True
+    enabled_tools: tuple[str, ...] = ("get_prompt",)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    state = _World(store=_Store())
+
+    def auth0_token_endpoint(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == f"{AUTH0_ISSUER}oauth/token"
+        state.auth0_exchanges.append(parse_qs(request.content.decode()))
+        return httpx.Response(
+            200,
+            json={"access_token": "auth0-access-token", "refresh_token": "auth0-refresh-token", "token_type": "Bearer"},
+        )
+
+    async def resolve_user(_config: Any, tokens: Any) -> UpstreamUser:
+        assert tokens.access_token == "auth0-access-token"
+        return UpstreamUser(
+            principal=SimpleNamespace(),
+            subject="auth0|user-1",
+            tenant=TENANT,
+            email="user@acme.test",
+            name="User One",
+            permissions=("agents:read",),
+        )
+
+    async def exposure_by_public_id(public_id: str) -> Any:
+        return (
+            SimpleNamespace(agent_id="agent-1", public_id=public_id, enabled_tools=state.enabled_tools)
+            if public_id == PUBLIC_ID
+            else None
+        )
+
+    async def agent_name(principal: Any, agent_id: str) -> str | None:
+        return "Sales Agent" if state.agent_accessible and agent_id == "agent-1" else None
+
+    monkeypatch.setattr(upstream, "_auth0_transport", httpx.MockTransport(auth0_token_endpoint))
+    monkeypatch.setattr(routes, "resolve_upstream_user", resolve_user)
+    monkeypatch.setattr(routes, "get_enabled_exposure_by_public_id", exposure_by_public_id)
+    monkeypatch.setattr(routes, "_agent_name_if_accessible", agent_name)
+    monkeypatch.setattr(routes, "create_grant_with_code", state.store.create_grant_with_code)
+    monkeypatch.setattr(routes, "redeem_authorization_code", state.store.redeem_authorization_code)
+    monkeypatch.setattr(routes, "rotate_refresh_token", state.store.rotate_refresh_token)
+    return state
+
+
+def _browser() -> httpx.AsyncClient:
+    app = FastAPI()
+    app.include_router(routes.router)
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE_URL)
+
+
+async def _register(browser: httpx.AsyncClient) -> str:
+    response = await browser.post(
+        "/oauth/register", json={"client_name": "Test Client", "redirect_uris": ["http://localhost/callback"]}
+    )
+    assert response.status_code == 201
+    return response.json()["client_id"]
+
+
+def _authorize_params(client_id: str, **overrides: str | None) -> dict[str, str]:
+    params: dict[str, str | None] = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": LOOPBACK_REDIRECT,
+        "state": "client-state",
+        "code_challenge": pkce_s256_challenge(VERIFIER),
+        "code_challenge_method": "S256",
+        "scope": "agentflow:mcp offline_access",
+        "resource": RESOURCE,
+    }
+    params.update(overrides)
+    return {key: value for key, value in params.items() if value is not None}
+
+
+def _query(location: str) -> dict[str, str]:
+    return {key: values[0] for key, values in parse_qs(urlsplit(location).query).items()}
+
+
+def _consent_ticket(page: str) -> str:
+    match = re.search(r'name="ticket" value="([^"]+)"', page)
+    assert match is not None
+    return html.unescape(match.group(1))
+
+
+async def _approve(browser: httpx.AsyncClient, client_id: str) -> str:
+    """Walk authorize -> Auth0 -> consent and return the authorization code sent to the client."""
+    started = await browser.get("/oauth/authorize", params=_authorize_params(client_id))
+    callback = await browser.get(
+        "/oauth/callback/auth0", params={"code": "auth0-code", "state": _query(started.headers["location"])["state"]}
+    )
+    approved = await browser.post(
+        "/oauth/consent", data={"ticket": _consent_ticket(callback.text), "decision": "approve"}
+    )
+    assert approved.status_code == 303
+    return _query(approved.headers["location"])["code"]
+
+
+async def test_metadata_advertises_what_claude_needs_to_use_cimd_and_pkce(world: _World) -> None:
+    async with _browser() as browser:
+        response = await browser.get("/.well-known/oauth-authorization-server")
+
+    body = response.json()
+    assert body["issuer"] == BASE_URL
+    assert body["authorization_endpoint"] == f"{BASE_URL}/oauth/authorize"
+    assert body["token_endpoint"] == f"{BASE_URL}/oauth/token"
+    assert body["client_id_metadata_document_supported"] is True
+    assert body["token_endpoint_auth_methods_supported"] == ["none"]
+    assert body["code_challenge_methods_supported"] == ["S256"]
+    assert body["scopes_supported"] == ["agentflow:mcp", "offline_access"]
+
+
+async def test_full_flow_issues_resource_bound_tokens_and_rotating_refresh(world: _World) -> None:
+    async with _browser() as browser:
+        client_id = await _register(browser)
+
+        started = await browser.get("/oauth/authorize", params=_authorize_params(client_id))
+        assert started.status_code == 302
+        assert started.headers["location"].startswith(f"{AUTH0_ISSUER}authorize?")
+        cookie = started.headers["set-cookie"]
+        assert "HttpOnly" in cookie and "Secure" in cookie and "Path=/oauth" in cookie and "SameSite=lax" in cookie
+
+        callback = await browser.get(
+            "/oauth/callback/auth0",
+            params={"code": "auth0-code", "state": _query(started.headers["location"])["state"]},
+        )
+        assert callback.status_code == 200
+        assert "Sales Agent" in callback.text and "an application on this computer" in callback.text
+        assert "frame-ancestors 'none'" in callback.headers["content-security-policy"]
+        # Browsers send ``Origin: null`` on a form POST from a ``no-referrer`` page, which the consent check rejects.
+        assert callback.headers["referrer-policy"] == "same-origin"
+        assert world.auth0_exchanges[0]["code"] == ["auth0-code"]
+        assert world.auth0_exchanges[0]["redirect_uri"] == [f"{BASE_URL}/oauth/callback/auth0"]
+
+        approved = await browser.post(
+            "/oauth/consent", data={"ticket": _consent_ticket(callback.text), "decision": "approve"}
+        )
+        assert approved.status_code == 303
+        location = approved.headers["location"]
+        assert location.startswith(LOOPBACK_REDIRECT + "?")
+        returned = _query(location)
+        assert (returned["state"], returned["iss"]) == ("client-state", BASE_URL)
+
+        exchanged = await browser.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": returned["code"],
+                "redirect_uri": LOOPBACK_REDIRECT,
+                "client_id": client_id,
+                "code_verifier": VERIFIER,
+                "resource": RESOURCE,
+            },
+        )
+        assert exchanged.status_code == 200
+        assert exchanged.headers["cache-control"] == "no-store"
+        tokens = exchanged.json()
+        assert tokens["token_type"] == "Bearer"
+        assert tokens["scope"] == "agentflow:mcp offline_access"
+        claims = verify_access_token(tokens["access_token"], resource=RESOURCE)
+        assert (claims.subject, claims.tenant, claims.public_id, claims.client_id) == (
+            "auth0|user-1",
+            TENANT,
+            PUBLIC_ID,
+            client_id,
+        )
+        assert claims.permissions == ("agents:read",)
+
+        refreshed = await browser.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": client_id},
+        )
+        assert refreshed.status_code == 200
+        assert refreshed.json()["refresh_token"] != tokens["refresh_token"]
+
+
+@pytest.mark.parametrize(
+    "redirect_uri",
+    [
+        pytest.param("https://evil.test/callback", id="outside-policy"),
+        pytest.param(CLAUDE_CALLBACK, id="allowed-but-not-registered-by-client"),
+        pytest.param("http://localhost:4567/other", id="loopback-other-path"),
+    ],
+)
+async def test_unregistered_redirect_uri_gets_an_error_page_never_a_redirect(world: _World, redirect_uri: str) -> None:
+    async with _browser() as browser:
+        client_id = await _register(browser)
+        response = await browser.get("/oauth/authorize", params=_authorize_params(client_id, redirect_uri=redirect_uri))
+
+    assert response.status_code == 400
+    assert "location" not in response.headers
+    assert "not registered" in response.text
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"resource": f"{BASE_URL}/mcp/x/not-a-public-id"}, "invalid_target"),
+        ({"resource": f"https://other.test/mcp/x/{PUBLIC_ID}"}, "invalid_target"),
+        ({"resource": None}, "invalid_target"),
+        ({"code_challenge_method": "plain"}, "invalid_request"),
+        ({"code_challenge": None}, "invalid_request"),
+        ({"scope": "agentflow:mcp admin"}, "invalid_scope"),
+        ({"response_type": "token"}, "unsupported_response_type"),
+    ],
+)
+async def test_invalid_authorization_requests_are_returned_to_the_validated_redirect(
+    world: _World, overrides: dict[str, str | None], error: str
+) -> None:
+    async with _browser() as browser:
+        client_id = await _register(browser)
+        response = await browser.get("/oauth/authorize", params=_authorize_params(client_id, **overrides))
+
+    assert response.status_code == 302
+    location = response.headers["location"]
+    assert location.startswith(LOOPBACK_REDIRECT + "?")
+    assert (_query(location)["error"], _query(location)["state"]) == (error, "client-state")
+
+
+async def test_callback_in_a_browser_without_the_binding_cookie_is_refused(world: _World) -> None:
+    async with _browser() as victim, _browser() as attacker:
+        client_id = await _register(attacker)
+        started = await attacker.get("/oauth/authorize", params=_authorize_params(client_id))
+        # Login CSRF: the attacker's state is replayed in the victim's browser.
+        response = await victim.get(
+            "/oauth/callback/auth0",
+            params={"code": "auth0-code", "state": _query(started.headers["location"])["state"]},
+        )
+
+    assert response.status_code == 403
+    assert "different browser" in response.text
+    assert world.auth0_exchanges == []
+
+
+async def test_consent_post_without_the_binding_cookie_creates_no_grant(world: _World) -> None:
+    async with _browser() as browser, _browser() as cross_site:
+        client_id = await _register(browser)
+        started = await browser.get("/oauth/authorize", params=_authorize_params(client_id))
+        callback = await browser.get(
+            "/oauth/callback/auth0",
+            params={"code": "auth0-code", "state": _query(started.headers["location"])["state"]},
+        )
+        response = await cross_site.post(
+            "/oauth/consent", data={"ticket": _consent_ticket(callback.text), "decision": "approve"}
+        )
+
+    assert response.status_code == 403
+    assert world.store.created == 0
+
+
+async def test_user_who_cannot_use_the_agent_is_denied_before_consent(world: _World) -> None:
+    world.agent_accessible = False
+    async with _browser() as browser:
+        client_id = await _register(browser)
+        started = await browser.get("/oauth/authorize", params=_authorize_params(client_id))
+        response = await browser.get(
+            "/oauth/callback/auth0",
+            params={"code": "auth0-code", "state": _query(started.headers["location"])["state"]},
+        )
+
+    assert response.status_code == 302
+    assert _query(response.headers["location"])["error"] == "access_denied"
+    assert world.store.created == 0
+
+
+async def test_code_is_single_use_and_bound_to_the_pkce_verifier(world: _World) -> None:
+    async with _browser() as browser:
+        client_id = await _register(browser)
+        code = await _approve(browser, client_id)
+        exchange = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": LOOPBACK_REDIRECT,
+            "client_id": client_id,
+            "resource": RESOURCE,
+        }
+
+        wrong_verifier = await browser.post("/oauth/token", data={**exchange, "code_verifier": "y" * 64})
+        replay = await browser.post("/oauth/token", data={**exchange, "code_verifier": VERIFIER})
+
+    assert (wrong_verifier.status_code, wrong_verifier.json()["error"]) == (400, "invalid_grant")
+    assert (replay.status_code, replay.json()["error"]) == (400, "invalid_grant")
+
+
+@pytest.mark.parametrize(
+    ("data", "status_code", "error"),
+    [
+        (
+            {"grant_type": "authorization_code", "code": "", "client_secret": "s"},
+            401,
+            "invalid_client",
+        ),
+        ({"grant_type": "password", "client_id": "c"}, 400, "unsupported_grant_type"),
+        (
+            {"grant_type": "refresh_token", "client_id": "c", "refresh_token": "acme.forged", "resource": RESOURCE},
+            400,
+            "invalid_grant",
+        ),
+        (
+            {"grant_type": "refresh_token", "client_id": "c", "refresh_token": "x", "resource": f"{BASE_URL}/other"},
+            400,
+            "invalid_target",
+        ),
+    ],
+)
+async def test_token_endpoint_rejects_malformed_requests_at_the_boundary(
+    world: _World, data: dict[str, str], status_code: int, error: str
+) -> None:
+    async with _browser() as browser:
+        response = await browser.post("/oauth/token", data=data)
+
+    assert (response.status_code, response.json()["error"]) == (status_code, error)
+
+
+async def test_code_minted_for_another_tenant_prefix_never_reaches_a_database(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bound_tenants: list[str] = []
+    monkeypatch.setattr(routes, "set_current_tenant", bound_tenants.append)
+    forged = "globex." + new_opaque_token(TENANT).partition(".")[2]
+    async with _browser() as browser:
+        response = await browser.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": forged,
+                "redirect_uri": LOOPBACK_REDIRECT,
+                "client_id": "c",
+                "code_verifier": VERIFIER,
+            },
+        )
+
+    assert response.json()["error"] == "invalid_grant"
+    assert bound_tenants == []
+
+
+async def test_registration_refuses_redirects_outside_policy(world: _World) -> None:
+    async with _browser() as browser:
+        response = await browser.post("/oauth/register", json={"redirect_uris": ["https://evil.test/callback"]})
+
+    assert (response.status_code, response.json()["error"]) == (400, "invalid_redirect_uri")
+
+
+async def test_unexposed_resource_is_denied_after_login(world: _World) -> None:
+    async with _browser() as browser:
+        client_id = await _register(browser)
+        started = await browser.get(
+            "/oauth/authorize", params=_authorize_params(client_id, resource=f"{BASE_URL}/mcp/x/{OTHER_PUBLIC_ID}")
+        )
+        response = await browser.get(
+            "/oauth/callback/auth0",
+            params={"code": "auth0-code", "state": _query(started.headers["location"])["state"]},
+        )
+
+    assert _query(response.headers["location"])["error"] == "access_denied"
+
+
+async def test_auth0_session_is_kept_encrypted_only_for_exposures_that_allow_ask_agent(world: _World) -> None:
+    from framework.utils.encryption import get_encryption_service
+
+    async with _browser() as browser:
+        client_id = await _register(browser)
+        await _approve(browser, client_id)
+        world.enabled_tools = ("get_prompt", "ask_agent")
+        started = await browser.get("/oauth/authorize", params=_authorize_params(client_id))
+        callback = await browser.get(
+            "/oauth/callback/auth0",
+            params={"code": "auth0-code", "state": _query(started.headers["location"])["state"]},
+        )
+        await browser.post("/oauth/consent", data={"ticket": _consent_ticket(callback.text), "decision": "approve"})
+
+    read_only, can_run = list(world.store.by_code.values())
+    # The login always asks Auth0 for offline_access; a read-only exposure still discards the refresh token.
+    assert "offline_access" in parse_qs(urlsplit(started.headers["location"]).query)["scope"][0]
+    assert read_only["upstream_refresh_token_encrypted"] is None
+    stored = can_run["upstream_refresh_token_encrypted"]
+    assert "auth0-refresh-token" not in stored and "auth0-refresh-token" not in callback.text
+    assert get_encryption_service().decrypt(stored) == "auth0-refresh-token"
+    assert "run this agent as you" in callback.text

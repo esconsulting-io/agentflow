@@ -636,6 +636,76 @@ async def test_root_tool_writes_publish_directly(calls: Calls) -> None:
     assert await _summary_event_count(artifact.id) == 1
 
 
+@pytest.mark.parametrize("accepted", [False, True])
+@pytest.mark.parametrize("revision", [False, True])
+async def test_a_private_response_selects_child_artifacts_without_publishing_them(
+    calls: Calls, accepted: bool, revision: bool
+) -> None:
+    original = await _create_report(calls.root, "published") if revision else None
+    if original is not None:
+        with artifact_authoring_scope(calls.child):
+            draft = await ArtifactService.update_artifact_content_state_with_context(
+                original.id, {"title": "Plan", "content": _SECRET}, {"stream_status": "complete"}, "part_child_edit"
+            )
+    else:
+        draft = await _create_report(calls.child)
+    assert draft is not None
+    scope = replace(calls.root, defer_publication=True)
+    middleware = ArtifactMiddleware(
+        calls.conversation_id,
+        "msg_private_selection",
+        allowed_artifact_types={"report"},
+        authoring_scope=scope,
+    )
+    marker = await middleware.process_chunk(f'<artifact ref="{draft.id}" />') + await middleware.flush()
+    assert (original.id if original is not None else draft.id) in marker
+    assert await ArtifactService.get_artifact(draft.id) is None
+    if original is not None:
+        assert (await ArtifactService.get_artifact(original.id)).content["content"] == "published"
+    with pytest.raises(ValueError, match="only after the candidate is accepted"):
+        await ArtifactService.present_artifact(draft.id, presenter=scope)
+    (selected,) = middleware.artifact_publications
+    with pytest.raises(ValueError, match="only after the candidate is accepted"):
+        await ArtifactService.publish_selected_artifact(selected, presenter=scope)
+    if accepted:
+        published_id = await ArtifactService.publish_selected_artifact(selected, presenter=calls.root)
+        assert published_id == (original.id if original is not None else draft.id)
+        assert (await ArtifactService.get_artifact(published_id)).content["content"] == _SECRET
+    else:
+        assert await ArtifactService.get_artifact(draft.id) is None
+        if original is not None:
+            assert (await ArtifactService.get_artifact(original.id)).content["content"] == "published"
+
+
+@pytest.mark.parametrize("change", ["published_base", "selected_content", "selected_state"])
+async def test_a_private_root_revision_cannot_overwrite_a_change_made_during_review(calls: Calls, change: str) -> None:
+    original = await _create_report(calls.root, "published")
+    private = replace(calls.root, defer_publication=True)
+    with artifact_authoring_scope(private):
+        selected = await ArtifactService.update_artifact_content_state_with_context(
+            original.id, {"title": "Plan", "content": _SECRET}, {"stream_status": "complete"}, "part_proposal"
+        )
+    assert selected is not None
+    if change == "published_base":
+        await ArtifactService.update_artifact_content_for_user(
+            original.id, {"title": "Plan", "content": "user edit"}, "part_user", _OWNER
+        )
+    else:
+        with artifact_authoring_scope(private):
+            await ArtifactService.update_artifact_content_state_with_context(
+                selected.id,
+                {"title": "Plan", "content": "later draft"} if change == "selected_content" else selected.content,
+                {"stream_status": "error"} if change == "selected_state" else selected.state,
+                "part_later_edit",
+            )
+    with pytest.raises(ArtifactDraftConflictError, match="was not overwritten"):
+        await ArtifactService.publish_selected_artifact(selected, presenter=calls.root)
+    assert (await ArtifactService.get_artifact(original.id)).content["content"] == (
+        "user edit" if change == "published_base" else "published"
+    )
+    assert await ArtifactService.get_artifact(selected.id) is None
+
+
 @pytest.mark.parametrize("delegated", [False, True])
 async def test_tool_artifact_visibility_follows_the_actual_owner_not_a_nonnull_parent(
     calls: Calls, bootstrapped_tenant: str, delegated: bool

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import partial
 import json
 import re
 from typing import Annotated, Any, Literal, Self, cast
@@ -161,12 +162,42 @@ from framework.streaming.conversation_stream_notifications import (
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 logger = get_logger()
 
-_JUDGE_ADMISSION_MAX_ATTEMPTS = 3
-_JUDGE_ADMISSION_MAX_RETRY_DELAY_SECONDS = 5
+_EVALUATION_ADMISSION_MAX_ATTEMPTS = 3
+_EVALUATION_ADMISSION_MAX_RETRY_DELAY_SECONDS = 5
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
 EvaluationJudgeAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
+
+
+async def _submit_evaluation_chat(
+    submit: Callable[[], Awaitable[dict[str, Any]]],
+    *,
+    armed: list[ProviderDispatchAttempt],
+    attempt_id: str,
+) -> dict[str, Any]:
+    for admission in range(_EVALUATION_ADMISSION_MAX_ATTEMPTS):
+        try:
+            return await submit()
+        except RequestLockUnavailable as exc:
+            # An ambiguous lease or a possibly paid dispatch must never be replayed.
+            if (
+                armed
+                or admission == _EVALUATION_ADMISSION_MAX_ATTEMPTS - 1
+                or exc.retry_after_seconds > _EVALUATION_ADMISSION_MAX_RETRY_DELAY_SECONDS
+            ):
+                raise
+            logger.warning(
+                "Retrying evaluation request coordination",
+                event="evaluation_coordination_retry",
+                data={
+                    "attempt_id": attempt_id,
+                    "submission": admission + 1,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                },
+            )
+            await asyncio.sleep(exc.retry_after_seconds)
+    raise AssertionError("Evaluation admission attempts must be positive")
 
 
 class _EvaluationChatFailure(RuntimeError):
@@ -1674,35 +1705,18 @@ async def _execute_evaluation_run(
                         response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
                     )
                     with observe_provider_dispatch_attempts() as armed:
-                        for admission in range(_JUDGE_ADMISSION_MAX_ATTEMPTS):
-                            try:
-                                submitted = await _chat_with_agent_impl(
-                                    request=judge_request,
-                                    id=judge.judge_agent_id,
-                                    current_user=current_user,
-                                    credentials=None,
-                                    experiment_id=judge.id,
-                                )
-                                break
-                            except RequestLockUnavailable as exc:
-                                # Retry only short pre-dispatch admission failures. A long delay can
-                                # represent an ambiguous Redis lease; paid/unknown calls must never replay.
-                                if (
-                                    armed
-                                    or admission == _JUDGE_ADMISSION_MAX_ATTEMPTS - 1
-                                    or exc.retry_after_seconds > _JUDGE_ADMISSION_MAX_RETRY_DELAY_SECONDS
-                                ):
-                                    raise
-                                logger.warning(
-                                    "Retrying evaluation judge request coordination",
-                                    event="evaluation_judge_coordination_retry",
-                                    data={
-                                        "judge_attempt_id": judge.id,
-                                        "submission": admission + 1,
-                                        "retry_after_seconds": exc.retry_after_seconds,
-                                    },
-                                )
-                                await asyncio.sleep(exc.retry_after_seconds)
+                        submitted = await _submit_evaluation_chat(
+                            partial(
+                                _chat_with_agent_impl,
+                                request=judge_request,
+                                id=judge.judge_agent_id,
+                                current_user=current_user,
+                                credentials=None,
+                                experiment_id=judge.id,
+                            ),
+                            armed=armed,
+                            attempt_id=judge.id,
+                        )
                     chat_running = True
                     submitted_conversation_id = (
                         submitted.get("conversation_id") if isinstance(submitted, dict) else None
@@ -1851,14 +1865,19 @@ async def _execute_evaluation_run(
                                 )
                                 with observe_provider_dispatch_attempts() as armed:
                                     armed_turns.append(armed)
-                                    submitted = await _chat_with_agent_impl(
-                                        request=candidate_request,
-                                        id=attempt.agent_id,
-                                        current_user=current_user,
-                                        credentials=None,
-                                        eval_environment=question.eval_environment,
-                                        experiment_id=attempt.id,
-                                        eval_tool_mocks=question.tool_mocks,
+                                    submitted = await _submit_evaluation_chat(
+                                        partial(
+                                            _chat_with_agent_impl,
+                                            request=candidate_request,
+                                            id=attempt.agent_id,
+                                            current_user=current_user,
+                                            credentials=None,
+                                            eval_environment=question.eval_environment,
+                                            experiment_id=attempt.id,
+                                            eval_tool_mocks=question.tool_mocks,
+                                        ),
+                                        armed=armed,
+                                        attempt_id=attempt.id,
                                     )
                                 chat_running = True
                                 submitted_conversation_id = (

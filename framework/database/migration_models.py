@@ -5007,3 +5007,100 @@ class CatalogOwnershipActivation(Base):
             name="ck_catalog_owner_activation_receipt",
         ),
     )
+
+
+class AgentMcpExposure(Base):
+    """Per-agent MCP server exposure, served at ``/mcp/x/{public_id}``."""
+
+    __tablename__ = "agent_mcp_exposures"
+
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    public_id = Column(String(32), nullable=False)
+    enabled = Column(Boolean, nullable=False)
+    enabled_tools = Column(JSONB, nullable=False)
+    server_name = Column(String(64), nullable=False)
+    instructions = Column(Text, nullable=True)
+    created_by_user_id = Column(String(255), nullable=False)
+    updated_by_user_id = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("public_id", name="uq_agent_mcp_exposures_public_id"),
+        CheckConstraint(
+            "public_id ~ '^agx_[A-Za-z0-9_-]{22}$'",
+            name="check_agent_mcp_exposures_public_id",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(enabled_tools) = 'array'",
+            name="check_agent_mcp_exposures_enabled_tools_array",
+        ),
+        CheckConstraint(
+            'enabled_tools <@ \'["get_prompt", "list_skills", "get_skill", "list_knowledgebases", '
+            '"search_knowledgebase", "read_knowledgebase_document", "ask_agent"]\'::jsonb',
+            name="check_agent_mcp_exposures_enabled_tools_known",
+        ),
+        CheckConstraint(
+            "server_name ~ '^[a-z0-9][a-z0-9_-]{0,63}$'",
+            name="check_agent_mcp_exposures_server_name",
+        ),
+    )
+
+
+class AgentMcpGrant(Base):
+    """One user's OAuth grant for one MCP client on one agent exposure URL."""
+
+    __tablename__ = "agent_mcp_grants"
+
+    id = Column(String(36), primary_key=True)
+    agent_id = Column(
+        String(255), ForeignKey("agent_mcp_exposures.agent_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    public_id = Column(String(32), nullable=False)
+    user_id = Column(String(255), nullable=False, index=True)
+    user_email = Column(String(320), nullable=True)
+    user_name = Column(String(255), nullable=True)
+    user_permissions = Column(JSONB, nullable=False)
+    client_id = Column(Text, nullable=False)
+    client_name = Column(String(255), nullable=True)
+    redirect_uri = Column(Text, nullable=False)
+    scope = Column(String(255), nullable=False)
+    code_hash = Column(String(64), nullable=True)
+    code_challenge = Column(String(128), nullable=True)
+    code_expires_at = Column(DateTime(timezone=True), nullable=True)
+    refresh_token_hash = Column(String(64), nullable=True)
+    previous_refresh_token_hash = Column(String(64), nullable=True, index=True)
+    refresh_expires_at = Column(DateTime(timezone=True), nullable=True)
+    upstream_refresh_token_encrypted = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_used_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("code_hash", name="uq_agent_mcp_grants_code_hash"),
+        UniqueConstraint("refresh_token_hash", name="uq_agent_mcp_grants_refresh_token_hash"),
+        CheckConstraint(
+            "jsonb_typeof(user_permissions) = 'array'",
+            name="check_agent_mcp_grants_user_permissions_array",
+        ),
+    )
+
+
+class AgentMcpRun(Base):
+    """One ask_agent turn; ``id`` doubles as the chat ``message_id`` so a retried call is the same turn."""
+
+    __tablename__ = "agent_mcp_runs"
+
+    id = Column(String(36), primary_key=True)
+    grant_id = Column(String(36), ForeignKey("agent_mcp_grants.id", ondelete="CASCADE"), nullable=False)
+    request_key = Column(String(64), nullable=False)
+    conversation_id = Column(String(255), nullable=True)
+    status = Column(String(16), nullable=False)
+    result = Column(JSONB, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_agent_mcp_runs_grant_request_key", "grant_id", "request_key"),
+        CheckConstraint("status IN ('running', 'completed', 'failed')", name="check_agent_mcp_runs_status"),
+    )

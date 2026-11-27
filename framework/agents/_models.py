@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from framework.agents.trace_phases import TracePhase
     from framework.batch.completion_review_runtime import CompletionReviewRuntime
     from framework.citations.egress import CitationInvocation
+    from framework.database.base import ArtifactData
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import Event
     from framework.observability.llmobs import LLMObsSpanHandle
@@ -56,11 +57,8 @@ class ChatTurnResult:
     # function_call items when a non-chained Responses request rebuilds the
     # in-flight tool loop. Persisted on the turn's first tool_request row.
     reasoning_items: dict[str, Any] | None = None
-    # Artifact rows the ArtifactMiddleware persisted while streaming this
-    # turn. A reflection-rejected draft never reaches the user, so the
-    # reject path drives these rows terminal — without this they would
-    # survive as records for content the user never saw.
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
+    artifact_publications: tuple["ArtifactData", ...] = ()
     # Compact provider/adapter counters retained when a turn has no visible
     # content or tool calls. Full prompt/tool payloads stay in opt-in request
     # snapshots; these counters make empty-response failures diagnosable from
@@ -89,6 +87,7 @@ class ChatTurnPayload:
     reasoning_items: dict[str, Any] | None
     finish_reason: str | None = None
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
+    artifact_publications: tuple["ArtifactData", ...] = ()
     stream_diagnostics: dict[str, Any] | None = None
     turn_completion_phase: "TracePhase | None" = None
     generation_feedback: str | None = None

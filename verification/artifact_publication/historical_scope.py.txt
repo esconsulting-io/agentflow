@@ -1,0 +1,9 @@
+def _delegated_scope(conversation_id: str) -> ArtifactAuthoringScope | None:
+    scope = current_artifact_authoring_scope()
+    if scope is None or not scope.delegated:
+        return None
+    if scope.conversation_id != conversation_id:
+        raise ValueError(
+            f"Delegated execution {scope.agent_call_id!r} cannot write artifacts in conversation {conversation_id!r}"
+        )
+    return scope
