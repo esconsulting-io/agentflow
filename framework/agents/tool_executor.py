@@ -164,7 +164,6 @@ logger = get_logger()
 _DELEGATED_MEMORY_RECALL_TIMEOUT_SEC = 5.0
 
 MAX_SUB_AGENT_DEPTH = 4
-MAX_FAILED_TOOL_CALL_RESULTS = 1000
 
 
 class ToolExecutionPersistenceError(RuntimeError):
@@ -729,8 +728,6 @@ class _PreparedToolCall:
     raw_args: str
     tool_args: dict[str, Any]
     tool_obj: Any
-    tool_call_signature: tuple[str, str] | None
-    prior_result: dict[str, Any] | None
     is_sub_agent: bool
     sub_agent_control_field_names: frozenset[str]
     tool_blocking: bool
@@ -1122,84 +1119,6 @@ async def _consume_runner_events(
                     queue_trace_phase_persistence(context, end_event)
 
     return result
-
-
-def _canonical_tool_call_arguments(raw_args: Any) -> str:
-    if isinstance(raw_args, str):
-        try:
-            return f"json:{json.dumps(json.loads(raw_args), sort_keys=True, separators=(',', ':'), ensure_ascii=False)}"
-        except json.JSONDecodeError:
-            return f"raw-str:{raw_args}"
-    try:
-        canonical_json = json.dumps(raw_args, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        return f"{type(raw_args).__name__}:{canonical_json}"
-    except TypeError:
-        return f"{type(raw_args).__name__}:{repr(raw_args)}"
-
-
-def _repeated_failed_tool_call_result(tool_name: str, prior_result: dict[str, Any]) -> dict[str, Any]:
-    previous_error = prior_result.get("error_message")
-    if not isinstance(previous_error, str) or not previous_error:
-        previous_error = "the previous attempt failed"
-    error_type = prior_result.get("error_type")
-    if not isinstance(error_type, str) or not error_type:
-        error_type = "ToolExecutionError"
-    return {
-        "error_message": (
-            f"This exact call to '{tool_name}' already failed during this run with: {previous_error}. "
-            "Use different arguments, choose another tool, or stop and explain the failure."
-        ),
-        "error_type": "RepeatedFailedToolCall",
-        "previous_error_type": error_type,
-        "previous_error_message": previous_error,
-        "retryable": False,
-    }
-
-
-async def _record_repeated_failed_tool_call(
-    *,
-    batch: "_ToolCallBatch",
-    tool_call_id: str,
-    tool_name: str,
-    prior_result: dict[str, Any],
-) -> tuple[dict[str, Any], int]:
-    context = batch.context
-    repeated_result = _repeated_failed_tool_call_result(tool_name, prior_result)
-    terminal_part_seq = context.next_seq()
-    await batch.event_queue.put(
-        Event.error(
-            call_id=tool_call_id,
-            error_message=repeated_result["error_message"],
-            error_type=repeated_result["error_type"],
-            parent_call_id=context.call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=terminal_part_seq,
-        )
-    )
-    return repeated_result, terminal_part_seq
-
-
-def _remember_failed_tool_call(
-    failed_results: dict[tuple[str, str], dict[str, Any]],
-    *,
-    tool_call_id: str | None,
-    tool_name: str | None,
-    tool_call_signature: tuple[str, str] | None,
-    tool_result_data: dict[str, Any],
-) -> None:
-    result = tool_result_data.get("result")
-    if (
-        tool_call_id
-        and not tool_result_data.get("success")
-        and tool_name
-        and tool_call_signature is not None
-        and isinstance(result, dict)
-        and result.get("error_type") not in {"RepeatedFailedToolCall", "ToolPersistenceError"}
-    ):
-        if len(failed_results) >= MAX_FAILED_TOOL_CALL_RESULTS and tool_call_signature not in failed_results:
-            failed_results.pop(next(iter(failed_results)))
-        failed_results.setdefault(tool_call_signature, result)
 
 
 def _record_context_error(context: ExecutionContext, op: str, exc: BaseException) -> None:
@@ -1626,10 +1545,6 @@ class ToolExecutor:
         self.own_assignment_tool_names = own_assignment_tool_names
         self.own_tool_fingerprints = own_tool_fingerprints
         self.runtime_tool_fingerprints = runtime_tool_fingerprints
-        # Agent._prepare_run creates one ToolExecutor for one _do() run. Keep
-        # failed-call memory across execute() calls in that run so the model's
-        # next loop iteration cannot pay for the same failed call again.
-        self._failed_tool_call_results: dict[tuple[str, str], dict[str, Any]] = {}
 
     @staticmethod
     def _require_sub_agent_id(tool_obj: Any, tool_name: str) -> str:
@@ -1733,8 +1648,7 @@ class ToolExecutor:
         self,
         *,
         tool_name: str,
-        raw_args: Any,
-    ) -> tuple[Any, tuple[str, str] | None, dict[str, Any] | None]:
+    ) -> Any:
         # A retired name replays from stored history; answer it before the scope check so the model is told the
         # replacement call instead of "not available".
         if self.tool_manager.get_tool(tool_name) is None and (retired_error := retired_tool_error(tool_name)):
@@ -1766,8 +1680,7 @@ class ToolExecutor:
 
             require_tool_runtime_enabled(authorization_name)
 
-        tool_call_signature = (tool_name, _canonical_tool_call_arguments(raw_args))
-        return tool_obj, tool_call_signature, self._failed_tool_call_results.get(tool_call_signature)
+        return tool_obj
 
     async def execute(
         self,
@@ -2989,10 +2902,7 @@ class ToolExecutor:
             raise ValueError("Malformed tool call (function.arguments must be a string)")
 
         tool_name = self.tool_manager.resolve_tool_name(raw_tool_name)
-        tool_obj, tool_call_signature, prior_result = self._resolve_tool_call_for_execution(
-            tool_name=tool_name,
-            raw_args=raw_args,
-        )
+        tool_obj = self._resolve_tool_call_for_execution(tool_name=tool_name)
         is_sub_agent = tool_obj is not None and tool_obj.role == ExecutionType.SUB_AGENT
         tool_args = parse_tool_input_to_args(
             tool_name=tool_name,
@@ -3043,8 +2953,6 @@ class ToolExecutor:
             raw_args=raw_args,
             tool_args=tool_args,
             tool_obj=tool_obj,
-            tool_call_signature=tool_call_signature,
-            prior_result=prior_result,
             is_sub_agent=is_sub_agent,
             sub_agent_control_field_names=sub_agent_control_field_names,
             tool_blocking=tool_blocking,
@@ -3364,7 +3272,6 @@ class ToolExecutor:
         tool_result_ready_time: float | None = None
         result_cache_duration_ms: int | None = None
         execution_started_at: datetime | None = None
-        tool_call_signature: tuple[str, str] | None = None
         emit_synthetic_terminal_progress = False
 
         async def _emit_terminal_error_once(event: Event) -> None:
@@ -3679,18 +3586,6 @@ class ToolExecutor:
                         _record_context_error(context, "ExecutionService.complete_execution_part", e)
                         _record_batch_persistence_error("ExecutionService.complete_execution_part", e)
                         if tool_call_id:
-                            original_tool_result_data = dispatch_outcome.to_batch_tool_result(
-                                tool_name=tool_name,
-                                retrieval_source=_response_part_type_for_dispatch(is_sub_agent),
-                                cached_summary=cached_summary,
-                            )
-                            _remember_failed_tool_call(
-                                self._failed_tool_call_results,
-                                tool_call_id=tool_call_id,
-                                tool_name=tool_name,
-                                tool_call_signature=tool_call_signature,
-                                tool_result_data=original_tool_result_data,
-                            )
                             persistence_error = {
                                 "error_message": (
                                     "Tool result persistence failed; the tool output was not made available "
@@ -3752,15 +3647,6 @@ class ToolExecutor:
                         tool_llmobs_handle.close()
                     except Exception as _llmobs_err:  # noqa: BLE001 — observability must never wedge tool completion
                         logger.warning(f"LLMObs span close failed for tool '{tool_name}': {_llmobs_err}")
-
-                if tool_call_signature is not None:
-                    _remember_failed_tool_call(
-                        self._failed_tool_call_results,
-                        tool_call_id=tool_call_id,
-                        tool_name=tool_name,
-                        tool_call_signature=tool_call_signature,
-                        tool_result_data=final_tool_result_data,
-                    )
             except BaseException as exc:
                 finalize_error = exc
                 if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
@@ -3798,8 +3684,6 @@ class ToolExecutor:
             if tool_args != prepared.tool_args:
                 raw_args = serialize_tool_call_arguments(tool_args)
             tool_obj = prepared.tool_obj
-            tool_call_signature = prepared.tool_call_signature
-            prior_result = prepared.prior_result
             locked_arguments = prepared.locked_arguments
             filled_arguments = await self._filled_arguments(prepared, tool_args)
             is_sub_agent = prepared.is_sub_agent
@@ -3921,17 +3805,6 @@ class ToolExecutor:
                 except Exception as e:  # noqa: BLE001 — recorded, then dispatch fails closed
                     _record_context_error(context, "ExecutionService.start_execution_part", e)
                     raise
-
-            if prior_result is not None:
-                final_result, terminal_part_seq = await _record_repeated_failed_tool_call(
-                    batch=batch,
-                    tool_call_id=tool_call_id,
-                    tool_name=tool_name,
-                    prior_result=prior_result,
-                )
-                terminal_event_seen = True
-                terminal_error_seen = True
-                return
 
             eval_environment = batch.request_context.eval_environment if batch.request_context is not None else None
             if eval_environment is not None:

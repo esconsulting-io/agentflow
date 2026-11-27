@@ -9,10 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, f
 from framework.models.agent_models import StepStatus
 
 PLAN_ARTIFACT_TYPE = "draft_plan"
-# The two tools that write plan state. The turn loop watches for these when
-# deciding whether a plan has gone stale (non-plan tool work without a status
-# update). Kept here so the writers and the staleness watcher share one list.
-PLAN_TOOL_NAMES = frozenset({"planning", "update_plan"})
 PLAN_VERSION = 1
 MAX_PLAN_STEP_ID_CHARS = 64
 MAX_PLAN_STEP_CONTENT_CHARS = 1000

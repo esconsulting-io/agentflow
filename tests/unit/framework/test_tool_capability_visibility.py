@@ -74,7 +74,7 @@ def test_delegated_question_grants_cannot_bypass_conversation_ownership(
         allowed_tool_names=allowed_names,
     )
     with pytest.raises(ValueError, match="Tool 'ask_question' is not available in this execution scope"):
-        executor._resolve_tool_call_for_execution(tool_name="ask_question", raw_args={})
+        executor._resolve_tool_call_for_execution(tool_name="ask_question")
 
     # Reusing the same agent for a direct conversation must not lose its saved grant.
     assert "ask_question" in _offered(agent, AgentInvocationMode.DIRECT, interactive_client=interactive_client)
@@ -126,9 +126,6 @@ def test_attachment_view_remains_callable_when_kb_search_is_disabled(mode, kb_id
         agent_name=agent.name,
         allowed_tool_names=offered,
     )
-    executor._resolve_tool_call_for_execution(
-        tool_name="view_file",
-        raw_args={"source": "3fba5034-e423-437d-b63c-8fce75b41a12", "previous_observations": ""},
-    )
+    executor._resolve_tool_call_for_execution(tool_name="view_file")
     with pytest.raises(ValueError, match="Tool 'retrieval' is not available"):
-        executor._resolve_tool_call_for_execution(tool_name="retrieval", raw_args={"query": "chart"})
+        executor._resolve_tool_call_for_execution(tool_name="retrieval")

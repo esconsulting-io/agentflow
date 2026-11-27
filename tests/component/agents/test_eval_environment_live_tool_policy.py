@@ -162,10 +162,9 @@ async def test_environment_refuses_unlisted_tools_and_sub_agents_and_names_the_e
         "recall_memory",
         "save_memory",
     ]
-    # An identical retry is answered from the run's failed-call memory, carrying the refusal forward.
+    # An identical retry is evaluated again and refused the same way.
     retry = results["delete-again"]
-    assert (retry["error_type"], retry["previous_error_type"], retry["previous_error_message"]) == (
-        "RepeatedFailedToolCall",
+    assert (retry["error_type"], retry["error_message"]) == (
         "EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
         results["delete"]["error_message"],
     )

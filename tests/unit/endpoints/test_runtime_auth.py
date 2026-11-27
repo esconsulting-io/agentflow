@@ -1782,7 +1782,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
         manager.register_tool(target)
         executor = ToolExecutor(tool_manager=manager, memory_manager=SimpleNamespace(), agent_name="MainAgent")
         try:
-            executor._resolve_tool_call_for_execution(tool_name=target.name, raw_args="{}")
+            executor._resolve_tool_call_for_execution(tool_name=target.name)
         except ValueError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         target.run.assert_not_called()

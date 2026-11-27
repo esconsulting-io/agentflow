@@ -24,8 +24,6 @@ from tools.internal.plan_contract import (
     MIN_PLAN_STEPS,
     PLAN_ARTIFACT_TYPE,
     PLAN_VERSION,
-    DraftPlanContent,
-    DraftPlanStep,
     build_plan_content,
     build_plan_steps,
 )
@@ -35,24 +33,6 @@ logger = get_logger()
 PlanTitle = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_TITLE_CHARS)]
 PlanStep = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_STEP_CONTENT_CHARS)]
 PlanSteps = Annotated[list[PlanStep], Field(min_length=MIN_PLAN_STEPS, max_length=MAX_PLAN_STEPS)]
-
-
-async def latest_plan_steps(conversation_id: str) -> list[DraftPlanStep] | None:
-    """Steps of the conversation's most recently updated active plan, or ``None`` when it has none.
-
-    Reads the persisted ``draft_plan`` artifacts (not the model-visible tool results), so user edits made from the
-    sidebar count. A plan whose stream ended in ``error`` or ``cancelled`` is not active.
-    """
-    plans = [
-        artifact
-        for artifact in await ArtifactService.get_artifacts_by_conversation(conversation_id)
-        if artifact.artifact_type == PLAN_ARTIFACT_TYPE
-        and artifact.state.get("stream_status") not in {"error", "cancelled"}
-    ]
-    if not plans:
-        return None
-    freshest = max(plans, key=lambda artifact: (artifact.updated_at, artifact.id))
-    return DraftPlanContent.model_validate(freshest.content).steps
 
 
 def _validate_title(title: Any) -> str:

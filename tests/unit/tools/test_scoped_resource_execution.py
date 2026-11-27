@@ -65,7 +65,7 @@ def test_scoped_remove_denies_fabricated_executable_dispatch(
     set_auth_principal(_scoped_principal(resource_type=resource_type, resource_id=resource_id, enabled=False))
     try:
         with pytest.raises(ValueError, match="not available in this execution scope"):
-            executor._resolve_tool_call_for_execution(tool_name=name, raw_args="{}")
+            executor._resolve_tool_call_for_execution(tool_name=name)
     finally:
         set_auth_principal(None)
 
@@ -83,7 +83,7 @@ def test_scoped_add_preserves_baseline_tool_dispatch() -> None:
 
     set_auth_principal(_scoped_principal(resource_type="tool", resource_id=tool.id, enabled=True))
     try:
-        resolved, _signature, _prior = executor._resolve_tool_call_for_execution(tool_name=tool.name, raw_args="{}")
+        resolved = executor._resolve_tool_call_for_execution(tool_name=tool.name)
     finally:
         set_auth_principal(None)
 
@@ -103,7 +103,7 @@ def test_direct_only_tool_cannot_be_dispatched_by_model_executor() -> None:
     set_auth_principal(_scoped_principal(resource_type="tool", resource_id=tool.id, enabled=True))
     try:
         with pytest.raises(ValueError, match="only available through direct tool execution"):
-            executor._resolve_tool_call_for_execution(tool_name=tool.name, raw_args="{}")
+            executor._resolve_tool_call_for_execution(tool_name=tool.name)
     finally:
         set_auth_principal(None)
 
@@ -126,7 +126,7 @@ def test_scoped_dependency_remove_denies_imported_tool_dispatch(dependency_type:
     set_auth_principal(_scoped_principal(resource_type=dependency_type, resource_id=dependency_id, enabled=False))
     try:
         with pytest.raises(ValueError, match="not available in this execution scope"):
-            executor._resolve_tool_call_for_execution(tool_name=tool.name, raw_args="{}")
+            executor._resolve_tool_call_for_execution(tool_name=tool.name)
     finally:
         set_auth_principal(None)
 
@@ -145,10 +145,10 @@ def test_installation_policy_denies_dispatch_even_when_scope_and_assignment_allo
     snapshot = extension_contribution_registry.snapshot()
     set_auth_principal(_scoped_principal(resource_type="tool", resource_id=tool.id, enabled=True))
     try:
-        assert executor._resolve_tool_call_for_execution(tool_name=tool.name, raw_args="{}")[0] is tool
+        assert executor._resolve_tool_call_for_execution(tool_name=tool.name) is tool
         register_tool_runtime_policy("test.runtime", disabled_tools={tool.name})
         with pytest.raises(ToolExecutionError) as caught:
-            executor._resolve_tool_call_for_execution(tool_name=tool.name, raw_args="{}")
+            executor._resolve_tool_call_for_execution(tool_name=tool.name)
         assert caught.value.error_type == "TOOL_DISABLED_BY_POLICY"
         assert caught.value.is_retryable is False
     finally:
