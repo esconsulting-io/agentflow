@@ -54,7 +54,15 @@ async def prepare_delegated_knowledge(
             ]
         )
         return
-    if results is not None:
+    if results is not None and results["search_metadata"].get("errors"):
+        context.add_user_prompt_blocks(
+            reminders=[
+                named_context_block(
+                    "context_loading_warning", "Some knowledge bases could not be searched for this turn."
+                )
+            ]
+        )
+    if results is not None and results["results"]:
         context.add_user_prompt_blocks(
             prefixes=[
                 named_context_block(

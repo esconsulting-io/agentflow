@@ -61,7 +61,7 @@ def _patch_kb_search(monkeypatch: pytest.MonkeyPatch, search: Any) -> None:
     async def automatic(*, kb_ids, query, options, conversation_history):  # noqa: ANN001
         params = options.to_search_params(query=query, conversation_history=conversation_history)
         result = await search(kb_ids=kb_ids, params=params, limit=params.top_k)
-        return AutomaticKnowledgeSearch(result if result["results"] else None, ())
+        return AutomaticKnowledgeSearch({**result, "search_metadata": {}} if result["results"] else None, ())
 
     monkeypatch.setattr(prep_mod, "automatic_knowledge_search", automatic)
 

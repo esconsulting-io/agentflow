@@ -725,6 +725,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
                 },
             }
         ],
+        "search_metadata": {},
     }
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)

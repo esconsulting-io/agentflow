@@ -430,7 +430,7 @@ async def _search_with_images(
 
     async def _search(*, kb_ids, query, options, conversation_history):
         queries.append(query)
-        return AutomaticKnowledgeSearch({"results": [{"id": "r1"}], "total_results": 1}, ())
+        return AutomaticKnowledgeSearch({"results": [{"id": "r1"}], "total_results": 1, "search_metadata": {}}, ())
 
     monkeypatch.setattr(chat_preparation, "automatic_knowledge_search", _search)
     _bind_context(chat)
@@ -478,7 +478,7 @@ async def test_a_caption_failure_warns_and_still_searches_the_text(
     outcome, queries = await _search_with_images(chat, monkeypatch, [file_id], _VISION_MODEL)
 
     assert queries == ["what does this show?"]
-    assert outcome.results == {"results": [{"id": "r1"}], "total_results": 1}
+    assert outcome.results == {"results": [{"id": "r1"}], "total_results": 1, "search_metadata": {}}
     [warning] = outcome.warnings
     assert (warning.source, warning.code) == ("knowledge_bases", "image_caption_failed")
     assert "the caption call failed (ConnectionError)" in warning.message

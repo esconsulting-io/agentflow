@@ -588,6 +588,7 @@ def prompt_api_harness(monkeypatch):
                     }
                 ],
                 "total_results": 1,
+                "search_metadata": {},
             },
             (),
         )

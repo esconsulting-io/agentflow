@@ -86,6 +86,42 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M120-empty-kb-search-hides-partial-failures",
+        "framework/knowledge/automatic_search.py",
+        '    return result if result["results"] or result["search_metadata"].get("errors") else None\n',
+        '    return result if result["results"] else None\n',
+        "A failed KB disappears when the other KB returns no hits, so chat answers without an evidence warning.",
+        (
+            "tests/integration/agents/test_chat_context_injection.py::"
+            "test_partial_kb_search_failure_reaches_chat_and_delegated_prompts[False]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M121-chat-hides-partial-kb-search-failure",
+        "app/endpoints/chat_preparation.py",
+        '    if search.results is not None and search.results["search_metadata"].get("errors"):\n',
+        "    if False:\n",
+        "Chat drops the warning that selected knowledge could not be searched despite a successful sibling KB.",
+        (
+            "tests/integration/agents/test_chat_context_injection.py::"
+            "test_partial_kb_search_failure_reaches_chat_and_delegated_prompts[True]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M122-delegation-hides-partial-kb-search-failure",
+        "framework/knowledge/delegated_retrieval.py",
+        '    if results is not None and results["search_metadata"].get("errors"):\n',
+        "    if False:\n",
+        "A delegated agent receives incomplete knowledge without knowing a selected KB search failed.",
+        (
+            "tests/integration/agents/test_chat_context_injection.py::"
+            "test_partial_kb_search_failure_reaches_chat_and_delegated_prompts[True]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M94-private-candidate-writes-public-artifacts",
         "framework/services/artifact_service.py",
         "    if scope is None or not scope.writes_drafts:\n",

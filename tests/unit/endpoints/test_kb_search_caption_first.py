@@ -38,7 +38,7 @@ def _capture_search(monkeypatch):
     async def _fake_search(*, kb_ids, query, options, conversation_history):
         captured["query"] = query
         captured["kb_ids"] = kb_ids
-        return AutomaticKnowledgeSearch({"results": [{"id": "r1"}], "total_results": 1}, ())
+        return AutomaticKnowledgeSearch({"results": [{"id": "r1"}], "total_results": 1, "search_metadata": {}}, ())
 
     monkeypatch.setattr(chat_preparation_module, "automatic_knowledge_search", _fake_search)
     return captured
@@ -61,7 +61,7 @@ async def test_image_caption_is_embedded_in_kb_search_query(monkeypatch, _captur
         failure_label="KB search",
     )
 
-    assert outcome.results == {"results": [{"id": "r1"}], "total_results": 1}
+    assert outcome.results == {"results": [{"id": "r1"}], "total_results": 1, "search_metadata": {}}
     assert _capture_search["query"] == "what does this show?\n\n[image: a revenue bar chart]"
 
 

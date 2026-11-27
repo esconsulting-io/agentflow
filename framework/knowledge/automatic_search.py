@@ -22,7 +22,7 @@ from framework.models.kb_retrieval_options import RetrievalOptions
 
 @dataclass(frozen=True, slots=True)
 class AutomaticKnowledgeSearch:
-    """The fused search result (``None`` when nothing matched) and the authorized KBs that could not be loaded."""
+    """The search result (including partial failures), and the authorized KBs that could not be loaded."""
 
     results: dict[str, Any] | None
     load_failures: tuple[KnowledgeBaseLoadFailure, ...]
@@ -51,9 +51,9 @@ async def search_loaded_knowledge_bases(
     options: RetrievalOptions,
     conversation_history: list[dict[str, Any]] | None,
 ) -> dict[str, Any] | None:
-    """The fused search over loaded KBs with resolved ``options``, or ``None`` when nothing matched."""
+    """The fused search, or ``None`` when nothing matched and no search failed."""
     if not knowledge_bases:
         return None
     params = options.to_search_params(query=query, conversation_history=conversation_history)
     result = await search_multiple_kbs(knowledge_bases=list(knowledge_bases), params=params, limit=params.top_k)
-    return result if result["results"] else None
+    return result if result["results"] or result["search_metadata"].get("errors") else None

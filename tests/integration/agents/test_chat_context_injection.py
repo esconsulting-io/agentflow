@@ -1280,3 +1280,95 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
                 "agent_id": agent_id,
                 "root_turn_generation": authorities[0].generation,
             }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_hits", [False, True])
+async def test_partial_kb_search_failure_reaches_chat_and_delegated_prompts(monkeypatch, has_hits):
+    """A failed KB stays visible even when another KB succeeds with zero hits."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.endpoints import execution as exec_mod
+    from framework.execution.runtime_context import RuntimeContext
+    from framework.knowledge import automatic_search, delegated_retrieval
+    from framework.knowledge.base import Document
+    from framework.models.kb_retrieval_options import KBRetrievalOptions
+
+    healthy_id, failed_id = str(uuid4()), str(uuid4())
+
+    async def healthy_search(**_kwargs):
+        if not has_hits:
+            return []
+        return [
+            Document(
+                id=str(uuid4()),
+                content="Cancellation needs thirty days notice.",
+                metadata={
+                    "document_id": str(uuid4()),
+                    "chunk_index": 0,
+                    "source_file": "terms.pdf",
+                },
+            )
+        ]
+
+    async def failed_search(**_kwargs):
+        raise RuntimeError("Search backend unavailable")
+
+    kbs = [
+        SimpleNamespace(
+            id=healthy_id, name="Contract terms", source_type="file", _initialized=True, search=healthy_search
+        ),
+        SimpleNamespace(
+            id=failed_id, name="Cancellation exceptions", source_type="file", _initialized=True, search=failed_search
+        ),
+    ]
+    # Keep the real automatic search and fan-out; isolate only catalog loading
+    # and each KB's backend search, where the partial failure originates.
+    monkeypatch.setattr(automatic_search, "list_agent_knowledge_base_records", AsyncMock(return_value=kbs))
+    monkeypatch.setattr(automatic_search, "resolve_knowledge_base_records", AsyncMock(return_value=(kbs, [])))
+    monkeypatch.setattr(delegated_retrieval, "readable_run_knowledge_bases", AsyncMock(return_value=kbs))
+    monkeypatch.setattr(delegated_retrieval, "resolve_knowledge_base_records", AsyncMock(return_value=(kbs, [])))
+
+    fake_agent = FakeAgent()
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    persist = AsyncMock()
+    monkeypatch.setattr(exec_mod.ConversationService, "complete_admitted_user_message", persist)
+    monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
+    await exec_mod.chat_with_agent(
+        exec_mod.BaseAgentRequest(
+            message="Find cancellation terms",
+            message_id=str(uuid4()),
+            stream=False,
+            knowledge_bases=[healthy_id, failed_id],
+        ),
+        id="AnyAgent",
+        current_user=TEST_USER,
+    )
+    reminders = fake_agent.last_request_context.user_prompt_reminder_blocks
+    assert any("Some knowledge bases could not be searched for this turn." in block for block in reminders)
+    assert persist.await_args.kwargs["enrichment_data"]["context_warnings"] == [
+        {
+            "source": "knowledge_bases",
+            "code": "search_failed",
+            "message": "Some knowledge bases could not be searched for this turn.",
+            "requested_count": 2,
+        }
+    ]
+    if has_hits:
+        assert "Cancellation needs thirty days notice." in fake_agent.last_input
+
+    child = RuntimeContext(memory_enabled=False, knowledge_bases=[healthy_id, failed_id])
+    await delegated_retrieval.prepare_delegated_knowledge(
+        "child",
+        KBRetrievalOptions(),
+        "Find cancellation terms",
+        child,
+    )
+    assert any(
+        "Some knowledge bases could not be searched for this turn." in block
+        for block in child.user_prompt_reminder_blocks
+    )
+    if has_hits:
+        assert "Cancellation needs thirty days notice." in "\n".join(child.user_prompt_prefix_blocks)

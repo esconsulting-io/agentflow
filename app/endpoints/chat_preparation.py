@@ -858,6 +858,15 @@ async def search_knowledge_bases_best_effort(
                 requested_count=len(allowed_kb_ids),
             )
         )
+    if search.results is not None and search.results["search_metadata"].get("errors"):
+        warnings.append(
+            ContextLoadingWarning(
+                source="knowledge_bases",
+                code="search_failed",
+                message="Some knowledge bases could not be searched for this turn.",
+                requested_count=len(allowed_kb_ids),
+            )
+        )
     return KnowledgeSearchOutcome(search.results, warnings)
 
 
