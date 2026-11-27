@@ -60,6 +60,7 @@ class InMemoryS3:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.operations: Counter[str] = Counter()
+        self.downloaded_bytes = 0
         self.failing = False
 
     def __call__(self, model: Any, params: dict[str, Any], **_kwargs: Any) -> tuple[AWSResponse, dict[str, Any]]:
@@ -88,6 +89,7 @@ class InMemoryS3:
                 "ContentType": "application/octet-stream",
             }
             if operation == "GetObject":
+                self.downloaded_bytes += len(content)
                 parsed["Body"] = StreamingBody(io.BytesIO(content), len(content))
             return AWSResponse(params["url"], 200, {}, None), parsed
         raise AssertionError(f"Unexpected S3 {operation} for {key}")

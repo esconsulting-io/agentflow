@@ -9,11 +9,14 @@ analyzer's provider call; everything between runs as in production.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+import hashlib
 import io
 import os
 from pathlib import Path
+import threading
 from typing import Any
 from uuid import uuid4
 
@@ -27,13 +30,14 @@ from app.asgi import app
 from app.endpoints import shared as shared_endpoint
 from app.middleware.auth0_middleware import get_current_user
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.attachments import get_attachment_metadata
+from framework.attachments import get_attachment_metadata, reader as attachment_reader
 from framework.attachments.extracted_text import extracted_text_key
 from framework.attachments.ingestion import ingest_file
 from framework.attachments.parsers import PDFParser
 from framework.attachments.reader import ATTACHMENT_READER_TOOL_NAME, read_attachment_page
 from framework.context.tool_context import clear_context
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.exceptions import ToolError
 from framework.execution.attachments import gather_attachment_contents
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_service import ConversationService
@@ -284,7 +288,7 @@ async def test_pdf_pages_are_read_from_the_stored_text_without_reparsing(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pdf = tmp_path / "gauges.pdf"
-    _pdf(pdf, pages=5)
+    _pdf(pdf, pages=80)
     file_id = await _ingest(world, pdf)
     metadata = await get_attachment_metadata(file_id, tenant=world.tenant)
     assert metadata is not None
@@ -299,14 +303,21 @@ async def test_pdf_pages_are_read_from_the_stored_text_without_reparsing(
     monkeypatch.setattr(PDFParser, "_parse", _counting_parse)
     original_reads = world.s3.operations["GetObject"]
 
+    original_bytes = world.s3.downloaded_bytes
+    [stored_key] = _stored_object_paths(world.s3)
+    expected_bytes = len(world.s3.objects[stored_key])
     first_page = await _read_page(world, file_id, start_line=1, max_lines=20)
-    last_page = await _read_page(world, file_id, start_line=190, max_lines=20)
+    cold_bytes = world.s3.downloaded_bytes - original_bytes
+    middle_page = await _read_page(world, file_id, start_line=1601, max_lines=100)
+    last_page = await _read_page(world, file_id, start_line=3181, max_lines=200)
 
     assert parses == []
-    # One GetObject per page: the stored extraction, never the original.
-    assert world.s3.operations["GetObject"] - original_reads == 2
+    assert world.s3.operations["GetObject"] - original_reads == 1
+    assert cold_bytes == expected_bytes
+    assert world.s3.downloaded_bytes - original_bytes == cold_bytes
     assert "page 1 line 0 gauge reading 100" in first_page
-    assert "page 5 line 39 gauge reading 539" in last_page
+    assert "page 41 line 0 gauge reading 4100" in middle_page
+    assert "page 80 line 39 gauge reading 8039" in last_page
 
 
 async def test_unreadable_row_without_stored_text_is_recorded_unavailable_without_error_text(
@@ -334,3 +345,142 @@ async def test_unreadable_row_without_stored_text_is_recorded_unavailable_withou
     assert stored["processing_status"] == "unavailable"
     assert stored["processing_error_code"] == "parse_failed"
     assert _stored_object_paths(world.s3) == []
+
+
+async def test_first_failed_extraction_is_unavailable_instead_of_an_empty_reader_page(
+    world: World, tmp_path: Path
+) -> None:
+    """A legacy ready row whose extraction fails must never become evidence that the document is empty."""
+    pdf = tmp_path / "damaged.pdf"
+    _pdf(pdf, pages=1)
+    file_id = await _ingest(world, pdf)
+    await _make_pre_extraction_row(world, file_id)
+    metadata = await get_attachment_metadata(file_id, tenant=world.tenant)
+    assert metadata is not None
+    original_path = next(path for path in world.s3.objects if path.endswith(metadata["s3_key"]))
+    world.s3.objects[original_path] = b"not a PDF"
+
+    for _ in range(2):
+        with pytest.raises(ToolError) as failure:
+            await _read_page(world, file_id)
+        assert failure.value.error_type == "ATTACHMENT_UNAVAILABLE"
+        assert failure.value.is_retryable is False
+    saved = await get_attachment_metadata(file_id, tenant=world.tenant)
+    assert saved is not None
+    assert saved["processing_status"] == "unavailable"
+    assert saved["processing_error_code"] == "parse_failed"
+
+
+async def test_reader_cache_bounds_retained_text_and_never_crosses_tenant_or_checksum(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pages reuse immutable text only within one tenant/version and within the retained byte budget."""
+    monkeypatch.setattr(attachment_reader, "_TEXT_CACHE", OrderedDict())
+    monkeypatch.setattr(attachment_reader, "_TEXT_CACHE_BYTES", 0)
+    monkeypatch.setattr(attachment_reader, "_TEXT_CACHE_MAX_BYTES", 4096)
+    files = []
+    for name, content in (("first.txt", "A" * 2500), ("second.txt", "B" * 2500), ("oversized.txt", "C" * 5000)):
+        path = tmp_path / name
+        path.write_text(content)
+        files.append((await _ingest(world, path), content))
+    first_id, first = files[0]
+    second_id, second = files[1]
+    large_id, large = files[2]
+    before = world.s3.downloaded_bytes
+    assert first[:1024] in await _read_page(world, first_id)
+    assert second[:1024] in await _read_page(world, second_id)
+    assert first[:1024] in await _read_page(world, first_id)
+    assert world.s3.downloaded_bytes - before == len(first) * 2 + len(second)
+    warm_bytes = world.s3.downloaded_bytes
+    assert first[:1024] in await _read_page(world, first_id)
+    assert world.s3.downloaded_bytes == warm_bytes
+    for _ in range(2):
+        assert large[:1024] in await _read_page(world, large_id)
+    assert world.s3.downloaded_bytes - warm_bytes == len(large) * 2
+
+    metadata = await get_attachment_metadata(first_id, tenant=world.tenant)
+    assert metadata is not None
+    # A new checksum must not serve the old snapshot even if the storage path is reused upstream.
+    replacement = b"replacement version content"
+    original_path = next(key for key in world.s3.objects if key.endswith(metadata["s3_key"]))
+    world.s3.objects[original_path] = replacement
+    different_version = {**metadata, "content_hash": hashlib.sha256(replacement).hexdigest()}
+    version_bytes = world.s3.downloaded_bytes
+    assert (
+        await attachment_reader.load_attachment_text(
+            different_version, tenant_id=world.tenant, tool_name="read_attachment"
+        )
+        == replacement.decode()
+    )
+    assert world.s3.downloaded_bytes - version_bytes == len(replacement)
+    other_tenant = f"missing-attachment-{uuid4().hex[:12]}"
+    with in_memory_s3(other_tenant) as other_bucket:
+        with pytest.raises(ToolError) as failure:
+            await attachment_reader.load_attachment_text(
+                different_version, tenant_id=other_tenant, tool_name="read_attachment"
+            )
+        assert failure.value.error_type == "ATTACHMENT_UNAVAILABLE"
+        assert other_bucket.downloaded_bytes == 0
+
+
+async def test_cancelled_text_read_does_not_publish_a_partial_or_failed_cache_entry(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancellation during storage I/O leaves the next caller responsible for a complete fresh read."""
+    path = tmp_path / "cancelled.txt"
+    path.write_text("complete original text")
+    file_id = await _ingest(world, path)
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    original = InMemoryS3.__call__
+
+    def blocked_get(self, model, params, **kwargs):
+        if self is world.s3 and model.name == "GetObject" and not entered.is_set():
+            entered.set()
+            try:
+                if not release.wait(10):
+                    raise AssertionError("test did not release the blocked storage read")
+                return original(self, model, params, **kwargs)
+            finally:
+                finished.set()
+        return original(self, model, params, **kwargs)
+
+    monkeypatch.setattr(InMemoryS3, "__call__", blocked_get)
+    reads = world.s3.operations["GetObject"]
+    task = asyncio.create_task(_read_page(world, file_id))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 10)
+    assert "complete original text" in await _read_page(world, file_id)
+    assert world.s3.operations["GetObject"] - reads == 2
+
+
+async def test_html_cache_keeps_extracted_and_authored_source_modes_separate_and_checks_current_status(
+    world: World, tmp_path: Path
+) -> None:
+    """A cached upload extraction is neither authored HTML source nor permission to read unavailable content."""
+    html = tmp_path / "webpage.html"
+    html.write_text("<html><body><p>Only visible text</p></body></html>")
+    file_id = await _ingest(world, html)
+    metadata = await get_attachment_metadata(file_id, tenant=world.tenant)
+    assert metadata is not None
+    assert (
+        await attachment_reader.load_attachment_text(metadata, tenant_id=world.tenant, tool_name="read_attachment")
+        == "Only visible text"
+    )
+    assert (
+        await attachment_reader.load_attachment_text(
+            {**metadata, "source": "generated"}, tenant_id=world.tenant, tool_name="read_attachment"
+        )
+        == html.read_text()
+    )
+    for status, expected_error in (("unavailable", "ATTACHMENT_UNAVAILABLE"), ("processing", "FILE_PROCESSING")):
+        with pytest.raises(ToolError) as failure:
+            await attachment_reader.load_attachment_text(
+                {**metadata, "processing_status": status}, tenant_id=world.tenant, tool_name="read_attachment"
+            )
+        assert failure.value.error_type == expected_error

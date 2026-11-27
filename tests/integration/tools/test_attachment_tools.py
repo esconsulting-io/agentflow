@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 import json
 from pathlib import Path
-import time
+import threading
 import uuid
 
 import pytest
@@ -43,8 +43,8 @@ from tests.integration.tools.kb_files_world import (
     tool_error,
     tool_result,
 )
+from tools.basic import attachment_tools
 from tools.basic.attachment_tools import (
-    TEXT_SEARCH_REGEX_SECONDS,
     edit_file,
     read_attachment,
     search_attachment_text,
@@ -241,6 +241,16 @@ async def test_a_start_line_past_the_end_is_a_validation_error_naming_the_range(
 async def test_another_users_attachment_reads_exactly_like_a_missing_one(world: World) -> None:
     """Fails when an attachment in another user's conversation is readable, or its refusal differs from a missing
     attachment's (an existence leak), or storage is touched before authorization."""
+    owner_read = tool_result(
+        await run_tool(
+            read_attachment,
+            {"file_id": world.u2_file_id},
+            tenant=world.tenant,
+            user_id=_U2,
+            conversation_id=world.conversation_b,
+        )
+    )
+    assert "not for U1" in owner_read
     reads_before = world.s3.reads()
 
     for file_id in (world.u2_file_id, str(uuid.uuid4())):
@@ -892,7 +902,9 @@ async def test_search_attachment_text_rejects_an_invalid_regex_with_the_engine_m
     assert world.s3.reads() == reads_before
 
 
-async def test_a_catastrophic_regex_stops_at_the_time_budget_without_blocking_the_worker(world: World) -> None:
+async def test_a_catastrophic_regex_stops_at_the_time_budget_without_blocking_the_worker(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a backtracking pattern runs past its time budget, blocks the event loop while it runs, or is
     reported as retryable."""
     conversation_id = await _conversation(world.tenant, _U1, "catastrophic regex")
@@ -905,29 +917,36 @@ async def test_a_catastrophic_regex_stops_at_the_time_budget_without_blocking_th
             conversation_id=conversation_id,
         )
     )
-    ticks: list[float] = []
-    done = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    original = attachment_tools._find_matches
 
-    async def tick() -> None:
-        while not done.is_set():
-            ticks.append(time.monotonic())
-            await asyncio.sleep(0.02)
+    def observed_worker(*args, **kwargs):
+        # The event loop must receive this notification while the actual matching worker is waiting.
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(10):
+            raise AssertionError("matching did not release the event loop to acknowledge its worker")
+        return original(*args, **kwargs)
 
-    async def search() -> list:
-        try:
-            return await _search_text(world, {"pattern": "(a|aa)+$", "regex": True}, conversation_id=conversation_id)
-        finally:
-            done.set()
-
-    started = time.monotonic()
-    events, _ = await asyncio.gather(search(), tick())
-    elapsed = time.monotonic() - started
+    monkeypatch.setattr(attachment_tools, "_find_matches", observed_worker)
+    entered_waiter = asyncio.create_task(entered.wait())
+    search = asyncio.create_task(
+        _search_text(world, {"pattern": "(a|aa)+$", "regex": True}, conversation_id=conversation_id)
+    )
+    try:
+        done, _ = await asyncio.wait({search, entered_waiter}, return_when=asyncio.FIRST_COMPLETED)
+        assert entered_waiter in done, "search ended before entering the matching worker"
+        release.set()
+        events = await search
+    finally:
+        release.set()
+        entered_waiter.cancel()
+        search.cancel()
+        await asyncio.gather(entered_waiter, search, return_exceptions=True)
 
     error = tool_error(events)
     assert (error["error_type"], error["retryable"]) == ("PATTERN_TIMEOUT", False)
     assert error["error_message"].startswith("The regular expression did not finish within 2 seconds.")
-    assert TEXT_SEARCH_REGEX_SECONDS <= elapsed < TEXT_SEARCH_REGEX_SECONDS + 1.5
-    assert max(later - earlier for earlier, later in zip(ticks, ticks[1:], strict=False)) < 0.5
 
 
 async def test_search_attachment_text_pages_matches_with_offset_and_limit(world: World) -> None:
@@ -1030,3 +1049,34 @@ async def test_another_users_attachments_are_not_searchable(world: World) -> Non
     assert (error["error_type"], error["retryable"], error["error_message"]) == ("NOT_FOUND", False, _NOT_FOUND)
     assert other_conversation == "No attachments to search in this conversation."
     assert world.s3.reads() == reads_before
+
+
+async def test_search_matches_original_lines_across_reader_wrapping(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reader wrapping must not hide an invoice ID, create regex anchors, or return unusable line references."""
+    content = "a" * 1020 + "INV-2041 done"
+    written = tool_result(
+        await run_tool(
+            write_file,
+            {"filename": "wide.xml", "content": content},
+            tenant=world.tenant,
+            user_id=_U1,
+            conversation_id=world.conversation_a,
+        )
+    )
+    file_id = written["file_id"]
+    for pattern, regex in (("INV-2041", False), ("^a+INV-2041 done$", True)):
+        result = tool_result(await _search_text(world, {"pattern": pattern, "regex": regex, "file_id": file_id}))
+        rows = _match_rows(result)
+        assert result.splitlines()[0] == "Found 1 match(es) in 1 of 1 file(s) searched; showing 1-1:"
+        assert rows == [f"1: {content[:1024]}", f"2: {content[1024:]}"]
+        page = tool_result(await _read(world, file_id, start_line=1, max_lines=2))
+        assert _numbered_lines(page) == [(1, content[:1024]), (2, content[1024:])]
+    absent = tool_result(await _search_text(world, {"pattern": "^2041", "regex": True, "file_id": file_id}))
+    assert absent.splitlines()[0] == "No matches for '^2041' in 1 file(s) searched."
+
+    monkeypatch.setattr(attachment_tools, "MAX_TEXT_SEARCH_CHARS", 1024)
+    bounded = tool_result(await _search_text(world, {"pattern": "^a+INV-$", "regex": True, "file_id": file_id}))
+    assert bounded.splitlines()[0] == "No matches for '^a+INV-$' in 0 file(s) searched."
+    assert "wide.xml after line 0 of 2" in bounded

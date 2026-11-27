@@ -45,7 +45,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.access_control_service import require_conversation_access
-from framework.tools.line_pages import LINE_PAGE_CONTRACT, MaxLines, StartLine, split_page_lines
+from framework.tools.line_pages import LINE_PAGE_CONTRACT, MAX_PAGE_LINE_CHARS, MaxLines, StartLine, split_page_lines
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
 
 logger = get_logger()
@@ -374,60 +374,69 @@ def _compile_pattern(pattern: str, *, case_sensitive: bool, tool_name: str) -> r
 
 def _line_matcher(
     pattern: str, compiled: regex_engine.Pattern[str] | None, *, case_sensitive: bool
-) -> Callable[[str], bool]:
-    """A line predicate: plain substring containment for literal text, or a regex search sharing one time budget."""
+) -> Callable[[str], tuple[int, int] | None]:
+    """Match original logical lines; display wrapping must not change literal or regex semantics."""
+    regular_expression = compiled is not None
     if compiled is None:
-        if case_sensitive:
-            return lambda line: pattern in line
-        needle = pattern.casefold()
-        return lambda line: needle in line.casefold()
+        flags = 0 if case_sensitive else regex_engine.IGNORECASE | regex_engine.FULLCASE
+        compiled = regex_engine.compile(regex_engine.escape(pattern), flags)
     deadline = time.monotonic() + TEXT_SEARCH_REGEX_SECONDS
 
-    def is_match(line: str) -> bool:
+    def match_span(line: str) -> tuple[int, int] | None:
         remaining = max(deadline - time.monotonic(), 0.0)
-        return compiled.search(line, timeout=remaining, concurrent=True) is not None
+        match = compiled.search(line, timeout=remaining if regular_expression else None, concurrent=True)
+        return match.span() if match is not None else None
 
-    return is_match
+    return match_span
 
 
 def _find_matches(
-    files: list[list[str]], is_match: Callable[[str], bool], *, offset: int, limit: int
-) -> tuple[int, int, list[tuple[int, int]]]:
-    """Scan ``files`` (each a list of page lines) in file then line order.
-
-    Returns the number of matching lines, the number of files with a match, and the (file index, line index) of the
-    matches from ``offset``, at most ``limit`` of them. Raises ``TimeoutError`` when a regex matcher's budget runs out.
-    """
+    files: list[list[tuple[int, str]]],
+    match_span: Callable[[str], tuple[int, int] | None],
+    *,
+    offset: int,
+    limit: int,
+) -> tuple[int, int, list[tuple[int, int, int]]]:
+    """Find matching logical lines and address their span using the reader's wrapped line coordinates."""
     total = 0
     files_with_matches = 0
-    page: list[tuple[int, int]] = []
+    page: list[tuple[int, int, int]] = []
     for file_index, lines in enumerate(files):
         found_before = total
-        for line_index, line in enumerate(lines):
-            if is_match(line):
+        for display_start, line in lines:
+            span = match_span(line)
+            if span is not None:
                 if offset <= total < offset + limit:
-                    page.append((file_index, line_index))
+                    start, end = span
+                    first_char = min(start, max(0, len(line) - 1))
+                    page.append(
+                        (
+                            file_index,
+                            display_start + first_char // MAX_PAGE_LINE_CHARS,
+                            display_start + max(first_char, end - 1) // MAX_PAGE_LINE_CHARS,
+                        )
+                    )
                 total += 1
         files_with_matches += total > found_before
     return total, files_with_matches, page
 
 
 def _render_matches(
-    files: list[dict[str, Any]], file_lines: list[list[str]], page: list[tuple[int, int]], context_lines: int
+    files: list[dict[str, Any]], file_lines: list[list[str]], page: list[tuple[int, int, int]], context_lines: int
 ) -> list[str]:
     """Group the page's matches by file as 'N: line', with context as 'N- line' and '--' between separate runs."""
-    shown_matches = set(page)
+    shown_matches = {(file_index, line) for file_index, first, last in page for line in range(first, last + 1)}
     rendered: list[str] = []
     current_file = -1
     last_shown = -1
-    for file_index, line_index in page:
+    for file_index, line_index, last_match in page:
         lines = file_lines[file_index]
         if file_index != current_file:
             metadata = files[file_index]
             rendered.extend(["", f"{metadata['original_name']} · file_id {metadata['file_id']}"])
             current_file, last_shown = file_index, -1
         first = max(line_index - context_lines, last_shown + 1)
-        last = min(line_index + context_lines, len(lines) - 1)
+        last = min(last_match + context_lines, len(lines) - 1)
         if last_shown >= 0 and first > last_shown + 1:
             rendered.append("--")
         for index in range(first, last + 1):
@@ -447,7 +456,8 @@ def _render_matches(
         "conversation's attachments by default, one attachment with file_id, or another conversation's with "
         "attachment_conversation_id. pattern is literal text by default (e.g. 'termination for convenience', "
         "'INV-2041'), case-insensitive unless case_sensitive=true; set regex=true only when you need a regular "
-        "expression (e.g. 'INV-\\d{4}'). Matching is line by line: a match cannot span lines. This is exact-text "
+        "expression (e.g. 'INV-\\d{4}'). Matches use original file lines, including across reader wrapping; "
+        "a match cannot cross an original newline. This is exact-text "
         "search, not meaning-based: when the wording is unknown, try likely words or read the file. Each match shows "
         "'N: line' under its filename and file_id; context_lines adds 'N- line' neighbours. The header gives matches, "
         "files with matches and files searched, lists skipped files (still processing, no extracted text, or image, "
@@ -554,6 +564,7 @@ async def search_attachment_text(
 
     searched: list[dict[str, Any]] = []
     file_lines: list[list[str]] = []
+    searchable_lines: list[list[tuple[int, str]]] = []
     skipped: list[str] = []
     not_searched: list[str] = []
     budget = MAX_TEXT_SEARCH_CHARS
@@ -577,9 +588,14 @@ async def search_attachment_text(
             skipped.append(f"{name} (no extracted text)")
             continue
         kept = 0
-        while kept < len(lines) and len(lines[kept]) <= budget:
-            budget -= len(lines[kept])
-            kept += 1
+        logical_lines: list[tuple[int, str]] = []
+        for line in text.splitlines():
+            # Do not invent an end-of-line at the search budget boundary (notably for regex $ anchors).
+            if len(line) > budget:
+                break
+            logical_lines.append((kept, line))
+            budget -= len(line)
+            kept += max(1, (len(line) + MAX_PAGE_LINE_CHARS - 1) // MAX_PAGE_LINE_CHARS)
         if kept < len(lines):
             budget = 0
             not_searched.append(
@@ -590,11 +606,12 @@ async def search_attachment_text(
                 continue
         searched.append(metadata)
         file_lines.append(lines[:kept])
+        searchable_lines.append(logical_lines)
 
-    is_match = _line_matcher(pattern, compiled, case_sensitive=case_sensitive)
+    match_span = _line_matcher(pattern, compiled, case_sensitive=case_sensitive)
     try:
         total, files_with_matches, page = await asyncio.to_thread(
-            _find_matches, file_lines, is_match, offset=offset, limit=limit
+            _find_matches, searchable_lines, match_span, offset=offset, limit=limit
         )
     except TimeoutError:
         raise _error(

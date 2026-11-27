@@ -7,6 +7,8 @@ other type are read through their parser.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import sys
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -35,6 +37,31 @@ TEXT_FILE_CONTENT_TYPES: dict[str, str] = {
 }
 TEXT_FILE_EXTENSIONS = frozenset(TEXT_FILE_CONTENT_TYPES)
 UNTRUSTED_DOCUMENT_CONTENT = "untrusted_document"
+_TEXT_CACHE_MAX_BYTES = 256 * 1024 * 1024
+_TEXT_CACHE: OrderedDict[tuple[str, ...], str] = OrderedDict()
+_TEXT_CACHE_BYTES = 0
+
+
+def _text_cache_entry_bytes(key: tuple[str, ...], text: str) -> int:
+    # Account for retained strings and tuple, plus OrderedDict node/hash-table overhead per entry.
+    return sys.getsizeof(text) + sum(sys.getsizeof(part) for part in key) + sys.getsizeof(key) + 128
+
+
+def _cache_text(key: tuple[str, ...], text: str) -> None:
+    global _TEXT_CACHE_BYTES
+    size = _text_cache_entry_bytes(key, text)
+    if size > _TEXT_CACHE_MAX_BYTES:
+        return
+    previous = _TEXT_CACHE.pop(key, None)
+    if previous is not None:
+        _TEXT_CACHE_BYTES -= _text_cache_entry_bytes(key, previous)
+    _TEXT_CACHE[key] = text
+    _TEXT_CACHE_BYTES += size
+    while _TEXT_CACHE_BYTES > _TEXT_CACHE_MAX_BYTES:
+        old_key, old_text = _TEXT_CACHE.popitem(last=False)
+        _TEXT_CACHE_BYTES -= _text_cache_entry_bytes(old_key, old_text)
+
+
 _STORAGE_ERRORS = (BotoCoreError, ClientError, TenantStorageNotProvisioned, TenantStorageUnavailable, TimeoutError)
 
 
@@ -85,7 +112,6 @@ async def fetch_text_attachment_bytes(metadata: dict[str, Any], *, tenant_id: st
 
 async def load_attachment_text(metadata: dict[str, Any], *, tenant_id: str, tool_name: str) -> str:
     """Return an attachment's full text: original UTF-8 for text files, parsed text for uploaded HTML and the rest."""
-    file_id = metadata["file_id"]
     processing_status = metadata["processing_status"]
     if processing_status == ATTACHMENT_STATUS_PROCESSING:
         raise ToolError(
@@ -97,11 +123,37 @@ async def load_attachment_text(metadata: dict[str, Any], *, tenant_id: str, tool
     file_type = metadata["file_type"].lower()
     # An uploaded web page reaches the model as its parsed text; HTML written in a chat is read back as written.
     uploaded_html = file_type == ".html" and metadata["source"] is None
-    if file_type in TEXT_FILE_EXTENSIONS and not uploaded_html:
+    if processing_status != ATTACHMENT_STATUS_READY and (file_type not in TEXT_FILE_EXTENSIONS or uploaded_html):
+        raise _attachment_unavailable(tool_name)
+    # Only immutable content is cached. Every caller still authorizes the attachment and supplies current
+    # processing metadata; status, grants and rows are never cached. Legacy rows acquire a checksum on first read.
+    cache_key = (
+        (
+            tenant_id,
+            get_s3_service(tenant_id).bucket_name,
+            metadata["s3_key"],
+            metadata["content_hash"],
+            "source" if file_type in TEXT_FILE_EXTENSIONS and not uploaded_html else "extracted",
+        )
+        if metadata["content_hash"] is not None
+        else None
+    )
+    if cache_key is not None and cache_key in _TEXT_CACHE:
+        _TEXT_CACHE.move_to_end(cache_key)
+        return _TEXT_CACHE[cache_key]
+    text = await _load_attachment_text(metadata, tenant_id=tenant_id, tool_name=tool_name, uploaded_html=uploaded_html)
+    if cache_key is not None:
+        _cache_text(cache_key, text)
+    return text
+
+
+async def _load_attachment_text(
+    metadata: dict[str, Any], *, tenant_id: str, tool_name: str, uploaded_html: bool
+) -> str:
+    file_id = metadata["file_id"]
+    if metadata["file_type"].lower() in TEXT_FILE_EXTENSIONS and not uploaded_html:
         content = await fetch_text_attachment_bytes(metadata, tenant_id=tenant_id, tool_name=tool_name)
         return content.decode("utf-8", errors="replace")
-    if processing_status != ATTACHMENT_STATUS_READY:
-        raise _attachment_unavailable(tool_name)
     try:
         attachment = await get_attachment_content(file_id, tenant=tenant_id, full=True, metadata=metadata)
     except RuntimeError as exc:
@@ -114,7 +166,7 @@ async def load_attachment_text(metadata: dict[str, Any], *, tenant_id: str, tool
             error_type="EXTRACTION_FAILED",
             is_retryable=False,
         ) from exc
-    if attachment is None:
+    if attachment is None or attachment["metadata"]["processing_status"] != ATTACHMENT_STATUS_READY:
         raise _attachment_unavailable(tool_name)
     return attachment["content"]["text"]
 
