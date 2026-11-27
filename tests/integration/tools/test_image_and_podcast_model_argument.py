@@ -34,7 +34,7 @@ from framework.services.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
-from tests.integration.tools.test_html_canvas import _OWNER, _artifacts, _canvas_writer
+from tests.integration.test_html_canvas_persistence import _OWNER, _artifacts, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal import generate_image as image_tool, podcast_episode as podcast_tool
 
@@ -473,7 +473,6 @@ async def test_locked_image_model_that_became_unavailable_is_reported_to_the_adm
     ("tool_name", "arguments", "purpose"),
     [
         ("create_podcast_episode", _PODCAST_ARGUMENTS, "write this podcast script"),
-        ("create_html_canvas", {"brief": "Quarterly canvas"}, "generate this canvas"),
     ],
 )
 async def test_locked_chat_model_that_became_unavailable_is_reported_to_the_admin(

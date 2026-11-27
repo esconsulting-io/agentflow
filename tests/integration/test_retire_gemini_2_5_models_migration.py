@@ -23,8 +23,8 @@ from framework.llm.model_registry import get_model_spec
 from framework.models.agent_models import AgentConfig
 from framework.services.tenant_llm_service import TenantLLMService
 from framework.tools.tool_manager import ToolManager
+from tests.fixtures.argument_lock_probes import argument_lock_probes  # noqa: F401 - registers the probe tools
 from tests.fixtures.session_database import record_provisioned_database
-from tools.internal import html_canvas as html_canvas_module
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -365,12 +365,12 @@ def test_enabled_retired_model_is_replaced_without_any_saved_choice() -> None:
     TenantLLMService._validate_enabled_model_ids(migrated["enabled"])
 
 
-def test_locked_model_moves_to_replacement_and_tool_stays_with_its_agent() -> None:
+def test_locked_model_moves_to_replacement_and_tool_stays_with_its_agent(argument_lock_probes) -> None:  # noqa: F811
     """Fails when a workspace lock on a retired model is left in place (the tool would leave every agent), when
     the lock moves anywhere but the retirement's replacement, when the replacement is not enabled for the tenant,
     or when other locks and configuration change."""
-    canvas = html_canvas_module.create_html_canvas.get()
-    motion = html_canvas_module.create_motion_html_canvas.get()
+    canvas = argument_lock_probes.probe
+    motion = argument_lock_probes.second
     configurations = {
         canvas.name: {
             "locked_arguments": {"model": FLASH_25, "reasoning_effort": "high"},

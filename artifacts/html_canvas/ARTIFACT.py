@@ -25,9 +25,19 @@ If a requested interaction needs anything the sandbox contract below forbids, ex
 the unsupported behavior before offering a static alternative; never present
 decorative labels as working filters or scenario controls.
 
-Emit the complete document in the required `html` field, alongside an optional
-`title` and `source_summary`. Do not substitute `content`, `body`, or `code`
+Author the canvas in your response as one complete tag:
+`<html_canvas><title>...</title><source_summary>...</source_summary><html><!DOCTYPE html>...</html></html_canvas>`
+The complete document goes in the required `html` field; `title` and
+`source_summary` are optional. Do not substitute `content`, `body`, or `code`
 for `html`.
+
+Viewer: a responsive document, not a fixed-size slide. The inline viewport is
+typically 320-800 CSS px wide and 320-560 CSS px tall, wider when expanded, with
+vertical scrolling. Do not lock the height or hide essential overflow; reflow to
+the width instead of shrinking the page. Keep each number on one line, give SVG
+labels room inside the viewBox, and put wide tables in a local scroll region.
+For the full design guide, load the `html-canvas` skill and its
+`references/frontend-design.md` before the first canvas in a conversation.
 
 Sandbox contract (the canvas is rejected when it is violated):
 {HTML_SANDBOX_CONTRACT}
@@ -36,10 +46,8 @@ Native chart contract:
 {HTML_CHART_GUIDANCE}
 Server-side save_as_file requires opening the canvas to finish its chart rendering first.
 
-If create_html_canvas is available, it can create the artifact and return its
-ID; present that ID with <artifact ref="RETURNED_ID" />. Otherwise author the
-tag directly using the contract above. Do not require a creator-only skill
-when that tool is unavailable. Never claim a rejected canvas was rendered.
+The server validates the document when the tag closes; a violation comes back
+as validation feedback to correct. Never claim a rejected canvas was rendered.
 
 To attach the canvas to an outbound message, call `save_as_file(ref="<art_id>", format="html")` and pass the returned `{{file_id, name}}` into the message's attachments array.
 To revise: read it with `read_artifact`, then call `update_artifact` with its id and the returned `content_hash`.

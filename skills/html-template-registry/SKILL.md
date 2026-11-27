@@ -31,7 +31,7 @@ Load this skill when:
 - the user asks for an HTML video, motion brief, animated explainer, short frame deck, or visual story,
   and `motion_html_canvas` is listed in `<available_artifacts>`
 - the brief has a clear content goal but weak visual direction
-- the artifact needs stronger taste than the default canvas prompt can infer
+- the artifact needs a stronger visual system than the request implies
 
 Skip it when:
 - the user gave an exact brand or visual system to follow
@@ -45,15 +45,14 @@ Skip it when:
 2. Load `templates/index.md` and shortlist by mood, tone, density, scheme, and formality.
 3. Prefer one template for normal artifact generation. Offer three options only when the user explicitly wants to choose.
 4. Load `templates/<slug>.md` for the selected template.
-5. Load `source-templates/<slug>/template.html` before calling the canvas tool.
+5. Load `source-templates/<slug>/template.html` before writing the canvas.
    If the template file lists `styles.css`, load it too. Read `deck-stage.js`
    only when you need to understand navigation or slide structure; never copy it
    into an artifact.
-6. Convert the selected source template into a compact `style_hint`.
-7. Use the creator tool for the chosen canvas type when it is present (`create_html_canvas`, or `create_motion_html_canvas` for an available motion canvas), then present the returned ID with `<artifact ref="RETURNED_ID" />`. Otherwise load that type's artifact spec and emit its exact tag. Never choose a canvas type that is missing from `<available_artifacts>`.
+6. Write the chosen canvas type's tag yourself following its artifact spec, applying the template's visual
+   system. Never choose a canvas type that is missing from `<available_artifacts>`.
 
-The `style_hint` should include:
-- selected template name and slug
+Carry these from the template into the canvas:
 - palette and typography constraints
 - layout/decorative vocabulary to preserve
 - density/formality expectation

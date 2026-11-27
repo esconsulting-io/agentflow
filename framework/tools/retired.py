@@ -31,6 +31,14 @@ _RETIRED_TOOL_MESSAGES = {
         "validate_artifact was retired. Emit the complete draft_artifact_renderer tag; the server validates it "
         "when saving and returns any errors to fix."
     ),
+    "create_html_canvas": (
+        "create_html_canvas was retired. Author the canvas inline as a complete <html_canvas> tag in your "
+        "response; the server validates it when saving."
+    ),
+    "create_motion_html_canvas": (
+        "create_motion_html_canvas was retired. Author the motion canvas inline as a complete "
+        "<motion_html_canvas> tag in your response; the server validates it when saving."
+    ),
     "model_election": (
         "model_election was retired. Use model_council(question, judgment_type=['vote'], options=[...]) for a "
         "tallied vote; add ballot_type='multi_choice' to let each member select several options, and pass "

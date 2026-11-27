@@ -24,7 +24,7 @@ from sqlalchemy import text
 from framework.agents.agent_factory import AgentFactory
 from framework.artifacts.defaults import artifact_id_for
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.tool_context import set_agent_id, set_tools
+from framework.context.tool_context import get_runtime_resources, set_agent_id, set_tools
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.agent_models import AgentConfig
@@ -153,16 +153,15 @@ async def test_artifact_producing_tool_includes_its_output_and_playbook(tenant_d
     db = tenant_db
     agent_id = await _create_agent(db)
     async with db.async_session_factory() as session:
-        tool_id = (
-            await session.execute(text("SELECT id::text FROM tools WHERE name = 'create_html_canvas'"))
-        ).scalar_one()
+        tool_id = (await session.execute(text("SELECT id::text FROM tools WHERE name = 'planning'"))).scalar_one()
         await db.replace_agent_assignments_in_session(session, agent_id, tool_ids=[tool_id])
         await session.commit()
     try:
-        agent, allowed = await _bind_runtime(agent_id)
-        assert "create_html_canvas" in agent.resolve_selected_tool_names(None)
-        assert "html_canvas" in allowed
-        assert "html-canvas" in await _rendered_skill_catalog()
+        agent, _allowed = await _bind_runtime(agent_id)
+        assert "planning" in agent.resolve_selected_tool_names(None)
+        resources = get_runtime_resources()
+        assert resources is not None and "draft_plan" in {artifact.name for artifact in resources.artifacts}
+        assert "planning" in await _rendered_skill_catalog()
         assert await _assigned_artifact_ids(db, agent_id) == set()
     finally:
         await _delete(db, agent_id=agent_id)

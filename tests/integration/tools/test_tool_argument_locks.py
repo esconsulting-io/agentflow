@@ -96,10 +96,10 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
     state = funded_agent_runtime
     db = await get_database()
     calculator = await ToolService.get_tool_by_name("calculator")
-    canvas = await ToolService.get_tool_by_name("create_html_canvas")
-    assert calculator is not None and canvas is not None
+    council = await ToolService.get_tool_by_name("model_council")
+    assert calculator is not None and council is not None
     await db.assign_tool_to_agent(state.agent_id, calculator.id)
-    await db.assign_tool_to_agent(state.agent_id, canvas.id)
+    await db.assign_tool_to_agent(state.agent_id, council.id)
     requests: list[dict] = []
     script: list[dict] = []
     monkeypatch.setattr("framework.llm.litellm_service._litellm_any.aresponses", _scripted_provider(requests, script))
@@ -193,9 +193,9 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
     assert _offered(locked[0], "calculator")["required"] == ["number1"]
     assert sorted(_offered(restored, "calculator")["properties"]) == ["number1", "number2", "operator"]
     # A model argument is offered as a plain string: the catalog is not enumerated in every request.
-    offered_model = _offered(unlocked, "create_html_canvas")["properties"]["model"]
-    assert offered_model["type"] == ["string", "null"]
-    assert "enum" not in json.dumps(offered_model)
+    offered_models = _offered(unlocked, "model_council")["properties"]["models"]
+    assert offered_models["items"]["type"] == "string"
+    assert "enum" not in json.dumps(offered_models)
 
     # A person reads the arguments the call ran with: the locked value is in the input of the call it was filled
     # into, live and after reload, and stays as recorded when the lock later changes or is cleared.

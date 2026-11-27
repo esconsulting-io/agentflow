@@ -40,15 +40,15 @@ async def verify(*, source: bool) -> None:
     skills = {skill.name: skill for skill in load_skill_defaults()}
     assert skills["brand"].is_templated, "The installed brand skill must retain its Jinja template"
     assert "html-template-registry" in skills
+    assert {"references/frontend-design.md", "references/frontend-design-license.md"} <= set(
+        skills["html-canvas"].files
+    ), "The html-canvas skill must ship its vendored frontend-design guidance and license"
     assert eval_environment_registry.names() == ("demo", "generic")
 
     with tempfile.TemporaryDirectory() as directory:
         materialize_sandbox_bundle(bundle_dir=directory, source="export function ping() { return 'ok'; }")
         assert (Path(directory) / "agentflow_sandbox" / "mod.ts").is_file()
     assert Path(resolve_runner_entry()).is_file(), "Sandbox runner must ship with the wheel"
-    frontend_design = installed_root / "framework" / "artifacts" / "vendor" / "frontend_design"
-    for vendored in ("frontend-design.md", "NOTICE.md", "LICENSE.txt"):
-        assert (frontend_design / vendored).is_file(), f"Vendored frontend-design {vendored} must ship with the wheel"
 
     await get_application()
     from agents import AgentFactory

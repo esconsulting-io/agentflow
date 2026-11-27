@@ -108,6 +108,13 @@ def _error(response: Any, error_type: str) -> dict[str, Any]:
     return error
 
 
+def _with_canvas_files(body: str) -> str:
+    return (
+        f"{body}\n\n---\nAvailable files (use load_skill with file_path to read):\n"
+        "  references/frontend-design-license.md\n  references/frontend-design.md"
+    )
+
+
 async def test_load_skill_reads_lists_searches_and_names_each_failure(children) -> None:
     """Fails when skill search omits matches after 20 or any content/error contract drifts."""
     cues = CallOnCue()
@@ -120,7 +127,7 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
     patterns = await get_skill_file_content(db, motion.id, "animation-patterns.md")
 
     body = _text(await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas"})))
-    assert body == skill.body
+    assert body == _with_canvas_files(skill.body)
     motion_body = _text(await _call(harness, cues, ToolUse("load_skill", {"skill_name": "motion-html-canvas"})))
     assert motion_body == (
         f"{motion.body}\n\n---\nAvailable files (use load_skill with file_path to read):\n"
@@ -285,7 +292,7 @@ async def test_load_skill_body_ignores_a_skill_named_after_its_id(children) -> N
 
     body = _text(await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas"})))
 
-    assert body == canvas.body
+    assert body == _with_canvas_files(canvas.body)
     harness.assert_clean()
 
 
@@ -523,7 +530,7 @@ async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(child
     added = _hq_principal(
         harness, [{"resource_type": "skill", "resource_id": "hq-skill", "binding_action": "add", "enabled": True}]
     )
-    assert (await _as(harness, added, loaders, load_skill("html-canvas"))).ok() == canvas.body
+    assert (await _as(harness, added, loaders, load_skill("html-canvas"))).ok() == _with_canvas_files(canvas.body)
     assert (
         (await _as(harness, added, loaders, load_skill("hq-skill")))
         .failed("SKILL_NOT_FOUND")["error_message"]

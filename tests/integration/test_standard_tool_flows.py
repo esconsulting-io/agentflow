@@ -562,12 +562,6 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
 @pytest.mark.parametrize(
     ("tool_name", "playbook", "expected"),
     [
-        ("create_html_canvas", "html-canvas", {"html-canvas", "html-template-registry"}),
-        (
-            "create_motion_html_canvas",
-            "motion-html-canvas",
-            {"motion-html-canvas", "html-template-registry", "html-canvas"},
-        ),
         ("create_podcast_episode", "podcast-production", {"podcast-production"}),
         ("planning", "planning", {"planning"}),
     ],
@@ -594,8 +588,6 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
 
     outputs = await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)
     assert [output.name for output in outputs] == {
-        "create_html_canvas": ["html_canvas"],
-        "create_motion_html_canvas": ["html_canvas", "motion_html_canvas"],
         "create_podcast_episode": ["podcast_episode"],
         "planning": ["draft_plan"],
     }[tool_name]
@@ -651,8 +643,8 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
             SkillModel(
                 id=skill_id,
                 name=f"workflow-{skill_id}",
-                description="Canvas workflow",
-                required_tools=["create_html_canvas"],
+                description="Planning workflow",
+                required_tools=["planning"],
             )
         )
         await session.commit()
@@ -660,29 +652,33 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
         await db.assign_skill(agent._db_agent_id, skill_id)
         assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
             f"workflow-{skill_id}",
-            "html-canvas",
-            "html-template-registry",
+            "planning",
         }
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
         from framework.skills.defaults import skill_id_for
         from framework.skills.skill import get_skill_by_id
 
-        canvas = await get_skill_by_id(db, UUID(skill_id_for("html-canvas")), include_unavailable=False)
-        assert canvas is not None
+        planning = await get_skill_by_id(db, UUID(skill_id_for("planning")), include_unavailable=False)
+        assert planning is not None
         assert json.loads(
-            await dispatch(configured, conversation_id, user_id, "load_skill", {"skill_name": "html-canvas"})
-        ) == await skill_body_with_files(db, canvas)
+            await dispatch(configured, conversation_id, user_id, "load_skill", {"skill_name": "planning"})
+        ) == await skill_body_with_files(db, planning)
         await db.unassign_skill(agent._db_agent_id, skill_id)
         assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
-        assert "create_html_canvas" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+        assert "planning" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
     finally:
         async with db.async_session_factory() as session:
             await session.execute(text("DELETE FROM skills WHERE id = CAST(:id AS uuid)"), {"id": skill_id})
             await session.commit()
 
 
-@pytest.mark.parametrize(("owner", "playbook"), [("planning", "planning"), ("report", "report-preparation")])
-async def test_playbook_requirement_changes_reconcile_indirect_consumers(custom_agent, owner, playbook):
+@pytest.mark.parametrize(
+    ("owner", "playbook", "added_tool", "added_playbooks"),
+    [("planning", "planning", "calculator", set()), ("report", "report-preparation", "planning", {"planning"})],
+)
+async def test_playbook_requirement_changes_reconcile_indirect_consumers(
+    custom_agent, owner, playbook, added_tool, added_playbooks
+):
     from framework.services.tool_service import ToolService
     from framework.skills.defaults import skill_id_for
     from framework.skills.runtime import list_runtime_skills
@@ -704,13 +700,12 @@ async def test_playbook_requirement_changes_reconcile_indirect_consumers(custom_
     assert skill is not None
     original = sorted(skill.required_tools)
     try:
-        await db.update_db_skill(skill.id, required_tools=[*original, "calculator", "create_html_canvas"])
+        await db.update_db_skill(skill.id, required_tools=[*original, added_tool])
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
-        assert "calculator" in configured.list_tools()
+        assert added_tool in configured.list_tools()
         assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
             playbook,
-            "html-canvas",
-            "html-template-registry",
+            *added_playbooks,
         }
         async with db.async_session_factory() as session:
             assert (
@@ -721,14 +716,14 @@ async def test_playbook_requirement_changes_reconcile_indirect_consumers(custom_
             )
     finally:
         await db.update_db_skill(skill.id, required_tools=original)
-    assert "calculator" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
-    assert "create_html_canvas" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+    assert added_tool not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
 
 
 @pytest.mark.parametrize(
     ("artifact_name", "tool_name", "skill_name"),
     [
-        ("html_canvas", "create_html_canvas", "html-canvas"),
+        ("html_canvas", "load_artifact_spec", "html-canvas"),
+        ("motion_html_canvas", "load_artifact_spec", "motion-html-canvas"),
         ("draft_plan", "planning", "planning"),
         ("report", "load_artifact_spec", "report-preparation"),
         ("draft_skill", "load_artifact_spec", "skill-authoring"),
@@ -823,7 +818,7 @@ async def test_unsaved_artifact_preview_composes_the_real_catalog_without_writin
         current_user=get_auth_principal(),
         memory_enabled=True,
     )
-    assert {"create_html_canvas", "load_skill", "load_artifact_spec"}.issubset(preview.list_tools())
+    assert {"load_skill", "load_artifact_spec"}.issubset(preview.list_tools())
     assert "<name>html-canvas</name>" in blocks["available_skills"]
     assert "<name>html-template-registry</name>" in blocks["available_skills"]
     assert "<name>html_canvas</name>" in blocks["available_artifacts"]
@@ -978,15 +973,12 @@ async def test_runtime_gates_hide_passive_skills_without_changing_assignments(cu
 
 
 async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custom_agent, monkeypatch):
-    from framework.artifacts.defaults import artifact_id_for
     from framework.models.executable import EventType
-    from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+    from framework.services.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
-    canvas_id = artifact_id_for("html_canvas")
-    await attach_agent_resource_with_required_tools(
-        db, agent._db_agent_id, resource_type="artifact", resource_id=canvas_id
-    )
+    planner = (await ToolService.list_tools_by_names(["planning"]))[0]
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
     configured = await AgentFactory.create_from_db(agent._db_agent_id)
     reached_model_work = []
 
@@ -1001,7 +993,7 @@ async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custo
         async for event in configured.run(
             input="Test an explicitly incompatible resource scope",
             stream=False,
-            selected_tools=["create_html_canvas"],
+            selected_tools=["planning"],
             request_context=RuntimeContext(
                 memory_enabled=True, prepared_runtime_prompt_block_names=["already-prepared"]
             ),
@@ -1012,10 +1004,7 @@ async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custo
     assert errors[0]["error_type"] == "ResourceCompositionError"
     assert errors[0]["error_category"] == "validation_error"
     assert errors[0]["retryable"] is False
-    assert errors[0]["error_message"] == (
-        "Run tool scope excludes required tool dependencies: load_artifact_spec, load_skill, read_artifact, "
-        "update_artifact"
-    )
+    assert errors[0]["error_message"] == ("Run tool scope excludes required tool dependencies: load_skill")
     assert reached_model_work == []
 
 

@@ -6,8 +6,8 @@ Generated from upstream index.json timestamp: 2026-05-06T01:44:47.414Z.
 Template count: 32.
 
 Use this index to shortlist a visual system. Then load `templates/<slug>.md` and
-`source-templates/<slug>/template.html` before using the available creator-tool
-or authored-artifact path for the canvas type you chose from `<available_artifacts>`.
+`source-templates/<slug>/template.html` before writing the tag of the canvas type you chose from
+`<available_artifacts>`.
 
 | Template | Slug | Scheme | Formality | Density | Best fit |
 |---|---|---|---|---|---|

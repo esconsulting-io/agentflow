@@ -1,3 +1,18 @@
+# Anthropic frontend-design: provenance and license
+
+`frontend-design.md` in this folder is the unmodified upstream `SKILL.md` of Anthropic's frontend-design skill,
+stored under another name so it is a support file of the `html-canvas` skill, not a discoverable skill.
+
+- Source: https://github.com/anthropics/skills/tree/dbd4588f9e1033efb41dad4bef2f7947c8993d44/skills/frontend-design
+- Revision: `dbd4588f9e1033efb41dad4bef2f7947c8993d44`
+- Retrieved: 2026-10-24
+
+To update, review upstream changes and replace `frontend-design.md` and the license text below from one pinned
+revision. Do not fetch mutable upstream content at runtime.
+
+## License (Apache-2.0)
+
+```text
 
                                  Apache License
                            Version 2.0, January 2004
@@ -175,3 +190,4 @@
       of your accepting any such warranty or additional liability.
 
    END OF TERMS AND CONDITIONS
+```

@@ -62,8 +62,7 @@ def _raise_loader_error(error_type: str, message: str, name: str) -> NoReturn:
         "load its spec, whether its data is inline rows or a cached-result ref. "
         "Pass name exactly as the <name> shown there; ARTIFACT_TYPE_NOT_FOUND lists the valid names. "
         "Not needed when that spec is already loaded, when merely presenting an existing art_ artifact, "
-        "or for tool-produced types (ARTIFACT_TYPE_NOT_AUTHORED): for an HTML "
-        "canvas call create_html_canvas or create_motion_html_canvas when you have them. "
+        "or for tool-produced types (ARTIFACT_TYPE_NOT_AUTHORED). "
         "ARTIFACT_SPEC_INVALID means the type cannot be emitted. Use load_skill for playbooks and reference "
         "files. Read-only."
     ),

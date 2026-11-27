@@ -283,8 +283,6 @@ async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_clo
     assert catalog.status_code == 200, catalog.text
     tools = {tool["name"]: tool for tool in catalog.json()}
     expected = {
-        "create_html_canvas": (["load_skill"], ["html-canvas", "html-template-registry"]),
-        "create_motion_html_canvas": (["load_skill"], ["html-template-registry", "motion-html-canvas"]),
         "create_podcast_episode": (["load_skill"], ["podcast-production"]),
         "planning": (["update_plan", "load_skill"], ["planning"]),
     }
@@ -293,9 +291,9 @@ async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_clo
             required_tools,
             required_skills,
         ), tool_name
-    detail = await client.get(f"/api/v1/tools/{tools['create_html_canvas']['id']}")
+    detail = await client.get(f"/api/v1/tools/{tools['planning']['id']}")
     assert detail.status_code == 200, detail.text
-    assert detail.json()["required_skills"] == ["html-canvas", "html-template-registry"]
+    assert detail.json()["required_skills"] == ["planning"]
 
 
 @pytest.mark.asyncio

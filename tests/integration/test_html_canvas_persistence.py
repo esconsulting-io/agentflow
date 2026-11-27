@@ -1,9 +1,9 @@
-"""Integration contract for ``create_html_canvas`` and ``create_motion_html_canvas`` executed through ``Tool.run``.
+"""Persistence contract for ``html_canvas`` and ``motion_html_canvas`` artifacts.
 
-The full static/motion security corpus belongs to the pure validator tests. These database cases retain a
-representative parser differential through each actual tool, requiring a typed, non-retryable ``VALIDATION_ERROR``
-and no artifact row. Positive cases prove rich canvases reach storage as the validator's canonical serialization,
-including the renderer's real-head CSP anchor and the direct agent-persistence boundary.
+The model authors both canvas types inline; every authoring path saves through ``ArtifactService``, which validates
+the document. The full static/motion security corpus belongs to the pure validator tests. These database cases
+retain a representative parser differential at the persistence seam and prove rich canvases reach storage as the
+validator's canonical serialization, including the renderer's real-head CSP anchor.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import uuid
 import pytest
 import pytest_asyncio
 
+from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_safety import (
     HTML_SANDBOX_CONTRACT,
     MAX_HTML_ATTRIBUTES,
@@ -34,31 +35,21 @@ from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.models.executable import Event, EventType
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.html_canvas_security import _REJECTED, _motion, _probe
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
-from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.html_canvas import (
-    _html_canvas_prompt,
-    _motion_prompt,
-    create_html_canvas,
-    create_motion_html_canvas,
-)
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 
 _TENANT_PREFIX = "processing-test-html-canvas-"
 _OWNER = canonical_test_user_id("html-canvas-owner")
-_TOOLS = {"create_html_canvas": create_html_canvas, "create_motion_html_canvas": create_motion_html_canvas}
 _TEXTURE = (
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E"
     "%3Ccircle cx='4' cy='4' r='1' fill='%23cbd5e1'/%3E%3C/svg%3E"
@@ -218,20 +209,21 @@ async def _canvas_writer(tenant: str, conversation: tuple[str, str]):
             clear_context()
 
 
-async def _run(tenant: str, conversation: tuple[str, str], tool_name: str, arguments: dict[str, Any]) -> list[Event]:
+async def _save(tenant: str, conversation: tuple[str, str], artifact_type: str, content: dict[str, Any]) -> Any:
     conversation_id, message_id = conversation
-    async with _canvas_writer(tenant, conversation) as (root_call_id, agent_id):
-        runtime = build_tool_runtime_context(
-            call_id=RealTestDataFactory.create_unique_id("html-canvas-call"),
-            parent_call_id=root_call_id,
-            root_call_id=root_call_id,
+    async with _canvas_writer(tenant, conversation):
+        return await ArtifactService.create_artifact(
             conversation_id=conversation_id,
-            message_id=message_id,
-            tenant_id=tenant,
-            agent_id=agent_id,
-            user_id=_OWNER,
+            artifact_type=artifact_type,
+            content=content,
+            created_by_part_id=message_id,
         )
-        return [event async for event in _TOOLS[tool_name].get().run(arguments, runtime=runtime)]
+
+
+def _content(artifact_type: str, html: str) -> dict[str, Any]:
+    if artifact_type == "motion_html_canvas":
+        return {"title": "Q3", "html": html, "duration_seconds": 1, "frame_count": 1}
+    return {"title": "Q3", "html": html}
 
 
 async def _artifacts(tenant: str, conversation_id: str) -> list[Any]:
@@ -247,32 +239,34 @@ def _assert_csp_anchor_is_real_head(stored_html: str) -> None:
     assert match.group(0) == "<head>"
 
 
-@pytest.mark.parametrize("tool_name", sorted(_TOOLS))
+@pytest.mark.parametrize("artifact_type", ["html_canvas", "motion_html_canvas"])
 @pytest.mark.parametrize("probe", ["noscript_parser_differential"])
-async def test_unsafe_canvas_is_rejected_before_any_artifact_row_exists(
-    tenant: str, conversation: tuple[str, str], tool_name: str, probe: str
+async def test_unsafe_canvas_is_rejected_without_an_artifact_row(
+    tenant: str, conversation: tuple[str, str], artifact_type: str, probe: str
 ) -> None:
-    """Fails when a sandbox-bypass payload is stored, is not a typed VALIDATION_ERROR, or leaves an artifact row."""
+    """Fails when a sandbox-bypass payload is stored or its violation is not reported at the html field."""
     html, violation = _REJECTED[probe]
-    supplied = _motion(html) if tool_name == "create_motion_html_canvas" else html
+    supplied = _motion(html) if artifact_type == "motion_html_canvas" else html
 
-    events = await _run(tenant, conversation, tool_name, {"brief": "probe", "html": supplied})
+    conversation_id, message_id = conversation
+    async with _canvas_writer(tenant, conversation):
+        with pytest.raises(ArtifactContentValidationError) as rejected:
+            await ArtifactService.create_artifact(
+                conversation_id=conversation_id,
+                artifact_type=artifact_type,
+                content=_content(artifact_type, supplied),
+                created_by_part_id=message_id,
+            )
 
-    errors = [event.content for event in events if event.type == EventType.ERROR]
-    assert len(errors) == 1
-    assert (errors[0]["error_type"], errors[0]["retryable"]) == ("VALIDATION_ERROR", False)
-    assert errors[0]["error_message"] == (
-        f"HTML canvas validation failed: {violation} Fix the HTML and resubmit it in the html parameter."
-    )
-    assert not [event for event in events if event.type == EventType.DELTA]
+    assert [(error["loc"], error["msg"]) for error in rejected.value.errors] == [(("html",), violation)]
     assert await _artifacts(tenant, conversation[0]) == []
 
 
 @pytest.mark.parametrize(
-    ("tool_name", "html", "expected_markers"),
+    ("artifact_type", "html", "expected_markers"),
     [
         (
-            "create_html_canvas",
+            "html_canvas",
             _RICH_STATIC,
             [
                 "linear-gradient(135deg",
@@ -287,115 +281,52 @@ async def test_unsafe_canvas_is_rejected_before_any_artifact_row_exists(
             ],
         ),
         (
-            "create_motion_html_canvas",
+            "motion_html_canvas",
             _RICH_MOTION,
             ["radial-gradient(", "@keyframes draw-route", 'class="motion-frame" data-duration="5.5"', "repeatCount"],
         ),
         (
-            "create_html_canvas",
+            "html_canvas",
             _probe("<pre>" + "&" * 100_000 + "</pre>"),
             ["<pre>", "&amp;" * 100_000],
         ),
     ],
 )
 async def test_rich_canvas_is_stored_as_canonical_html(
-    tenant: str, conversation: tuple[str, str], tool_name: str, html: str, expected_markers: list[str]
+    tenant: str, conversation: tuple[str, str], artifact_type: str, html: str, expected_markers: list[str]
 ) -> None:
-    """Fails when legitimate gradients, data: images, SVG charts or CSS animation are rejected or stored raw."""
-    events = await _run(tenant, conversation, tool_name, {"brief": "Quarterly canvas", "html": html, "title": "Q3"})
-
-    assert [event.content for event in events if event.type == EventType.ERROR] == []
-    results = [
-        event.content
-        for event in events
-        if event.type == EventType.DELTA and isinstance(event.content, dict) and "artifact_ids" in event.content
-    ]
-    assert len(results) == 1
-    (artifact,) = await _artifacts(tenant, conversation[0])
-    assert results[0]["artifact_ids"] == [artifact.id]
-    assert artifact.state["stream_status"] == "complete"
+    """Fails when legitimate gradients, data: images, SVG charts or CSS animation are rejected or stored raw, or
+    when a motion canvas keeps authored timing that disagrees with its frames."""
+    artifact = await _save(tenant, conversation, artifact_type, _content(artifact_type, html))
 
     stored = artifact.content["html"]
-    assert stored == validate_html_canvas_document(html, require_motion=tool_name == "create_motion_html_canvas").html
+    assert stored == validate_html_canvas_document(html, require_motion=artifact_type == "motion_html_canvas").html
     assert validate_html_canvas_document(stored).html == stored
     assert "<!--" not in stored
     _assert_csp_anchor_is_real_head(stored)
     for marker in expected_markers:
         assert marker in stored
-    if tool_name == "create_motion_html_canvas":
+    if artifact_type == "motion_html_canvas":
         assert (artifact.content["frame_count"], artifact.content["duration_seconds"]) == (2, 9.5)
-        assert (results[0]["frame_count"], results[0]["duration_seconds"]) == (2, 9.5)
-
-
-async def test_generation_without_any_enabled_model_names_the_missing_capability(
-    tenant: str, conversation: tuple[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a generation call in a workspace with no usable model stops being refused with the reason and
-    the fix, or leaves an artifact behind."""
-    use_platform_provider_keys(monkeypatch)
-    events = await _run(tenant, conversation, "create_html_canvas", {"brief": "Quarterly canvas"})
-
-    (error,) = [event.content for event in events if event.type == EventType.ERROR]
-    assert error["error_type"] == "TenantModelPolicyError"
-    assert error["error_message"] == (
-        f"No chat model can run HTML canvas generation for tenant '{tenant}': the tenant has no enabled chat model "
-        "with strict JSON-schema responses support. Enable one or set a Default model that has it."
-    )
-    assert await _artifacts(tenant, conversation[0]) == []
 
 
 async def test_header_without_head_is_stored_with_a_real_head_first(tenant: str, conversation: tuple[str, str]) -> None:
     """Fails when a document whose first ``<head`` match is ``<header>`` is stored without a leading real head."""
     html = "<!doctype html><html><body><header>Account plan</header><p>Ready.</p></body></html>"
 
-    events = await _run(tenant, conversation, "create_html_canvas", {"brief": "plan", "html": html})
+    artifact = await _save(tenant, conversation, "html_canvas", _content("html_canvas", html))
 
-    assert [event.content for event in events if event.type == EventType.ERROR] == []
-    (artifact,) = await _artifacts(tenant, conversation[0])
     assert artifact.content["html"] == (
         "<!DOCTYPE html><html><head></head><body><header>Account plan</header><p>Ready.</p></body></html>"
     )
 
 
-async def test_agent_emitted_canvas_persistence_applies_the_same_contract(
-    tenant: str, conversation: tuple[str, str]
-) -> None:
-    """Fails when artifact persistence outside the tools stores unsafe or non-canonical canvas HTML."""
-    conversation_id, message_id = conversation
-    async with _canvas_writer(tenant, conversation):
-        with pytest.raises(ArtifactContentValidationError) as rejected:
-            await ArtifactService.create_artifact(
-                conversation_id=conversation_id,
-                artifact_type="motion_html_canvas",
-                content={
-                    "title": "x",
-                    "html": _motion(_REJECTED["motion_noscript_img_onerror"][0]),
-                    "duration_seconds": 3,
-                    "frame_count": 1,
-                },
-                created_by_part_id=message_id,
-            )
-        artifact = await ArtifactService.create_artifact(
-            conversation_id=conversation_id,
-            artifact_type="html_canvas",
-            content={"title": "Snapshot", "html": "<!-- <head> --><p>Snapshot</p>"},
-            created_by_part_id=message_id,
-        )
-    assert [(error["loc"], error["msg"]) for error in rejected.value.errors] == [
-        (("html",), "Unsupported HTML tag <noscript>.")
-    ]
-    assert artifact.content["html"] == "<!DOCTYPE html><html><head></head><body><p>Snapshot</p></body></html>"
-    assert [stored.id for stored in await _artifacts(tenant, conversation_id)] == [artifact.id]
-
-
 async def test_canvas_contract_text_comes_only_from_the_validator() -> None:
-    """Fails when a generator prompt drops the validator's contract or a canvas skill restates its limits."""
-    assert HTML_SANDBOX_CONTRACT in _html_canvas_prompt(brief="Snapshot", source_context="", style_hint=None)
-    motion_prompt = _motion_prompt(
-        brief="Brief", source_context="", style_hint=None, duration_seconds=30, aspect_ratio="16:9"
-    )
-    assert HTML_SANDBOX_CONTRACT in motion_prompt
-    assert MOTION_HTML_CONTRACT in motion_prompt
+    """Fails when a canvas spec drops the validator's contract or a canvas skill restates its limits."""
+    assert HTML_SANDBOX_CONTRACT in get_artifact_default("html_canvas").body
+    motion_spec = get_artifact_default("motion_html_canvas").body
+    assert HTML_SANDBOX_CONTRACT in motion_spec
+    assert MOTION_HTML_CONTRACT in motion_spec
 
     limits = {
         str(MAX_HTML_BYTES // 1024),
@@ -403,7 +334,7 @@ async def test_canvas_contract_text_comes_only_from_the_validator() -> None:
         str(MAX_HTML_ATTRIBUTES),
         str(MAX_MOTION_DURATION_SECONDS),
     }
-    skills_root = Path(__file__).resolve().parents[3] / "skills"
+    skills_root = Path(__file__).resolve().parents[2] / "skills"
     for skill_file in (
         skills_root / "html-canvas" / "SKILL.md",
         skills_root / "motion-html-canvas" / "SKILL.md",

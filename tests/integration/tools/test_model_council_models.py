@@ -36,7 +36,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
-from tests.integration.tools.test_html_canvas import _OWNER, _canvas_writer
+from tests.integration.test_html_canvas_persistence import _OWNER, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal._model_council_personas import COUNCIL_ROSTER
 from tools.internal.model_council import model_council

@@ -5,18 +5,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.artifacts import Artifact
-from framework.artifacts.html_safety import validate_html_canvas_document
-from framework.llm.reasoning import ReasoningConfig
 from framework.services import brand_profile_service
-from framework.services.tenant_llm_service import ResolvedTenantModel
-from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tests.fixtures.tenant_model_policy import platform_model_policy
-from tools.internal import html_canvas, load_artifact_spec
+from tools.internal import load_artifact_spec
 
 pytestmark = [pytest.mark.component, pytest.mark.asyncio]
-
-_MODEL = "openai/gpt-5.4-mini"
 
 
 @pytest.fixture
@@ -33,75 +26,6 @@ def brand_reads(monkeypatch):
     monkeypatch.setattr(brand_profile_service, "get_brand_profile", profile)
     monkeypatch.setattr("framework.services.tenant_config_service.get_brand_assets", assets)
     return profile, assets
-
-
-@pytest.mark.parametrize("artifact_type", ["html_canvas", "motion_html_canvas"])
-async def test_generator_receives_brand_reference_and_saves_only_its_authored_content(
-    monkeypatch, brand_reads, artifact_type
-):
-    prompts = []
-    document = (
-        '<!doctype html><html><body><main data-motion-canvas><section class="motion-frame" '
-        'data-duration="5" data-active="true">Revenue $120,000</section></main></body></html>'
-        if artifact_type == "motion_html_canvas"
-        else "<!doctype html><html><body><main>Revenue $120,000</main></body></html>"
-    )
-
-    async def generate(**kwargs):
-        prompts.append(kwargs["prompt"])
-        return {"title": "Revenue", "html": document, "source_summary": "Synthetic revenue"}
-
-    monkeypatch.setattr(html_canvas, "_llm_json", generate)
-    result = await html_canvas._materialize_html(
-        artifact_type=artifact_type,
-        tool_name="create_html_canvas",
-        brief="Show revenue in blue, no logo.",
-        source_context="Synthetic revenue $120,000",
-        style_hint=None,
-        title=None,
-        supplied=None,
-        generation=(
-            ResolvedTenantModel(model=_MODEL, policy=platform_model_policy(enabled={_MODEL})),
-            ReasoningConfig(),
-        ),
-        duration_seconds=5 if artifact_type == "motion_html_canvas" else None,
-        aspect_ratio="16:9" if artifact_type == "motion_html_canvas" else None,
-        runtime=build_tool_runtime_context(call_id="call_brand_canvas"),
-    )
-
-    # Brand facts at the model boundary are an input contract, not an assertion about prompt wording.
-    assert len(prompts) == 1
-    assert "#147D64" in prompts[0]
-    assert "Source Sans 3" in prompts[0]
-    assert "https://example.com/available-logo.svg" in prompts[0]
-    assert "unrelated company overview" not in prompts[0]
-    # The persisted document is the validator's canonical serialization of the generated HTML.
-    assert (
-        result["html"]
-        == validate_html_canvas_document(document, require_motion=artifact_type == "motion_html_canvas").html
-    )
-    assert result["title"] == "Revenue"
-
-
-async def test_supplied_html_neither_reads_brand_nor_regenerates(monkeypatch):
-    guidance = AsyncMock(side_effect=AssertionError("Should not read brand for finished HTML"))
-    monkeypatch.setattr(html_canvas, "get_artifact_brand_guidance", guidance)
-    monkeypatch.setattr(html_canvas, "_llm_json", AsyncMock(side_effect=AssertionError("Should not generate")))
-    document = "<!doctype html><html><body>Existing unbranded design</body></html>"
-    result = await html_canvas._materialize_html(
-        artifact_type="html_canvas",
-        tool_name="create_html_canvas",
-        brief="Save this document",
-        source_context=None,
-        style_hint=None,
-        title="Existing",
-        supplied=validate_html_canvas_document(document),
-        generation=None,
-        duration_seconds=None,
-        aspect_ratio=None,
-        runtime=build_tool_runtime_context(call_id="call_brand_canvas"),
-    )
-    assert result["html"] == validate_html_canvas_document(document).html
 
 
 async def test_unconfigured_brand_does_not_inject_generic_brand_reference(brand_reads):

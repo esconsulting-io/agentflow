@@ -534,8 +534,6 @@ class TestShippedSkillRuntimeCatalog:
         assert "source-license.md" in skill.files
         assert len([path for path in template_files if path != "templates/index.md"]) == 32
         assert len([path for path in skill.files if path.endswith("/template.html")]) == 32
-        assert "create_html_canvas" in skill.body
-        assert "create_motion_html_canvas" in skill.body
 
     def test_customer_agent_playbooks_are_not_shipped_as_on_demand_skills(self):
         from framework.skills.defaults import _default_skills_root, scan_skill_root

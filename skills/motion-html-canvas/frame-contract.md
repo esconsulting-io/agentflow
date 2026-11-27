@@ -1,7 +1,7 @@
 # Motion HTML Canvas Frame Contract
 
-`create_motion_html_canvas` enforces the frame-deck and sandbox contract. When you supply `html` yourself, it
-rejects a document that violates the contract and reports the exact violation to fix; fix it and resubmit `html`.
+The server validates the frame-deck and sandbox contract when the `<motion_html_canvas>` tag closes and reports the
+exact violation to fix; correct it and emit the tag again.
 
 Skeleton:
 

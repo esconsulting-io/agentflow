@@ -47,13 +47,14 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.history_rebuilder import invalidate_history_caches
 from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
+from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT, validate_html_canvas_document
 from framework.artifacts.markers import iter_artifact_markers
 from framework.artifacts.report_charts import ReportChartError, validate_report_charts
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
 from framework.context.tool_context import set_tenant_context
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, TenantConfigModel
 from framework.identity.principal import PrincipalRef
@@ -78,7 +79,9 @@ from framework.tools.sandbox.pyodide_assets import pyodide_assets_available
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.utils import pdf_pages
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.datetime_utils import utc_now_naive
 from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.utils.mock_services import MockLLMService
@@ -4690,6 +4693,123 @@ async def test_invalid_inline_canvas_returns_only_the_sandbox_violation_and_the_
     assert (marker["artifact_type"], marker["stream_status"]) == ("html_canvas", "complete")
     saved = await ArtifactService.get_artifact(marker["artifact_id"])
     assert "<h1>Sales</h1>" in saved.content["html"] and "<script" not in saved.content["html"]
+
+
+CANVAS_DOCUMENT = (
+    '<!DOCTYPE html><html lang="en"><head><title>Inner title</title><style>h1{color:#0f766e}</style></head>'
+    "<body><h1>Revenue</h1><p>Q1 &lt; Q2</p></body></html>"
+)
+MOTION_DOCUMENT = (
+    "<!DOCTYPE html><html><head><style>.motion-frame{display:none}"
+    '.motion-frame[data-active="true"]{display:block}</style></head><body><main data-motion-canvas>'
+    '<section class="motion-frame" data-duration="3">Setup</section>'
+    '<section class="motion-frame" data-duration="4.5">Close</section></main></body></html>'
+)
+
+
+async def test_inline_canvas_and_motion_canvas_full_documents_are_saved_from_their_tags(harness):
+    """Fails when a canvas the model writes inline is not saved, when a full document's own <html> or <title>
+    elements are confused with the tag's fields, or when motion timing is kept as authored instead of measured."""
+    conversation_id = await harness.new_conversation()
+    canvas_tag = (
+        "<html_canvas><title>Revenue snapshot</title><source_summary>Fixture revenue</source_summary>"
+        f"<html>{CANVAS_DOCUMENT}</html></html_canvas>"
+    )
+    motion_tag = (
+        "<motion_html_canvas><title>Revenue story</title><aspect_ratio>1:1</aspect_ratio>"
+        f"<duration_seconds>1</duration_seconds><frame_count>1</frame_count><html>{MOTION_DOCUMENT}</html>"
+        "</motion_html_canvas>"
+    )
+    events = await harness.streamed_turn(
+        conversation_id,
+        "Make a revenue canvas and a short animated version.",
+        lambda _messages: (f"Here they are:\n{canvas_tag}\n{motion_tag}", None),
+    )
+
+    offered = {tool["function"]["name"] for tool in harness.llm.last_tools}
+    assert not offered & {"create_html_canvas", "create_motion_html_canvas"}
+    assert not [event for event in events if event.get("type") == "error"]
+    markers = list(iter_artifact_markers(await agent_text(conversation_id)))
+    assert [(marker["artifact_type"], marker["stream_status"]) for marker in markers] == [
+        ("html_canvas", "complete"),
+        ("motion_html_canvas", "complete"),
+    ]
+    canvas, motion = [await ArtifactService.get_artifact(marker["artifact_id"]) for marker in markers]
+    assert (canvas.content["title"], canvas.content["source_summary"]) == ("Revenue snapshot", "Fixture revenue")
+    assert canvas.content["html"] == validate_html_canvas_document(CANVAS_DOCUMENT).html
+    assert "<title>Inner title</title>" in canvas.content["html"]
+    assert motion.content["html"] == validate_html_canvas_document(MOTION_DOCUMENT, require_motion=True).html
+    assert (motion.content["title"], motion.content["aspect_ratio"]) == ("Revenue story", "1:1")
+    assert (motion.content["frame_count"], motion.content["duration_seconds"]) == (2, 7.5)
+
+
+async def test_stored_canvas_tool_call_replays_and_a_reissued_call_is_told_to_author_inline(harness):
+    """Fails when a conversation holding a create_html_canvas call no longer replays it to the model, or when the
+    model reissuing the retired tool runs anything or is not told to author the canvas inline."""
+    conversation_id = await harness.new_conversation()
+    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, 4)
+    started_at = utc_now_naive()
+    call_id = RealTestDataFactory.create_unique_id("call")
+    stored_input = {"brief": "Revenue snapshot", "style_hint": "editorial"}
+    stored_output = {"type": "html_canvas_result", "artifact_ids": ["art_stored"], "title": "Revenue"}
+    common = {"conversation_id": conversation_id, "started_at": started_at}
+    await insert_historical_conversation_parts(
+        ConversationPartData(id=f"{call_id}-user", part_type="user", seq=seq, content="Make a canvas.", **common),
+        ConversationPartData(
+            id=f"{call_id}-request",
+            part_type="tool_request",
+            seq=seq + 1,
+            call_id=call_id,
+            parent_call_id="root_old",
+            root_call_id="root_old",
+            tool_name="create_html_canvas",
+            input_data=stored_input,
+            status="running",
+            **common,
+        ),
+        ConversationPartData(
+            id=f"{call_id}-response",
+            part_type="tool_response",
+            seq=seq + 2,
+            call_id=call_id,
+            parent_call_id="root_old",
+            root_call_id="root_old",
+            tool_name="create_html_canvas",
+            output_data=stored_output,
+            status="completed",
+            completed_at=started_at,
+            **common,
+        ),
+        ConversationPartData(
+            id=f"{call_id}-agent", part_type="agent_text", seq=seq + 3, call_id="root_old", content="Done.", **common
+        ),
+    )
+
+    def reissue(messages: list[dict[str, Any]]) -> tuple[str | None, list[Any] | None]:
+        replayed = [call for message in messages for call in message.get("tool_calls") or [] if call["id"] == call_id]
+        assert [(call["function"]["name"], json.loads(call["function"]["arguments"])) for call in replayed] == [
+            ("create_html_canvas", stored_input)
+        ]
+        (stored,) = [message for message in messages if message.get("tool_call_id") == call_id]
+        assert json.loads(stored["content"]) == stored_output
+        return None, tool_call("create_html_canvas", stored_input)
+
+    retired_answers: list[str] = []
+
+    def author_inline(messages: list[dict[str, Any]]) -> tuple[str | None, list[Any] | None]:
+        retired_answers.append(tool_messages(messages)[-1])
+        return f"<html_canvas>{json.dumps(SAFE_CANVAS)}</html_canvas>", None
+
+    await harness.turn(conversation_id, "Make it again.", reissue, author_inline)
+
+    (answer,) = retired_answers
+    assert json.loads(answer)["error_type"] == "TOOL_RETIRED"
+    assert json.loads(answer)["error_message"] == (
+        "create_html_canvas was retired. Author the canvas inline as a complete <html_canvas> tag in your "
+        "response; the server validates it when saving."
+    )
+    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    assert [(artifact.artifact_type, artifact.content["title"]) for artifact in artifacts] == [("html_canvas", "Sales")]
 
 
 async def test_three_consecutive_invalid_charts_are_each_reported_and_the_fourth_attempt_is_shown(harness):

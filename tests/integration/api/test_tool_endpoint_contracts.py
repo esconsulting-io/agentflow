@@ -35,6 +35,7 @@ from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
     resolve_tenant_model,
 )
+from tests.fixtures.argument_lock_probes import argument_lock_probes  # noqa: F401 - registers the probe tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
@@ -365,6 +366,7 @@ async def _system_tool(client: AsyncClient, name: str) -> dict:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("argument_lock_probes")
 async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_defaults(
     client: AsyncClient, agent: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -375,7 +377,7 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     tenant = os.environ["TENANT"]
     default_model = (
-        await resolve_tenant_model(tenant, None, task="HTML canvas generation", require_json_schema=True)
+        await resolve_tenant_model(tenant, None, task="argument lock probe", require_json_schema=True)
     ).model
     policy = await get_tenant_llm_service().get_model_policy(tenant)
     other_model = chat_model_waterfall(policy, (), require_json_schema=True)[-1]
@@ -386,9 +388,10 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
         reasoning = background_reasoning_for_model(model)
         return reasoning.effort if reasoning.mode == "effort" else "none" if reasoning.mode == "disabled" else None
 
-    canvas = await _system_tool(client, "create_html_canvas")
-    assert canvas["locked_arguments"] == {}
-    assert canvas["lockable_arguments"] == [
+    await TenantToolState().sync_system_tools_to_db(await get_database())
+    probe = await _system_tool(client, "argument_lock_probe")
+    assert probe["locked_arguments"] == {}
+    assert probe["lockable_arguments"] == [
         {"name": "model", "kind": "chat_model", "options": None, "nullable": True, "resolved_default": default_model},
         {
             "name": "reasoning_effort",
@@ -397,17 +400,16 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
             "nullable": True,
             "resolved_default": effort_default(default_model),
         },
+        {
+            "name": "aspect_ratio",
+            "kind": "enum",
+            "options": ["16:9", "1:1", "9:16"],
+            "nullable": False,
+            "resolved_default": "16:9",
+        },
     ]
-    motion = await _system_tool(client, "create_motion_html_canvas")
-    assert motion["lockable_arguments"][0] == {
-        "name": "aspect_ratio",
-        "kind": "enum",
-        "options": ["16:9", "1:1", "9:16"],
-        "nullable": False,
-        "resolved_default": "16:9",
-    }
     assert (await _system_tool(client, "calculator"))["lockable_arguments"] == []
-    path = f"/api/v1/tools/{canvas['id']}"
+    path = f"/api/v1/tools/{probe['id']}"
     custom = await _create(client)
     image = await _system_tool(client, "generate_image")
     # Valid for the argument's type, but its provider has no platform key here, so the workspace has not enabled it.
@@ -420,15 +422,15 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
     assert not policy.is_model_enabled("gemini/gemini-3.1-flash-image")
 
     for target, locked_arguments, reason in [
-        (path, {"palette": "dark"}, "Tool 'create_html_canvas' has no argument 'palette'"),
-        (path, {"blocking": False}, "Argument 'blocking' of tool 'create_html_canvas' is reserved"),
-        (path, {"runtime": {}}, "Argument 'runtime' of tool 'create_html_canvas' is reserved"),
-        (path, {"model": "not-a-model"}, "Locked value for argument 'model' of tool 'create_html_canvas' is invalid"),
+        (path, {"palette": "dark"}, "Tool 'argument_lock_probe' has no argument 'palette'"),
+        (path, {"blocking": False}, "Argument 'blocking' of tool 'argument_lock_probe' is reserved"),
+        (path, {"runtime": {}}, "Argument 'runtime' of tool 'argument_lock_probe' is reserved"),
+        (path, {"model": "not-a-model"}, "Locked value for argument 'model' of tool 'argument_lock_probe' is invalid"),
         (path, {"reasoning_effort": "huge"}, "Locked value for argument 'reasoning_effort'"),
         (
-            f"/api/v1/tools/{motion['id']}",
+            path,
             {"aspect_ratio": None},
-            "Locked value for argument 'aspect_ratio' of tool 'create_motion_html_canvas' is invalid",
+            "Locked value for argument 'aspect_ratio' of tool 'argument_lock_probe' is invalid",
         ),
         (
             f"/api/v1/tools/{custom['id']}",
@@ -438,7 +440,7 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
         (
             path,
             {"model": not_enabled_chat_model},
-            f"Locked value for argument 'model' of tool 'create_html_canvas' is invalid: model "
+            f"Locked value for argument 'model' of tool 'argument_lock_probe' is invalid: model "
             f"'{not_enabled_chat_model}' is not enabled in this workspace",
         ),
         (
@@ -453,7 +455,7 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
         assert refused.json()["code"] == "tool_invalid"
         assert refused.json()["message"].startswith(reason)
     assert (await client.patch(path, json={"locked_arguments": None})).status_code == 422
-    assert (await _system_tool(client, "create_html_canvas"))["locked_arguments"] == {}
+    assert (await _system_tool(client, "argument_lock_probe"))["locked_arguments"] == {}
 
     try:
         locked = await client.patch(path, json={"locked_arguments": {"model": other_model, "reasoning_effort": "high"}})
@@ -463,21 +465,22 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
         assert [entry["resolved_default"] for entry in locked.json()["lockable_arguments"]] == [
             default_model,
             effort_default(other_model),
+            "16:9",
         ]
         await TenantToolState().sync_system_tools_to_db(await get_database())
-        assert (await _system_tool(client, "create_html_canvas"))["locked_arguments"] == {
+        assert (await _system_tool(client, "argument_lock_probe"))["locked_arguments"] == {
             "model": other_model,
             "reasoning_effort": "high",
         }
 
-        assigned = await client.put(f"/api/v1/agents/{agent}/tools/{canvas['id']}")
+        assigned = await client.put(f"/api/v1/agents/{agent}/tools/{probe['id']}")
         assert assigned.status_code == 200, assigned.text
         assert assigned.json()["locked_arguments"] == {"model": other_model, "reasoning_effort": "high"}
         _act_as(_member())
         as_member = await client.get(f"/api/v1/agents/{agent}/tools")
         _act_as(_admin())
         assert as_member.status_code == 200, as_member.text
-        [member_view] = [tool for tool in as_member.json() if tool["id"] == canvas["id"]]
+        [member_view] = [tool for tool in as_member.json() if tool["id"] == probe["id"]]
         assert (member_view["locked_arguments"], member_view["lockable_arguments"]) == ({}, [])
 
         replaced = await client.patch(path, json={"locked_arguments": {"model": None}})
