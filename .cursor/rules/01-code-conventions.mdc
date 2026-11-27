@@ -7,7 +7,12 @@ alwaysApply: true
 ## Git Workflow
 **All work MUST go through a feature branch and pull request.** Never commit directly to `dev` or `main`.
 - Create a new branch before starting any work (`git checkout -b <prefix>/<description>`)
-- Push the branch and open a PR against `dev` for review — no exceptions
+- Honeycomb and Syncly Core alpha feature/fix PRs branch from and target `alpha/shared`
+  in `esconsulting-io/agentflow`; stable upstream work uses the default branch.
+- Follow `AGENTS.md` and the current shared alpha release workflow. Preserve both
+  consumer baselines, review removals, prove migration upgrades and verify both
+  compositions. Publish only the exact verified merged shared head. Consumer pin
+  merges that automatically deploy are rollout actions.
 
 ## Pre-Launch Codebase Policy
 **No backward compatibility code.** This codebase is pre-launch.

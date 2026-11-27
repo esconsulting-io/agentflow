@@ -4,14 +4,61 @@
 Production AI agent framework: FastAPI backend, modular agents with tool-sharing, knowledge base (RAG), real-time streaming. No frontend in this repo.
 
 ## Companion Repo Context
-- **Core alphas**: Honeycomb and Syncly alpha reconciliation, feature and fix PRs target `alpha/shared`.
-  Preserve both consumers' baselines and follow `docs/operations/shared-alpha-reconciliation.md`.
-  Stable work continues to use the default branch. A PR does not authorize a release or deployment.
-- **AgentFlow Core**: this repo. Pull requests target the default branch. Product and customer content lives in
-  `AgentFlowExtension` packages (`docs/extending.md`, `examples/hello_extension/`), not here.
+- **Core alphas**: Honeycomb and Syncly alpha feature/fix PRs target `alpha/shared`.
+  Follow the shared release workflow below and preserve both consumer baselines.
+- **AgentFlow Core**: canonical `esconsulting-io/agentflow`; stable upstream work uses
+  the default branch. Customer content belongs in `AgentFlowExtension` packages.
 - Client applications (a web UI and the application API that owns records and mentions) live in their own
   repositories. Cross-repo agent-chat work usually spans client mention UI, application data providers, and AgentFlow
   runtime hydration/enrichment.
+
+## Shared Core alpha PR and delivery process
+
+All Honeycomb and Syncly Core alpha work branches from and targets `alpha/shared`
+in canonical `esconsulting-io/agentflow`. Fetch the branch before starting. Stable
+upstream work uses the default branch; SDK prereleases follow their separate process.
+Neither alpha version ordering nor commit ancestry alone proves that another release
+line's behavior survived.
+
+Follow the current [shared alpha release workflow](https://github.com/SynclyUS/syncly-engineering-plugin/blob/main/organization/skills/agentflow-alpha-release/SKILL.md)
+and its publication/pin reference directly from `main`; installation is not required.
+This supersedes older repo-local instructions permitting release from any branch or
+using the legacy Syncly integration branch as a publishing source.
+
+Before selecting a release:
+
+1. Read Core and both consumer repositories' current instructions, pins, manifests,
+   compatibility receipts and workflows. Required baselines include both adopted
+   releases, the latest alpha on each legacy line, the latest shared alpha, the
+   fetched shared head, and any unreconciled legacy branch work.
+2. Run the workflow's read-only lineage checker against every required baseline.
+   Review complete two-tree patches and classify removals, replacements, configuration,
+   dependencies and migrations. Preserve both consumers' behavior; intentional removals
+   require explicit reviewed scope. Preserve historical migration bytes and prove both
+   populated upgrade paths on disposable databases. Do not reset or stamp tenants.
+3. Verify Core checks, release contracts, an unpublished installed sample wheel and
+   both consumer compositions. Record the reviewed candidate tree and recheck the
+   eventual merged head against it. Stop for missing evidence or failed compatibility.
+4. Immediately before tagging, refresh all baselines and `origin/alpha/shared`.
+   Publish one unused immutable alpha from only its exact verified merged head through
+   `.github/workflows/alpha-release.yml`. Never move tags or replace release assets.
+5. Prepare separate adoption PRs for requested consumers against that same shared
+   release. `agentflow-package.lock` selects the exact version without `v`; retained
+   `agentflow-source.lock` is a separate legacy source-mode pin. Verify each requested
+   composition against the published artifacts and its current PR head.
+
+A merge that automatically deploys is a rollout action. Syncly extensions `main`
+merges start qualification, immutable image publication and the monitored dev-next
+infrastructure rollout; Core merge or alpha publication alone does not deploy Syncly.
+Follow the current consumer publishing workflows, including exact-digest verification
+and reviewed recovery paths. Never dispatch infrastructure directly. Honeycomb adoption
+and promotion remain separate; do not change an unrequested consumer pin.
+
+Report Core PR/merge, shared alpha publication, per-consumer pin/merge, image publication,
+infrastructure rollout and live verification separately, including exact source SHAs,
+hashes, run URLs and unresolved checks. Preparing a release does not authorize merge or
+deployment. Production promotion requires explicit authorization. `CLAUDE.md` links here;
+maintain canonical instructions rather than duplicating them.
 
 ## Quick Start
 ```bash

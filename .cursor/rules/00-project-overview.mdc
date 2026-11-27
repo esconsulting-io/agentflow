@@ -8,8 +8,10 @@ alwaysApply: true
 Production AI agent framework: FastAPI backend with modular agents, tool-sharing, knowledge base integration, and real-time streaming. No frontend in this repo.
 
 ## Companion Repo Context
-- This repository is AgentFlow Core. Open pull requests against its default branch. Product and customer content
-  lives in `AgentFlowExtension` packages (`docs/extending.md`, `examples/hello_extension/`), not in Core.
+- This repository is AgentFlow Core. Honeycomb and Syncly Core alpha work branches from and targets
+  `alpha/shared`; stable upstream work uses the default branch. Follow the current shared alpha workflow
+  linked in `AGENTS.md`, preserving both consumer baselines and verifying both compositions before publication.
+  Product and customer content lives in `AgentFlowExtension` packages (`docs/extending.md`, `examples/hello_extension/`), not in Core.
 - Client applications (a web UI and the application API) live in their own repositories.
 - Agent chat mention changes usually span all three: UI trigger/search/render/drawers, application data providers, and AgentFlow `context_refs` hydration/enrichment.
 
