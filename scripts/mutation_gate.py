@@ -376,15 +376,15 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M11-history-delete-invalidation",
-        "framework/services/conversation_service.py",
-        "await result_cache.clear_conversation(conversation_id)\n"
-        "        await invalidate_history_caches(conversation_id)",
-        "await result_cache.clear_conversation(conversation_id)",
+        "framework/services/outbox_handlers.py",
+        "await invalidate_history_caches(conversation_id)",
+        "pass",
         "Deleted conversations retain root and sub-agent history snapshots in Redis and worker-local caches.",
         (
-            "tests/unit/framework/test_conversation_service.py",
-            "tests/unit/framework/test_history_cache_migration.py",
+            "tests/integration/test_catalog_bulk_and_deletion.py::"
+            "test_experiment_deletion_commits_children_parent_and_cleanup_together[False]",
         ),
+        requires_database=True,
     ),
     Mutation(
         "M12-sub-agent-history-delete-invalidation",

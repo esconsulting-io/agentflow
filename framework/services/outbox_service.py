@@ -29,6 +29,7 @@ taking the stored payload dict and performing the write.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
 from dataclasses import dataclass
@@ -451,8 +452,8 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
     return str(existing_row["id"])
 
 
-def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> None:
-    """Apply an already-committed outbox row on the happy path."""
+def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> asyncio.Task[None]:
+    """Apply a committed row; callers may await the task before returning to their consumer."""
     if handler_name not in _handlers:
         raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
 
@@ -460,7 +461,7 @@ def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: dict[str, 
     # ``fire_and_forget`` task inherits the current tenant / request
     # context (Python 3.11+ ``asyncio.create_task`` copies
     # contextvars), so the apply runs under the right tenant DB.
-    fire_and_forget(
+    return fire_and_forget(
         _apply_with_claim(outbox_id, handler_name, payload),
         description=f"outbox.apply_inline[{handler_name}]",
     )

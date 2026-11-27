@@ -687,16 +687,33 @@ class PGVectorDB:
                 "updated_at": row["updated_at"],
             }
 
-    async def list_documents(self) -> list[dict[str, Any]]:
+    async def list_documents(
+        self,
+        *,
+        limit: int | None = None,
+        after_document_id: str | None = None,
+        denied_resource_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         """
         List all documents in this KB with their metadata.
 
         Returns:
             List of document info dicts
         """
+        predicate = managed_file_read_predicate("$3::text[]")
         async with tenant_asyncpg_connection() as conn:
             rows = await conn.fetch(
-                """
+                f"""
+                WITH page AS MATERIALIZED (
+                    SELECT DISTINCT document_id
+                    FROM kb_documents
+                    WHERE kb_id = $1
+                      AND ($2::text IS NULL OR document_id > $2)
+                      AND {predicate}
+                      AND regexp_replace(source_file, '^.*/', '') <> ALL($3::text[])
+                    ORDER BY document_id
+                    LIMIT $4
+                )
                 SELECT
                     document_id,
                     source_file,
@@ -722,10 +739,16 @@ class PGVectorDB:
                     MAX(updated_at) as updated_at
                 FROM kb_documents
                 WHERE kb_id = $1
+                  AND document_id IN (SELECT document_id FROM page)
+                  AND {predicate}
+                  AND regexp_replace(source_file, '^.*/', '') <> ALL($3::text[])
                 GROUP BY document_id, source_file, s3_key, file_hash
-                ORDER BY MAX(updated_at) DESC
+                ORDER BY {"MAX(updated_at) DESC, document_id" if limit is None else "document_id"}
                 """,
                 self.kb_id,
+                after_document_id,
+                [] if denied_resource_ids is None else denied_resource_ids,
+                limit,
             )
 
             return [

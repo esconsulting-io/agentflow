@@ -279,19 +279,22 @@ class _FakeSession:
             rows = [(parent_id,) for (parent_id, child), enabled in self.edges.items() if child == child_id and enabled]
             return _Result(rows=rows)
         if "INSERT INTO agent_subagents" in sql:
-            edge = (params["parent_id"], params["child_id"])
-            self.inserted_edges.append(edge)
-            self.edges[edge] = True
-            return _Result(rowcount=1)
+            parent_ids = params["parent_ids"] if "parent_ids" in params else [params["parent_id"]]
+            for parent_id in parent_ids:
+                edge = (parent_id, params["child_id"])
+                self.inserted_edges.append(edge)
+                self.edges[edge] = True
+            return _Result(rowcount=len(parent_ids))
         if "UPDATE agent_subagents" in sql:
-            edge = (params["parent_id"], params["child_id"])
-            if edge not in self.edges:
-                return _Result(rowcount=0)
-            self.edges[edge] = bool(params.get("is_active", False))
-            return _Result(rowcount=1)
-        if "UPDATE agents SET sub_agent_count" in sql:
-            self.count_refreshes.append(params["parent_id"])
-            return _Result(rowcount=1)
+            parent_ids = params["parent_ids"] if "parent_ids" in params else [params["parent_id"]]
+            for parent_id in parent_ids:
+                edge = (parent_id, params["child_id"])
+                if edge in self.edges:
+                    self.edges[edge] = bool(params.get("is_active", False))
+            return _Result(rowcount=len(parent_ids))
+        if "UPDATE agents AS parent SET sub_agent_count" in sql:
+            self.count_refreshes.extend(params["parent_ids"])
+            return _Result(rowcount=len(params["parent_ids"]))
         if "DELETE FROM agents" in sql:
             agent_id = next((str(value) for key, value in bound_params.items() if "id" in key), None)
             if agent_id is None or agent_id not in self.agents:

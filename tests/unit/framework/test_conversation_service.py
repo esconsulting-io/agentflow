@@ -15,8 +15,6 @@ from framework.database.base import (
 )
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CANDIDATES_KEY,
-    AGENT_LAB_CONVERSATION_ID_KEY,
     AGENT_LAB_METADATA_KEY,
 )
 from framework.services.conversation_service import ConversationService
@@ -836,42 +834,6 @@ async def test_get_or_create_conversation_by_origin_always_creates_when_origin_i
     assert was_created is True
     assert result.id.startswith("conv_")
     db.find_conversation_by_origin.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_delete_conversation_removes_agent_lab_children_before_parent():
-    result_cache = AsyncMock()
-    history_cache = AsyncMock()
-    db = AsyncMock()
-    db.get_conversation.return_value = SimpleNamespace(
-        id="conv_lab",
-        origin_type=AGENT_LAB_ORIGIN_TYPE,
-        metadata={
-            AGENT_LAB_METADATA_KEY: {
-                AGENT_LAB_CANDIDATES_KEY: [
-                    {AGENT_LAB_CONVERSATION_ID_KEY: "conv_lane_a"},
-                    {AGENT_LAB_CONVERSATION_ID_KEY: "conv_lane_b"},
-                ],
-            }
-        },
-    )
-    db.delete_conversation.return_value = True
-
-    with (
-        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
-        patch("framework.tools.result_cache.get_result_cache", return_value=result_cache),
-        patch("framework.agents.history_rebuilder.invalidate_history_caches", new=history_cache),
-    ):
-        deleted = await ConversationService.delete_conversation("conv_lab")
-
-    assert deleted is True
-    assert result_cache.clear_conversation.await_args_list == [
-        call("conv_lane_a"),
-        call("conv_lane_b"),
-        call("conv_lab"),
-    ]
-    assert history_cache.await_args_list == [call("conv_lane_a"), call("conv_lane_b"), call("conv_lab")]
-    assert db.delete_conversation.await_args_list == [call("conv_lane_a"), call("conv_lane_b"), call("conv_lab")]
 
 
 def test_agent_lab_candidate_cleanup_ignores_candidate_metadata():

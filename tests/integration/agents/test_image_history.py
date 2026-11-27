@@ -71,6 +71,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import get_request_snapshot, record_llm_request_snapshot
 from framework.services.s3_service import get_s3_service
 from framework.services.tenant_llm_service import resolve_vision_model
+from framework.utils.async_tasks import drain_background_tasks
 from framework.vision import attachment_images, file_views
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.attachment_images import resolve_attachment_images
@@ -536,17 +537,6 @@ async def test_an_image_turn_replays_unchanged_as_later_turns_arrive(client: Asy
     assert _image_parts(late) == [{"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}}]
 
 
-async def _drain_outbox() -> None:
-    db = await get_database()
-    for _ in range(100):
-        async with db.async_session_factory() as session:
-            pending = (await session.execute(text("SELECT COUNT(*) FROM persistence_outbox"))).scalar_one()
-        if pending == 0:
-            return
-        await asyncio.sleep(0.05)
-    raise AssertionError("outbox did not drain")
-
-
 async def test_request_snapshot_names_the_attachment_and_verifies_the_image_turn(
     client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -585,7 +575,7 @@ async def test_request_snapshot_names_the_attachment_and_verifies_the_image_turn
                 tools=None,
                 params={"model": _CLAUDE, "provider_request": {"model": _CLAUDE, "messages": sent}},
             )
-            await _drain_outbox()
+            await drain_background_tasks()
             await ConversationService.finalize_run(run.id, status="completed")
 
     snapshot = await get_request_snapshot(call_id)

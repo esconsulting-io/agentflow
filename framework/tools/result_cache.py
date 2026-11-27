@@ -270,15 +270,16 @@ class ResultCache:
                 return ITEMS_NOT_TABULAR
         return obj if isinstance(obj, list) else ITEMS_NOT_TABULAR
 
-    async def clear_conversation(self, conversation_id: str) -> None:
+    async def clear_conversation(self, conversation_id: str, *, tenant_id: str | None = None) -> None:
         """Delete this tenant's entries for a conversation.
 
         Scoped to the bound tenant so deleting a conversation can never reach
         across the shared table into another tenant's cached rows. With no
         tenant context there is no provable owner — skip rather than delete
         cross-tenant; orphaned rows expire on their own TTL.
+        Workers may pass their explicit database tenant without a request context.
         """
-        tenant_id = get_tenant_id()
+        tenant_id = get_tenant_id() if tenant_id is None else tenant_id
         if tenant_id is None:
             logger.error(
                 "ResultCache clear_conversation without tenant context; skipping",

@@ -262,8 +262,14 @@ class FakePgVectorDB:
         self._listing_documents = listing_documents
         self.doc_map = {doc.id: doc for doc in doc_map_documents}
 
-    async def list_documents(self) -> list[dict[str, Any]]:
-        return list(self._listing_documents)
+    async def list_documents(
+        self, *, limit=None, after_document_id=None, denied_resource_ids=None
+    ) -> list[dict[str, Any]]:
+        denied = set(denied_resource_ids or [])
+        documents = [doc for doc in self._listing_documents if doc["document_id"] not in denied]
+        if after_document_id is not None:
+            documents = [doc for doc in documents if doc["document_id"] > after_document_id]
+        return sorted(documents, key=lambda doc: doc["document_id"])[:limit]
 
 
 class FakeSearchOnlyVectorDB:

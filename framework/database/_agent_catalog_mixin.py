@@ -718,12 +718,28 @@ class _AgentCatalogMixin:
         tool_id: str,
         overrides: dict[str, Any] | None,
     ) -> bool:
+        await self.assign_tool_to_agents([agent_id], tool_id, overrides=overrides, session=session)
+        return True
+
+    async def assign_tool_to_agents(
+        self,
+        agent_ids: list[str],
+        tool_id: str,
+        *,
+        session: AsyncSession,
+        overrides: dict[str, Any] | None = None,
+    ) -> None:
+        """Assign one tool to an exact set of agents in the caller's transaction."""
+        if not agent_ids:
+            return
+        if len(agent_ids) != len(set(agent_ids)):
+            raise ValueError("Tool assignments cannot contain duplicate agent ids")
         if overrides is not None and not set(overrides) <= ASSIGNMENT_OVERRIDE_KEYS:
             raise ValueError(
                 f"Unsupported tool assignment overrides: {sorted(set(overrides) - ASSIGNMENT_OVERRIDE_KEYS)}"
             )
         await lock_catalog_resource_assignments(session, tool_ids=[tool_id])
-        await acquire_locks(session, [agent_lock_key(agent_id), tool_lock_key(tool_id)])
+        await acquire_locks(session, [*(agent_lock_key(agent_id) for agent_id in agent_ids), tool_lock_key(tool_id)])
         result = await session.execute(
             text("""
                 INSERT INTO agent_tools (
@@ -737,7 +753,7 @@ class _AgentCatalogMixin:
                     :assignment_source
                 FROM agents a
                 JOIN tools t ON t.id = CAST(:tool_id AS uuid) AND (t.available = true AND t.archived_at IS NULL)
-                WHERE a.id = :agent_id AND a.is_active = true
+                WHERE a.id = ANY(CAST(:agent_ids AS text[])) AND a.is_active = true
                 ON CONFLICT (agent_id, tool_id) DO UPDATE SET
                     config = (COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason'
                               - '_managed_by_tool_requirement' - '_user_disabled_before_requirement'
@@ -753,7 +769,7 @@ class _AgentCatalogMixin:
                 ) AS affects_requirements
             """),
             {
-                "agent_id": agent_id,
+                "agent_ids": agent_ids,
                 "tool_id": tool_id,
                 "overrides": None if overrides is None else json.dumps(overrides),
                 "override_keys": sorted(ASSIGNMENT_OVERRIDE_KEYS),
@@ -761,13 +777,11 @@ class _AgentCatalogMixin:
                 "companion_owners": list(tool_companions()),
             },
         )
-        affects_requirements = result.scalar_one_or_none()
-        if affects_requirements is None:
-            raise ValueError(f"Cannot assign tool '{tool_id}' to agent '{agent_id}': available tool or agent not found")
-        if affects_requirements:
-            await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
-        logger.debug(f"Assigned tool '{tool_id}' to agent {agent_id}")
-        return True
+        assignments = result.scalars().all()
+        if len(assignments) != len(agent_ids):
+            raise ValueError(f"Cannot assign tool '{tool_id}': available tool or agent not found")
+        if any(assignments):
+            await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
 
     async def unassign_tool_from_agent(self, agent_id: str, tool_id: str) -> bool:
         """Persist a user-owned inactive tool assignment."""

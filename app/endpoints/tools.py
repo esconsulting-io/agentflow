@@ -1214,8 +1214,7 @@ async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> 
                 created = await ToolService.replace_archived_user_tool(existing.id, session=session, **create_kwargs)
             else:
                 created = await ToolService.create_tool(session=session, **create_kwargs)
-            for agent_id in request.agent_ids:
-                await db.assign_tool_to_agent(agent_id, created.id, session=session)
+            await db.assign_tool_to_agents(request.agent_ids, created.id, session=session)
             await session.commit()
         except AgentsNotFoundError as exc:
             raise ApiError(

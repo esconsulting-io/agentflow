@@ -18,10 +18,10 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from alembic.config import Config
-from alembic.script import ScriptDirectory
 import sqlalchemy as sa
 from sqlalchemy.engine import make_url
+
+from framework.extensions.migrations import build_migration_plan
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SERVICE_OWNER = "afp:v1:service:YWdlbnRmbG93:YWdlbnRmbG93Oi8vZXZhbHVhdGlvbnM:ZXZhbHVhdGlvbi1ydW5uZXI"
@@ -225,10 +225,7 @@ def main() -> None:
     if baseline_sha not in _BASELINES or _git(baseline, "status", "--porcelain"):
         raise RuntimeError("Baseline must be a clean checkout of the frozen alpha-174 or alpha-175 source")
     baseline_head = _BASELINES[baseline_sha]
-    candidate_config = Config(str(_ROOT / "alembic.ini"))
-    candidate_config.set_main_option("script_location", str(_ROOT / "migrations"))
-    candidate_head = ScriptDirectory.from_config(candidate_config).get_current_head()
-    assert candidate_head is not None
+    shared_head = build_migration_plan([]).targets[0].head
     args.output.mkdir(parents=True, exist_ok=False)
     server = make_url(os.environ["ALPHA_RECONCILIATION_DATABASE_URL"]).set(drivername="postgresql+psycopg")
     database = f"alpha-reconciliation-{uuid4().hex}"
@@ -263,7 +260,7 @@ def main() -> None:
                 assert _schema(connection) == baseline_schema
         _upgrade(_ROOT, url, args.output / "shared.log")
         with engine.connect() as connection:
-            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == candidate_head
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == shared_head
             assert _snapshot(connection, ids, baseline_head) == before
         _upgrade(_ROOT, url, args.output / "repeat.log")
         with engine.connect() as connection:
@@ -271,7 +268,7 @@ def main() -> None:
             upgraded_schema = _schema(connection)
         _refuse_downgrade(_ROOT, url, args.output / "refused-downgrade.log")
         with engine.connect() as connection:
-            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == candidate_head
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == shared_head
             assert _snapshot(connection, ids, baseline_head) == before
             assert _schema(connection) == upgraded_schema
         with admin.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
@@ -297,7 +294,7 @@ def main() -> None:
             "candidate_sha": _git(_ROOT, "rev-parse", "HEAD"),
             "candidate_tree": _git(_ROOT, "write-tree"),
             "candidate_dirty": bool(_git(_ROOT, "status", "--porcelain")),
-            "shared_head": candidate_head,
+            "shared_head": shared_head,
             "preserved": before,
             "repeat_upgrade": "pass",
             "unsafe_downgrade_refused_without_changes": "pass",
@@ -310,7 +307,7 @@ def main() -> None:
         }
         (args.output / "receipt.json").write_text(json.dumps(receipt, indent=2, default=str) + "\n")
         print(
-            f"PASS: {baseline_head} -> {candidate_head}; all preservation records unchanged; "
+            f"PASS: {baseline_head} -> {shared_head}; all preservation records unchanged; "
             "repeat upgrade unchanged; catalog matches fresh shared schema"
         )
     finally:

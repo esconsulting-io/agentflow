@@ -955,28 +955,27 @@ class SubAgentService:
             ],
         )
 
-        for parent_id in parent_ids:
-            if parent_id in current_parent_ids:
-                continue
+        added = sorted(desired_parent_ids - current_parent_ids)
+        if added:
             await session.execute(
                 text(
                     "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
-                    "VALUES (:parent_id, :child_id, true) "
+                    "SELECT parent_id, :child_id, true FROM unnest(CAST(:parent_ids AS text[])) AS parent_id "
                     "ON CONFLICT (parent_id, child_id) DO UPDATE SET "
                     "is_active = true, updated_at = CURRENT_TIMESTAMP"
                 ),
-                {"parent_id": parent_id, "child_id": child_id},
+                {"parent_ids": added, "child_id": child_id},
             )
-        for parent_id in current_parent_ids - desired_parent_ids:
+        removed = sorted(current_parent_ids - desired_parent_ids)
+        if removed:
             await session.execute(
                 text(
                     "UPDATE agent_subagents SET is_active = false, updated_at = CURRENT_TIMESTAMP "
-                    "WHERE parent_id = :parent_id AND child_id = :child_id"
+                    "WHERE parent_id = ANY(CAST(:parent_ids AS text[])) AND child_id = :child_id"
                 ),
-                {"parent_id": parent_id, "child_id": child_id},
+                {"parent_ids": removed, "child_id": child_id},
             )
-        for parent_id in current_parent_ids | desired_parent_ids:
-            await SubAgentService._write_parent_sub_agent_count(session, parent_id)
+        await SubAgentService._write_parent_sub_agent_counts(session, sorted(current_parent_ids | desired_parent_ids))
 
         # The caller reconciles the child's final resource set; doing that here
         # would validate its old skills during an atomic parent/resource update.
@@ -988,12 +987,18 @@ class SubAgentService:
 
     @staticmethod
     async def _write_parent_sub_agent_count(session, parent_id: str) -> None:
+        await SubAgentService._write_parent_sub_agent_counts(session, [parent_id])
+
+    @staticmethod
+    async def _write_parent_sub_agent_counts(session: AsyncSession, parent_ids: list[str]) -> None:
+        if not parent_ids:
+            return
         await session.execute(
             text(
-                "UPDATE agents SET sub_agent_count = ("
+                "UPDATE agents AS parent SET sub_agent_count = ("
                 "SELECT COUNT(*) FROM agent_subagents "
-                "WHERE parent_id = :parent_id AND is_active = true"
-                ") WHERE id = :parent_id"
+                "WHERE parent_id = parent.id AND is_active = true"
+                ") WHERE parent.id = ANY(CAST(:parent_ids AS text[]))"
             ),
-            {"parent_id": parent_id},
+            {"parent_ids": parent_ids},
         )

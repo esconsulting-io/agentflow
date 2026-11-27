@@ -78,7 +78,7 @@ def test_cors_exposes_retry_contract_headers_to_allowed_origin():
     assert response.status_code == 503
     assert response.headers["Access-Control-Allow-Origin"] == "http://localhost:8080"
     exposed = {h.strip().lower() for h in response.headers["Access-Control-Expose-Headers"].split(",")}
-    assert exposed == {"retry-after", "x-agentflow-error-code"}
+    assert exposed == {"retry-after", "x-agentflow-error-code", "x-next-cursor"}
     assert response.headers["Retry-After"] == "30"
     assert response.headers["X-AgentFlow-Error-Code"] == "root_turn_busy"
 

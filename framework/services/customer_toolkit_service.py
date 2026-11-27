@@ -106,11 +106,7 @@ async def import_customer_toolkit(
     async with db.async_session_factory() as session, session.begin():
         await _lock_tool_names_for_import(session, [tool.name for tool in discovered])
         existing_by_name = await _load_existing_module_tools(session, module_name)
-        for tool_id in sorted(tool.id for tool in existing_by_name.values()):
-            await session.execute(
-                sa.text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": f"tool:{tool_id}"},
-            )
+        await acquire_locks(session, [tool_lock_key(tool.id) for tool in existing_by_name.values()])
         discovered_names = {tool.name for tool in discovered}
 
         for tool_spec in discovered:

@@ -163,7 +163,7 @@ _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 _DEFAULT_CORS_ORIGIN_REGEX = r"^http://(localhost|127\.0\.0\.1):\d+$"
 _CORS_ORIGIN_REGEX = os.getenv("CORS_ALLOWED_ORIGIN_REGEX", _DEFAULT_CORS_ORIGIN_REGEX)
 # Response headers the API contract tells cross-origin browser clients to read.
-_CORS_EXPOSE_HEADERS = ("Retry-After", AGENTFLOW_ERROR_CODE_HEADER)
+_CORS_EXPOSE_HEADERS = ("Retry-After", AGENTFLOW_ERROR_CODE_HEADER, "X-Next-Cursor")
 
 # Gzip JSON/text >1KB. SSE (text/event-stream) is skipped — buffering
 # events to compress adds latency for ~zero savings on tiny payloads.

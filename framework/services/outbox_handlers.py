@@ -180,6 +180,28 @@ HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_acti
 HANDLER_QUESTION_ANSWER_FOLLOW_UP = "question_answer_follow_up"
 HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP = "trigger_background_follow_up"
 HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
+HANDLER_CLEANUP_DELETED_CONVERSATIONS = "cleanup_deleted_conversations"
+
+
+async def _cleanup_deleted_conversations(payload: dict[str, Any]) -> OutboxPostCommit:
+    from framework.agents.history_rebuilder import invalidate_history_caches
+    from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
+    from framework.tools.result_cache import get_result_cache
+
+    ids = payload["conversation_ids"]
+    if not isinstance(ids, list) or not ids or any(not isinstance(value, str) or not value for value in ids):
+        raise ValueError("conversation_ids must be a non-empty list of conversation identifiers")
+    tenant_id = get_current_tenant()
+    if tenant_id is None:
+        raise RuntimeError("Deleted conversation cleanup requires the worker's tenant database scope")
+    for conversation_id in ids:
+        await get_result_cache().clear_conversation(conversation_id, tenant_id=tenant_id)
+        await invalidate_history_caches(conversation_id)
+
+    async def notify() -> None:
+        await notify_conversation_streams_changed(ids)
+
+    return OutboxPostCommit(callback=notify, description="deleted_conversations.notify")
 
 
 def _outbox_parse_iso(value: Any, field_name: str) -> datetime | None:
@@ -745,6 +767,7 @@ def register_default_outbox_handlers() -> None:
     Idempotent via ``register_outbox_handler``'s same-function short-circuit,
     so call this at both import time and in test fixtures without fear.
     """
+    register_outbox_handler(HANDLER_CLEANUP_DELETED_CONVERSATIONS, _cleanup_deleted_conversations)
     register_outbox_handler(HANDLER_COMPLETE_EXECUTION_PART, _complete_execution_part)
     register_outbox_handler(HANDLER_RECORD_AGENT_TEXT_SEGMENT, _record_agent_text_segment)
     register_outbox_handler(HANDLER_RECORD_AGENT_REASONING_SEGMENT, _record_agent_reasoning_segment)

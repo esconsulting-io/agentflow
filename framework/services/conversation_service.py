@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from framework.services.response_write_fences import SelectedResponseWriter
     from framework.tools.runtime_context import ToolRuntimeContext
 
-from sqlalchemy import text
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +49,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_current_tenant, get_database
+from framework.database.migration_models import Conversation
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus
@@ -63,6 +64,7 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATES_KEY,
     AGENT_LAB_CONVERSATION_ID_KEY,
     AGENT_LAB_METADATA_KEY,
+    agent_lab_candidate_experiment_id,
 )
 from framework.services.execution_contract import (
     EXECUTION_REQUEST_PART_TYPES,
@@ -879,20 +881,37 @@ class ConversationService:
 
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
-        """Delete a conversation and all related data."""
-        from framework.agents.history_rebuilder import invalidate_history_caches
-        from framework.tools.result_cache import get_result_cache
+        """Delete an experiment and its candidates in one transaction, with durable cache cleanup."""
+        from framework.services.outbox_handlers import HANDLER_CLEANUP_DELETED_CONVERSATIONS
+        from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 
         db = await get_database()
-        conversation = await db.get_conversation(conversation_id)
-        result_cache = get_result_cache()
-        for candidate_conversation_id in ConversationService._agent_lab_candidate_conversation_ids(conversation):
-            await result_cache.clear_conversation(candidate_conversation_id)
-            await invalidate_history_caches(candidate_conversation_id)
-            await db.delete_conversation(candidate_conversation_id)
-        await result_cache.clear_conversation(conversation_id)
-        await invalidate_history_caches(conversation_id)
-        return await db.delete_conversation(conversation_id)
+        async with db.async_session_factory() as session, session.begin():
+            conversation = await session.scalar(
+                select(Conversation).where(Conversation.id == conversation_id).with_for_update()
+            )
+            if conversation is None:
+                return False
+            candidates = ConversationService._agent_lab_candidate_conversation_ids(
+                db._conversation_to_data(conversation)
+            )
+            if candidates:
+                children = (
+                    await session.scalars(select(Conversation).where(Conversation.id.in_(candidates)).with_for_update())
+                ).all()
+                if any(
+                    child.owner_user_id != conversation.owner_user_id
+                    or agent_lab_candidate_experiment_id(child) != conversation_id
+                    for child in children
+                ):
+                    raise ValueError("Agent Lab candidate does not belong to this experiment")
+            ids = [*candidates, conversation_id]
+            # Foreign keys own dependent-row cascades; a single DELETE avoids ORM per-row loading.
+            await session.execute(delete(Conversation).where(Conversation.id.in_(ids)))
+            payload = {"conversation_ids": ids}
+            outbox_id = await enqueue_outbox_in_session(session, HANDLER_CLEANUP_DELETED_CONVERSATIONS, payload)
+        await schedule_outbox_apply(outbox_id, HANDLER_CLEANUP_DELETED_CONVERSATIONS, payload)
+        return True
 
     @staticmethod
     async def list_grants(conversation_id: str) -> list[ConversationGrantData]:
