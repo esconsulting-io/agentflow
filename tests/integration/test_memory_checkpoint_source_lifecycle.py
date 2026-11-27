@@ -1,4 +1,4 @@
-"""Real root lifecycle proof for source-bound, atomic background checkpoints."""
+"""Real root lifecycle proof for source-bound, atomic compaction checkpoints."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from framework.services.conversation_root_turn_service import current_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.system_events import SystemEventKind, build_system_event
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import set_full_context_fixture
 
@@ -36,8 +37,10 @@ class _ControlledSummarizer:
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self.finish = asyncio.Event()
+        self.prompts: list[str] = []
 
     async def create_chat_completion(self, **_kwargs):
+        self.prompts.append(_kwargs["messages"][0]["content"])
         self.started.set()
         await self.finish.wait()
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="controlled summary"))])
@@ -68,7 +71,7 @@ async def _checkpoint_and_events(conversation_id: str) -> tuple[dict | None, lis
 
 
 @pytest.mark.asyncio
-async def test_background_checkpoint_requires_same_canonical_prefix_and_commits_events_atomically(
+async def test_compaction_waits_for_verified_source_and_commits_events_atomically(
     processing_tenant: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -80,21 +83,16 @@ async def test_background_checkpoint_requires_same_canonical_prefix_and_commits_
     principal = set_full_context_fixture(None, processing_tenant, "checkpoint-owner", agent_id=agent_id)
     database = await get_database()
 
-    def spawn(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
-        task = asyncio.create_task(coro)
-        tasks.append(task)
-        return task
-
-    monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", spawn)
-
     async def run_case(mode: str) -> tuple[str, str, dict | None, list[dict], dict | None]:
         previous = (
             MemoryCheckpoint(
                 summary_text="prior summary",
                 covered_until_seq=1,
-                fingerprint=build_memory_checkpoint_fingerprint(keep_messages=1, summary_model="openai/gpt-5.4"),
+                fingerprint=build_memory_checkpoint_fingerprint(
+                    keep_messages=1, summary_model=await ConversationMemoryManager._resolve_summary_model()
+                ),
             ).model_dump()
-            if mode == "window"
+            if mode in {"window", "markers"}
             else None
         )
         conversation = await ConversationService.create_conversation(
@@ -108,16 +106,22 @@ async def test_background_checkpoint_requires_same_canonical_prefix_and_commits_
         covered_seq = 2 if previous else 1
         covered_id = f"covered_{uuid4().hex}"
         visible_id = f"ctx_compaction_visible_{conversation_id}_root_{covered_seq}"
+        marker = build_system_event(
+            kind=SystemEventKind.HISTORY_COMPACTION_VISIBLE,
+            trigger_display="Compacted earlier messages",
+            body="Earlier history was summarized.",
+            metadata={"covered_until_seq": 1, "compacted_count": 1},
+        )
         # Only pre-existing business history is seeded. Runs, leases, and new assistant writes are real owners below.
         async with get_async_session() as session, session.begin():
             history = [
                 ConversationPart(
                     id=covered_id,
                     conversation_id=conversation_id,
-                    part_type="user",
+                    part_type="system_event" if mode == "markers" else "user",
                     seq=covered_seq,
-                    content="covered source",
-                    extra_metadata={},
+                    content=marker.content if mode == "markers" else "covered source",
+                    extra_metadata=marker.extra_metadata if mode == "markers" else {},
                 ),
                 ConversationPart(
                     id=f"tail_{uuid4().hex}",
@@ -177,7 +181,6 @@ async def test_background_checkpoint_requires_same_canonical_prefix_and_commits_
             assert run is not None
             lease = current_root_turn()
             assert lease is not None
-            generation = lease.authority.generation
             with bind_response_root(root):
                 history = await rebuild(conversation_id, min_seq=1 if previous else None)
                 if previous:
@@ -185,16 +188,26 @@ async def test_background_checkpoint_requires_same_canonical_prefix_and_commits_
                 replay_tool_result_evictions(
                     history, await ConversationService.get_tool_result_eviction_watermark(conversation_id, None)
                 )
-                await manager.manage_conversation_history(
-                    history,
-                    conversation_id=conversation_id,
-                    persist_checkpoint=True,
-                    checkpoint_scope_key=None,
-                    allow_background_cold_start=True,
-                    summarize_even_if_under_limit=True,
-                    root_call_id=root,
+                task = asyncio.create_task(
+                    manager.manage_conversation_history(
+                        history,
+                        conversation_id=conversation_id,
+                        persist_checkpoint=True,
+                        checkpoint_scope_key=None,
+                        summarize_even_if_under_limit=True,
+                        root_call_id=root,
+                    )
                 )
-                await asyncio.wait_for(summarizer.started.wait(), timeout=10)
+                tasks.append(task)
+                if mode == "markers":
+                    summarizer.finish.set()
+                else:
+                    await asyncio.wait_for(summarizer.started.wait(), timeout=10)
+                    assert not task.done(), "the root turn resumed before summarization finished"
+                if mode != "markers":
+                    before_checkpoint, before_events = await _checkpoint_and_events(conversation_id)
+                    assert before_checkpoint == previous
+                    assert all(event["replaced_at"] is not None for event in before_events)
                 if mode == "prefix":
                     updated = await database.update_conversation_part(
                         covered_id,
@@ -224,55 +237,45 @@ async def test_background_checkpoint_requires_same_canonical_prefix_and_commits_
                     assert updated is not None
                     after = await ConversationService.get_conversation(conversation_id)
                     assert after is not None and after.replay_version > before.replay_version
+                with monkeypatch.context() as fault:
+                    if mode == "atomic":
+                        original = database._insert_conversation_part_in_session
+
+                        async def fail_visible(session, part, *, commit):
+                            if part.id == visible_id:
+                                raise RuntimeError("injected visible-event failure")
+                            return await original(session, part, commit=commit)
+
+                        fault.setattr(database, "_insert_conversation_part_in_session", fail_visible)
+                    summarizer.finish.set()
+                    if mode in {"prefix", "atomic"}:
+                        with pytest.raises(RuntimeError, match="history changed|injected visible-event failure"):
+                            await asyncio.wait_for(task, 15)
+                    else:
+                        result = await asyncio.wait_for(task, 15)
+                        expected_summary = "prior summary" if mode == "markers" else "controlled summary"
+                        assert expected_summary in result[0]["content"]
+                        if mode == "markers":
+                            assert summarizer.prompts == []
                 assert await settle_conversation_run(run_id=run.id, status="completed", error_info=None) is None
-        # The summary finishes only after the genuine root has normally settled and its lease has released.
-        if mode == "head":
-            later_root = f"later_root_{uuid4().hex}"
-            async with standalone_conversation_writer(
-                conversation_id=conversation_id,
-                call_id=later_root,
-                parent_call_id=None,
-                user_id=principal.user_id,
-                message_id=None,
-                agent_id=agent_id,
-            ) as later_run:
-                assert later_run is not None
-                later_lease = current_root_turn()
-                assert later_lease is not None and later_lease.authority.generation > generation
-                with bind_response_root(later_root):
-                    assert (
-                        await settle_conversation_run(run_id=later_run.id, status="completed", error_info=None) is None
-                    )
-        with monkeypatch.context() as fault:
-            if mode == "atomic":
-                original = database._insert_conversation_part_in_session
-
-                async def fail_visible(session, part, *, commit):  # noqa: ANN001
-                    if part.id == visible_id:
-                        raise RuntimeError("injected visible-event failure")
-                    return await original(session, part, commit=commit)
-
-                fault.setattr(database, "_insert_conversation_part_in_session", fail_visible)
-            summarizer.finish.set()
-            await asyncio.wait_for(asyncio.gather(*tasks), timeout=15)
         checkpoint, events = await _checkpoint_and_events(conversation_id)
         return conversation_id, root, checkpoint, events, previous
 
     try:
         async with get_async_session() as session, session.begin():
             session.add(Agent(id=agent_id, name=agent_id, created_by_user_id=principal.user_id, is_system_agent=False))
-        for mode in ("tail", "window", "prefix", "head", "atomic"):
+        for mode in ("tail", "window", "markers", "prefix", "atomic"):
             conversation_id, root, checkpoint, events, previous = await run_case(mode)
-            if mode in {"tail", "window"}:
+            if mode in {"tail", "window", "markers"}:
                 assert checkpoint is not None
-                assert checkpoint["summary_text"] == "controlled summary"
-                assert checkpoint["covered_until_seq"] == (2 if mode == "window" else 1)
+                assert checkpoint["summary_text"] == ("prior summary" if mode == "markers" else "controlled summary")
+                assert checkpoint["covered_until_seq"] == (2 if mode in {"window", "markers"} else 1)
                 assert len(events) == 2
                 visible = next(event for event in events if event["id"].startswith("ctx_compaction_visible_"))
                 hidden = next(event for event in events if not event["id"].startswith("ctx_compaction_visible_"))
                 assert visible["replaced_at"] is None and visible["parent_call_id"] is None
                 assert visible["root_call_id"] == root
-                assert visible["extra_metadata"]["summary_text"] == "controlled summary"
+                assert visible["extra_metadata"]["summary_text"] == checkpoint["summary_text"]
                 assert hidden["replaced_at"] is None
                 assert hidden["extra_metadata"]["covered_until_seq"] == checkpoint["covered_until_seq"]
             else:

@@ -246,7 +246,7 @@ async def save_memory(
             "call recall_memory for a current id.",
         )
     if conversation_id:
-        suppress_memory_creation(conversation_id)
+        await suppress_memory_creation(conversation_id)
     logger.info(
         "save_memory stored a memory",
         event="save_memory_stored",
@@ -300,7 +300,7 @@ async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> 
         )
     conversation_id = runtime.conversation.conversation_id
     if conversation_id:
-        suppress_memory_creation(conversation_id)
+        await suppress_memory_creation(conversation_id)
     return (
         f"Memory forgotten. id={deleted.id} kind={deleted.kind} scope={deleted.scope} "
         f"content={deleted.content[:MAX_FORGOTTEN_CONTENT_CHARS]}"

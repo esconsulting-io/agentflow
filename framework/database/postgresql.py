@@ -1174,6 +1174,7 @@ class PostgreSQLDatabase(
                 from framework.agents.conversation_memory import (
                     ConversationMemoryManager,
                     MemoryCheckpoint,
+                    MemoryConfig,
                     conversation_summary_message,
                 )
 
@@ -1236,11 +1237,15 @@ class PostgreSQLDatabase(
                         return "source_unverifiable"
                     candidates.append(expanded_prefix[index])
                     cursor = index + 1
-                formatted = [
-                    line
-                    for turn in memory_manager._complete_turns(candidates)
-                    for line in memory_manager._format_messages(turn)
-                ]
+                memory_manager = ConversationMemoryManager(
+                    MemoryConfig.model_validate(summary_material["summary_config"])
+                )
+                groups = await memory_manager._summary_groups_for_model(
+                    candidates,
+                    model=checkpoint["fingerprint"]["summary_model"],
+                    prior_summary=summary_material.get("prior_summary"),
+                )
+                formatted = [line for group in groups for line in memory_manager._format_messages(group)]
                 if formatted != summary_material["formatted_messages"]:
                     return "source_unverifiable"
 
@@ -1410,8 +1415,19 @@ class PostgreSQLDatabase(
             return "source_unverifiable"
 
     @staticmethod
-    def _checkpoint_source_json(value: Any) -> str:
-        return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    def _checkpoint_source_json(messages: list[dict[str, Any]]) -> str:
+        from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+
+        canonical = []
+        for message in messages:
+            result = message.get(CHILD_NOTICE_RESULT_KEY)
+            if result is not None:
+                if not isinstance(result, ChildNoticeResult):
+                    raise ValueError("Invalid child-notice result in checkpoint source")
+                # Its declared serialization excludes the per-model fitted preview, preserving original provenance.
+                message = {**message, CHILD_NOTICE_RESULT_KEY: result.model_dump(mode="json")}
+            canonical.append(message)
+        return json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
     async def compare_and_set_scoped_memory_checkpoint(
         self,

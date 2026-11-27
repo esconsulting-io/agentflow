@@ -1871,7 +1871,6 @@ def _build_chat_variant_run(
         history_preloaded=True,
         preloaded_last_response=prepared_run.preloaded_last_response,
         last_response_prechecked=True,
-        allow_background_cold_start_summary=True,
         guardrail_execution_plan=guardrail_execution_plan,
         prompt_background_job_scheduled=True,
         guardrail_run_id=conversation_run_id,
@@ -4033,7 +4032,6 @@ async def _chat_with_agent_impl(
             # conversation row above for checkpoint windowing.
             preloaded_last_response=prepared_run.preloaded_last_response,
             last_response_prechecked=True,
-            allow_background_cold_start_summary=True,
             guardrail_execution_plan=guardrail_execution_plan,
             prompt_background_job_scheduled=True,
             guardrail_run_id=lifecycle.run_id,

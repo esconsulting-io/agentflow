@@ -1,27 +1,6 @@
-"""Tests for the unified single-pass proactive context-window compaction.
-
-After every LLM call the provider-reported ``context_usage_percentage`` is
-written to the ExecutionContext. The tool turn's single history-management
-pass lives in ``ToolExecutor.execute`` (``manage_conversation_history``).
-That pass reads the metric and, when it crosses
-``HISTORY_COMPACTION_THRESHOLD_PCT`` (default 90%), routes the summary through
-the background-first path. It emits progress only after an actual background
-task is scheduled; deduplicated or already-current checkpoints emit no false
-completion claim.
-
-These tests pin:
-  * exactly ONE history-management invocation per tool turn (not two),
-  * the threshold path threads ``allow_background_cold_start=True`` and
-    ``trigger_reason="context_usage_threshold"`` without forcing a synchronous
-    refresh,
-  * the below-threshold path stays count-based (no force, no trigger),
-  * ``HistoryBudgetExceeded`` from that single pass emits a user-facing
-    error event AND re-raises,
-  * sub-agent vs main-agent checkpoint scoping is preserved,
-"""
+"""Single-pass history management, threshold attribution, budget errors and checkpoint scoping."""
 
 import asyncio
-from collections.abc import Callable
 import json
 from typing import Any
 from unittest.mock import AsyncMock
@@ -55,12 +34,10 @@ class _CapturingMemoryManager:
         self,
         *,
         raise_budget: HistoryBudgetExceeded | None = None,
-        background_schedules: bool = True,
     ):
         self.config = MemoryConfig()
         self.calls: list[dict[str, object]] = []
         self._raise_budget = raise_budget
-        self._background_schedules = background_schedules
 
     async def manage_conversation_history(
         self,
@@ -69,14 +46,11 @@ class _CapturingMemoryManager:
         conversation_id: str | None = None,
         persist_checkpoint: bool = True,
         checkpoint_scope_key: str | None = None,
-        allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
-        allow_background_checkpoint_refresh: bool = True,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
         active_model: str | None = None,
         trigger_reason: str | None = None,
-        on_background_summarization_scheduled: Callable[[], None] | None = None,
         trace_recorder: Any | None = None,
         trace_parent_call_id: str | None = None,
     ) -> list[dict[str, Any]]:
@@ -87,24 +61,16 @@ class _CapturingMemoryManager:
                 "seqs": [message_seq(m) for m in history],
                 "persist_checkpoint": persist_checkpoint,
                 "checkpoint_scope_key": checkpoint_scope_key,
-                "allow_background_cold_start": allow_background_cold_start,
                 "parent_call_id": parent_call_id,
                 "root_call_id": root_call_id,
                 "active_model": active_model,
                 "trigger_reason": trigger_reason,
-                "has_background_schedule_callback": on_background_summarization_scheduled is not None,
                 "has_trace_recorder": trace_recorder is not None,
                 "trace_parent_call_id": trace_parent_call_id,
             }
         )
         if self._raise_budget is not None:
             raise self._raise_budget
-        if (
-            self._background_schedules
-            and allow_background_cold_start
-            and on_background_summarization_scheduled is not None
-        ):
-            on_background_summarization_scheduled()
         return history
 
 
@@ -215,28 +181,17 @@ async def _drain_executor(
 
 
 @pytest.mark.asyncio
-async def test_over_threshold_uses_background_compaction_in_single_pass():
+async def test_over_threshold_compacts_in_single_pass():
     """A tool turn over the compaction threshold runs history-management
-    exactly ONCE with background cold-start + the threshold trigger."""
+    exactly ONCE with the threshold trigger."""
     memory = _CapturingMemoryManager()
     context = _make_context(usage_pct=92.0)
 
-    events = await _drain_executor(memory, context)
+    await _drain_executor(memory, context)
 
     assert len(memory.calls) == 1, "history-management must run exactly once per tool turn"
     call = memory.calls[0]
-    assert call["allow_background_cold_start"] is True
     assert call["trigger_reason"] == "context_usage_threshold"
-    progress_events = [
-        ev
-        for ev in events
-        if ev.type == EventType.DELTA
-        and isinstance(ev.content, dict)
-        and ev.content.get("type") == "tool_progress"
-        and ev.content.get("phase") == "context_compaction"
-    ]
-    assert progress_events
-    assert progress_events[-1].content["status"] == "Summarizing earlier context in the background"
     # Main agent (no parent) persists its checkpoint.
     assert call["persist_checkpoint"] is True
     assert call["parent_call_id"] is None
@@ -245,30 +200,6 @@ async def test_over_threshold_uses_background_compaction_in_single_pass():
     assert len(call["seqs"]) == call["history_len"]
     # The original three messages kept their stamped seqs.
     assert call["seqs"][:3] == [1, 2, 3]
-
-
-@pytest.mark.asyncio
-async def test_over_threshold_progress_waits_for_background_schedule_confirmation():
-    memory = _CapturingMemoryManager(background_schedules=False)
-    context = _make_context(usage_pct=92.0)
-
-    events = await _drain_executor(memory, context)
-
-    assert len(memory.calls) == 1
-    call = memory.calls[0]
-    assert call["allow_background_cold_start"] is True
-    assert call["has_background_schedule_callback"] is True
-    progress_events = [
-        ev
-        for ev in events
-        if ev.type == EventType.DELTA
-        and isinstance(ev.content, dict)
-        and ev.content.get("type") == "tool_progress"
-        and ev.content.get("phase") == "context_compaction"
-    ]
-    # No schedule means no progress claim: the manager may have deduplicated
-    # an in-flight refresh or found that the checkpoint is already current.
-    assert progress_events == []
 
 
 @pytest.mark.asyncio
@@ -282,7 +213,6 @@ async def test_under_threshold_stays_count_based_single_pass():
 
     assert len(memory.calls) == 1
     call = memory.calls[0]
-    assert call["allow_background_cold_start"] is False
     assert call["trigger_reason"] is None
     assert not [
         ev
@@ -305,7 +235,6 @@ async def test_no_usage_metric_stays_count_based_single_pass():
 
     assert len(memory.calls) == 1
     call = memory.calls[0]
-    assert call["allow_background_cold_start"] is False
     assert call["trigger_reason"] is None
 
 
@@ -345,7 +274,6 @@ async def test_sub_agent_scoping_preserved_over_threshold():
 
     assert len(memory.calls) == 1
     call = memory.calls[0]
-    assert call["allow_background_cold_start"] is True
     assert call["persist_checkpoint"] is True
     assert call["checkpoint_scope_key"] == "scope_sub_agent"
     assert call["parent_call_id"] == context.call_id
@@ -373,7 +301,6 @@ async def test_history_budget_exceeded_emits_error_event_and_reraises():
     assert "exceeds" in err_ev.content.get("error_message", "").lower()
     # The threshold pass still ran exactly once before failing.
     assert len(memory.calls) == 1
-    assert memory.calls[0]["allow_background_cold_start"] is True
 
 
 @pytest.mark.asyncio

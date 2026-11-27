@@ -306,3 +306,71 @@ async def test_a_batch_leaves_out_shorthand_violations_and_writes_the_rest_with_
         "Kestrel ships spare parts.",
     }
     assert existing in {row["id"] for row in await tenant.sql("SELECT id::text AS id FROM memories")}
+
+
+async def test_an_old_reembedding_job_cannot_overwrite_the_new_models_vectors(
+    tenant: Tenant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pause a real worker at embedding dispatch, change the model, finish its replacement on another worker,
+    then release the old job. The replacement's vectors and provenance must survive."""
+    import litellm
+
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from framework.services.tenant_llm_service import get_tenant_llm_service
+
+    monkeypatch.setattr(
+        "framework.llm.provider_model_access.get_provider_metadata_client", lambda _url: litellm.aclient_session
+    )
+    new_model = "openai/text-embedding-3-large"
+    memory_id = await tenant.seed_memory("Project BLUEHERON launches in Rotterdam.")
+    await tenant.sql("UPDATE memories SET content_embedding = NULL, content_embedding_model = NULL")
+    started, release = asyncio.Event(), asyncio.Event()
+    original_embed = LiteLLMEmbedder.embed_documents
+
+    async def delayed_embedding(self, texts, *args, **kwargs):
+        if self.model == DEFAULT_EMBEDDING_MODEL:
+            started.set()
+            await release.wait()
+        return await original_embed(self, texts, *args, **kwargs)
+
+    monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", delayed_embedding)
+    async with tenant_context(tenant.name):
+        assert await queue_memory_reembed_if_needed(tenant.name) is True
+        old_worker = BatchJobWorker(tenant.name)
+        await old_worker.poll()
+        old_tasks = list(old_worker._async_job_tasks.values())
+        try:
+            await asyncio.wait_for(started.wait(), 10)
+            # Use the production policy mutation: it queues replacement work atomically with the new model.
+            await get_tenant_llm_service().set_embedding_model_availability(
+                tenant.name, enabled_embedding_models=[new_model], updated_by=tenant.user_id
+            )
+            new_worker = BatchJobWorker(tenant.name)
+            await new_worker.poll()
+            await asyncio.wait_for(asyncio.gather(*new_worker._async_job_tasks.values()), 20)
+            [before] = await tenant.sql(
+                "SELECT content_embedding_model AS model, content_embedding::text AS vector "
+                "FROM memories WHERE id = CAST(:id AS uuid)",
+                {"id": memory_id},
+            )
+            assert before["model"] == new_model
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*old_tasks), 20)
+        finally:
+            release.set()
+            await asyncio.gather(*old_tasks, return_exceptions=True)
+    [after] = await tenant.sql(
+        "SELECT content_embedding_model AS model, content_embedding::text AS vector "
+        "FROM memories WHERE id = CAST(:id AS uuid)",
+        {"id": memory_id},
+    )
+    assert after == before
+    jobs = await tenant.sql(
+        "SELECT status FROM batch_jobs WHERE metadata->>'operation' = :operation",
+        {"operation": MEMORY_REEMBED_OPERATION},
+    )
+    assert [row["status"] for row in jobs] == ["completed", "completed"]
+    outcomes = await tenant.sql(
+        "SELECT result->>'status' AS status FROM batch_job_items WHERE result->>'status' = 'superseded'"
+    )
+    assert outcomes == [{"status": "superseded"}]

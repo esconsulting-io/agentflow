@@ -75,6 +75,14 @@ async def credential_endpoint(monkeypatch, handler, tmp_path):
         return endpoint
 
     monkeypatch.setattr(token_refresh, "assert_url_fetch_allowed", allow_fixture_endpoint)
+
+    # Destination policy has its own transport tests. Permit only this owned loopback socket here, retaining
+    # the production transport, real TLS handshake and verification against the fixture's SSL_CERT_FILE root.
+    async def fixture_addresses(host, port):
+        assert host == "127.0.0.1" and port == runner.addresses[0][1]
+        return ("127.0.0.1",)
+
+    monkeypatch.setattr("framework.security.public_http.resolve_public_addresses", fixture_addresses)
     try:
         server = await McpService.create_server(
             name=f"rotation_{uuid4().hex}",

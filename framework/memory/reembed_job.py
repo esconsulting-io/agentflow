@@ -5,8 +5,9 @@ embedding model changes, older archival rows are reachable by keyword alone unti
 Changing the tenant's embedding model queues this job in the same transaction, and tenant bootstrap queues it whenever
 a row is not embedded with the current model (rows written before embeddings carried their model, or a deployment
 that changed the default model). A queued job is reused, so repeated triggers before it starts collapse into one run;
-a trigger while a job runs queues another, which runs after it with the newer model. The job is idempotent and safe
-to requeue after a lost lease.
+a trigger while a job runs queues another using the newer model. Every bulk write is fenced by the selected tenant
+model; a superseded job stops without changing newer vectors. The job is idempotent and safe to requeue after a
+lost lease.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.context.tool_context import service_principal_context
+from framework.database.base import MemoryEmbeddingModelChanged
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
@@ -110,10 +112,23 @@ async def reembed_archival_memories(tenant_id: str) -> dict[str, int | str]:
     after_id: str | None = None
     while page := await db.list_archival_memories_to_embed(embedding_model, after_id=after_id):
         vectors = await embed_memory_contents([content for _id, content in page], model=embedding_model)
-        rows_embedded += await db.store_archival_memory_embeddings(
-            [(memory_id, content, vector) for (memory_id, content), vector in zip(page, vectors, strict=True)],
-            embedding_model=embedding_model,
-        )
+        try:
+            rows_embedded += await db.store_archival_memory_embeddings(
+                [(memory_id, content, vector) for (memory_id, content), vector in zip(page, vectors, strict=True)],
+                embedding_model=embedding_model,
+            )
+        except MemoryEmbeddingModelChanged:
+            logger.info(
+                "Stopped superseded memory re-embedding job",
+                event="memory_reembed.superseded",
+                data={"tenant_id": tenant_id, "embedding_model": embedding_model},
+            )
+            return {
+                "status": "superseded",
+                "embedding_model": embedding_model,
+                "rows_read": rows_read + len(page),
+                "rows_embedded": rows_embedded,
+            }
         rows_read += len(page)
         after_id = page[-1][0]
     if await db.has_archival_memories_to_embed(embedding_model):

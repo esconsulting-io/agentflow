@@ -124,7 +124,7 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
         return None
 
     initialize_worker_tenants = AsyncMock()
-    worker_loops = [AsyncMock() for _ in range(8)]
+    worker_loops = [AsyncMock() for _ in range(7)]
     monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
     monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_work)
@@ -138,7 +138,6 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
         (
             "_run_worker_tenant_discovery",
             "_run_batch_worker",
-            "_run_stale_calls_cleanup",
             "_run_approval_cleanup",
             "_run_expired_cache_cleanup",
             "_run_scheduled_job_worker",

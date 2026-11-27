@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 from datetime import datetime
 import json
 from types import SimpleNamespace
@@ -1249,6 +1250,45 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
     # The pre-existing binding is restored after the off-turn block exits.
     assert get_agent_name() == "LeakedAgent"
     assert get_agent_id() == "leaked-id"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uncertain_ack", [False, True])
+async def test_remote_suppression_is_consumed_once_across_workers(monkeypatch, uncertain_ack):
+    shared = {}
+
+    async def set_remote(key, value, **_kwargs):
+        shared[key] = value
+        if uncertain_ack:
+            raise sleep_time.redis.exceptions.ConnectionError("SET committed but acknowledgement was lost")
+
+    async def consume_remote(key):
+        return shared.pop(key, None)
+
+    redis = SimpleNamespace(set=set_remote, getdel=consume_remote)
+    monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=redis))
+    writer_state = OrderedDict()
+    monkeypatch.setattr(sleep_time, "_suppressed_conversations", writer_state)
+    await sleep_time.suppress_memory_creation("conversation-with-explicit-save")
+
+    monkeypatch.setattr(sleep_time, "_suppressed_conversations", OrderedDict())
+    assert await sleep_time._consume_memory_suppression("conversation-with-explicit-save") is True
+    monkeypatch.setattr(sleep_time, "_suppressed_conversations", writer_state)
+    assert await sleep_time._consume_memory_suppression("conversation-with-explicit-save") is False
+
+
+@pytest.mark.asyncio
+async def test_local_suppression_cannot_survive_redis_recovery_and_a_later_outage(monkeypatch):
+    monkeypatch.setattr(sleep_time, "_suppressed_conversations", OrderedDict())
+    get_redis = AsyncMock(return_value=None)
+    monkeypatch.setattr(sleep_time, "_get_redis", get_redis)
+    await sleep_time.suppress_memory_creation("offline-save")
+
+    # After recovery Redis is authoritative, even when it has no suppression for this conversation.
+    get_redis.return_value = SimpleNamespace(getdel=AsyncMock(return_value=None))
+    assert await sleep_time._consume_memory_suppression("offline-save") is False
+    get_redis.return_value = None
+    assert await sleep_time._consume_memory_suppression("offline-save") is False
 
 
 @pytest.mark.asyncio

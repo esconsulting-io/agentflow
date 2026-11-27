@@ -9,6 +9,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor, _background_child_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.registry import tool_registry
+import tools.attachments.view_file  # noqa: F401
 import tools.basic.attachment_tools  # noqa: F401
 import tools.internal.ask_question  # noqa: F401
 import tools.internal.background_sub_agents  # noqa: F401
@@ -96,15 +97,38 @@ def test_a_background_child_runs_without_user_prompting_tools() -> None:
 
 def test_retrieval_mode_filters_actual_assigned_tools_without_widening_selection() -> None:
     agent = _agent(with_sub_agent=False)
-    for name in ("retrieval", "read_kb_document"):
+    for name in ("retrieval", "read_kb_document", "view_file"):
         agent.register_tool(tool_registry.get_tool(name))
     agent.config.retrieval_mode = "automatic"
-    assert agent.resolve_selected_tool_names(None) == {"ask_question"}
+    assert agent.resolve_selected_tool_names(None) == {"ask_question", "view_file"}
     context = RuntimeContext(memory_enabled=True, retrieval_mode="tool_calls")
     assert agent.resolve_selected_tool_names(None, request_context=context) == {
         "ask_question",
         "retrieval",
         "read_kb_document",
+        "view_file",
     }
     assert agent.resolve_selected_tool_names([], request_context=context) == set()
     assert agent.resolve_selected_tool_names(["ask_question"], request_context=context) == {"ask_question"}
+
+
+@pytest.mark.parametrize("mode,kb_ids", [("both", []), ("automatic", None)])
+def test_attachment_view_remains_callable_when_kb_search_is_disabled(mode, kb_ids):
+    agent = _agent(with_sub_agent=False)
+    agent.register_tool(tool_registry.get_tool("view_file"))
+    agent.register_tool(tool_registry.get_tool("retrieval"))
+    context = RuntimeContext(memory_enabled=True, retrieval_mode=mode, knowledge_bases=kb_ids)
+    offered = agent.resolve_selected_tool_names(None, request_context=context)
+    assert offered == {"ask_question", "view_file"}
+    executor = ToolExecutor(
+        tool_manager=agent.tool_manager,
+        memory_manager=agent.memory_manager,
+        agent_name=agent.name,
+        allowed_tool_names=offered,
+    )
+    executor._resolve_tool_call_for_execution(
+        tool_name="view_file",
+        raw_args={"source": "3fba5034-e423-437d-b63c-8fce75b41a12", "previous_observations": ""},
+    )
+    with pytest.raises(ValueError, match="Tool 'retrieval' is not available"):
+        executor._resolve_tool_call_for_execution(tool_name="retrieval", raw_args={"query": "chart"})

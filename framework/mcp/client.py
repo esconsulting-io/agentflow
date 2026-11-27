@@ -31,6 +31,7 @@ from framework.mcp.models import (
     validate_mcp_name_segment,
     validate_streamable_http_endpoint,
 )
+from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text, redact_value
 
 
@@ -170,7 +171,12 @@ def _create_mcp_http_client(
     headers: dict[str, str] | None,
     timeout: httpx.Timeout,
 ) -> httpx.AsyncClient:
-    kwargs: dict[str, Any] = {"follow_redirects": False, "timeout": timeout}
+    kwargs: dict[str, Any] = {
+        "follow_redirects": False,
+        "timeout": timeout,
+        "transport": public_http_transport(),
+        "trust_env": False,
+    }
     clean_headers = _headers_for_sdk(headers)
     if clean_headers is not None:
         kwargs["headers"] = clean_headers

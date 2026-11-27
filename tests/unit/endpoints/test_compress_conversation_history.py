@@ -264,7 +264,6 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     await asyncio.sleep(0.05)
 
     assert captured_kwargs["summarize_even_if_under_limit"] is True
-    assert captured_kwargs["allow_background_checkpoint_refresh"] is False
     assert captured_kwargs["active_model"] == "openai/gpt-5.4-mini"
     assert any(
         event.type == EventType.DELTA and isinstance(event.content, dict) and event.content.get("status") == "running"

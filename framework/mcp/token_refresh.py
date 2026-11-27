@@ -19,6 +19,7 @@ from framework.mcp.credentials import McpCredentialRecord
 from framework.mcp.models import McpServerRecord, parse_oauth_expires_at
 from framework.mcp.oauth_flow import McpOauthFlowError, apply_client_authentication, discover_authorization_server
 from framework.mcp.service import McpService, McpServiceError
+from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -337,7 +338,12 @@ async def _refresh_credential_after_lock(
         apply_client_authentication(client_info=client_info, data=data, headers=headers)
 
     owns_client = http is None
-    client = http or httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(_HTTP_TIMEOUT_SECONDS))
+    client = http or httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=httpx.Timeout(_HTTP_TIMEOUT_SECONDS),
+        transport=public_http_transport(),
+        trust_env=False,
+    )
     try:
         try:
             response = await client.post(token_endpoint, data=data, headers=headers)

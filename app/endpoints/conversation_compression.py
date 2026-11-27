@@ -146,7 +146,6 @@ async def compress_conversation_history(
                         conversation_id=conversation_id,
                         persist_checkpoint=True,
                         summarize_even_if_under_limit=True,
-                        allow_background_checkpoint_refresh=False,
                         active_model=resolved_model.model,
                     )
                 checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)

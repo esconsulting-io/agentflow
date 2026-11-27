@@ -179,9 +179,6 @@ async def lifespan(app: FastAPI):
         app.state.worker_tasks.append(asyncio.create_task(_run_batch_worker()))
         logger.info("Background batch worker started")
 
-        app.state.worker_tasks.append(asyncio.create_task(_run_stale_calls_cleanup()))
-        logger.info("Stale calls cleanup task started")
-
         app.state.worker_tasks.append(asyncio.create_task(_run_approval_cleanup()))
         logger.info("Approval cleanup task started")
 
@@ -612,22 +609,6 @@ async def _run_batch_worker() -> None:
                 *(worker.shutdown_background_tasks() for worker in workers.values()),
                 return_exceptions=True,
             )
-
-
-async def _run_stale_calls_cleanup() -> None:
-    """Periodically clean up stale entries in ACTIVE_CALLS."""
-    from framework.cancellation import cleanup_stale_calls
-
-    CLEANUP_INTERVAL = 300  # 5 minutes
-
-    while True:
-        try:
-            await asyncio.sleep(CLEANUP_INTERVAL)
-            await cleanup_stale_calls()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("Stale calls cleanup error", exc_info=True)
 
 
 async def _run_approval_cleanup() -> None:

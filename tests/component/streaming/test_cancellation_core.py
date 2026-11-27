@@ -413,6 +413,56 @@ class TestCancellationCore:
         assert cancellation_module._cancel_key("lease-stopped") in redis.values
 
     @pytest.mark.asyncio
+    async def test_long_running_foreground_call_renews_visibility_and_observes_remote_stop(self, monkeypatch):
+        redis = _FakeRedis()
+        monkeypatch.setattr(cancellation_module, "_get_redis", AsyncMock(return_value=redis))
+        call_id = "old-attended-execution"
+        generation = "live-owner"
+        token = asyncio.Event()
+        now = cancellation_module.time.monotonic()
+        ACTIVE_CALLS[call_id] = cancellation_module._ActiveCall(
+            token=token,
+            registered_at=now - 25 * 3600,
+            tenant="tenant-a",
+            user_id="user-a",
+            generation=generation,
+            poll_distributed=True,
+            renew_at=now - 1,
+        )
+        await redis.setex(
+            cancellation_module._active_key(call_id),
+            1,
+            json.dumps({"tenant": "tenant-a", "user_id": "user-a", "generation": generation}),
+        )
+        renewals = []
+        evaluate = redis.eval
+
+        async def renew_then_remote_stop(script, key_count, key, owner, *args):
+            result = await evaluate(script, key_count, key, owner, *args)
+            if "redis.call('EXPIRE'" in script:
+                renewals.append(args[0])
+                assert await queue_call_cancellation(call_id, tenant="tenant-a", user_id="user-a") is True
+            return result
+
+        monkeypatch.setattr(redis, "eval", renew_then_remote_stop)
+        ticks = 0
+
+        async def poll_tick(_seconds):
+            nonlocal ticks
+            ticks += 1
+            assert ticks <= 2, "The old live call did not observe remote Stop"
+
+        monkeypatch.setattr(cancellation_module.asyncio, "sleep", poll_tick)
+
+        await cancellation_module._poll_distributed_cancellations()
+
+        assert renewals == [cancellation_module._DISTRIBUTED_CANCEL_TTL_SECONDS]
+        assert token.is_set() is True
+        assert ACTIVE_CALLS[call_id].token is token
+        assert await deregister_call(call_id) is True
+        assert cancellation_module._active_key(call_id) not in redis.values
+
+    @pytest.mark.asyncio
     async def test_remote_blocked_cancel_preserves_terminal_outcome_on_receiving_worker(self, monkeypatch):
         redis = _FakeRedis()
 

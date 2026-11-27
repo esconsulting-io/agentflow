@@ -98,7 +98,7 @@ async def saved_receipt(state: CompletionIntent, *, body: str) -> ConversationPa
 
 
 def summarizer(monkeypatch, mode: str) -> list[dict]:
-    """Stand-in summarizer SDK: a timeout and an empty answer are the outages memory already degrades from."""
+    """Stand-in summarizer SDK: a timeout and an empty answer prevent complete summary coverage."""
     calls: list[dict] = []
 
     async def completion(**kwargs):
@@ -127,10 +127,10 @@ async def deliver(state: CompletionIntent, payload: dict) -> str:
 
 
 @pytest.mark.parametrize("summarizer_mode", ["timeout", "empty"])
-async def test_unconsumed_receipt_outside_recent_window_reaches_model_without_summarizer(
+async def test_summarizer_outage_keeps_receipts_pending_without_incomplete_dispatch(
     completion_intent, monkeypatch, summarizer_mode
 ):
-    """Fails if a summarizer outage fails the turn or drops an undelivered receipt."""
+    """A failed summary must leave receipts pending and send no incomplete context to the provider."""
     state = completion_intent
     await use_model(state.agent_id, SMALL_WINDOW_MODEL)
     summary_calls = summarizer(monkeypatch, summarizer_mode)
@@ -140,11 +140,15 @@ async def test_unconsumed_receipt_outside_recent_window_reaches_model_without_su
     await deliver(state, state.payload)
 
     assert summary_calls, "the window must actually require compaction"
-    assert len(state.provider_calls) == 1
-    wire = provider_user_text(state.provider_calls[0])
-    assert older.content in wire
-    assert "Ordinary question 0" not in wire
-    assert await unconsumed(state) == frozenset()
+    assert state.provider_calls == []
+    with bound_scope_partition(state.partition):
+        newest = await ConversationService.get_conversation_part(
+            background_follow_up.background_follow_up_seed_part_id(state.source_id)
+        )
+        checkpoint = await ConversationService.get_memory_checkpoint(state.cid)
+    assert newest is not None
+    assert await unconsumed(state) == frozenset({older.seq, newest.seq})
+    assert checkpoint is None
 
 
 async def test_consumed_receipt_compacts_like_ordinary_history(completion_intent, monkeypatch):

@@ -60,6 +60,7 @@ from framework.mcp.models import (
     parse_oauth_expires_at,
 )
 from framework.mcp.service import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, McpService, McpServiceError
+from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -255,7 +256,12 @@ async def _guarded_url(url: str, *, field_name: str) -> str:
 
 def _http_client() -> httpx.AsyncClient:
     # follow_redirects=False so every hop is re-validated by the SSRF guard.
-    return httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(_HTTP_TIMEOUT_SECONDS))
+    return httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=httpx.Timeout(_HTTP_TIMEOUT_SECONDS),
+        transport=public_http_transport(),
+        trust_env=False,
+    )
 
 
 @dataclass(frozen=True)

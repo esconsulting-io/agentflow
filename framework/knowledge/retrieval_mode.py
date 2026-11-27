@@ -3,11 +3,10 @@
 from collections.abc import Collection
 from typing import Literal, cast
 
-from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
-
 RetrievalMode = Literal["automatic", "tool_calls", "both"]
 RETRIEVAL_MODES = ("automatic", "tool_calls", "both")
-KB_RETRIEVAL_TOOL_NAMES = frozenset(KB_CAPABILITY_TOOL_NAMES)
+# view_file also reads ordinary attachments; its source resolver owns KB authorization.
+KB_RETRIEVAL_TOOL_NAMES = frozenset({"retrieval", "read_kb_document"})
 
 
 def validate_retrieval_mode(value: object) -> RetrievalMode:

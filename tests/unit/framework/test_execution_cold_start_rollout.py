@@ -8,7 +8,6 @@ import pytest
 from app.endpoints import chat_preparation as prep_mod, detached_stream as det_mod, direct_runs as direct_run_mod
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
-from framework.agents.conversation_memory import MemoryConfig
 from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -563,18 +562,12 @@ async def test_prompt_block_sources_build_root_snapshot_only(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkpoint_owner(monkeypatch):
+async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     from app.endpoints import execution as exec_mod
     from tests.fixtures.root_memory_checkpoint import install_root_checkpoint_boundary
 
     checkpoint_store = _install_checkpoint_store(monkeypatch)
     install_root_checkpoint_boundary(monkeypatch, checkpoint_store, mock_agent_writer_fence=True)
-    scheduled_tasks: list[str] = []
-    monkeypatch.setattr(MemoryConfig, "compaction_limit_for", lambda _self, _model: (400_000, 0))
-
-    def _capture_background_summary(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
-        scheduled_tasks.append(description)
-        return asyncio.create_task(coro)
 
     async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001
         yield (
@@ -744,7 +737,6 @@ async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkp
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
-    monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _capture_background_summary)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
@@ -776,7 +768,6 @@ async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkp
     assert "Only this agent's role." in system_prompt
     assert "Only the sibling's role." not in system_prompt
     assert "Shared role." not in system_prompt
-    assert scheduled_tasks == []
     assert fake_llm.prompts == []
     assert "conv_test" not in checkpoint_store
 

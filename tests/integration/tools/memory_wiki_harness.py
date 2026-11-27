@@ -67,6 +67,10 @@ class DeterministicEmbeddingProvider:
         return [value / norm for value in values]
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(
+                200, json={"data": [{"id": "text-embedding-3-small"}, {"id": "text-embedding-3-large"}]}
+            )
         body = json.loads(request.content)
         self.requests.append(body)
         if self.fail_with is not None:

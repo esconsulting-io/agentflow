@@ -70,8 +70,7 @@ _ACTIVE_CALLS_LOCK = asyncio.Lock()
 _distributed_poll_task: asyncio.Task[None] | None = None
 _DISTRIBUTED_POLL_BATCH_SIZE = 128
 
-DEFAULT_STALE_CALL_MAX_AGE_SECONDS = 24 * 3600
-_DISTRIBUTED_CANCEL_TTL_SECONDS = DEFAULT_STALE_CALL_MAX_AGE_SECONDS
+_DISTRIBUTED_CANCEL_TTL_SECONDS = 24 * 3600
 _DISTRIBUTED_ACTIVE_LEASE_SECONDS = 60
 _DISTRIBUTED_ACTIVE_RENEW_SECONDS = 20
 
@@ -424,11 +423,7 @@ async def _poll_distributed_cancellations() -> None:
                 redis = await _get_redis()
                 if redis is None:
                     raise ConnectionError("Distributed cancellation Redis is unavailable")
-                due = [
-                    (call_id, active)
-                    for call_id, active in pending
-                    if active.lease_deadline is not None and time.monotonic() >= active.renew_at
-                ]
+                due = [(call_id, active) for call_id, active in pending if time.monotonic() >= active.renew_at]
                 for offset in range(0, len(due), _DISTRIBUTED_POLL_BATCH_SIZE):
                     batch = due[offset : offset + _DISTRIBUTED_POLL_BATCH_SIZE]
                     renewal_started_at = time.monotonic()
@@ -439,7 +434,9 @@ async def _poll_distributed_cancellations() -> None:
                             1,
                             _active_key(call_id),
                             active.generation,
-                            _DISTRIBUTED_ACTIVE_LEASE_SECONDS,
+                            _DISTRIBUTED_ACTIVE_LEASE_SECONDS
+                            if active.lease_deadline is not None
+                            else _DISTRIBUTED_CANCEL_TTL_SECONDS,
                         )
                     renewed = await pipeline.execute()
                     if len(renewed) != len(batch):
@@ -447,15 +444,24 @@ async def _poll_distributed_cancellations() -> None:
                     lost = []
                     async with _ACTIVE_CALLS_LOCK:
                         for (call_id, active), result in zip(batch, renewed, strict=True):
-                            if ACTIVE_CALLS.get(call_id) is not active or active.lease_deadline is None:
+                            if ACTIVE_CALLS.get(call_id) is not active:
                                 continue
-                            if result != 1 or time.monotonic() >= active.lease_deadline:
-                                lost.append((call_id, active))
-                            else:
+                            if active.lease_deadline is not None:
+                                if result != 1 or time.monotonic() >= active.lease_deadline:
+                                    lost.append((call_id, active))
+                                    continue
                                 # Authority starts at RPC dispatch, never at its
                                 # potentially delayed completion.
                                 active.renew_at = renewal_started_at + _DISTRIBUTED_ACTIVE_RENEW_SECONDS
                                 active.lease_deadline = renewal_started_at + _DISTRIBUTED_ACTIVE_LEASE_SECONDS
+                            else:
+                                active.renew_at = renewal_started_at + _DISTRIBUTED_CANCEL_TTL_SECONDS / 2
+                                if result != 1:
+                                    logger.warning(
+                                        "Foreground call's distributed activity mirror could not be renewed",
+                                        event="cancellation.mirror_renewal_failed",
+                                        data={"call_id": call_id},
+                                    )
                     for call_id, active in lost:
                         await _lose_activity_lease(call_id, active.token, "ownership lost or renewal expired")
                 markers_pending = [
@@ -553,7 +559,9 @@ async def register_call(
             logger.error(f"Background call cannot start without its shared activity lease: {call_id}")
         if distributed_active:
             registration.lease_deadline = lease_deadline if require_distributed else None
-            registration.renew_at = registration.registered_at + _DISTRIBUTED_ACTIVE_RENEW_SECONDS
+            registration.renew_at = registration.registered_at + (
+                _DISTRIBUTED_ACTIVE_RENEW_SECONDS if require_distributed else _DISTRIBUTED_CANCEL_TTL_SECONDS / 2
+            )
             try:
                 async with asyncio.timeout(lease_deadline - time.monotonic() if require_distributed else None):
                     terminal_outcome = await _distributed_cancel_outcome(
@@ -857,23 +865,3 @@ async def wait_for_call_inactive(
                 raise OperationCancelled(call_id, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
             return False
         await asyncio.sleep(min(float(poll_interval), remaining))
-
-
-async def cleanup_stale_calls(max_age_seconds: int = DEFAULT_STALE_CALL_MAX_AGE_SECONDS) -> list[str]:
-    """Remove leaked ACTIVE_CALLS entries older than the scan window."""
-    now = time.monotonic()
-    stale_ids: list[str] = []
-    stale_registrations: list[tuple[str, _ActiveCall]] = []
-    async with _ACTIVE_CALLS_LOCK:
-        for call_id, active in list(ACTIVE_CALLS.items()):
-            old_enough = now - active.registered_at > max_age_seconds
-            if old_enough:
-                stale_ids.append(call_id)
-                stale_registrations.append((call_id, active))
-                del ACTIVE_CALLS[call_id]
-    for call_id, active in stale_registrations:
-        with contextlib.suppress(Exception):
-            await _retire_distributed_active_call(call_id, active.generation)
-    if stale_ids:
-        logger.info(f"Cleaned up {len(stale_ids)} stale ACTIVE_CALLS entries: {stale_ids}")
-    return stale_ids

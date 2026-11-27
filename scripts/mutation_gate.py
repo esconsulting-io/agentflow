@@ -359,12 +359,17 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/unit/framework/test_http_client.py",),
     ),
     Mutation(
-        "M9-false-compaction-progress",
-        "framework/agents/tool_executor.py",
-        "if background_compaction_scheduled:",
-        "if background_compaction_scheduled or proactive_compaction:",
-        "A deduplicated or already-current compaction reports background work that was never scheduled.",
-        ("tests/unit/framework/test_history_compaction_trigger.py",),
+        "M9-stale-summary-hides-uncovered-history",
+        "framework/agents/conversation_memory.py",
+        "            and self._count_messages_covered_by_seq(body_seqs, body_seq_is_real, "
+        "existing_checkpoint.covered_until_seq)\n"
+        "            >= target_covered_count\n",
+        "",
+        "A stale checkpoint resumes the turn before the summary covers its missing history.",
+        (
+            "tests/unit/framework/test_conversation_memory_manager.py::"
+            "test_compaction_waits_for_complete_coverage_in_the_same_turn[True]",
+        ),
     ),
     Mutation(
         "M10-unknown-window-uncapped",

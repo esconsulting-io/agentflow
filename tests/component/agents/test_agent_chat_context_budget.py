@@ -531,7 +531,6 @@ async def test_history_budget_deferral_does_not_mutate_cached_message(
             history_preloaded=True,
             preloaded_last_response=None,
             last_response_prechecked=True,
-            allow_background_cold_start_summary=False,
         )
 
     count_history_tokens.assert_awaited()

@@ -890,6 +890,7 @@ def fit_tool_message_to_model(
     *,
     model: str,
     count_tokens: Callable[[dict[str, Any]], int] | None = None,
+    max_result_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Return ``message`` as ``model`` receives it.
 
@@ -902,7 +903,9 @@ def fit_tool_message_to_model(
     if result is not None:
         if message.get("role") != "user" or not isinstance(result, ChildNoticeResult):
             raise ValueError("Only a canonical child-notice result may use the internal result sidecar")
-        fitted = fit_tool_message_to_model(result.tool_message(), model=model, count_tokens=count_tokens)
+        fitted = fit_tool_message_to_model(
+            result.tool_message(), model=model, count_tokens=count_tokens, max_result_tokens=max_result_tokens
+        )
         return {**message, CHILD_NOTICE_RESULT_KEY: result.model_copy(update={"fitted_content": fitted["content"]})}
     content = message.get("content")
     if message.get("role") != "tool" or not isinstance(content, str):
@@ -915,7 +918,11 @@ def fit_tool_message_to_model(
     bounded = fit_tool_message_content(
         content,
         budget_chars=STORED_RESULT_MAX_CHARS,
-        budget_tokens=tool_result_budget_tokens(model),
+        budget_tokens=(
+            tool_result_budget_tokens(model)
+            if max_result_tokens is None
+            else min(tool_result_budget_tokens(model), max_result_tokens)
+        ),
         count_tokens=lambda candidate: counter({**message, "content": candidate}),
         tool_call_id=message.get("tool_call_id"),
         tool_name=message.get("name"),
@@ -931,6 +938,10 @@ def fit_tool_messages_to_model(
     *,
     model: str,
     count_tokens: Callable[[dict[str, Any]], int] | None = None,
+    max_result_tokens: int | None = None,
 ) -> list[dict[str, Any]]:
     """Fit complete tool messages using local model-aware token counts and the storage ceiling."""
-    return [fit_tool_message_to_model(message, model=model, count_tokens=count_tokens) for message in messages]
+    return [
+        fit_tool_message_to_model(message, model=model, count_tokens=count_tokens, max_result_tokens=max_result_tokens)
+        for message in messages
+    ]

@@ -185,9 +185,18 @@ async def assert_url_fetch_allowed(raw_url: str) -> str:
     """Reject URLs that could fetch local, private, reserved, or link-local network targets."""
     parsed = parse_http_url(raw_url)
     host = parsed.hostname or ""
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    await resolve_public_addresses(host, port)
+    return parsed.geturl()
+
+
+async def resolve_public_addresses(host: str, port: int) -> tuple[str, ...]:
+    """Resolve a public host to vetted numeric addresses for a direct connection."""
+    if _is_disallowed_hostname(host):
+        raise UnsafeUrlError("URL host is not allowed")
 
     if is_public_ip(host):
-        return parsed.geturl()
+        return (host,)
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -195,7 +204,6 @@ async def assert_url_fetch_allowed(raw_url: str) -> str:
     else:
         raise UnsafeUrlError("URL host resolves to a non-public address")
 
-    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     try:
         addrinfos = await asyncio.wait_for(
             asyncio.to_thread(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM),
@@ -206,13 +214,13 @@ async def assert_url_fetch_allowed(raw_url: str) -> str:
     except socket.gaierror as exc:
         raise UrlHostResolutionError("URL host could not be resolved") from exc
 
-    addresses = {str(info[4][0]) for info in addrinfos if info and info[4]}
+    addresses = tuple(dict.fromkeys(str(info[4][0]) for info in addrinfos if info and info[4]))
     if not addresses:
         raise UrlHostResolutionError("URL host could not be resolved")
     if any(not is_public_ip(address) for address in addresses):
         raise UnsafeUrlError("URL host resolves to a non-public address")
 
-    return parsed.geturl()
+    return addresses
 
 
 async def fetch_text_with_safe_redirects(

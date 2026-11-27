@@ -2376,7 +2376,6 @@ class Agent(PromptMixin, Executable):
                 persist_checkpoint=not is_sub_agent_call or checkpoint_scope_key is not None,
                 checkpoint_scope_key=checkpoint_scope_key,
                 summarize_even_if_under_limit=True,
-                allow_background_checkpoint_refresh=False,
                 parent_call_id=context.call_id if is_sub_agent_call else None,
                 root_call_id=context.root_call_id,
                 active_model=effective_model,
@@ -4088,7 +4087,6 @@ class Agent(PromptMixin, Executable):
         history_preloaded: bool = False,
         preloaded_last_response: tuple[str, str, str] | None = None,
         last_response_prechecked: bool = False,
-        allow_background_cold_start_summary: bool = False,
         user_turn_started_at: datetime | None = None,
         child_notice_input: ConversationPartData | None = None,
         skip_initial_pending_injection_check: bool = False,
@@ -4113,9 +4111,6 @@ class Agent(PromptMixin, Executable):
           - ``preloaded_last_response`` / ``last_response_prechecked`` seed
             ResponseChainManager from the conversation row the endpoint
             already fetched, so it doesn't re-query.
-          - ``allow_background_cold_start_summary`` lets the first
-            tail-summary build run in the background to keep TTFT flat;
-            non-chat call sites keep the synchronous behaviour.
         """
         self._ensure_initialized()
         validate_sub_agent_completion_mode(completion_mode, blocking=is_blocking_sub_agent)
@@ -4188,7 +4183,6 @@ class Agent(PromptMixin, Executable):
                 history_preloaded=history_preloaded,
                 preloaded_last_response=preloaded_last_response,
                 last_response_prechecked=last_response_prechecked,
-                allow_background_cold_start_summary=allow_background_cold_start_summary,
                 user_turn_started_at=user_turn_started_at,
                 child_notice_input=child_notice_input,
                 skip_initial_pending_injection_check=skip_initial_pending_injection_check,
@@ -4508,7 +4502,6 @@ class Agent(PromptMixin, Executable):
         history_preloaded: bool,
         preloaded_last_response: tuple[str, str, str] | None,
         last_response_prechecked: bool,
-        allow_background_cold_start_summary: bool,
         user_turn_started_at: datetime | None = None,
         child_notice_input: ConversationPartData | None = None,
         skip_initial_pending_injection_check: bool = False,
@@ -4932,7 +4925,6 @@ class Agent(PromptMixin, Executable):
             return await self.memory_manager.manage_conversation_history(
                 context.conversation_history,
                 conversation_id=context.conversation_id,
-                allow_background_cold_start=allow_background_cold_start_summary,
                 persist_checkpoint=not is_sub_agent_call or checkpoint_scope_key is not None,
                 checkpoint_scope_key=checkpoint_scope_key,
                 parent_call_id=context.call_id if is_sub_agent_call else None,
@@ -6650,8 +6642,8 @@ class Agent(PromptMixin, Executable):
         # is performed exactly once per tool turn inside the executor's single
         # ``manage_conversation_history`` pass (see ``ToolExecutor.execute``).
         # The executor reads the same ``context_usage_percentage`` written by
-        # the preceding LLM turn and opts into background-first summarization
-        # when it crosses the threshold. No second synchronous prune/summary
+        # the preceding LLM turn. Compaction waits for complete summary coverage
+        # before this turn continues. No second prune/summary
         # pass runs here.
 
     @staticmethod

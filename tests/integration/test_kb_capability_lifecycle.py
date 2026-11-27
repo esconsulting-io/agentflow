@@ -462,7 +462,7 @@ async def test_kb_runtime_tools_follow_search_mode_and_explicit_scope(lifecycle_
                 memory_enabled=True, knowledge_bases=scope, retrieval_mode=mode if use_override else None
             ),
         )
-        expected = set(KB_CAPABILITY_TOOL_NAMES) if scope and mode != "automatic" else set()
+        expected = set(KB_CAPABILITY_TOOL_NAMES) if scope and mode != "automatic" else {"view_file"}
         assert set(KB_CAPABILITY_TOOL_NAMES).intersection(names) == expected
     # A per-run switch must leave the durable KB and its tools intact.
     assert await db.get_knowledge_bases(state.agent_id) == [state.kb_id]

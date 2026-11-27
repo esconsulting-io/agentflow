@@ -13,6 +13,7 @@ design safe:
 """
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -46,15 +47,20 @@ def test_strip_seq_keys_removes_reserved_key_only():
 
 
 @pytest.mark.asyncio
-async def test_pruning_preserves_message_seq_with_zero_remap():
+async def test_pruning_preserves_message_seq_with_zero_remap(monkeypatch):
     """A message surviving compaction keeps its ``_seq`` — no remap step."""
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             keep_messages=2,
         ),
-        llm_service=None,
+        llm_service=SimpleNamespace(
+            create_chat_completion=AsyncMock(
+                return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="summary"))])
+            )
+        ),
     )
 
+    monkeypatch.setattr(manager, "_resolve_summary_model", AsyncMock(return_value="openai/gpt-5.4"))
     survivor_a = {"role": "user", "content": "recent question", SEQ_KEY: 50}
     survivor_b = {"role": "assistant", "content": "recent answer", SEQ_KEY: 51}
     history = [
@@ -66,12 +72,11 @@ async def test_pruning_preserves_message_seq_with_zero_remap():
 
     pruned = await manager.manage_conversation_history(
         history,
-        conversation_id="conv_prune",
+        persist_checkpoint=False,
         summarize_even_if_under_limit=True,
     )
 
-    # The recent tail survived; with summarization disabled a drop notice is
-    # prepended, but the retained turns are the SAME dict objects carrying seqs.
+    # The retained turns are the same dict objects carrying their source seqs.
     assert survivor_a in pruned
     assert survivor_b in pruned
     assert message_seq(survivor_a) == 50

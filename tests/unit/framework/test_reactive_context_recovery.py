@@ -225,73 +225,27 @@ async def test_reactive_recovery_tool_boundary_protection(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_reactive_recovery_summarization_failure_falls_back_to_recent_only(monkeypatch):
-    """If the summary call fails, recovery returns front + recent without summary."""
-    _capture_system_events(monkeypatch)
-
-    class _FailingLLMService:
-        async def create_chat_completion(self, **_kwargs):
-            raise RuntimeError("simulated summary failure")
-
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=2),
-        llm_service=_FailingLLMService(),
-    )
-
-    history = [{"role": "system", "content": "system"}]
-    for i in range(8):
-        history.append({"role": "user", "content": f"u{i}"})
-        history.append({"role": "assistant", "content": f"a{i}"})
-
-    recovered = await manager.reactive_recovery(
-        history,
-        model="openai/gpt-5.4",
-        conversation_id="conv_summary_fail",
-    )
-
-    # System anchored, no summary message inserted, recent tail follows.
-    assert recovered[0]["content"] == "system"
-    assert all("<conversation_summary>" not in m.get("content", "") for m in recovered)
-    assert recovered[-1]["content"] == "a7"
-
-
-@pytest.mark.asyncio
-async def test_reactive_recovery_summarization_context_exceeded_falls_back_to_recent_only(monkeypatch):
-    """If old_msgs itself overflows the summary call, fall through to the
-    recent-tail path instead of escaping the recovery."""
-    _capture_system_events(monkeypatch)
-
+@pytest.mark.parametrize("context_overflow", [False, True])
+async def test_reactive_recovery_stops_when_summary_cannot_be_built(context_overflow, monkeypatch):
     from litellm.exceptions import ContextWindowExceededError
 
-    class _CtxOverflowLLMService:
+    _capture_system_events(monkeypatch)
+    error = (
+        ContextWindowExceededError(message="too big", model="openai/gpt-5.4", llm_provider="openai")
+        if context_overflow
+        else RuntimeError("simulated summary failure")
+    )
+
+    class FailingLLM:
         async def create_chat_completion(self, **_kwargs):
-            raise ContextWindowExceededError(
-                message="too big",
-                model="openai/gpt-5.4",
-                llm_provider="openai",
-            )
+            raise error
 
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=2),
-        llm_service=_CtxOverflowLLMService(),
-    )
-
-    history = [{"role": "system", "content": "system"}]
-    for i in range(8):
-        history.append({"role": "user", "content": f"u{i}"})
-        history.append({"role": "assistant", "content": f"a{i}"})
-
-    recovered = await manager.reactive_recovery(
-        history,
-        model="openai/gpt-5.4",
-        conversation_id="conv_summary_ctx_overflow",
-    )
-
-    # Recovery returned without raising; the recent tail is intact and no
-    # summary message was inserted.
-    assert recovered[0]["content"] == "system"
-    assert all("<conversation_summary>" not in m.get("content", "") for m in recovered)
-    assert recovered[-1]["content"] == "a7"
+    manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=FailingLLM())
+    history = [{"role": "user", "content": f"fact {i}"} for i in range(8)]
+    original = [dict(message) for message in history]
+    with pytest.raises(type(error), match="too big|simulated summary failure"):
+        await manager.reactive_recovery(history, model="openai/gpt-5.4")
+    assert history == original
 
 
 @pytest.mark.asyncio

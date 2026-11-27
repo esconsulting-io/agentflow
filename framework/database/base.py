@@ -870,6 +870,10 @@ class PromptBlockReferenced(RuntimeError):
         self.agent_ids = agent_ids
 
 
+class MemoryEmbeddingModelChanged(RuntimeError):
+    """An archival re-embedding batch belongs to a superseded tenant model."""
+
+
 class MemoryContentConflict(ValueError):
     """A conditional memory update was based on an obsolete saved version."""
 

@@ -13,12 +13,12 @@ import contextlib
 import copy
 from datetime import datetime, timezone
 import json
+import re
 import threading
 import time
 from typing import Any
 from weakref import WeakValueDictionary
 
-from litellm.exceptions import ContextWindowExceededError as _LitellmContextWindowExceeded
 from pydantic import BaseModel, ConfigDict, Field
 
 from config.settings import (
@@ -42,9 +42,7 @@ from framework.observability.usage_context import LLMUsageContext
 from framework.prompts.system_context import conversation_summary_event, named_context_block
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.services.child_notice_receipts import pinned_receipt_seqs
-from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.system_events import SystemEventKind, write_system_event
-from framework.utils.async_tasks import fire_and_forget
 from framework.vision.attachment_images import (
     IMAGE_TOKEN_ESTIMATE,
     content_image_refs,
@@ -56,16 +54,17 @@ from framework.vision.attachment_images import (
 
 logger = get_logger()
 
+# Persisted system events carry the same canonical send-time envelope as user turns.
+_COMPACTION_MARKER_RE = re.compile(
+    r'\A(?:<turn_context>\n<sent_at utc="[^"\n]+"/>\n</turn_context>\n\n)?'
+    r"<system_events>\s*<(?P<tag>history_compacted|history_compacted_visible)>.*</(?P=tag)>\s*</system_events>\Z",
+    re.DOTALL,
+)
+
 # ``(model, digest-of-counted-form)``. See ``_token_count_memo_key``.
 TokenCountMemoKey = tuple[str, str]
 # ``(kind, model, digest-of-payload)``. See ``_envelope_token_count``.
 EnvelopeTokenMemoKey = tuple[str, str, str]
-
-HISTORY_GAP_RETRIEVAL_DIRECTIVE = (
-    "If the user references something outside your context, use search_current_conversation "
-    "or a relevant domain tool to retrieve it before answering; only mention the gap "
-    "if retrieval returns nothing relevant."
-)
 
 # A missing model-registry entry is a configuration failure. Keep history
 # bounded until the registry is repaired instead of allowing an uncapped tail
@@ -601,14 +600,6 @@ class ConversationMemoryManager:
         # See ``_envelope_token_count``.
         self._envelope_token_memo: OrderedDict[EnvelopeTokenMemoKey, int] = OrderedDict()
         self._envelope_memo_lock = threading.Lock()
-        # In-flight background summarization registry keyed by
-        # ``(conversation_id, checkpoint_scope_key)`` mapping to the highest
-        # ``target_covered_seq`` a pending task already targets. Dedups repeat
-        # scheduling while a summary covering the same (or a later) boundary is
-        # still running — every tool turn would otherwise schedule another full
-        # summarizer LLM call. Per-manager-instance only; the CAS in
-        # ``_persist_checkpoint`` remains the cross-surface write guard.
-        self._inflight_summaries: dict[tuple[str, str | None], int] = {}
 
     def _envelope_token_count(self, kind: str, model: str, digest: str, compute: Callable[[], int]) -> int:
         """Memoize a non-message component of an outbound request.
@@ -665,7 +656,9 @@ class ConversationMemoryManager:
         )
         return sum(counts) - base * (len(messages) - 1)
 
-    async def fit_tool_messages_to_model(self, messages: list[dict[str, Any]], *, model: str) -> list[dict[str, Any]]:
+    async def fit_tool_messages_to_model(
+        self, messages: list[dict[str, Any]], *, model: str, max_result_tokens: int | None = None
+    ) -> list[dict[str, Any]]:
         """Fit in one worker hop, warming the same memo used by the final outbound guard."""
         from framework.tools.result_bounding import fit_tool_messages_to_model
 
@@ -680,6 +673,7 @@ class ConversationMemoryManager:
             messages,
             model=model,
             count_tokens=lambda message: self._history_tokens([message], model),
+            max_result_tokens=max_result_tokens,
         )
 
     async def count_history_tokens(self, messages: list[dict[str, Any]], *, model: str) -> int:
@@ -739,14 +733,11 @@ class ConversationMemoryManager:
         conversation_id: str | None = None,
         persist_checkpoint: bool = True,
         checkpoint_scope_key: str | None = None,
-        allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
-        allow_background_checkpoint_refresh: bool = True,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
         active_model: str | None = None,
         trigger_reason: str | None = None,
-        on_background_summarization_scheduled: Callable[[], None] | None = None,
         trace_recorder: Any | None = None,
         trace_parent_call_id: str | None = None,
     ) -> list[dict[str, Any]]:
@@ -767,23 +758,11 @@ class ConversationMemoryManager:
             checkpoint_scope_key: Optional scoped checkpoint key. Sub-agent
                 callers pass this so their compacted histories do not overwrite
                 the parent conversation's root checkpoint.
-            allow_background_cold_start: Opt-in flag for the background-first
-                summarization path. When True AND we have a persistable
-                conversation AND there is no existing checkpoint, the manager
-                returns the tail
-                with a "being summarized" notice immediately and schedules the
-                first summary off the critical path. The next turn will hit
-                the checkpoint fast path. Defaults to False so existing call
-                sites keep their synchronous semantics.
             summarize_even_if_under_limit: Build or refresh the summary even
                 when the projected history is still under the automatic
                 compaction window. Useful for explicit user actions such as
                 "Summarize Chat History" without forcing a full checkpoint
                 rebuild when a reusable checkpoint already exists.
-            allow_background_checkpoint_refresh: When an existing checkpoint is
-                stale, return it immediately and refresh it off the critical
-                path. Disable this for explicit durable compaction jobs that
-                must not report completion until the checkpoint is current.
             parent_call_id: When set, the durable compaction visibility event
                 is scoped under this call_id so the timeline renders it nested
                 inside the matching execution container (e.g. a sub-agent).
@@ -798,10 +777,6 @@ class ConversationMemoryManager:
             trigger_reason: Optional label stored on the visibility event so
                 operators can distinguish proactive/reactive/manual compaction
                 paths in the timeline. Defaults to the local window path.
-            on_background_summarization_scheduled: Optional callback invoked
-                only after a detached summary task is successfully scheduled.
-                Runtime callers use this to emit user-facing progress after
-                scheduling is confirmed instead of before.
         """
         if not history:
             return history
@@ -816,14 +791,11 @@ class ConversationMemoryManager:
                 conversation_id=conversation_id,
                 persist_checkpoint=persist_checkpoint,
                 checkpoint_scope_key=checkpoint_scope_key,
-                allow_background_cold_start=allow_background_cold_start,
                 summarize_even_if_under_limit=summarize_even_if_under_limit,
-                allow_background_checkpoint_refresh=allow_background_checkpoint_refresh,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
                 active_model=active_model,
                 trigger_reason=trigger_reason,
-                on_background_summarization_scheduled=on_background_summarization_scheduled,
                 trace_recorder=trace_recorder,
                 trace_parent_call_id=trace_parent_call_id,
             )
@@ -874,14 +846,11 @@ class ConversationMemoryManager:
         conversation_id: str | None,
         persist_checkpoint: bool,
         checkpoint_scope_key: str | None,
-        allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
-        allow_background_checkpoint_refresh: bool = True,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
         active_model: str | None = None,
         trigger_reason: str | None = None,
-        on_background_summarization_scheduled: Callable[[], None] | None = None,
         recovery_mode: bool = False,
         trace_recorder: Any | None = None,
         trace_parent_call_id: str | None = None,
@@ -960,14 +929,8 @@ class ConversationMemoryManager:
         recent_first_idx = len(body_msgs) - len(recent_msgs)
         target_covered_count = max(0, recent_first_idx)
 
-        # A real (LLM-produced) summary message is prepended this pass exactly
-        # when there are older messages to cover AND a usable LLM service is
-        # present. With no ``llm_service``, the older-message paths below return a small notice
-        # (or just the tail in recovery) — NOT a ``summary_max_tokens``-sized
-        # summary — so the summary reserve must be zero in those cases or it
-        # would shrink the tail budget to nothing on small-window models. This
-        # boolean is the single source of truth for both the budget reserve and
-        # the prepend decision so the two cannot drift.
+        # Reserve summary space only when older messages and a usable summarizer exist. Missing summarizers
+        # stop the pass below; they never justify dropping uncovered history or a phantom summary reserve.
         will_prepend_summary = bool(target_covered_count > 0 and self.llm_service)
 
         if active_model is not None:
@@ -1106,16 +1069,7 @@ class ConversationMemoryManager:
             return front + recent_msgs
 
         if not will_prepend_summary:
-            if recovery_mode:
-                # Recovery already shrank to the tail; with no summarizer there
-                # is nothing to prepend, and a notice would only re-spend the
-                # context the trim just reclaimed.
-                return front + recent_msgs
-            notice = (
-                "[Note: Some earlier messages in this chat were dropped from the current context "
-                f"because summarization is not available. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
-            )
-            return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
+            raise RuntimeError("Conversation history compaction requires a summarizer")
 
         old_msgs = body_msgs[:target_covered_count]
         target_covered_seq = body_seqs[target_covered_count - 1] if body_seqs else 0
@@ -1152,155 +1106,71 @@ class ConversationMemoryManager:
                     load_checkpoint_result["covered_until_seq"] = existing_checkpoint.covered_until_seq
                     load_checkpoint_result["summary_chars"] = len(existing_checkpoint.summary_text)
 
-        # Background summarization path: if a stale checkpoint exists, return
-        # immediately with the stale summary + recent messages and schedule
-        # an async update. Only block when there's NO existing checkpoint.
         if (
             existing_checkpoint
             and is_memory_checkpoint_compatible(
                 existing_checkpoint, keep_messages=self.config.keep_messages, summary_model=None
             )
             and existing_checkpoint.summary_text.strip()
+            and self._count_messages_covered_by_seq(body_seqs, body_seq_is_real, existing_checkpoint.covered_until_seq)
+            >= target_covered_count
         ):
-            # Check if checkpoint is stale (doesn't cover all old messages)
-            covered_count = self._count_messages_covered_by_seq(
-                body_seqs, body_seq_is_real, existing_checkpoint.covered_until_seq
+            summary_msg = conversation_summary_message(
+                existing_checkpoint.summary_text, existing_checkpoint.summarized_images
             )
-            checkpoint_is_stale = covered_count < target_covered_count
-            if checkpoint_is_stale and allow_background_checkpoint_refresh:
-                # Stale but usable — return immediately, update in background
-                summary_msg = conversation_summary_message(
-                    existing_checkpoint.summary_text, existing_checkpoint.summarized_images
+            return front + [summary_msg] + recent_msgs
+
+        from framework.services.conversation_root_turn_service import current_root_turn
+
+        root_source = None
+        covered_prefix = copy.deepcopy(old_msgs)
+        summary_material: dict[str, Any] = {}
+        if can_persist and checkpoint_scope_key is None and current_root_turn() is not None:
+            from sqlalchemy import text
+
+            from framework.database.connection import get_async_session
+            from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
+
+            async with get_async_session() as session:
+                issuer = await capture_current_writer_in_session(
+                    session,
+                    WriterIntentTarget(kind="scope", conversation_id=conversation_id, root_call_id=root_call_id),
                 )
-                if can_persist:
-                    await self._schedule_background_summarization(
-                        old_msgs=old_msgs,
-                        conversation_seqs=body_seqs,
-                        conversation_seq_is_real=body_seq_is_real,
-                        target_covered_count=target_covered_count,
-                        target_covered_seq=target_covered_seq,
-                        existing_checkpoint=existing_checkpoint,
-                        conversation_id=conversation_id,
-                        checkpoint_scope_key=checkpoint_scope_key,
-                        parent_call_id=parent_call_id,
-                        root_call_id=root_call_id,
-                        trigger_reason=trigger_reason,
-                        on_scheduled=on_background_summarization_scheduled,
+                partition = (
+                    await session.execute(
+                        text("SELECT scope_partition_key FROM conversations WHERE id = :id FOR SHARE"),
+                        {"id": conversation_id},
                     )
-                # The checkpoint is stale: it does not cover every old message,
-                # so the messages between ``gap_start`` and the recent tail are
-                # dropped from context until the background refresh lands. Always
-                # warn the LLM about that hole — ``checkpoint_is_stale`` is the
-                # correct signal and is True here. ``gap_start`` is a REAL
-                # (database) checkpoint seq; it is only value-comparable to the
-                # first recent message's seq when that seq is also real (a
-                # synthetic ordering key like ``last_seq + 1`` is not), so the
-                # comparison may only refine the notice wording — never suppress it.
-                gap_notice = {
-                    "role": "system",
-                    "content": (
-                        "[Note: Some earlier messages in this chat are not fully reflected in the summary above yet. "
-                        f"{HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
-                    ),
-                }
-                return front + [summary_msg, gap_notice] + recent_msgs
-            if not checkpoint_is_stale:
-                # Checkpoint is current — use it directly
-                summary_msg = conversation_summary_message(
-                    existing_checkpoint.summary_text, existing_checkpoint.summarized_images
-                )
-                return front + [summary_msg] + recent_msgs
+                ).scalar_one()
+                await session.commit()
+            root_source = (issuer.to_payload(), partition)
 
-            # Stale checkpoint + disabled background refresh is the manual
-            # compaction path: keep going so the synchronous summary below
-            # covers the requested message range before returning success.
-
-        # Cold-start path: no usable checkpoint, not a forced refresh, caller
-        # opted in, and we have a conversation to persist against. Return tail
-        # + notice immediately and build the first summary in the background so
-        # TTFT stays flat the first time this conversation crosses
-        # compaction window. The next turn will hit the checkpoint
-        # fast path. When the caller has not opted in (default), fall through
-        # to the synchronous summarization path below.
-        if allow_background_cold_start and can_persist and existing_checkpoint is None:
-            await self._schedule_background_summarization(
+        summary_result: dict[str, Any] = {
+            "old_message_count": len(old_msgs),
+            "has_checkpoint": existing_checkpoint is not None,
+            "force_refresh": False,
+        }
+        with self._trace_capture(
+            trace_recorder,
+            "summarize_conversation_history",
+            "Summarize conversation history",
+            result=summary_result,
+            parent_call_id=trace_parent_call_id,
+        ):
+            summary_model = await self._resolve_summary_model()
+            summary_text = await self._resolve_summary_text(
+                summary_model=summary_model,
                 old_msgs=old_msgs,
                 conversation_seqs=body_seqs,
                 conversation_seq_is_real=body_seq_is_real,
                 target_covered_count=target_covered_count,
                 target_covered_seq=target_covered_seq,
-                existing_checkpoint=None,
-                conversation_id=conversation_id,
-                checkpoint_scope_key=checkpoint_scope_key,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                trigger_reason=trigger_reason,
-                on_scheduled=on_background_summarization_scheduled,
+                existing_checkpoint=existing_checkpoint,
+                material_sink=summary_material if root_source is not None else None,
             )
-            notice = (
-                "[Note: Some earlier messages in this chat are temporarily outside this turn's context "
-                "while they are summarized in the background. "
-                f"The summary will be available for the next turn. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
-            )
-            return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
-
-        try:
-            summary_result: dict[str, Any] = {
-                "old_message_count": len(old_msgs),
-                "has_checkpoint": existing_checkpoint is not None,
-                "force_refresh": False,
-            }
-            with self._trace_capture(
-                trace_recorder,
-                "summarize_conversation_history",
-                "Summarize conversation history",
-                result=summary_result,
-                parent_call_id=trace_parent_call_id,
-            ):
-                summary_model = await self._resolve_summary_model()
-                summary_text = await self._resolve_summary_text(
-                    summary_model=summary_model,
-                    old_msgs=old_msgs,
-                    conversation_seqs=body_seqs,
-                    conversation_seq_is_real=body_seq_is_real,
-                    target_covered_count=target_covered_count,
-                    target_covered_seq=target_covered_seq,
-                    existing_checkpoint=existing_checkpoint,
-                )
-                summary_result["summary_chars"] = len(summary_text)
-        except HistoryBudgetExceeded:
-            # A complete turn that cannot fit the summarizer's own request
-            # budget is terminal. Do not replace this sizing error with a
-            # misleading dropped-history notice.
-            raise
-        except (RuntimeError, ValueError, OSError, _LitellmContextWindowExceeded) as e:
-            logger.warning(
-                "Conversation summarization failed; using recent messages only",
-                data={
-                    "conversation_id": conversation_id,
-                    "old_count": len(old_msgs),
-                    "recent_count": len(recent_msgs),
-                    "recovery_mode": recovery_mode,
-                    "error": str(e),
-                },
-            )
-            if recovery_mode:
-                # Recovery already trimmed to the tail; a failed summary just
-                # means no summary prefix — return the tail rather than adding
-                # a "dropped messages" notice that itself costs context.
-                return front + recent_msgs
-            notice = (
-                "[Note: Some earlier messages in this chat could not be summarized and were "
-                f"dropped from the current context. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
-            )
-            return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
-
+            summary_result["summary_chars"] = len(summary_text)
         if not summary_text.strip():
-            notice = (
-                "[Note: Some earlier messages in this chat could not be summarized and were "
-                f"dropped from the current context. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
-            )
-            return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
+            raise RuntimeError("Conversation history compaction produced an empty summary")
 
         summarized_images = summarized_images_after(existing_checkpoint, old_msgs)
         summary_msg = conversation_summary_message(summary_text, summarized_images)
@@ -1332,13 +1202,33 @@ class ConversationMemoryManager:
                 result=persist_result,
                 parent_call_id=trace_parent_call_id,
             ):
-                checkpoint_written = await self._persist_checkpoint(
-                    conversation_id=conversation_id,
-                    checkpoint=checkpoint,
-                    previous=existing_checkpoint,
-                    compacted_count=compacted_count,
-                    checkpoint_scope_key=checkpoint_scope_key,
-                )
+                if root_source is not None:
+                    from framework.services.conversation_service import ConversationService
+
+                    outcome = await ConversationService.compare_and_set_root_memory_checkpoint_source(
+                        conversation_id=conversation_id,
+                        checkpoint=checkpoint.model_dump(),
+                        expected_checkpoint=existing_checkpoint.model_dump() if existing_checkpoint else None,
+                        issuer=root_source[0],
+                        scope_partition_key=root_source[1],
+                        covered_prefix=covered_prefix,
+                        summary_material=summary_material,
+                        compacted_count=compacted_count,
+                        parent_call_id=parent_call_id,
+                        root_call_id=root_call_id,
+                        trigger_reason=trigger_reason,
+                    )
+                    if outcome != "checkpoint_written":
+                        raise RuntimeError(f"Conversation history changed during compaction: {outcome}")
+                    checkpoint_written = True
+                else:
+                    checkpoint_written = await self._persist_checkpoint(
+                        conversation_id=conversation_id,
+                        checkpoint=checkpoint,
+                        previous=existing_checkpoint,
+                        compacted_count=compacted_count,
+                        checkpoint_scope_key=checkpoint_scope_key,
+                    )
                 persist_result["written"] = checkpoint_written
 
         # Surface the compaction event on the timeline. Root compactions also
@@ -1355,7 +1245,7 @@ class ConversationMemoryManager:
         # would otherwise duplicate it. Decoupled passes that persist nothing
         # (sub-agents with ``persist_checkpoint=False``, recovery mode) are not
         # racing on a checkpoint, so they emit as before.
-        emit_event = checkpoint_written if can_persist else True
+        emit_event = (checkpoint_written if can_persist else True) and root_source is None
         if conversation_id and compacted_count > 0 and emit_event:
             event_covered_seq = time.monotonic_ns() if recovery_mode else target_covered_seq
             if recovery_mode or target_covered_seq_is_real:
@@ -1382,247 +1272,6 @@ class ConversationMemoryManager:
                     event_result["recorded"] = True
 
         return pruned_history
-
-    async def _schedule_background_summarization(
-        self,
-        *,
-        old_msgs: list[dict[str, Any]],
-        conversation_seqs: list[int],
-        conversation_seq_is_real: list[bool],
-        target_covered_count: int,
-        target_covered_seq: int,
-        existing_checkpoint: MemoryCheckpoint | None,
-        conversation_id: str,
-        checkpoint_scope_key: str | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        trigger_reason: str | None = None,
-        on_scheduled: Callable[[], None] | None = None,
-    ) -> None:
-        """Fire-and-forget background task to build or refresh a summary checkpoint.
-
-        Handles both paths:
-        - ``existing_checkpoint`` given → incremental update over the delta.
-        - ``existing_checkpoint`` None → fresh full summary (cold start). This
-          runs off the critical path so TTFT stays flat the first time a
-          conversation crosses the local compaction window.
-
-        Dedups against the in-flight registry: if a pending task already targets
-        ``target_covered_seq`` or later, this is a no-op. The event loop is
-        single-threaded, so the registry read/check/write below is atomic with
-        respect to other schedule calls.
-        """
-        inflight_key = (conversation_id, checkpoint_scope_key)
-        pending_seq = self._inflight_summaries.get(inflight_key)
-        if pending_seq is not None and pending_seq >= target_covered_seq:
-            logger.info(
-                "Background summarization already pending for this boundary; skipping duplicate",
-                data={
-                    "conversation_id": conversation_id,
-                    "checkpoint_scope": checkpoint_scope_key,
-                    "pending_target_seq": pending_seq,
-                    "requested_target_seq": target_covered_seq,
-                },
-            )
-            return
-
-        prior_covered_count = (
-            self._count_messages_covered_by_seq(
-                conversation_seqs, conversation_seq_is_real, existing_checkpoint.covered_until_seq
-            )
-            if existing_checkpoint
-            else 0
-        )
-        compacted_count = max(0, target_covered_count - prior_covered_count)
-        captured_old_msgs = copy.deepcopy(old_msgs)
-        captured_covered_prefix = copy.deepcopy(captured_old_msgs)
-        captured_previous_checkpoint = (
-            existing_checkpoint.model_copy(deep=True) if existing_checkpoint is not None else None
-        )
-        captured_conversation_seqs = list(conversation_seqs)
-        captured_sequence_is_real = list(conversation_seq_is_real)
-        root_issuer: dict[str, Any] | None = None
-        scope_partition_key: str | None = None
-        if checkpoint_scope_key is None:
-            from sqlalchemy import text
-
-            from framework.database.connection import get_async_session
-            from framework.services.response_write_fences import (
-                WriterIntentTarget,
-                capture_current_writer_in_session,
-            )
-
-            try:
-                async with get_async_session() as session:
-                    issuer = await capture_current_writer_in_session(
-                        session,
-                        WriterIntentTarget(
-                            kind="scope",
-                            conversation_id=conversation_id,
-                            root_call_id=root_call_id,
-                        ),
-                    )
-                    scope_partition_key = (
-                        await session.execute(
-                            text("SELECT scope_partition_key FROM conversations WHERE id = :conversation_id FOR SHARE"),
-                            {"conversation_id": conversation_id},
-                        )
-                    ).scalar_one()
-                    await session.commit()
-                if issuer.job_id is None:
-                    root_issuer = issuer.to_payload()
-                if root_issuer is None:
-                    return
-            except (RuntimeError, ValueError, OSError) as exc:
-                logger.warning(
-                    "Background root summarization lacks a captured source owner",
-                    data={"conversation_id": conversation_id, "error_type": type(exc).__name__},
-                )
-                return
-        log_data = {
-            "conversation_id": conversation_id,
-            "checkpoint_scope": checkpoint_scope_key,
-            "target_covered_seq": target_covered_seq,
-            "compacted_count": compacted_count,
-            "parent_call_id": parent_call_id,
-            "root_call_id": root_call_id,
-            "trigger_reason": trigger_reason,
-            "mode": "refresh" if existing_checkpoint else "cold_start",
-            "root_generation": root_issuer["generation"] if root_issuer else None,
-        }
-
-        # The detached LLM call still needs concrete attribution/correlation;
-        # asyncio task creation preserves agent contextvars, while this object
-        # carries the durable conversation and originating root call ids.
-        usage_context = LLMUsageContext(
-            conversation_id=conversation_id,
-            call_id=root_call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-        )
-
-        async def _background_summarize():
-            try:
-                summary_material: dict[str, Any] = {}
-                summary_model = await self._resolve_summary_model()
-                summary_text = await self._resolve_summary_text(
-                    summary_model=summary_model,
-                    old_msgs=captured_old_msgs,
-                    conversation_seqs=captured_conversation_seqs,
-                    conversation_seq_is_real=captured_sequence_is_real,
-                    target_covered_count=target_covered_count,
-                    target_covered_seq=target_covered_seq,
-                    existing_checkpoint=captured_previous_checkpoint,
-                    usage_context=usage_context,
-                    material_sink=summary_material,
-                )
-                if summary_text.strip():
-                    checkpoint = self._build_checkpoint(
-                        summary_text=summary_text,
-                        covered_until_seq=target_covered_seq,
-                        summary_model=summary_model,
-                        summarized_images=summarized_images_after(captured_previous_checkpoint, captured_old_msgs),
-                    )
-                    root_atomic = checkpoint_scope_key is None and root_issuer is not None
-                    if root_atomic:
-                        covered_prefix = captured_covered_prefix
-                        source_messages = summary_material.get("messages", [])
-                        if (
-                            not covered_prefix
-                            or not source_messages
-                            or covered_prefix[-1].get("_seq") != target_covered_seq
-                        ):
-                            checkpoint_outcome = "source_unverifiable"
-                        else:
-                            from framework.services.conversation_service import ConversationService
-
-                            checkpoint_outcome = (
-                                await ConversationService.compare_and_set_root_memory_checkpoint_source(
-                                    conversation_id=conversation_id,
-                                    checkpoint=checkpoint.model_dump(),
-                                    expected_checkpoint=(
-                                        captured_previous_checkpoint.model_dump()
-                                        if captured_previous_checkpoint
-                                        else None
-                                    ),
-                                    issuer=root_issuer,
-                                    scope_partition_key=scope_partition_key,
-                                    covered_prefix=covered_prefix,
-                                    summary_material=summary_material,
-                                    compacted_count=compacted_count,
-                                    parent_call_id=parent_call_id,
-                                    root_call_id=root_call_id,
-                                    trigger_reason=trigger_reason,
-                                )
-                            )
-                        checkpoint_written = checkpoint_outcome == "checkpoint_written"
-                        if not checkpoint_written:
-                            logger.info(
-                                "Background root checkpoint was not persisted",
-                                data={**log_data, "checkpoint_outcome": checkpoint_outcome},
-                            )
-                    else:
-                        checkpoint_written = await self._persist_checkpoint(
-                            conversation_id=conversation_id,
-                            checkpoint=checkpoint,
-                            previous=existing_checkpoint,
-                            compacted_count=compacted_count,
-                            checkpoint_scope_key=checkpoint_scope_key,
-                        )
-                    # Only the writer that won the checkpoint CAS surfaces the
-                    # visible compaction event; a concurrent background task that
-                    # lost the race must not duplicate it on the timeline.
-                    if compacted_count > 0 and checkpoint_written and not root_atomic:
-                        await self._record_compaction_event(
-                            conversation_id=conversation_id,
-                            compacted_count=compacted_count,
-                            covered_until_seq=target_covered_seq,
-                            summary_text=summary_text,
-                            parent_call_id=parent_call_id,
-                            root_call_id=root_call_id,
-                            trigger_reason=trigger_reason,
-                        )
-                    logger.info(
-                        "Background summarization completed",
-                        data={**log_data, "checkpoint_persisted": checkpoint_written},
-                    )
-                else:
-                    logger.warning(
-                        "Background summarization completed without summary text",
-                        data={**log_data, "checkpoint_persisted": False},
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:  # noqa: BLE001 - detached summarization must log any task crash.
-                logger.warning(
-                    "Background summarization failed",
-                    data={**log_data, "error": str(e), "error_type": type(e).__name__},
-                )
-            finally:
-                # Only clear if a later schedule has not raised the pending
-                # boundary; otherwise the newer task owns the registry slot.
-                if self._inflight_summaries.get(inflight_key) == target_covered_seq:
-                    del self._inflight_summaries[inflight_key]
-
-        self._inflight_summaries[inflight_key] = target_covered_seq
-        logger.info("Background summarization scheduled", data=log_data)
-        # Summarization outlives the turn that scheduled it, so it must not inherit that
-        # turn's root-turn authority; the checkpoint CAS owns its write ordering.
-        with detached_root_turn():
-            fire_and_forget(
-                _background_summarize(),
-                description="background conversation summarization",
-            )
-        if on_scheduled is not None:
-            try:
-                on_scheduled()
-            except Exception as e:  # noqa: BLE001 - callback is best-effort observability plumbing.
-                logger.warning(
-                    "Background summarization schedule callback failed",
-                    data={**log_data, "error": str(e), "error_type": type(e).__name__},
-                )
-            else:
-                logger.info("Background summarization schedule callback completed", data=log_data)
 
     async def _resolve_summary_text(
         self,
@@ -1702,6 +1351,13 @@ class ConversationMemoryManager:
         _, delta_msgs = self._extract_prior_summary(delta_msgs)
         delta_msgs = self._strip_history_compaction_markers(delta_msgs)
         if not delta_msgs:
+            if material_sink is not None:
+                material_sink.update(
+                    prior_summary=base_summary,
+                    messages=[],
+                    summary_config=self.config.model_dump(),
+                    formatted_messages=[],
+                )
             return base_summary
 
         logger.info(
@@ -2060,12 +1716,7 @@ class ConversationMemoryManager:
         # bare tag substring — so user/tool content that happens to mention the
         # tag is never mistaken for a framework marker.
         content = message.get("content")
-        if not isinstance(content, str) or not content.lstrip().startswith("<system_events>"):
-            return False
-        return any(
-            f"<{tag}>" in content and f"</{tag}>" in content
-            for tag in ("history_compacted", "history_compacted_visible")
-        )
+        return isinstance(content, str) and _COMPACTION_MARKER_RE.fullmatch(content.lstrip()) is not None
 
     @classmethod
     def _strip_history_compaction_markers(cls, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2149,6 +1800,35 @@ class ConversationMemoryManager:
 
         return min(count, len(messages))
 
+    async def _summary_groups_for_model(
+        self, messages: list[dict[str, Any]], *, model: str, prior_summary: str | None
+    ) -> list[list[dict[str, Any]]]:
+        """Fit indivisible tool batches for summarization and source verification."""
+        messages = await self.fit_tool_messages_to_model(messages, model=model)
+        turns = self._summary_message_groups(messages)
+        for index, turn in enumerate(turns):
+            result_count = sum(message.get("role") == "tool" for message in turn)
+            if not result_count:
+                continue
+            # Nonempty placeholders charge the formatter's result labels, without the result payloads.
+            fixed_messages = [
+                {**message, "content": "0"} if message.get("role") == "tool" else message for message in turn
+            ]
+            fixed_prompt = self._build_summary_prompt(
+                conversation_text="\n".join(self._format_messages(fixed_messages)),
+                prior_summary=prior_summary if index == 0 else None,
+            )
+            fixed_tokens = await self._summary_prompt_tokens(fixed_prompt, model)
+            result_budget = (self._summary_prompt_budget(model) - fixed_tokens) // result_count
+            if result_budget <= 0:
+                raise HistoryBudgetExceeded(
+                    message_tokens=fixed_tokens,
+                    budget_tokens=self._summary_prompt_budget(model),
+                    model=model,
+                )
+            turns[index] = await self.fit_tool_messages_to_model(turn, model=model, max_result_tokens=result_budget)
+        return turns
+
     async def _summarize_messages(
         self,
         messages: list[dict[str, Any]],
@@ -2159,11 +1839,12 @@ class ConversationMemoryManager:
         material_sink: dict[str, Any] | None = None,
     ) -> str:
         messages = await expand_owned_citation_messages(messages, surface="history_compaction")
-        turns = self._complete_turns(messages)
+        turns = await self._summary_groups_for_model(messages, model=model, prior_summary=prior_summary)
         if material_sink is not None:
             material_sink.update(
                 prior_summary=prior_summary,
                 messages=copy.deepcopy(messages),
+                summary_config=self.config.model_dump(),
                 formatted_messages=[line for turn in turns for line in self._format_messages(turn)],
             )
         prompts: list[tuple[str, int]] = []
@@ -2330,24 +2011,21 @@ Condensed summary:"""
         return compacted if compacted.strip() else summary_text
 
     @staticmethod
-    def _complete_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-        """Group messages without splitting assistant tool calls from results."""
-        turns: list[list[dict[str, Any]]] = []
-        current: list[dict[str, Any]] = []
-        waiting_for_tools = False
+    def _summary_message_groups(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        """Keep each assistant tool-call batch with its results, independently of user turns."""
+        groups: list[list[dict[str, Any]]] = []
         for message in messages:
             role = normalize_role(message.get("role"))
-            if role == "user" and current and not waiting_for_tools:
-                turns.append(current)
-                current = []
-            current.append(message)
-            if role == "assistant":
-                waiting_for_tools = bool(message.get("tool_calls"))
-            elif role == "tool":
-                waiting_for_tools = False
-        if current:
-            turns.append(current)
-        return turns
+            if (
+                role == "tool"
+                and groups
+                and normalize_role(groups[-1][0].get("role")) == "assistant"
+                and groups[-1][0].get("tool_calls")
+            ):
+                groups[-1].append(message)
+            else:
+                groups.append([message])
+        return groups
 
     def _build_summary_prompt(self, *, conversation_text: str, prior_summary: str | None) -> str:
         if prior_summary and prior_summary.strip():

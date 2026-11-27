@@ -8,7 +8,6 @@ Everything between runs as in production.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 from collections.abc import AsyncIterator, Iterator
 import copy
@@ -344,7 +343,6 @@ async def test_after_compaction_drops_the_turn_the_summary_points_to_view_file_w
         conversation_id=chat["conversation_id"],
         persist_checkpoint=True,
         summarize_even_if_under_limit=True,
-        allow_background_checkpoint_refresh=False,
         active_model=_CLAUDE,
     )
 
@@ -841,7 +839,7 @@ def test_every_vision_provider_has_an_image_budget() -> None:
     assert providers <= set(PROVIDER_IMAGE_BUDGETS)
 
 
-async def test_a_background_checkpoint_after_an_image_compaction_persists(
+async def test_a_refreshed_checkpoint_after_an_image_compaction_persists(
     client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the source check rebuilds the leading summary without its image list and refuses the save."""
@@ -862,7 +860,6 @@ async def test_a_background_checkpoint_after_an_image_compaction_persists(
         conversation_id=chat["conversation_id"],
         persist_checkpoint=True,
         summarize_even_if_under_limit=True,
-        allow_background_checkpoint_refresh=False,
         active_model=_CLAUDE,
     )
     first = MemoryCheckpoint.model_validate(await ConversationService.get_memory_checkpoint(chat["conversation_id"]))
@@ -894,21 +891,15 @@ async def test_a_background_checkpoint_after_an_image_compaction_persists(
                 conversation_id=chat["conversation_id"],
                 persist_checkpoint=True,
                 summarize_even_if_under_limit=True,
-                allow_background_checkpoint_refresh=True,
                 root_call_id=root_call_id,
                 active_model=_CLAUDE,
             )
-            refreshed = first
-            for _ in range(100):
-                refreshed = MemoryCheckpoint.model_validate(
-                    await ConversationService.get_memory_checkpoint(chat["conversation_id"])
-                )
-                if refreshed.covered_until_seq > first.covered_until_seq:
-                    break
-                await asyncio.sleep(0.05)
+            refreshed = MemoryCheckpoint.model_validate(
+                await ConversationService.get_memory_checkpoint(chat["conversation_id"])
+            )
             await ConversationService.finalize_run(run.id, status="completed")
 
-    assert refreshed.covered_until_seq > first.covered_until_seq, "the background checkpoint save was refused"
+    assert refreshed.covered_until_seq > first.covered_until_seq, "the refreshed checkpoint save was refused"
     assert [image.file_id for image in refreshed.summarized_images] == [file_id]
 
 
@@ -1000,7 +991,6 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
         history_preloaded=True,
         preloaded_last_response=None,
         last_response_prechecked=True,
-        allow_background_cold_start_summary=False,
     )
 
     expected = await resolve_vision_model(os.environ["TENANT"], _TEXT_ONLY_CHAT_MODEL)

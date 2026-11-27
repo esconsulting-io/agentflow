@@ -83,7 +83,6 @@ from framework.models.executable import (
     ExecutionContext,
     adopt_owned_seq_block,
     is_reasoning_content_type,
-    progress_delta_event,
     reserve_owned_seq_block,
 )
 from framework.models.memory_policy import effective_memory_policy
@@ -2517,16 +2516,6 @@ class ToolExecutor:
         # ceiling fires even when no per-execute ``model`` override is passed.
         # ``batch.params.model`` only covers the rare path where a per-tool
         # call overrides the model.
-        background_compaction_scheduled = False
-
-        def _mark_background_compaction_scheduled() -> None:
-            # ConversationMemoryManager calls this synchronously only after
-            # fire_and_forget accepts the background summarization task. The
-            # flag is checked after the await below, so the background progress
-            # event cannot be emitted before scheduling is confirmed.
-            nonlocal background_compaction_scheduled
-            background_compaction_scheduled = True
-
         # The serial tail of the dispatch phase: every tool has finished, and the
         # turn is still inside ``dispatch_tool_calls`` while history is counted,
         # fitted, checkpointed and — above the threshold — summarised by another
@@ -2566,14 +2555,10 @@ class ToolExecutor:
                     conversation_id=context.conversation_id,
                     persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
                     checkpoint_scope_key=checkpoint_scope_key,
-                    allow_background_cold_start=proactive_compaction,
                     parent_call_id=context.call_id if is_sub_agent else None,
                     root_call_id=context.root_call_id,
                     active_model=history_model,
                     trigger_reason="context_usage_threshold" if proactive_compaction else None,
-                    on_background_summarization_scheduled=(
-                        _mark_background_compaction_scheduled if proactive_compaction else None
-                    ),
                     trace_recorder=memory_trace_recorder,
                     trace_parent_call_id=history_span.call_id,
                 )
@@ -2601,16 +2586,6 @@ class ToolExecutor:
             raise
         for trace_event in _drain_dispatch_phase_events(context, memory_trace_recorder, history_phase_events):
             yield trace_event
-        if background_compaction_scheduled:
-            yield progress_delta_event(
-                ToolProgress(
-                    phase="context_compaction",
-                    status="Summarizing earlier context in the background",
-                ),
-                context,
-            )
-        elif proactive_compaction:
-            logger.warning("Context usage exceeded the compaction threshold, but no background summary was scheduled")
 
     @staticmethod
     def _append_history_message(

@@ -21,7 +21,6 @@ import pytest
 
 import framework.agents.conversation_memory as conv_memory
 from framework.agents.conversation_memory import (
-    HISTORY_GAP_RETRIEVAL_DIRECTIVE,
     ConversationMemoryManager,
     HistoryBudgetExceeded,
     MemoryConfig,
@@ -511,67 +510,6 @@ async def test_manage_core_small_window_completes_with_nonzero_tail_and_summary(
     assert _byte_token_count(pruned, "openai/gpt-5.4") <= window
     # The LLM summarizer was actually invoked (a summary was built, not skipped).
     assert llm.prompts
-
-
-@pytest.mark.asyncio
-async def test_manage_core_small_window_no_summary_path_keeps_full_tail(monkeypatch):
-    """Regression guard (complements the summary-present case above): when older
-    messages exist (``target_covered_count > 0``) but NO real summary will be
-    prepended this pass — because there is no
-    ``llm_service`` — the tail budget must NOT reserve ``summary_max_tokens``.
-
-    A large system prefix (~6400) on a 16,385 window leaves
-    ``16385 - 6400 - 10000 < 0`` room once a phantom summary is reserved, so the
-    buggy unconditional reserve floored the tail budget to 0 →
-    ``fit_recent_tail_to_budget`` collapsed the tail → ``HistoryBudgetExceeded``,
-    re-introducing the exact regression this branch fixes. With the reserve gated
-    on a summary actually being prepended, the tail keeps its full 40% slice, the
-    pass completes, and a notice (not a summary) precedes a nonzero tail."""
-    _install_checkpoint_store(monkeypatch)
-    _stub_system_events(monkeypatch)
-    window = 16_385
-    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: window)
-
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(
-            keep_messages=2,
-            recent_tail_pct=0.40,
-            summary_max_tokens=10_000,
-        ),
-        llm_service=None,
-    )
-
-    # Prefix large enough that reserving the 10k summary cap would leave the
-    # window with no room (16385 - 6400 - 10000 < 0 → buggy budget floored to 0),
-    # yet the tail comfortably fits when the phantom reserve is dropped.
-    big_system = "S" * 6_400
-    history = [
-        {"role": "system", "content": big_system},
-        {"role": "user", "content": "u1"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "u2 " + ("y" * 400)},
-        {"role": "assistant", "content": "a2 " + ("z" * 400)},
-    ]
-
-    # Must NOT raise HistoryBudgetExceeded — the whole point of the gating fix.
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_16k_no_summary",
-        active_model="openai/gpt-5.4",
-        summarize_even_if_under_limit=True,
-    )
-
-    # System prefix anchored and the recent tail survived (nonzero) — the tail
-    # kept its full slice because no summary reserve was taken.
-    assert pruned[0]["content"] == big_system
-    assert any("z" * 400 in (m.get("content") or "") for m in pruned)
-    # No real summary was prepended; older messages were noted instead.
-    assert not any("<conversation_summary>" in (m.get("content") or "") for m in pruned)
-    drop_notice = next(
-        m.get("content") or "" for m in pruned if "dropped from the current context" in (m.get("content") or "")
-    )
-    assert "Some earlier messages in this chat" in drop_notice
-    assert HISTORY_GAP_RETRIEVAL_DIRECTIVE in drop_notice
 
 
 # ---------------------------------------------------------------------------

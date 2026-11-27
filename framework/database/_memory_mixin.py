@@ -32,6 +32,7 @@ from framework.database.base import (
     MemoryContentConflict,
     MemoryCreateResult,
     MemoryData,
+    MemoryEmbeddingModelChanged,
     MemoryMutationData,
     RejectedMemoryOperation,
     ShorthandMemoryError,
@@ -1416,7 +1417,8 @@ class _MemoryMixin:
         """Write ``(id, embedded_content, vector)`` for rows still archival with exactly that content.
 
         A row edited, converted to core, deleted, or already embedded with ``embedding_model`` since it was read is
-        left alone. Returns the rows written.
+        left alone. The tenant's selected model is locked until commit, so an old worker cannot overwrite vectors
+        after a model change. Raises ``MemoryEmbeddingModelChanged`` for superseded batches. Returns rows written.
         """
         if not embeddings:
             return 0
@@ -1426,6 +1428,13 @@ class _MemoryMixin:
         ]
         try:
             async with self.async_session_factory() as session:
+                # Model changes take FOR UPDATE on this singleton before queuing replacement work. Take the
+                # compatible read lock first: no provider request runs while holding it, only this bulk write.
+                selected_models = (
+                    await session.execute(text("SELECT llm_enabled_embedding_models FROM tenant_config FOR SHARE"))
+                ).scalar_one()
+                if selected_models != [embedding_model]:
+                    raise MemoryEmbeddingModelChanged("The tenant memory embedding model changed")
                 result = await session.execute(
                     text(
                         f"""

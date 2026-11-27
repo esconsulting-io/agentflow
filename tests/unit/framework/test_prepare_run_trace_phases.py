@@ -93,7 +93,6 @@ async def _prepare_run_trace_events(agent: Agent, *, model: str | None = None):
         history_preloaded=True,
         preloaded_last_response=None,
         last_response_prechecked=True,
-        allow_background_cold_start_summary=False,
     )
     return run_state.trace_events
 

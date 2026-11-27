@@ -11,6 +11,11 @@ An entry is installable only when it fits the current backend contract:
 `blocked` means the provider may become compatible after a targeted backend/catalog contract addition.
 `unsupported` means the provider's current MCP offering is outside the runtime contract.
 
+MCP and OAuth connections validate DNS at the socket boundary and connect only to the vetted public IP addresses.
+The original hostname remains the HTTP origin and TLS certificate identity. Environment HTTP/SOCKS proxy settings
+are not used: a proxy must not substitute its own destination resolution for this public-network policy.
+Installation certificate roots configured through `SSL_CERT_FILE` / `SSL_CERT_DIR` remain supported.
+
 Catalog entries live as one YAML file per provider under `framework/mcp/catalog_manifests/`.
 The Python registry loader validates every file into the typed catalog model at import time, including filename/id
 matching, required fields, endpoint shape, auth type, and installable vs non-installable status constraints.

@@ -44,5 +44,4 @@ async def test_prepare_run_binds_tools_before_propagating_request_context_failur
             history_preloaded=True,
             preloaded_last_response=None,
             last_response_prechecked=True,
-            allow_background_cold_start_summary=False,
         )

@@ -403,21 +403,23 @@ def _build_memory_review_prompt(
     )
 
 
-def suppress_memory_creation(conversation_id: str) -> None:
+async def suppress_memory_creation(conversation_id: str) -> None:
     """Skip the next sleep-time memory creation for this conversation."""
-    _lru_touch(_suppressed_conversations, conversation_id, True)
-
-    async def _set_remote_suppression() -> None:
-        redis = await _get_redis()
-        if redis is None:
-            return
-        await redis.set(f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}", "1", ex=_REDIS_SUPPRESSION_TTL_SEC)
-
-    coro = _set_remote_suppression()
+    redis = await _get_redis()
+    if redis is None:
+        _lru_touch(_suppressed_conversations, conversation_id, True)
+        return
+    _suppressed_conversations.pop(conversation_id, None)
     try:
-        fire_and_forget(coro, description="sleep-time memory suppression")
-    except RuntimeError:
-        coro.close()
+        await redis.set(f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}", "1", ex=_REDIS_SUPPRESSION_TTL_SEC)
+    except _REDIS_TRANSIENT_ERRORS as e:
+        # An uncertain SET may already have succeeded. A second local token
+        # could suppress a later review after another worker consumes Redis.
+        logger.warning(
+            "Memory suppression could not be confirmed in Redis",
+            event="sleep_time.suppression_write_unconfirmed",
+            data={"conversation_id": conversation_id, "error": str(e)},
+        )
 
 
 async def _consume_memory_suppression(conversation_id: str) -> bool:
@@ -432,8 +434,8 @@ async def _consume_memory_suppression(conversation_id: str) -> bool:
         remote = await redis.getdel(f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}")
     except _REDIS_TRANSIENT_ERRORS as e:
         _log_redis_unavailable("suppression_read", conversation_id, e)
-        remote = None
-    return local_suppressed or remote is not None
+        return local_suppressed
+    return remote is not None
 
 
 async def _sync_generation_to_redis(conversation_id: str, local_gen: int) -> int:
