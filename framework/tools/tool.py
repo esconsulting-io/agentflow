@@ -42,6 +42,7 @@ from framework.exceptions import (
     ToolExecutionError,
     ToolValidationError,
 )
+from framework.execution.tool_concurrency import tool_operation_slot
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.integrations.tool_dependencies import IntegrationToolDependency
 from framework.logging.enhanced_logger import get_logger
@@ -105,6 +106,7 @@ from framework.utils.timeout_utils import run_with_timeout
 logger = get_logger()
 ToolRuntimeVisibility = Literal["always", "goal_mode", "direct_only"]
 ToolResultCacheMode = Literal["never", "threshold", "always"]
+ToolConcurrencyMode = Literal["bounded", "coordination"]
 TOOL_RUNTIME_VISIBILITY_ALWAYS = "always"
 TOOL_RUNTIME_VISIBILITY_GOAL_MODE = "goal_mode"
 TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY = "direct_only"
@@ -425,6 +427,7 @@ class Tool(Executable):
         # Developer-facing execution policy.
         auth: ToolAuth | None = None,
         supports_async: bool = False,
+        concurrency: ToolConcurrencyMode = "bounded",
         runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
         # Whether the tool only acts on sub-agents the calling agent delegates to.
         requires_sub_agents: bool = False,
@@ -474,6 +477,7 @@ class Tool(Executable):
             show_prompt_to_user: Whether user-interaction prompt events from this tool
                 are promoted to users in the timeline.
             show_in_timeline: Whether this tool's container appears in the timeline.
+            concurrency: Bounded operations share root and tenant capacity. Coordination waits do not hold it.
             **kwargs: Additional arguments passed to Executable
         """
         # Extract tool-specific kwargs before passing to parent
@@ -529,6 +533,9 @@ class Tool(Executable):
         self.configure_execution_policy(auth=auth, supports_async=supports_async)
         self.configure_runtime_visibility(runtime_visibility)
         self.requires_sub_agents = requires_sub_agents
+        if concurrency not in {"bounded", "coordination"}:
+            raise ValueError("Tool concurrency must be bounded or coordination")
+        self.concurrency = concurrency
         self.required_artifacts = frozenset(
             validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {name!r}")
         )
@@ -2155,12 +2162,10 @@ class Tool(Executable):
             emitter = DeclarativeProgressEmitter(self.progress_updates)
             emitter.start()
 
-        execution_started_at = time.monotonic()
         work_iter = self._tool_work_event_stream(
             validated_args,
             context,
             runtime,
-            execution_started_at,
             execution_timeout_override=execution_timeout_override,
         )
         next_work_task: asyncio.Task[Event] | None = asyncio.create_task(_next_event(work_iter))
@@ -2235,7 +2240,6 @@ class Tool(Executable):
         validated_args: dict[str, Any],
         context: ExecutionContext,
         runtime: ToolRuntimeContext,
-        execution_started_at: float,
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> AsyncGenerator[Event, None]:
         """Drive ``_execute_with_retry`` then forward ``_emit_result_events`` output.
@@ -2256,35 +2260,58 @@ class Tool(Executable):
         async def _worker() -> None:
             execute_task: asyncio.Task[Any] | None = None
             try:
-                call_timeout = self._effective_execution_timeout(execution_timeout_override)
-                with live_scope, tool_runtime_scope(runtime), tool_call_metrics_scope(context):
-                    execute_task = asyncio.create_task(
-                        self._execute_with_retry(
-                            validated_args,
-                            context,
-                            runtime=runtime,
-                            call_timeout=call_timeout,
-                        )
+                # The long-lived worker owns the slot, including generator
+                # consumption and drain. The outer stream is resumed by
+                # different __anext__ tasks and cannot own a renewable lease.
+                capacity = (
+                    tool_operation_slot(
+                        tenant_id=runtime.identity.tenant_id,
+                        root_call_id=context.root_call_id or context.call_id,
+                        call_id=context.call_id,
+                        tool_name=self.name,
+                        cancellation_token=context.cancellation_token,
                     )
-                    result = await execute_task
-                    stream_timeout_seconds: float | None = None
-                    if _is_async_iterable_result(result):
-                        execution_elapsed = time.monotonic() - execution_started_at
-                        stream_timeout_seconds = max(0.0, call_timeout - execution_elapsed)
+                    if self.concurrency == "bounded"
+                    else contextlib.nullcontext()
+                )
+                admission_started_at = time.monotonic()
+                async with capacity:
+                    try:
+                        if self.concurrency == "bounded":
+                            context.add_custom_metric(
+                                "tool_capacity_wait_ms", round((time.monotonic() - admission_started_at) * 1000, 2)
+                            )
+                        call_timeout = self._effective_execution_timeout(execution_timeout_override)
+                        operation_started_at = time.monotonic()
+                        with live_scope, tool_runtime_scope(runtime), tool_call_metrics_scope(context):
+                            execute_task = asyncio.create_task(
+                                self._execute_with_retry(
+                                    validated_args,
+                                    context,
+                                    runtime=runtime,
+                                    call_timeout=call_timeout,
+                                )
+                            )
+                            result = await execute_task
+                            stream_timeout_seconds: float | None = None
+                            if _is_async_iterable_result(result):
+                                execution_elapsed = time.monotonic() - operation_started_at
+                                stream_timeout_seconds = max(0.0, call_timeout - execution_elapsed)
 
-                    async for event in self._emit_result_events(
-                        result,
-                        context,
-                        timeout_seconds=stream_timeout_seconds,
-                    ):
-                        await event_queue.put(event)
+                            async for event in self._emit_result_events(
+                                result,
+                                context,
+                                timeout_seconds=stream_timeout_seconds,
+                            ):
+                                await event_queue.put(event)
+                    finally:
+                        if execute_task is not None and not execute_task.done():
+                            execute_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await execute_task
             except BaseException as exc:  # noqa: BLE001 - queue worker must capture cancellation before re-raising
                 worker_error.append(exc)
             finally:
-                if execute_task is not None and not execute_task.done():
-                    execute_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await execute_task
                 await event_queue.put(None)
 
         worker_task = asyncio.create_task(_worker())

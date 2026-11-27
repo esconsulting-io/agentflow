@@ -39,6 +39,7 @@ from framework.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_ALWAYS,
     PreApprovalCheck,
     Tool,
+    ToolConcurrencyMode,
     ToolResultCacheMode,
     ToolRuntimeVisibility,
 )
@@ -107,6 +108,7 @@ def tool(
     timeout: float | None = None,
     auth: ToolAuth | None = None,
     supports_async: bool = False,
+    concurrency: ToolConcurrencyMode = "bounded",
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
     required_artifacts: tuple[str, ...] = (),
@@ -145,6 +147,8 @@ def tool(
         supports_async: Whether the tool exposes the framework-owned blocking control for background execution.
             Requires ``auth="service"`` or ``auth="internal"``.
         runtime_visibility: Whether the tool is always visible, goal-mode only, or direct-run only.
+        concurrency: Bounded operations share root and tenant capacity. Coordination is reserved for tools
+            waiting on a user, parent, child, or durable event; those waits must not occupy operation capacity.
         requires_sub_agents: Whether the tool only acts on sub-agents the calling agent delegates to, so an agent
             with no sub-agents is never offered it.
         required_artifacts: Artifact types the tool produces. The tool is offered and callable only in runs where
@@ -231,6 +235,7 @@ def tool(
                 ),
                 auth=auth,
                 supports_async=supports_async,
+                concurrency=concurrency,
                 runtime_visibility=runtime_visibility,
                 requires_sub_agents=requires_sub_agents,
                 required_artifacts=required_artifacts,

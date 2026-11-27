@@ -24,6 +24,7 @@ from framework.services.sub_agent_messaging_service import (
 
 
 @tool(
+    concurrency="coordination",
     label="Message Parent Agent",
     requires_background_run=True,
     progress_updates=(

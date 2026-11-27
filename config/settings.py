@@ -155,6 +155,11 @@ GOAL_MAX_BACKGROUND_TURNS_TOTAL = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_T
 
 # ============ CONCURRENCY DEFAULTS ============
 DEFAULT_CONCURRENCY_LIMIT = 10  # asyncio.Semaphore bound for parallel I/O
+# Actual tool operations share these caps across all branches of a root and
+# across roots in a tenant. Redis coordinates API/background worker replicas.
+TOOL_ROOT_CONCURRENCY_LIMIT = _positive_int_env("TOOL_ROOT_CONCURRENCY_LIMIT", "10")
+TOOL_TENANT_CONCURRENCY_LIMIT = _positive_int_env("TOOL_TENANT_CONCURRENCY_LIMIT", "40")
+TOOL_CONCURRENCY_WAIT_SECONDS = _positive_int_env("TOOL_CONCURRENCY_WAIT_SECONDS", "30")
 # Work items (a candidate turn and then its judge turns) one evaluation job keeps in flight; the
 # worker claims the next item as each finishes. Concurrent provider calls stay bounded per process
 # by LLM_CONCURRENCY_LIMIT and every call is still admitted against the user, tenant and run budgets.

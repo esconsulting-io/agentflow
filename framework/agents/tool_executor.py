@@ -3937,11 +3937,15 @@ class ToolExecutor:
             # awaited while preparing the runner, before it can stream.
             runner = None if sub_agent_approval_terminal_event is not None else make_runner()
             if runner is not None:
-                from config.settings import DEFAULT_TOOL_TIMEOUT
+                from config.settings import DEFAULT_TOOL_TIMEOUT, TOOL_CONCURRENCY_WAIT_SECONDS
 
                 _event_timeout = (
-                    _execution_timeout_seconds(self.tool_manager, tool_name, tool_obj, float(DEFAULT_TOOL_TIMEOUT)) + 30
+                    _execution_timeout_seconds(self.tool_manager, tool_name, tool_obj, float(DEFAULT_TOOL_TIMEOUT))
+                    + TOOL_CONCURRENCY_WAIT_SECONDS
+                    + 30
                 )
+                # An agent can be silent while its descendant waits for tool
+                # capacity. Both agent and tool watchdogs allow that wait.
                 emit_synthetic_progress = not context.verbose and not _has_declared_progress(
                     tool_obj,
                     is_sub_agent=is_sub_agent,

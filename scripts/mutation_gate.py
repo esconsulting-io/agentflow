@@ -86,6 +86,61 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M127-parent-watchdog-ignores-capacity-wait",
+        "framework/agents/tool_executor.py",
+        "                    + TOOL_CONCURRENCY_WAIT_SECONDS\n",
+        "                    + (0 if is_sub_agent else TOOL_CONCURRENCY_WAIT_SECONDS)\n",
+        "A parent sub-agent times out while its descendant is legitimately waiting for operation capacity.",
+        (
+            "tests/component/agents/test_delegation_tool_concurrency.py::"
+            "test_sub_agent_watchdog_allows_a_descendants_capacity_wait",
+        ),
+    ),
+    Mutation(
+        "M123-tool-root-capacity-bypass",
+        "framework/execution/tool_concurrency.py",
+        "self.counts.get(lease.scope, 0) < settings.TOOL_ROOT_CONCURRENCY_LIMIT",
+        "True",
+        "Nested child agents multiply tool operations beyond their shared root limit.",
+        (
+            "tests/component/agents/test_delegation_tool_concurrency.py::"
+            "test_nested_delegations_share_capacity_and_all_results_reach_the_parent",
+        ),
+    ),
+    Mutation(
+        "M124-tool-tenant-capacity-bypass",
+        "framework/execution/tool_concurrency.py",
+        "self.counts.get((lease.tenant_id,), 0) < settings.TOOL_TENANT_CONCURRENCY_LIMIT",
+        "True",
+        "Independent roots bypass the tenant operation limit and overload downstream services.",
+        (
+            "tests/component/agents/test_delegation_tool_concurrency.py::"
+            "test_local_tenant_capacity_is_shared_between_roots_and_isolates_other_tenants",
+        ),
+    ),
+    Mutation(
+        "M125-question-wait-holds-tool-capacity",
+        "tools/internal/ask_question.py",
+        '    concurrency="coordination",\n',
+        "",
+        "A pending user question consumes the operation permit its delegated children need to finish.",
+        (
+            "tests/component/agents/test_delegation_tool_concurrency.py::"
+            "test_user_question_wait_does_not_block_child_work_with_only_one_operation_slot",
+        ),
+    ),
+    Mutation(
+        "M126-tool-capacity-uses-ambient-tenant",
+        "framework/tools/tool.py",
+        "                        tenant_id=runtime.identity.tenant_id,\n",
+        "                        tenant_id=context.tenant_id,\n",
+        "Tool admission ignores the explicit runtime tenant and blocks unrelated tenants behind each other.",
+        (
+            "tests/component/agents/test_delegation_tool_concurrency.py::"
+            "test_local_tenant_capacity_is_shared_between_roots_and_isolates_other_tenants",
+        ),
+    ),
+    Mutation(
         "M130-memory-reviewed-version",
         "framework/database/_memory_mixin.py",
         "!= operation.expected_updated_at",

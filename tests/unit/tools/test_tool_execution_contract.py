@@ -36,6 +36,17 @@ from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
+@pytest.mark.parametrize("concurrency", ["unbounded", None, False])
+def test_tool_definition_rejects_a_policy_that_would_bypass_operation_admission(concurrency):
+    with pytest.raises(ValueError, match="Tool concurrency must be bounded or coordination"):
+        Tool(
+            name="invalid_capacity",
+            description="Refuse invalid admission policy",
+            func=lambda: None,
+            concurrency=concurrency,
+        )
+
+
 def _placeholder_schema_paths(value: object, path: str) -> list[str]:
     if isinstance(value, str):
         return [f"{path}: {value}"] if "Parameter " in value else []

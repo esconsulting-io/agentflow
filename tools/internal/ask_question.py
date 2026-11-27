@@ -190,6 +190,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
 
 
 @tool(
+    concurrency="coordination",
     label="Ask Question",
     tags=["elicitation", "clarification", "questions"],
     group="Agent Capabilities",

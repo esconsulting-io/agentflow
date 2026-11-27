@@ -10,6 +10,7 @@ from framework.tools.runtime_context import ToolRuntimeContext
 
 
 @tool(
+    concurrency="coordination",
     label="Wait for Event",
     requires_background_run=True,
     cache="never",

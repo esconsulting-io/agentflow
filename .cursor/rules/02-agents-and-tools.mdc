@@ -173,6 +173,12 @@ cheapest capable enabled model), with a named max-tokens constant beside it and 
 `runtime=ToolRuntimeContext`; there is no ambient or synthesized fallback. Sub-agents retain their separate per-call
 LLM override contract.
 
+Actual tool work shares root-wide and tenant-wide capacity across API and background workers. The default
+`concurrency="bounded"` applies after approval and through complete stream consumption. Tools whose purpose is
+waiting on a parent, child, user or durable event use `concurrency="coordination"` so those waits cannot hold the
+capacity needed to answer them. This is code-owned policy, never a model argument or tenant override. See
+`docs/tool-concurrency.md` for settings, Redis ownership, cancellation and standalone-mode guarantees.
+
 `cache=` owns when a full tool result is moved out of conversation history: `"never"` (default), `"threshold"`
 (only at or above the framework size threshold), or `"always"`. Every `"threshold"` / `"always"` tool must have one
 domain-specific `register_cached_tool(...)` summarizer; registration owns summary shape and TTL, not cache policy.

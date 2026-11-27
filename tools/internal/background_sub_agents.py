@@ -89,6 +89,7 @@ async def get_sub_agent_progress(
 
 @tool(
     label="Message Sub-agent",
+    concurrency="coordination",
     requires_sub_agents=True,
     progress_updates=(ProgressPhrase(phase="waiting", status="Waiting for the sub-agent to reply..."),),
     tags=["sub_agent", "background", "capability"],
