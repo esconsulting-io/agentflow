@@ -215,7 +215,8 @@ async def load_wiki(
         str | None,
         Field(
             description="read: page path ending in .md, e.g. 'projects/acme.md' (default home.md). list and search: "
-            "directory, e.g. 'projects' (default: the wiki root).",
+            "omit path for the wiki root, or use a directory such as 'projects'. Empty strings, '.', trailing "
+            "slashes, and page paths are invalid directories.",
         ),
     ] = None,
     query: Annotated[

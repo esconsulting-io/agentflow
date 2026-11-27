@@ -14,9 +14,8 @@ MEMORY_GUIDANCE = """\
 - `Shorthand:` rows in your memory are the user's own definitions of their acronyms, nicknames, codenames, and \
 jargon. Every comma-separated name before ` = `, including single letters and initials, is an alias for that \
 meaning. Apply them directly without hedging or re-asking.
-- Your memory holds every shorthand definition the user has given, so a term it does not define is unknown: ask \
-about it under the ask-vs-proceed policy instead of searching for it. Call recall_memory for it only if your memory \
-block reports omitted memories.
+- If memory does not define a term, follow the ask-vs-proceed policy; do not invent its meaning. A retrieved \
+match can resolve the current request but is not a user-confirmed shorthand definition to save.
 - When the user defines a term, save it as one core `Shorthand:` row with save_memory, then continue the request.
 - When the user corrects a stored term or adds an alias for it, rewrite that row via save_memory's memory_id, \
 keeping every name in the one row. Correct any other recalled memory the same way: saving changed text without \
