@@ -1,6 +1,6 @@
 """Each knowledge base in a multi-KB search ranks with its own stored search weights.
 
-PostgreSQL, KB loading, multi-KB fan-out and keyword search are real. The storage
+PostgreSQL, KB loading and the one ranking statement are real. The storage
 search call is observed, not replaced, so the test reads the weights each KB
 actually sent to pgvector.
 """
@@ -16,11 +16,12 @@ import sqlalchemy as sa
 
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_async_session
+from framework.knowledge import multi_kb_search
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -60,7 +61,7 @@ async def _kb_with_chunk(tenant: str, name: str, content: str, **settings) -> st
 
 async def test_multi_kb_search_gives_every_kb_its_own_weights(processing_tenant, monkeypatch) -> None:
     """Fails when one KB's default title or field weights reach another KB searched with the same params, or when
-    ``KnowledgeBase.search`` writes the query or KB defaults into the caller's ``SearchParams``."""
+    a search writes KB defaults into the caller's ``SearchParams``."""
     weighted_id = await _kb_with_chunk(
         processing_tenant,
         f"weighted-{uuid.uuid4().hex[:8]}",
@@ -75,14 +76,15 @@ async def test_multi_kb_search_gives_every_kb_its_own_weights(processing_tenant,
         "Quantum flux readings are archived each quarter.",
         default_title_alpha=0.2,
     )
-    sent_weights: dict[str, tuple[float | None, dict[str, float] | None]] = {}
-    storage_search = PGVectorDB.search
+    sent_weights: dict[str, tuple[float, dict[str, float]]] = {}
+    storage_search = multi_kb_search.search_chunks
 
-    async def observed_search(self: PGVectorDB, *args, **kwargs):
-        sent_weights[self.kb_id] = (kwargs["title_alpha"], kwargs["field_alphas"])
-        return await storage_search(self, *args, **kwargs)
+    async def observed_search(targets: list[ChunkSearchTarget], **kwargs):
+        for target in targets:
+            sent_weights[target.kb_id] = (target.title_alpha, target.field_alphas)
+        return await storage_search(targets, **kwargs)
 
-    monkeypatch.setattr(PGVectorDB, "search", observed_search)
+    monkeypatch.setattr(multi_kb_search, "search_chunks", observed_search)
     weighted = await KnowledgeBase.load_from_database(weighted_id)
     plain = await KnowledgeBase.load_from_database(plain_id)
     assert weighted is not None and plain is not None
@@ -96,12 +98,12 @@ async def test_multi_kb_search_gives_every_kb_its_own_weights(processing_tenant,
         assert sent_weights == {weighted_id: (0.9, {"description": 0.8}), plain_id: (0.2, {})}
 
         sent_weights.clear()
-        caller_params = SearchParams(search_type="keyword", top_k=5)
-        await weighted.search("quantum flux", params=caller_params)
-        await plain.search("quantum flux", params=caller_params)
+        caller_params = SearchParams(query="quantum flux", search_type="keyword", top_k=5)
+        await search_knowledge_bases([weighted], caller_params, limit=5)
+        await search_knowledge_bases([plain], caller_params, limit=5)
 
         assert sent_weights == {weighted_id: (0.9, {"description": 0.8}), plain_id: (0.2, {})}
-        assert (caller_params.query, caller_params.title_alpha, caller_params.field_alphas) == ("", None, None)
+        assert (caller_params.title_alpha, caller_params.field_alphas) == (None, None)
         with pytest.raises(FrozenInstanceError):
             caller_params.title_alpha = 0.5  # type: ignore[misc]
     finally:

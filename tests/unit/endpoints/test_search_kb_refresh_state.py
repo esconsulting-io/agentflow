@@ -1,10 +1,10 @@
-from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
 from app.endpoints.knowledge_bases import search as search_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.knowledge_bases import KBSearchRequest
+from framework.knowledge.multi_kb_search import KnowledgeSearch
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -23,25 +23,14 @@ class _FakeSearchKB:
     name = "Website KB"
     source_type = "website"
     source_config = {"website": {"needs_refresh": True}}
-    _initialized = True
-
-    async def initialize(self) -> None:
-        self._initialized = True
-
-    async def search(self, **_kwargs):
-        return []
 
 
 class _FakeProcessingWebsiteKB(_FakeSearchKB):
     source_config = {"processing_status": "queued", "website": {}}
 
 
-class _StaleEmbeddingKB(_FakeSearchKB):
-    async def search(self, **_kwargs):
-        raise HTTPException(
-            status_code=409,
-            detail="Knowledge base embeddings are out of date for the selected model.",
-        )
+async def _search_published_index(knowledge_bases, _params, *, limit):
+    return KnowledgeSearch(documents=[], searched=knowledge_bases, errors=[], truncated=False, list_depth=limit * 2)
 
 
 @pytest.mark.asyncio
@@ -50,6 +39,7 @@ async def test_website_search_uses_last_published_index_when_refresh_is_needed(m
         return _FakeSearchKB()
 
     monkeypatch.setattr(search_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(search_endpoint, "search_knowledge_bases", _search_published_index)
 
     result = await search_endpoint.search_knowledge_base(
         _request(),
@@ -68,6 +58,7 @@ async def test_search_endpoint_does_not_reinterpret_source_processing_state(monk
         return _FakeProcessingWebsiteKB()
 
     monkeypatch.setattr(search_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(search_endpoint, "search_knowledge_bases", _search_published_index)
 
     result = await search_endpoint.search_knowledge_base(
         _request(),

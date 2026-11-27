@@ -1,61 +1,374 @@
 """
-Multi-KB search utility.
+Knowledge-base search: one ranked result set over any number of knowledge bases.
 
-This is the canonical implementation for searching across multiple knowledge bases.
-Both the retrieval tool and API endpoints should use this to ensure consistent behavior.
+``search_knowledge_bases`` is the single search path. The retrieval tool, automatic retrieval and both search
+endpoints use it, through ``search_multiple_kbs`` for the formatted multi-KB response.
 """
 
 import asyncio
-from dataclasses import replace
+import contextlib
+from dataclasses import dataclass
 import time
 from typing import Any, cast
 
+from framework.context.tool_context import get_auth_principal
+from framework.execution.scoped_runtime import (
+    runtime_denied_managed_file_document_ids,
+    runtime_denied_managed_file_names,
+    runtime_managed_file_is_enabled,
+)
 from framework.knowledge.base import Document
 from framework.knowledge.citation_locator import (
     build_kb_chunk_locator,
     build_kb_document_locator,
     explicit_chunk_index,
 )
+from framework.knowledge.constants import RERANKER_EXPANSION_FACTOR
 from framework.knowledge.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
 )
+from framework.knowledge.exceptions import SearchError
 from framework.knowledge.kb_search_model_view import chunk_section
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
-from framework.knowledge.search_config import get_performance_constant
+from framework.knowledge.mixins.result_fusion import maximal_marginal_relevance, reciprocal_rank_fusion
+from framework.knowledge.mixins.scoring import apply_freshness_boost
+from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker as Reranker
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import QueryProcessor
+from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget, fetch_chunk_embeddings, search_chunks
+from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.llmobs import (
+    annotate_llmobs_span,
+    mark_llmobs_span_error,
+    resolve_ml_app,
+    start_llmobs_span,
+)
+from framework.observability.metrics import MetricsClient
+from framework.observability.tracing import start_span
 from framework.security.redaction import redact_text
+from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
 
 
-def _get_kb_search_timeout() -> float:
-    """Per-KB budget (init + search) in the multi-KB fan-out.
+@dataclass(frozen=True)
+class KnowledgeSearch:
+    """The final ranked documents (with any attached neighbour chunks) of one search.
 
-    Sits just above ``default_search_timeout`` (the ``KnowledgeBase.search``
-    ceiling) so per-KB failures surface with the inner, specific error.
-    Ladder documented in config/search_defaults.yaml.
+    ``searched`` are the KBs whose chunks were ranked, ``errors`` describes each selected KB that could not be
+    searched, ``truncated`` is true when more candidates matched than ``limit`` kept, and ``list_depth`` is the
+    number of chunks each ranked list was cut to before fusion.
     """
-    return get_performance_constant("kb_search_timeout", 28)
+
+    documents: list[Document]
+    searched: list[KnowledgeBase]
+    errors: list[dict[str, Any]]
+    truncated: bool
+    list_depth: int
 
 
-def _search_type_value(params: SearchParams) -> str:
-    return cast(SearchType, params.search_type).value
+async def _require_searchable(kb: KnowledgeBase) -> None:
+    """Open the KB's stored index and fail unless it is current and its embedding model is still allowed."""
+    if not kb._initialized:
+        await kb.initialize()
+    await kb._require_allowed_embedding_model()
+    if kb._index_stale:
+        raise SearchError(
+            message="Knowledge base index is out of date or incomplete. Update this knowledge base before searching.",
+            kb_name=kb.name,
+            retryable=False,
+        )
 
 
-def _all_kbs_share_embedder(knowledge_bases: list[Any], shared_embedder: Any) -> bool:
-    for kb in knowledge_bases:
-        try:
-            embedder = kb.embedder
-        except AttributeError:
-            return False
-        if embedder is not shared_embedder:
-            return False
-    return True
+def _without_failures(
+    knowledge_bases: list[KnowledgeBase], outcomes: list[Any], errors: list[dict[str, Any]]
+) -> list[KnowledgeBase]:
+    """The KBs whose outcome is not an exception; each failed KB adds an error entry to ``errors``.
+
+    A selection where every KB failed raises instead of searching nothing.
+    """
+    kept: list[KnowledgeBase] = []
+    for kb, outcome in zip(knowledge_bases, outcomes, strict=True):
+        if isinstance(outcome, asyncio.CancelledError):
+            raise outcome
+        if not isinstance(outcome, BaseException):
+            kept.append(kb)
+            continue
+        safe_message = redact_text(str(outcome))[:500]
+        errors.append({"kb_id": kb.id, "kb_name": kb.name, "error": type(outcome).__name__, "message": safe_message})
+        logger.warning(
+            f"Knowledge base '{kb.name}' cannot be searched: {safe_message}",
+            event="kb_search.partial_failure",
+            data={"kb_id": str(kb.id), "error_type": type(outcome).__name__},
+        )
+    if not kept:
+        messages = "; ".join(f"{error['kb_name']}: {error['message']}" for error in errors)
+        raise RuntimeError(f"All {len(errors)} knowledge base searches failed: {messages}")
+    return kept
+
+
+async def _embed_queries(embedder: Any, queries: list[str], *, search_type: str) -> tuple[list[float], ...]:
+    """One storage-width query vector per query from ``embedder``.
+
+    A provider failure, a missing vector or a vector wider than the storage column is a ``SearchError``, so it fails
+    only the KBs embedded with this model.
+    """
+    try:
+        vectors = list(await embedder.embed_queries(queries))
+    except Exception as exc:  # noqa: BLE001 — every provider failure becomes the search's typed error
+        raise SearchError(message=f"Query embedding failed: {exc}", query=queries[0], search_type=search_type) from exc
+    if len(vectors) != len(queries) or any(not vector for vector in vectors):
+        raise SearchError(
+            message="The embedder did not return one vector per query", query=queries[0], search_type=search_type
+        )
+    try:
+        return tuple(pad_to_storage_dimension(vector, native_dimension=len(vector)) for vector in vectors)
+    except EmbeddingDimensionError as exc:
+        raise SearchError(
+            message=f"Query embedding cannot be searched: {exc}", query=queries[0], search_type=search_type
+        ) from exc
+
+
+def _denied_resource_ids(principal: Any, kb: KnowledgeBase, params: SearchParams) -> tuple[str, ...]:
+    if principal is None:
+        return tuple(params.denied_resource_ids or ())
+    return tuple(
+        runtime_denied_managed_file_document_ids(principal, kb_id=str(kb.id))
+        + runtime_denied_managed_file_names(principal)
+    )
+
+
+def _is_readable(principal: Any, doc: Document) -> bool:
+    metadata = doc.metadata
+    return runtime_managed_file_is_enabled(
+        principal,
+        kb_id=str(metadata["kb_id"]),
+        document_id=str(metadata.get("document_id") or metadata.get("source_file") or doc.id),
+        resource_name=str(
+            metadata.get("filename") or metadata.get("source_file") or metadata.get("document_id") or doc.id
+        ),
+    )
+
+
+async def _rerank(
+    candidates: list[Document],
+    *,
+    query: str,
+    kb_by_id: dict[str, KnowledgeBase],
+    limit: int,
+    keep_all: bool,
+) -> list[Document]:
+    """Rerank each KB's candidates with that KB's reranker, inside the positions those candidates hold.
+
+    Candidates of KBs sharing a reranker model are reranked together; candidates of a KB without a reranker keep
+    their place. A reranker returns at most ``max(limit, reranker_top_n)`` documents (all of them when
+    ``keep_all``), so the positions of the candidates it drops are removed.
+    """
+    positions_by_model: dict[str, list[int]] = {}
+    for position, doc in enumerate(candidates):
+        model = kb_by_id[doc.metadata["kb_id"]].reranker_model
+        if model:
+            positions_by_model.setdefault(model, []).append(position)
+    slots: list[Document | None] = list(candidates)
+    for positions in positions_by_model.values():
+        group_kbs = {kb_by_id[candidates[position].metadata["kb_id"]] for position in positions}
+        reranker = cast(Reranker, next(iter(group_kbs)).reranker)
+        top_n = len(positions) if keep_all else max(limit, *(kb.reranker_top_n for kb in group_kbs))
+        reranked = await reranker.rerank(query, [candidates[position] for position in positions], top_n=top_n)
+        for index, position in enumerate(positions):
+            slots[position] = reranked[index] if index < len(reranked) else None
+    return [doc for doc in slots if doc is not None]
+
+
+async def search_knowledge_bases(
+    knowledge_bases: list[KnowledgeBase],
+    params: SearchParams,
+    *,
+    limit: int,
+    candidate_limit: int | None = None,
+) -> KnowledgeSearch:
+    """Search ``knowledge_bases`` as one corpus and return up to ``limit`` ranked documents.
+
+    The query is processed once and embedded once per embedding model, then every KB's chunks are ranked in one
+    statement (``search_chunks``): one semantic and one keyword list per query, each ``candidate_limit`` deep
+    (default ``2 * limit``, times ``RERANKER_EXPANSION_FACTOR`` when reranking). Freshness decay reorders each
+    list, Reciprocal Rank Fusion merges them (semantic lists weighted ``alpha``, keyword lists ``1 - alpha``),
+    then the optional reranker and, for semantic search, MMR choose the final documents. Neighbour chunks are
+    attached last and never affect ranking.
+
+    Each KB keeps its own embedding model, vector-field weights, reranker and the caller's access denials; KBs of
+    different embedding models are ranked in separate semantic lists and merged by rank. A document's ``score`` is
+    the raw list score when a single list was ranked and the RRF score otherwise, and ``rrf_score`` is always its
+    fused score; a reranker's score is ``rerank_score``. The documents are in final order.
+    """
+    search_type = cast(SearchType, params.search_type).value
+    if params.rerank is True:
+        missing = [kb.name for kb in knowledge_bases if kb.reranker is None]
+        if missing:
+            raise SearchError(
+                message=f"rerank=True requested but these knowledge bases have no configured reranker: {missing}",
+                query=params.query,
+                search_type=search_type,
+                retryable=False,
+            )
+    started = time.perf_counter()
+    kb_names = [kb.name for kb in knowledge_bases]
+    llmobs_handle = start_llmobs_span(
+        "retrieval",
+        name="kb.search",
+        ml_app=resolve_ml_app("agentflow"),
+        input_data=params.query,
+        tags={"kb.names": ",".join(kb_names), "search_type": search_type},
+    )
+    try:
+        with start_span("kb.search", resource=",".join(kb_names), tags={"search_type": search_type}) as span:
+            # One KB that cannot be searched fails a single-KB search; in a multi-KB search it becomes an error
+            # entry and the others are searched.
+            isolate = len(knowledge_bases) > 1
+            errors: list[dict[str, Any]] = []
+            searchable = _without_failures(
+                knowledge_bases,
+                await asyncio.gather(*(_require_searchable(kb) for kb in knowledge_bases), return_exceptions=isolate),
+                errors,
+            )
+            processed, processed_queries = await QueryProcessor(searchable[0]).process_query(params)
+            queries = list(dict.fromkeys(processed_queries))
+
+            embeddings_by_kb: dict[str, tuple[list[float], ...]] = {}
+            if search_type == "semantic" or (search_type == "hybrid" and params.alpha != 0.0):
+                embedders = {kb.embedding_model: kb.embedder for kb in searchable}
+                embedded = dict(
+                    zip(
+                        embedders,
+                        await asyncio.gather(
+                            *(
+                                _embed_queries(embedder, queries, search_type=search_type)
+                                for embedder in embedders.values()
+                            ),
+                            return_exceptions=isolate,
+                        ),
+                        strict=True,
+                    )
+                )
+                searchable = _without_failures(searchable, [embedded[kb.embedding_model] for kb in searchable], errors)
+                embeddings_by_kb = {
+                    str(kb.id): cast(tuple[list[float], ...], embedded[kb.embedding_model]) for kb in searchable
+                }
+            kb_by_id = {str(kb.id): kb for kb in searchable}
+            kb_by_storage_id = {kb.vector_db.kb_id: kb for kb in searchable}
+
+            principal = get_auth_principal()
+            reranking = params.rerank is not False and any(kb.reranker is not None for kb in searchable)
+            depth = (candidate_limit or limit * 2) * (RERANKER_EXPANSION_FACTOR if reranking else 1)
+            ranked_lists = await search_chunks(
+                [
+                    ChunkSearchTarget(
+                        kb_id=kb.vector_db.kb_id,
+                        embedding_space=kb.embedding_model,
+                        query_embeddings=embeddings_by_kb.get(str(kb.id), ()),
+                        vector_fields=tuple(kb.vector_db.additional_vector_fields),
+                        title_alpha=params.title_alpha if params.title_alpha is not None else kb.default_title_alpha,
+                        field_alphas=dict(
+                            params.field_alphas if params.field_alphas is not None else kb.default_field_alphas
+                        ),
+                        denied_resource_ids=_denied_resource_ids(principal, kb, params),
+                    )
+                    for kb in searchable
+                ],
+                queries=queries,
+                search_type=search_type,
+                alpha=params.alpha,
+                limit=depth,
+                threshold=params.similarity_threshold if search_type != "keyword" else 0.0,
+                metadata_filters=params.metadata_filters,
+            )
+            if params.freshness_boost:
+                half_life = cast(float, params.freshness_half_life_days)
+                ranked_lists = [
+                    (branch, sorted(apply_freshness_boost(results, half_life), key=lambda item: (-item[1], item[0].id)))
+                    for branch, results in ranked_lists
+                ]
+            weights = {"semantic": params.alpha, "keyword": 1.0 - params.alpha} if search_type == "hybrid" else None
+            fused = reciprocal_rank_fusion(
+                [(branch, weights[branch] if weights else 1.0, results) for branch, results in ranked_lists],
+                k=params.rrf_k,
+            )
+            raw_scores = {doc.id: score for doc, score in ranked_lists[0][1]} if len(ranked_lists) == 1 else None
+            candidates: list[Document] = []
+            for doc, rrf_score in fused:
+                kb = kb_by_storage_id[doc.metadata["kb_id"]]
+                doc.metadata["kb_id"] = str(kb.id)
+                doc.metadata["kb_name"] = kb.name
+                doc.metadata["score"] = raw_scores[doc.id] if raw_scores is not None else rrf_score
+                if principal is None or _is_readable(principal, doc):
+                    candidates.append(doc)
+
+            truncated = len(candidates) > limit
+            use_mmr = params.enable_mmr and search_type == "semantic"
+            if reranking and candidates:
+                candidates = await _rerank(
+                    candidates[: limit * RERANKER_EXPANSION_FACTOR],
+                    query=processed.processed_query,
+                    kb_by_id=kb_by_id,
+                    limit=limit,
+                    keep_all=use_mmr,
+                )
+            if use_mmr and candidates:
+                candidates = maximal_marginal_relevance(
+                    [(doc, float(doc.metadata["semantic_score"])) for doc in candidates],
+                    await fetch_chunk_embeddings([doc.id for doc in candidates]),
+                    {doc.id: kb_by_id[doc.metadata["kb_id"]].embedding_model for doc in candidates},
+                    lambda_param=params.mmr_lambda,
+                    top_k=limit,
+                )
+            documents = candidates[:limit]
+
+            if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and documents:
+                documents = await _expand_final_documents(
+                    documents, knowledge_bases=searchable, window=params.neighboring_chunks_count
+                )
+
+            duration = time.perf_counter() - started
+            with contextlib.suppress(Exception):
+                span.set_tag("kb.results_count", len(documents))
+                span.set_metric("kb.search_duration_seconds", duration)
+            with contextlib.suppress(Exception):
+                metrics = MetricsClient.get()
+                metric_tags = [f"kb:{kb.name}" for kb in searchable]
+                metrics.histogram("kb.search_duration_seconds", duration, tags=metric_tags)
+                metrics.histogram("kb.results_count", float(len(documents)), tags=metric_tags)
+        if llmobs_handle is not None:
+            with contextlib.suppress(ValueError, TypeError, RuntimeError):
+                annotate_llmobs_span(
+                    span=llmobs_handle.span,
+                    output_data=[
+                        {
+                            "id": doc.id,
+                            "name": doc.metadata.get("title"),
+                            "score": doc.metadata.get("score"),
+                            "text": (doc.content[:500] + "...") if len(doc.content) > 500 else doc.content,
+                        }
+                        for doc in documents[:10]
+                    ],
+                    metrics={"duration_seconds": duration, "results_count": float(len(documents))},
+                    tags={"search_type": search_type, "results_count": str(len(documents))},
+                )
+        return KnowledgeSearch(
+            documents=documents, searched=searchable, errors=errors, truncated=truncated, list_depth=depth
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — record the failure on the retrieval span, then re-raise it
+        if llmobs_handle is not None:
+            mark_llmobs_span_error(span=llmobs_handle.span, error_type=type(exc).__name__, error_message=str(exc))
+        raise
+    finally:
+        if llmobs_handle is not None:
+            with contextlib.suppress(Exception):
+                llmobs_handle.close()
 
 
 async def search_multiple_kbs(
@@ -64,38 +377,23 @@ async def search_multiple_kbs(
     params: SearchParams,
     limit: int | None = None,
     per_kb_limit: int | None = None,
-    max_concurrency: int = 5,
 ) -> dict[str, Any]:
-    """
-    Search multiple knowledge bases and return fused results.
+    """Search ``knowledge_bases`` and return the fused results in the standard multi-KB response shape.
 
-    This function handles:
-    - Parallel KB initialization and search (with concurrency limit)
-    - Per-KB timeout handling
-    - Cross-KB rank fusion (RRF) preserving each KB's final order
-    - Standardized response format
-
-    Args:
-        knowledge_bases: List of KnowledgeBase instances to search
-        params: Search configuration
-        limit: Maximum results to return after fusion
-        per_kb_limit: Optional result count requested from each KB before fusion
-        max_concurrency: Max parallel KB searches (default: 5)
-
-    Returns:
-        Dict with keys: results, total_results, search_metadata
+    ``per_kb_limit`` is the depth of each ranked list before fusion (``search_knowledge_bases``'s
+    ``candidate_limit``). Returns ``results``, ``total_results`` and ``search_metadata``.
     """
     start_time = time.monotonic()
     result_limit = limit if limit is not None else params.top_k
-    query = params.query
-    search_type = _search_type_value(params)
+    search_type = cast(SearchType, params.search_type).value
+    candidate_limit = per_kb_limit or result_limit * 2
 
     if not knowledge_bases:
         return {
             "results": [],
             "total_results": 0,
             "search_metadata": build_search_contract_metadata(
-                query=query,
+                query=params.query,
                 search_type=search_type,
                 limit=result_limit,
                 similarity_threshold=params.similarity_threshold,
@@ -106,181 +404,13 @@ async def search_multiple_kbs(
             ),
         }
 
-    per_kb_errors: list[dict[str, Any]] = []
-
-    # Fetch 2x per KB to give cross-KB merging more candidates
-    effective_per_kb_limit = per_kb_limit or result_limit * 2
-    search_params = replace(params, top_k=effective_per_kb_limit)
-    # Surrounding-chunk expansion is a final-stage concern: disable it for the
-    # per-KB searches so neighbor chunks never enter cross-KB fusion, then
-    # expand the fused winners once below.
-    if params.enable_surrounding_chunks:
-        search_params = replace(search_params, enable_surrounding_chunks=False, neighboring_chunks_count=0)
-    processing_kb = knowledge_bases[0]
-    # Shared query preparation runs ONCE for the whole fan-out — including for
-    # cold KBs. It only needs the query rewriter / pipeline (ServiceRegistry)
-    # and the lazily created shared embedder, none of which require KB
-    # initialization; cold KBs still initialize independently inside their
-    # bounded search tasks, and retrieval never loads source content here.
-    # The hasattr guards keep partial KB stand-ins (tests) on the
-    # per-KB-processing path.
-    can_precompute_queries = hasattr(processing_kb, "query_rewriter") and (
-        search_type == "keyword" or hasattr(processing_kb, "embedder")
-    )
-    if can_precompute_queries:
-        processed_query, precomputed_queries = await QueryProcessor(processing_kb).process_query(search_params)
-        precomputed_embeddings: dict[str, list[float]] | None = None
-        shared_embedder = None
-        if search_type != "keyword":
-            shared_embedder = processing_kb.embedder
-        if shared_embedder is not None and _all_kbs_share_embedder(knowledge_bases, shared_embedder):
-            embeddings = list(await shared_embedder.embed_queries(precomputed_queries))
-            if len(embeddings) != len(precomputed_queries):
-                raise ValueError("Precomputed query embedding count does not match query count")
-            precomputed_embeddings = {}
-            # NB: do not name the loop variable ``query`` — that would rebind
-            # the user query used by the per-KB searches and metadata below.
-            for variant, embedding in zip(precomputed_queries, embeddings, strict=True):
-                if embedding is None:
-                    raise ValueError(f"Missing precomputed embedding for query {variant!r}")
-                precomputed_embeddings[variant] = embedding
-        search_params = replace(
-            search_params,
-            precomputed_queries=precomputed_queries,
-            precomputed_query_embeddings=precomputed_embeddings,
-            precomputed_primary_query=processed_query.processed_query,
-        )
-
-    # Track per-KB results and errors. Source ingestion and refresh state do
-    # not gate retrieval: every KB passed here is already an active,
-    # published resource, and refreshes preserve its last published index.
-    per_kb_timings: list[dict[str, Any]] = []
-    semaphore = asyncio.Semaphore(max_concurrency)
-
-    async def search_single_kb(kb: KnowledgeBase) -> tuple[str, list[Document], float]:
-        """Search a single KB with timeout and error handling."""
-        async with semaphore:
-            kb_start = time.monotonic()
-            kb_timeout = _get_kb_search_timeout()
-            try:
-
-                async def _initialize_and_search() -> list[Document]:
-                    if not kb._initialized:
-                        await kb.initialize()
-                    documents = await kb.search(query=query, params=search_params)
-                    return documents
-
-                # ``asyncio.wait_for`` is the timeout boundary — ``kb.search``
-                # itself doesn't accept a timeout kwarg.
-                results = await asyncio.wait_for(_initialize_and_search(), timeout=kb_timeout)
-                for document in results:
-                    document.metadata["kb_id"] = str(kb.id)
-                    document.metadata["kb_name"] = kb.name
-
-                duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
-                return kb.name, results, duration_ms
-
-            except asyncio.TimeoutError:
-                if len(knowledge_bases) == 1:
-                    raise asyncio.TimeoutError(f"Search timed out after {kb_timeout}s") from None
-                duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
-                per_kb_errors.append(
-                    {
-                        "kb_id": kb.id,
-                        "kb_name": kb.name,
-                        "error": "timeout",
-                        "message": f"Search exceeded {kb_timeout}s",
-                    }
-                )
-                logger.warning(f"KB '{kb.name}' search timed out after {kb_timeout}s")
-                return kb.name, [], duration_ms
-
-            except Exception as e:  # noqa: BLE001 — per-KB search isolation; one KB failure shouldn't fail all
-                if len(knowledge_bases) == 1:
-                    raise
-                duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
-                safe_message = redact_text(str(e))[:500]
-                per_kb_errors.append(
-                    {
-                        "kb_id": kb.id,
-                        "kb_name": kb.name,
-                        "error": type(e).__name__,
-                        "message": safe_message,
-                    }
-                )
-                logger.warning(
-                    f"Error searching KB '{kb.name}': {safe_message}",
-                    event="kb_search.partial_failure",
-                    data={"kb_id": str(kb.id), "error_type": type(e).__name__},
-                )
-                return kb.name, [], duration_ms
-
-    # Search all KBs in parallel
-    search_tasks = [search_single_kb(kb) for kb in knowledge_bases]
-    per_kb_results = await asyncio.gather(*search_tasks)
-
-    # Record timings
-    for kb_name, docs, duration_ms in per_kb_results:
-        per_kb_timings.append(
-            {
-                "kb_name": kb_name,
-                "duration_ms": duration_ms,
-                "result_count": len(docs),
-            }
-        )
-
-    # Prepare results for fusion (only KBs with results)
-    fusion_input: list[tuple[str, list[Document]]] = [(kb_name, docs) for kb_name, docs, _ in per_kb_results if docs]
-    kb_names_searched = [kb.name for kb in knowledge_bases]
-
-    if not fusion_input:
-        if per_kb_errors and len(per_kb_errors) >= len(knowledge_bases):
-            # Every selected KB failed — do not soft-succeed as "no evidence".
-            if all(error.get("error") == "timeout" for error in per_kb_errors):
-                raise asyncio.TimeoutError(f"All {len(per_kb_errors)} knowledge base searches timed out")
-            messages = "; ".join(
-                f"{error.get('kb_name', error.get('kb_id', 'kb'))}: {error.get('message', error.get('error'))}"
-                for error in per_kb_errors
-            )
-            raise RuntimeError(f"All {len(per_kb_errors)} knowledge base searches failed: {messages}")
-        return {
-            "results": [],
-            "total_results": 0,
-            "search_metadata": build_search_contract_metadata(
-                query=query,
-                search_type=search_type,
-                limit=result_limit,
-                similarity_threshold=params.similarity_threshold,
-                multi_kb=True,
-                processing_time_ms=round((time.monotonic() - start_time) * 1000, 2),
-                knowledge_bases_searched=kb_names_searched,
-                errors=per_kb_errors,
-                kb_timings=per_kb_timings,
-                truncated=False,
-            ),
-        }
-
-    # Fuse cross-KB results by per-KB rank (RRF) — raw relevance scores are
-    # not commensurate across heterogeneous KBs. Each KB's list is already in
-    # its final order; RRF preserves that order for a single KB.
-    fused_documents = fuse_cross_kb_results(fusion_input, k=params.rrf_k)
-
-    # Limit results
-    final_documents = fused_documents[:result_limit]
-
-    # Final stage: attach surrounding chunks to the fused winners only, so
-    # neighbors never influence fusion ranking. The result list can exceed
-    # ``result_limit`` by the attached neighbors (marked ``is_context_chunk``).
-    if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
-        final_documents = await _expand_final_documents(
-            final_documents,
-            knowledge_bases=knowledge_bases,
-            window=params.neighboring_chunks_count,
-        )
-
-    # Format results for response
-    formatted_results = _format_search_results(final_documents, knowledge_bases)
-
+    search = await search_knowledge_bases(knowledge_bases, params, limit=result_limit, candidate_limit=candidate_limit)
+    formatted_results = _format_search_results(search.documents, search.searched)
+    result_counts = {kb.name: 0 for kb in search.searched}
+    for result in formatted_results:
+        if not result["chunk"]["metadata"].get("is_context_chunk"):
+            result_counts[result["kb_name"]] += 1
+    processing_time_ms = round((time.monotonic() - start_time) * 1000, 2)
     advanced_features: dict[str, Any] = {
         "query_rewrite": params.enable_query_rewrite,
         "query_expansion": params.enable_query_expansion,
@@ -290,43 +420,39 @@ async def search_multiple_kbs(
         "enable_mmr": params.enable_mmr and search_type == "semantic",
         "mmr_lambda": params.mmr_lambda,
     }
-
-    # Surface LLM-dependent processor skips so callers see silent no-ops.
-    # The orchestrator skips query_rewrite/hyde/query_expansion when
-    # ServiceRegistry has no "llm_service" registered; check here so the
-    # signal is visible in the multi-KB response.
-    from framework.services.service_registry import ServiceRegistry
-
+    # Query rewrite, HyDE and query expansion are skipped when no "llm_service" is registered; name the skipped
+    # processors so the caller sees the no-op.
     if not ServiceRegistry.has("llm_service"):
-        skipped: list[str] = []
-        if params.enable_query_rewrite:
-            skipped.append("query_rewrite")
-        if params.enable_hyde:
-            skipped.append("hyde")
-        if params.enable_query_expansion:
-            skipped.append("query_expansion")
+        skipped = [
+            name
+            for name, requested in (
+                ("query_rewrite", params.enable_query_rewrite),
+                ("hyde", params.enable_hyde),
+                ("query_expansion", params.enable_query_expansion),
+            )
+            if requested
+        ]
         if skipped:
-            advanced_features["llm_processors_skipped"] = {
-                "reason": "no_llm_service",
-                "requested": skipped,
-            }
+            advanced_features["llm_processors_skipped"] = {"reason": "no_llm_service", "requested": skipped}
 
     return {
         "results": formatted_results,
         "total_results": len(formatted_results),
         "search_metadata": build_search_contract_metadata(
-            query=query,
+            query=params.query,
             search_type=search_type,
             limit=result_limit,
             similarity_threshold=params.similarity_threshold,
             multi_kb=True,
-            per_kb_limit=effective_per_kb_limit,
+            # The depth each ranked list was actually cut to: the requested depth, tripled when reranking.
+            per_kb_limit=search.list_depth,
             advanced_features=advanced_features,
-            processing_time_ms=round((time.monotonic() - start_time) * 1000, 2),
-            knowledge_bases_searched=kb_names_searched,
-            errors=per_kb_errors if per_kb_errors else None,
-            kb_timings=per_kb_timings,
-            truncated=len(fused_documents) > result_limit,
+            processing_time_ms=processing_time_ms,
+            knowledge_bases_searched=[kb.name for kb in search.searched],
+            errors=search.errors or None,
+            # One statement ranks every KB, so there is no per-KB duration; processing_time_ms is the search's.
+            kb_timings=[{"kb_name": name, "result_count": count} for name, count in result_counts.items()],
+            truncated=search.truncated,
         ),
     }
 
@@ -391,7 +517,7 @@ def _format_search_results(
     knowledge_bases: list[KnowledgeBase],
 ) -> list[dict[str, Any]]:
     """
-    Format documents into the standard search result shape.
+    Format documents, in their final order, into the standard search result shape.
 
     Output matches the structure expected by RetrievalResult and API responses.
     """
@@ -493,7 +619,6 @@ def _format_search_results(
         )
 
     # Deterministic sort: score desc, chunk id asc
-    formatted.sort(key=lambda x: (-x["score"], x["chunk"]["id"]))
     return formatted
 
 

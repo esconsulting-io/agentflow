@@ -130,6 +130,8 @@ def _search_result(*, author: str | None = None, summary: str | None = None, err
             ),
         ),
     ]
+    # The search returns its documents in final order: by fused score, then chunk id.
+    documents.sort(key=lambda document: (-document.metadata["rrf_score"], document.id))
     results = _format_search_results(documents, [_KB()])
     search_metadata = build_search_contract_metadata(
         query="budget codes",

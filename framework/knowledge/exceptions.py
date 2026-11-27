@@ -60,10 +60,6 @@ class SearchError(KnowledgeBaseError):
         self.retryable = retryable
 
 
-class SearchTimeoutError(SearchError):
-    """A search exceeded its time budget."""
-
-
 class IndexingError(KnowledgeBaseError):
     """Exception raised when document indexing fails."""
 

@@ -20,10 +20,11 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.budget.context import budget_context_scope
 from framework.database.connection import get_async_session
 from framework.database.migration_models import KnowledgeBaseModel
-from framework.knowledge.exceptions import SearchError, SearchTimeoutError
+from framework.knowledge.exceptions import SearchError
+from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_lookup import resolve_knowledge_base_record
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
 
 
@@ -126,17 +127,18 @@ async def search_knowledge_base(
     try:
         params = search_request.to_search_params(conversation_history=history_for_rewrite)
         with budget_context_scope(current_user.runtime_budget_context):
-            search_results = await kb.search(query=params.query, params=params)
+            async with asyncio.timeout(TimeoutConfig().get_timeout(1)):
+                search = await search_knowledge_bases([kb], params, limit=params.top_k)
     except (TypeError, ValueError) as e:
         raise _search_invalid(e) from e
-    except SearchTimeoutError as e:
+    except TimeoutError as e:
         raise _search_timed_out() from e
     except SearchError as e:
         raise _search_failed(e) from e
 
     score_kind = score_kind_for_search(search_request.search_type)
     documents = search_documents_payload(
-        search_results,
+        search.documents,
         kb_id=kb.id,
         score_kind=score_kind,
         default_source_type=getattr(kb, "source_type", None),
@@ -210,15 +212,16 @@ async def search_multiple_knowledge_bases(
     try:
         params = search_request.to_search_params(conversation_history=history_for_rewrite)
         with budget_context_scope(current_user.runtime_budget_context):
-            result = await search_multiple_kbs(
-                knowledge_bases=knowledge_bases,
-                params=params,
-                limit=search_request.limit,
-                per_kb_limit=per_kb_limit,
-            )
+            async with asyncio.timeout(TimeoutConfig().get_timeout(len(knowledge_bases))):
+                result = await search_multiple_kbs(
+                    knowledge_bases=knowledge_bases,
+                    params=params,
+                    limit=search_request.limit,
+                    per_kb_limit=per_kb_limit,
+                )
     except (TypeError, ValueError) as e:
         raise _search_invalid(e) from e
-    except (SearchTimeoutError, TimeoutError) as e:
+    except TimeoutError as e:
         raise _search_timed_out() from e
     except SearchError as e:
         raise _search_failed(e) from e
@@ -235,7 +238,6 @@ async def search_multiple_knowledge_bases(
             "total_results": len(documents),
             "search_metadata": {
                 **result["search_metadata"],
-                "per_kb_limit": per_kb_limit,
                 "fusion_method": "reciprocal_rank_fusion",
             },
         }

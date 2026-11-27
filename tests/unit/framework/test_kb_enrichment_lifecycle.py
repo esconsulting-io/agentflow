@@ -1041,9 +1041,8 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
     monkeypatch.setattr(fresh, "_create_vector_db", lambda: vector_db)
     embed_calls = kb.embedder.embed_documents.await_count
     await fresh.initialize()
-    fresh._search_impl = AsyncMock(return_value=[])
 
-    assert await fresh.search("supplier incident recovery") == []
+    assert fresh._index_stale is False
     assert sorted(Path(path).name for path in fresh._chunkless_source_paths) == ["empty.txt", "new-empty.txt"]
     assert fresh.embedder.embed_documents.await_count == embed_calls
 

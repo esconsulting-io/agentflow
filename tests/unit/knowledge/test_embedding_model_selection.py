@@ -7,6 +7,8 @@ import pytest
 
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
+from framework.knowledge.multi_kb_search import search_knowledge_bases
+from framework.knowledge.search_models import SearchParams
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from tests.fixtures.knowledge_bases import make_knowledge_base
@@ -67,12 +69,11 @@ async def test_search_fails_closed_while_the_tenant_disallows_the_stored_embeddi
     kb._initialized = True
 
     with pytest.raises(SearchError, match="no longer allowed for this tenant. Reindex"):
-        await kb.search("what changed?")
+        await search_knowledge_bases([kb], SearchParams(query="what changed?"), limit=5)
 
-    kb._search_impl = AsyncMock(return_value=[])
     allowed[0] = True
 
-    assert await kb.search("what changed back?") == []
+    await kb._require_allowed_embedding_model()
     assert kb.embedding_model == "openai/text-embedding-3-large"
 
 
@@ -92,4 +93,4 @@ async def test_search_fails_closed_when_the_stored_index_is_stale() -> None:
     await kb.initialize()
 
     with pytest.raises(SearchError, match="index is out of date or incomplete"):
-        await kb.search("anything")
+        await search_knowledge_bases([kb], SearchParams(query="anything"), limit=5)

@@ -12,12 +12,10 @@ metadata, and surfaces an
 
 from __future__ import annotations
 
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.knowledge.base import Document
 from framework.knowledge.search_models import SearchParams
 from framework.services.service_registry import ServiceRegistry
 
@@ -80,82 +78,3 @@ def test_query_rewrite_still_runs_when_llm_service_registered():
 
     assert "query_rewrite_skipped" not in processed.processing_steps
     assert "query_rewrite_skipped" not in processed.processing_metadata
-
-
-@pytest.mark.asyncio
-async def test_multi_kb_search_surfaces_skip_in_advanced_features():
-    """multi_kb_search.search_multiple_kbs must include llm_processors_skipped
-    when the user opted in to LLM-dependent processors but no llm_service is registered.
-    """
-    from framework.knowledge.multi_kb_search import search_multiple_kbs
-
-    # Verify the registry is clean (fixture should have removed llm_service)
-    assert not ServiceRegistry.has("llm_service")
-
-    class _FakeKB:
-        def __init__(self) -> None:
-            self.id = "kb_1"
-            self.name = "fake-kb"
-            self.source_type = "file"
-            self._initialized = True
-
-        async def initialize(self) -> None:
-            self._initialized = True
-
-        async def search(self, **_kwargs: Any) -> list[Document]:
-            return [
-                Document(
-                    id="d1",
-                    content="hello",
-                    metadata={"score": 0.5, "kb_name": "fake-kb", "source_file": "f.txt"},
-                )
-            ]
-
-    params = SearchParams(
-        query="hello",
-        enable_query_rewrite=True,
-        enable_query_expansion=True,
-        enable_hyde=True,
-    )
-
-    result = await search_multiple_kbs(knowledge_bases=[_FakeKB()], params=params, limit=5)
-
-    advanced = result["search_metadata"]["advanced_features"]
-    assert "llm_processors_skipped" in advanced, f"llm_processors_skipped missing from advanced_features: {advanced!r}"
-    skip_block = advanced["llm_processors_skipped"]
-    assert skip_block["reason"] == "no_llm_service"
-    assert set(skip_block["requested"]) == {"query_rewrite", "query_expansion", "hyde"}
-
-
-@pytest.mark.asyncio
-async def test_multi_kb_search_no_skip_when_user_did_not_opt_in():
-    """If the user didn't request any LLM-dependent processors, no skip block."""
-    from framework.knowledge.multi_kb_search import search_multiple_kbs
-
-    assert not ServiceRegistry.has("llm_service")
-
-    class _FakeKB:
-        def __init__(self) -> None:
-            self.id = "kb_1"
-            self.name = "fake-kb"
-            self.source_type = "file"
-            self._initialized = True
-
-        async def initialize(self) -> None:
-            self._initialized = True
-
-        async def search(self, **_kwargs: Any) -> list[Document]:
-            return [
-                Document(
-                    id="d1",
-                    content="hello",
-                    metadata={"score": 0.5, "kb_name": "fake-kb", "source_file": "f.txt"},
-                )
-            ]
-
-    # All LLM-dependent flags false (defaults)
-    params = SearchParams(query="hello")
-    result = await search_multiple_kbs(knowledge_bases=[_FakeKB()], params=params, limit=5)
-
-    advanced = result["search_metadata"]["advanced_features"]
-    assert "llm_processors_skipped" not in advanced

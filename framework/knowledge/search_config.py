@@ -7,7 +7,6 @@ extending your existing configuration system for search constants.
 """
 
 from dataclasses import dataclass
-from enum import Enum
 import os
 from typing import Any
 
@@ -17,24 +16,6 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 MAX_NEIGHBORING_CHUNKS = 10
-
-
-class SearchQuality(Enum):
-    """Search quality presets."""
-
-    STRICT = "strict"
-    BALANCED = "balanced"
-    PERMISSIVE = "permissive"
-    FAST = "fast"
-
-
-@dataclass
-class SearchPreset:
-    """Search preset configuration."""
-
-    similarity_threshold: float
-    top_k_expansion_factor: int
-    description: str
 
 
 @dataclass
@@ -52,7 +33,6 @@ class FusionConfig:
 class SearchConfig:
     """Complete search configuration."""
 
-    quality_presets: dict[str, SearchPreset]
     fusion_algorithms: dict[str, FusionConfig]
     scoring: dict[str, float]
     performance: dict[str, float]
@@ -78,15 +58,6 @@ def _load_search_config() -> SearchConfig:
         with open(config_path, encoding="utf-8") as f:
             yaml_config = yaml.safe_load(f)
 
-        # Parse quality presets
-        quality_presets = {}
-        for quality, preset_config in yaml_config.get("search_quality_presets", {}).items():
-            quality_presets[quality] = SearchPreset(
-                similarity_threshold=preset_config["similarity_threshold"],
-                top_k_expansion_factor=preset_config["top_k_expansion_factor"],
-                description=preset_config["description"],
-            )
-
         # Parse fusion algorithms
         fusion_algorithms = {}
         for algo, algo_config in yaml_config.get("fusion_algorithms", {}).items():
@@ -98,7 +69,6 @@ def _load_search_config() -> SearchConfig:
         global_defaults = yaml_config.get("global_search_defaults", {})
 
         config = SearchConfig(
-            quality_presets=quality_presets,
             fusion_algorithms=fusion_algorithms,
             scoring=scoring,
             performance=performance,
@@ -106,7 +76,6 @@ def _load_search_config() -> SearchConfig:
         )
 
         _cached_search_config = config
-        logger.debug(f"Loaded search configuration with {len(quality_presets)} quality presets")
         return config
 
     except Exception as e:  # noqa: BLE001 — config load fallback to defaults
@@ -118,16 +87,9 @@ def _load_search_config() -> SearchConfig:
 def _create_fallback_config() -> SearchConfig:
     """Create fallback configuration if YAML loading fails."""
     return SearchConfig(
-        quality_presets={
-            "balanced": SearchPreset(
-                similarity_threshold=0.5,
-                top_k_expansion_factor=2,
-                description="Default balanced preset",
-            )
-        },
         fusion_algorithms={"reciprocal_rank_fusion": FusionConfig(k_parameter=60)},
         scoring={"context_score_decay": 0.8},
-        performance={"default_search_timeout": 25.0, "max_concurrent_searches": 1},
+        performance={},
         global_defaults={
             "similarity_threshold": 0.45,
             "top_k": 5,
@@ -137,16 +99,6 @@ def _create_fallback_config() -> SearchConfig:
 
 
 # ============ PUBLIC API (follows chunking pattern) ============
-
-
-def get_search_preset(quality: SearchQuality) -> SearchPreset:
-    """Get search preset configuration for quality level."""
-    config = _load_search_config()
-    preset = config.quality_presets.get(quality.value)
-    if not preset:
-        logger.warning(f"Search preset '{quality.value}' not found, using balanced")
-        preset = config.quality_presets.get("balanced")
-    return preset
 
 
 def get_fusion_config(algorithm: str = "reciprocal_rank_fusion") -> FusionConfig:

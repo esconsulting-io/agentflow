@@ -32,6 +32,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from migrations import kb_cache_fingerprint_v1
 from tests.fixtures.legacy_kb_rows import DEFAULT_EMBEDDING_MODEL, insert_legacy_kb, legacy_config, legacy_fingerprint
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.vector_store import ranked_chunks
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge]
 
@@ -292,12 +293,11 @@ async def test_upgrade_folds_section_title_into_title_and_keeps_every_index_curr
     kb = await KnowledgeBase.load_from_database(sectioned)
     assert kb is not None
     assert await kb.vector_db.cache_fingerprints() == {build_kb_cache_fingerprint(kb)}
-    results = await kb.vector_db.search(
+    results = await ranked_chunks(
+        kb.vector_db,
+        search_type="semantic",
         query_embedding=_unit(100),
         top_k=2,
-        threshold=0.0,
-        query="",
-        search_type="semantic",
         title_alpha=kb.default_title_alpha,
         field_alphas=kb.default_field_alphas,
     )

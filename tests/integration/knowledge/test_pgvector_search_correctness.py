@@ -16,11 +16,14 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
+from framework.knowledge.base import Document
 from framework.knowledge.chunking import _document_metadata_fields
 from framework.knowledge.metadata_extractor import metadata_extractor
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from framework.knowledge.multi_kb_search import search_knowledge_bases
+from framework.knowledge.search_models import SearchParams
+from framework.knowledge.vectordb.pgvector_db import PGVectorDB, fetch_chunk_embeddings
 from tests.fixtures.knowledge_bases import make_knowledge_base
-from tests.fixtures.vector_store import tenant_asyncpg_dsn
+from tests.fixtures.vector_store import ranked_chunks, searchable_knowledge_base, tenant_asyncpg_dsn
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge, pytest.mark.asyncio]
 
@@ -57,6 +60,15 @@ async def _insert_chunks(conn: asyncpg.Connection, kb_id: str, rows: list[tuple[
         """,
         [(chunk_id, kb_id, content, json.dumps(metadata), _literal(vec)) for chunk_id, content, metadata, vec in rows],
     )
+
+
+async def _search(
+    kb_id: str, query_embedding: list[float], *, top_k: int, query: str = "", search_type: str = "semantic", **params
+) -> list[Document]:
+    """The documents a search of one KB returns, its queries embedding as ``query_embedding``."""
+    kb = searchable_knowledge_base(kb_id, query_embedding=query_embedding)
+    search_params = SearchParams(query=query, top_k=top_k, search_type=search_type, enable_mmr=False, **params)
+    return (await search_knowledge_bases([kb], search_params, limit=top_k)).documents
 
 
 @pytest_asyncio.fixture
@@ -124,9 +136,7 @@ async def test_small_kb_in_a_large_shared_table_gets_its_full_semantic_candidate
     assert _HNSW_INDEX in plan
     assert len(starved) < top_k
 
-    results = await db.search(
-        query_embedding=_unit(-1), top_k=top_k, threshold=0.0, query="chunk", search_type="semantic"
-    )
+    results = await ranked_chunks(db, search_type="semantic", query_embedding=_unit(-1), top_k=top_k)
 
     assert len(results) == top_k
     small_ids = {row["id"] for row in await conn.fetch("SELECT id FROM kb_documents WHERE kb_id = $1::uuid", small_kb)}
@@ -151,16 +161,10 @@ async def test_freshness_decay_reads_aware_naive_and_date_only_dates_as_utc(proc
         ],
     )
 
-    results = await store(kb_id).search(
-        query_embedding=query,
-        top_k=10,
-        threshold=0.0,
-        query="",
-        search_type="semantic",
-        freshness_boost=True,
-        freshness_half_life_days=30.0,
+    results = await _search(
+        kb_id, query, top_k=10, similarity_threshold=0.0, freshness_boost=True, freshness_half_life_days=30.0
     )
-    scores = {doc.id: score for doc, score in results}
+    scores = {doc.id: doc.metadata["score"] for doc in results}
 
     expected_old = math.exp(-math.log(2) / 30.0 * (now - datetime(2020, 1, 1, tzinfo=timezone.utc)).days)
     for chunk_id in ("aware", "naive", "date-only", "created-only"):
@@ -177,14 +181,8 @@ async def test_freshness_decay_refuses_a_malformed_stored_date(processing_tenant
     await _insert_chunks(conn, kb_id, [("bad", "bad date", {"modified_date": "March 2024"}, query)])
 
     with pytest.raises(ValueError, match="'bad' has a malformed date"):
-        await store(kb_id).search(
-            query_embedding=query,
-            top_k=5,
-            threshold=0.0,
-            query="",
-            search_type="semantic",
-            freshness_boost=True,
-            freshness_half_life_days=30.0,
+        await _search(
+            kb_id, query, top_k=5, similarity_threshold=0.0, freshness_boost=True, freshness_half_life_days=30.0
         )
 
 
@@ -203,18 +201,12 @@ async def test_threshold_gates_undecayed_similarity_before_freshness(processing_
         ],
     )
 
-    results = await store(kb_id).search(
-        query_embedding=query,
-        top_k=5,
-        threshold=0.75,
-        query="",
-        search_type="semantic",
-        freshness_boost=True,
-        freshness_half_life_days=30.0,
+    results = await _search(
+        kb_id, query, top_k=5, similarity_threshold=0.75, freshness_boost=True, freshness_half_life_days=30.0
     )
 
-    assert [doc.id for doc, _ in results] == ["aged-relevant"]
-    assert results[0][1] < 0.75
+    assert [doc.id for doc in results] == ["aged-relevant"]
+    assert results[0].metadata["score"] < 0.75
 
 
 async def test_hybrid_keeps_a_keyword_only_match_under_a_high_semantic_threshold(processing_tenant, chunk_store):
@@ -223,11 +215,11 @@ async def test_hybrid_keeps_a_keyword_only_match_under_a_high_semantic_threshold
     query = _unit(11)
     await _insert_chunks(conn, kb_id, [("lexical", "manager approval policy", {}, _unit(12))])
 
-    results = await store(kb_id).search(
-        query_embedding=query, top_k=5, threshold=0.99, query="manager approval", search_type="hybrid"
+    results = await _search(
+        kb_id, query, query="manager approval", top_k=5, similarity_threshold=0.99, search_type="hybrid"
     )
 
-    assert [(doc.id, doc.metadata["source"]) for doc, _ in results] == [("lexical", "keyword")]
+    assert [(doc.id, doc.metadata["source"]) for doc in results] == [("lexical", "keyword")]
 
 
 @pytest.mark.parametrize(("alpha", "source"), [(1.0, "semantic"), (0.0, "keyword")])
@@ -239,11 +231,11 @@ async def test_hybrid_with_a_zero_weight_branch_reports_only_the_weighted_source
     query = _unit(13)
     await _insert_chunks(conn, kb_id, [("both", "manager approval policy", {}, query)])
 
-    results = await store(kb_id).search(
-        query_embedding=query, top_k=5, threshold=0.0, query="manager approval", search_type="hybrid", alpha=alpha
+    results = await _search(
+        kb_id, query, query="manager approval", top_k=5, similarity_threshold=0.0, search_type="hybrid", alpha=alpha
     )
 
-    [(doc, _score)] = results
+    [doc] = results
     assert doc.metadata["source"] == source
     assert doc.metadata["fusion_sources"] == [source]
 
@@ -259,16 +251,17 @@ async def test_document_count_counts_this_kb_and_raises_on_a_query_error(process
         await store("not-a-kb-uuid").document_count()
 
 
-async def test_stored_embeddings_are_read_only_from_the_stores_own_kb(processing_tenant, chunk_store):
-    conn, store = chunk_store
+async def test_stored_embeddings_are_read_by_chunk_id_across_kbs(processing_tenant, chunk_store):
+    conn, _store = chunk_store
     kb_id, other_kb = await _new_kb(processing_tenant), await _new_kb(processing_tenant)
     await _insert_chunks(conn, kb_id, [("mine", "mine", {}, _unit(1))])
     await _insert_chunks(conn, other_kb, [("theirs", "theirs", {}, _unit(2))])
 
-    embeddings = await store(kb_id).fetch_embeddings_by_ids(["mine", "theirs"])
+    embeddings = await fetch_chunk_embeddings(["mine", "theirs", "missing"])
 
-    assert set(embeddings) == {"mine"}
+    assert set(embeddings) == {"mine", "theirs"}
     assert embeddings["mine"] == pytest.approx(_unit(1), abs=1e-6)
+    assert embeddings["theirs"] == pytest.approx(_unit(2), abs=1e-6)
 
 
 def test_a_store_requires_its_kb_id():

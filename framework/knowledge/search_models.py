@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from framework.knowledge.base import Document
 from framework.knowledge.metadata_filters import validate_metadata_filters
 from framework.knowledge.search_config import get_fusion_config, get_global_default, validate_search_config
 
@@ -22,25 +21,10 @@ class SearchType(Enum):
     HYBRID = "hybrid"
 
 
-class ResultSource(Enum):
-    """
-    Source of a search result - how the document was found.
-
-    Different from SearchType which is the search mode/strategy.
-    ResultSource indicates which retrieval method(s) returned this result.
-    """
-
-    SEMANTIC = "semantic"  # Found via semantic/vector search
-    KEYWORD = "keyword"  # Found via lexical full-text search
-    BOTH = "both"  # Found in both semantic and keyword results
-    FUSED = "fused"  # Result of multi-query RRF fusion
-    UNKNOWN = "unknown"  # Fallback when source cannot be determined
-
-
 @dataclass(frozen=True)
 class SearchParams:
     """
-    Encapsulates all search parameters for KnowledgeBase.search().
+    Encapsulates all parameters of one knowledge-base search.
 
     This is the primary search configuration object, providing:
     - Type safety and validation
@@ -48,13 +32,8 @@ class SearchParams:
     - All search features in one place
 
     Example:
-        params = SearchParams(
-            query="my question",
-            top_k=10,
-            search_type=SearchType.HYBRID,
-            enable_mmr=True,
-        )
-        results = await kb.search(params)
+        params = SearchParams(query="my question", top_k=10, search_type=SearchType.HYBRID)
+        search = await search_knowledge_bases([kb], params, limit=params.top_k)
     """
 
     # Core parameters
@@ -106,11 +85,6 @@ class SearchParams:
     # None with freshness_boost → global_search_defaults.freshness_half_life_days
     freshness_half_life_days: float | None = None
 
-    # Explicitly supplied by multi-KB search after shared query processing.
-    precomputed_queries: list[str] | None = None
-    precomputed_query_embeddings: dict[str, list[float]] | None = None
-    precomputed_primary_query: str | None = None
-
     def __post_init__(self):
         """Validate and normalize parameters after initialization."""
         # Normalize search_type to SearchType enum
@@ -145,28 +119,6 @@ class SearchParams:
         if self.metadata_filters is not None:
             validate_metadata_filters(self.metadata_filters)
 
-        if self.precomputed_queries is not None:
-            if not isinstance(self.precomputed_queries, list) or not self.precomputed_queries:
-                raise ValueError("precomputed_queries must be a non-empty list")
-            if any(not isinstance(query, str) or not query for query in self.precomputed_queries):
-                raise ValueError("precomputed_queries must contain non-empty strings")
-            if self.precomputed_primary_query is not None and (
-                not isinstance(self.precomputed_primary_query, str) or not self.precomputed_primary_query
-            ):
-                raise ValueError("precomputed_primary_query must be a non-empty string")
-        elif self.precomputed_query_embeddings is not None:
-            raise ValueError("precomputed_query_embeddings requires precomputed_queries")
-
-        if self.precomputed_query_embeddings is not None:
-            for query in self.precomputed_queries or []:
-                if query not in self.precomputed_query_embeddings:
-                    raise ValueError(f"Missing precomputed embedding for query {query!r}")
-                embedding = self.precomputed_query_embeddings[query]
-                if not isinstance(embedding, list) or not embedding:
-                    raise ValueError(f"Precomputed embedding for query {query!r} must be a non-empty list")
-                if any(isinstance(value, bool) or not isinstance(value, int | float) for value in embedding):
-                    raise ValueError(f"Precomputed embedding for query {query!r} must contain only numbers")
-
         # Apply YAML config validation (None → uses YAML default)
         config = {
             "similarity_threshold": self.similarity_threshold,
@@ -179,15 +131,6 @@ class SearchParams:
             object.__setattr__(self, "similarity_threshold", validated["similarity_threshold"])
         object.__setattr__(self, "top_k", validated["top_k"])
         object.__setattr__(self, "neighboring_chunks_count", validated["context_window"])
-
-    def get_expanded_top_k(self, expansion_factor: int | None = None) -> int:
-        """Get top_k with expansion factor for processing."""
-        from framework.knowledge.search_config import SearchQuality, get_search_preset
-
-        if expansion_factor is None:
-            preset = get_search_preset(SearchQuality.BALANCED)
-            expansion_factor = preset.top_k_expansion_factor
-        return self.top_k * expansion_factor
 
 
 @dataclass
@@ -206,59 +149,3 @@ class ProcessedQuery:
         self.processing_steps.append(step)
         if details:
             self.processing_metadata[step] = details
-
-
-@dataclass
-class SearchResult:
-    """
-    Represents a single search result with metadata.
-    """
-
-    document: Document
-    score: float
-    source_query: str
-    source_type: ResultSource | str  # How the result was found
-    processing_metadata: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self):
-        """Normalize source_type to ResultSource enum."""
-        if isinstance(self.source_type, str):
-            try:
-                self.source_type = ResultSource(self.source_type.lower())
-            except ValueError:
-                self.source_type = ResultSource.UNKNOWN
-
-    def to_document(self, kb_name: str, enable_surrounding_chunks: bool = False) -> Document:
-        """Convert to final Document with enriched metadata."""
-        metadata_dict = dict(self.document.metadata) if isinstance(self.document.metadata, dict) else {}
-
-        existing_source = metadata_dict.get("source")
-        source_value = self.source_type.value if isinstance(self.source_type, ResultSource) else str(self.source_type)
-
-        # Add search metadata fields directly at top level
-        metadata_dict.update(
-            {
-                "score": float(self.score),
-                "knowledge_base": kb_name,
-                "source_query": self.source_query,
-                "source_type": source_value,
-                "neighboring_chunks_applied": enable_surrounding_chunks,
-                **self.processing_metadata,
-            }
-        )
-
-        # Only set "source" if fusion didn't already set it
-        if existing_source:
-            metadata_dict["source"] = existing_source  # Preserve fusion value
-        elif "source" not in metadata_dict:
-            metadata_dict["source"] = source_value  # Fallback to search mode
-
-        return Document(id=self.document.id, content=self.document.content, metadata=metadata_dict)
-
-
-@dataclass
-class SearchResponse:
-    """Search results plus the primary query embedding, which MMR reuses."""
-
-    results: list[Document]
-    query_embedding: list[float] | None = None

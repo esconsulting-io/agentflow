@@ -7,15 +7,12 @@ Storage:
 - Metadata: PostgreSQL (knowledge_bases table)
 
 Usage:
-    from framework.knowledge.search_models import SearchParams
-
     kb = KnowledgeBase(name="docs", description="...", source_paths=["file.pdf"])
     await kb.save_to_database()
     await kb.initialize()
     await kb.build_or_load()
 
-    params = SearchParams(top_k=10, search_type="hybrid")
-    results = await kb.search("query", params=params)
+Search runs through ``framework.knowledge.multi_kb_search.search_knowledge_bases``.
 """
 
 from __future__ import annotations
@@ -23,15 +20,13 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Callable, Mapping
-import contextlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
 import inspect
 import os
 from pathlib import Path
-import time
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast, overload
 import uuid
 
@@ -40,14 +35,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseModel
-from framework.execution.scoped_runtime import (
-    runtime_denied_managed_file_document_ids,
-    runtime_denied_managed_file_names,
-    runtime_managed_file_is_enabled,
-)
 
 # Import knowledge base components
 from framework.knowledge.base import (
@@ -58,7 +47,7 @@ from framework.knowledge.base import (
 from framework.knowledge.chunking import ChunkingStrategy, resolve_chunking_config
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.enrichment.models import EnrichmentSchema
-from framework.knowledge.exceptions import IndexingError, SearchError, SearchTimeoutError
+from framework.knowledge.exceptions import IndexingError, SearchError
 from framework.knowledge.index_state import publish_rebuilt_index_state
 from framework.knowledge.kb_config import (
     REMOVED_SOURCE_TYPES,
@@ -78,15 +67,11 @@ from framework.knowledge.kb_persistence import (
     update_knowledge_base_row,
 )
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
-from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.processing_status import with_processing_status
 from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
 from framework.knowledge.query_rewriters.llm_rewriter import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
 from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
-from framework.knowledge.search_config import get_performance_constant
-from framework.knowledge.search_models import SearchParams, SearchType
-from framework.knowledge.search_orchestrator import SearchOrchestrator
 from framework.knowledge.source_files import (
     SourceFileRecord,
     SourceGenerationConflict,
@@ -102,18 +87,10 @@ from framework.knowledge.sources.file import FileKnowledgeSource
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
-from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION, pad_to_storage_dimension
+from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import RetryStrategy
-from framework.observability.llmobs import (
-    annotate_llmobs_span,
-    mark_llmobs_span_error,
-    resolve_ml_app,
-    start_llmobs_span,
-)
-from framework.observability.metrics import MetricsClient
-from framework.observability.tracing import start_span
 from framework.plugins.contracts import ScopeRef
 from framework.security.redaction import redact_value
 from framework.services import ServiceRegistry
@@ -574,16 +551,6 @@ class KnowledgeBase:
             self._embedder = embedder
 
         return self._embedder
-
-    async def _attach_stored_embeddings(self, documents: list[Document]) -> None:
-        """Attach stored vector embeddings for final MMR candidates."""
-        if not documents:
-            return
-        embeddings = await self.vector_db.fetch_embeddings_by_ids([str(doc.id) for doc in documents if doc.id])
-        for doc in documents:
-            embedding = embeddings.get(str(doc.id))
-            if embedding is not None:
-                doc.metadata["embedding"] = embedding
 
     @property
     def source(self) -> BaseKnowledgeSource:
@@ -1398,237 +1365,6 @@ class KnowledgeBase:
             )
             for chunk, context in zip(chunks, contexts, strict=True):
                 chunk.metadata["context"] = context[: self.context_max_chars].rstrip()
-
-    async def search(
-        self,
-        query: str,
-        params: SearchParams | None = None,
-        timeout_seconds: float | None = None,
-    ) -> list[Document]:
-        """Search the knowledge base using SearchOrchestrator.
-
-        Args:
-            query: Search query string
-            params: SearchParams object with all search configuration.
-                    If None, uses default SearchParams.
-
-        Returns:
-            List of Document objects matching the search query
-
-        Example:
-            from framework.knowledge.search_models import SearchParams
-
-            # With explicit params (MMR applies to semantic-only search)
-            params = SearchParams(top_k=10, search_type="semantic", enable_mmr=True)
-            results = await kb.search("my query", params=params)
-
-            # With default params
-            results = await kb.search("my query")
-        """
-        if self._initialized:
-            await self._require_allowed_embedding_model()
-        if self._index_stale:
-            raise SearchError(
-                message=(
-                    "Knowledge base index is out of date or incomplete. Update this knowledge base before searching."
-                ),
-                kb_name=self.name,
-                retryable=False,
-            )
-        if timeout_seconds is None:
-            timeout_seconds = float(get_performance_constant("default_search_timeout", 25.0))
-        try:
-            return await asyncio.wait_for(
-                self._search_impl(query=query, params=params),
-                timeout=timeout_seconds,
-            )
-        except TimeoutError as e:
-            raise SearchTimeoutError(
-                message=f"Knowledge base search timed out after {timeout_seconds:g}s",
-                query=query,
-                search_type=str(params.search_type if params else "unknown"),
-                kb_name=self.name,
-                details={"timeout_seconds": timeout_seconds},
-            ) from e
-
-    async def _search_impl(
-        self,
-        query: str,
-        params: SearchParams | None = None,
-    ) -> list[Document]:
-        _kb_search_start = time.perf_counter()
-
-        # The effective params are a copy for this KB; the caller's params are shared across KBs and never written.
-        principal = get_auth_principal()
-        requested = params if params is not None else SearchParams()
-        if principal is None:
-            params = replace(requested, query=query)
-        else:
-            params = replace(
-                requested,
-                query=query,
-                denied_resource_ids=runtime_denied_managed_file_document_ids(principal, kb_id=str(self.id))
-                + runtime_denied_managed_file_names(principal),
-            )
-        requested_top_k = params.top_k
-        _kb_search_type = params.search_type or "default"
-
-        _kb_llmobs_handle = start_llmobs_span(
-            "retrieval",
-            name=f"kb.search:{self.name or 'unknown'}",
-            ml_app=resolve_ml_app("agentflow"),
-            input_data=query,
-            tags={
-                "kb.name": self.name or "unknown",
-                "search_type": _kb_search_type,
-            },
-        )
-
-        try:
-            with start_span(
-                "kb.search",
-                resource=self.name or "unknown",
-                tags={"search_type": _kb_search_type, "kb.name": self.name or "unknown"},
-            ) as _kb_span:
-                orchestrator = SearchOrchestrator(self)
-                response = await orchestrator.search(params)
-                final_documents = response.results
-                if principal is not None:
-                    final_documents = [
-                        doc
-                        for doc in final_documents
-                        if runtime_managed_file_is_enabled(
-                            principal,
-                            kb_id=str(self.id),
-                            document_id=str(
-                                doc.metadata.get("document_id") or doc.metadata.get("source_file") or doc.id
-                            ),
-                            resource_name=str(
-                                doc.metadata.get("filename")
-                                or doc.metadata.get("source_file")
-                                or doc.metadata.get("document_id")
-                                or doc.id
-                            ),
-                        )
-                    ]
-
-                search_type = cast(SearchType, params.search_type).value
-                if params.enable_mmr and search_type == "semantic" and final_documents:
-                    # Reuse the embedding from the search executor instead of re-embedding
-                    query_embedding = response.query_embedding or await self.embedder.embed_query(query)
-                    if not query_embedding:
-                        raise SearchError(
-                            message="MMR reranking requires a non-empty query embedding",
-                            query=query,
-                            search_type="semantic",
-                            kb_name=self.name,
-                            retryable=False,
-                        )
-                    try:
-                        await self._attach_stored_embeddings(final_documents)
-                        document_score_tuples = []
-                        for doc in final_documents:
-                            score = doc.metadata.get("score")
-                            if score is None:
-                                raise ValueError(f"Document missing 'score' in metadata. Doc ID: {doc.id}")
-                            document_score_tuples.append((doc, score))
-
-                        # Stored vectors are storage-width, so the query is compared at that width.
-                        mmr_results = await apply_maximal_marginal_relevance(
-                            document_score_tuples,
-                            pad_to_storage_dimension(query_embedding, native_dimension=len(query_embedding)),
-                            top_k=params.top_k,
-                            lambda_param=params.mmr_lambda,
-                        )
-                        final_documents = [doc for doc, _ in mmr_results]
-                    except Exception as e:  # noqa: BLE001
-                        raise SearchError(
-                            message=f"MMR reranking failed: {e}",
-                            query=query,
-                            search_type="semantic",
-                            kb_name=self.name,
-                            retryable=False,
-                        ) from e
-
-                final_documents = final_documents[:requested_top_k]
-
-                # Final stage: attach surrounding chunks to the surviving top
-                # results only, AFTER fusion/rerank/MMR, so neighbors never
-                # influence ranking. The returned list can exceed top_k by the
-                # attached neighbors.
-                if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
-                    from framework.knowledge.mixins.context_expansion import expand_final_results
-
-                    try:
-                        final_documents = await expand_final_results(
-                            final_documents,
-                            params.neighboring_chunks_count,
-                            self.vector_db,
-                        )
-                    except Exception as e:  # noqa: BLE001
-                        raise SearchError(
-                            message=f"Neighboring chunk expansion failed: {e}",
-                            query=query,
-                            search_type=search_type,
-                            kb_name=self.name,
-                            retryable=False,
-                        ) from e
-                for doc in final_documents:
-                    doc.metadata.pop("embedding", None)
-
-                _kb_search_duration = time.perf_counter() - _kb_search_start
-                try:
-                    _kb_span.set_tag("kb.results_count", len(final_documents))
-                    _kb_span.set_metric("kb.search_duration_seconds", _kb_search_duration)
-                except Exception:  # noqa: BLE001 — observability tagging, non-critical
-                    pass
-                try:
-                    _kb_m = MetricsClient.get()
-                    _kb_tags = [f"kb:{self.name}"]
-                    _kb_m.histogram("kb.search_duration_seconds", _kb_search_duration, tags=_kb_tags)
-                    _kb_m.histogram("kb.results_count", float(len(final_documents)), tags=_kb_tags)
-                except Exception:  # noqa: BLE001 — observability metrics, non-critical
-                    pass
-
-            # Annotate and close the LLMObs retrieval span
-            if _kb_llmobs_handle is not None:
-                with contextlib.suppress(ValueError, TypeError, RuntimeError):
-                    annotate_llmobs_span(
-                        span=_kb_llmobs_handle.span,
-                        output_data=[
-                            {
-                                "id": getattr(doc, "id", None),
-                                "name": getattr(doc, "name", None)
-                                or (doc.metadata.get("title") if doc.metadata else None),
-                                "score": doc.metadata.get("score") if doc.metadata else None,
-                                "text": ((doc.content[:500] + "...") if len(doc.content) > 500 else doc.content)
-                                if doc.content
-                                else None,
-                            }
-                            for doc in final_documents[:10]
-                        ],
-                        metrics={"duration_seconds": _kb_search_duration, "results_count": float(len(final_documents))},
-                        tags={
-                            "kb.name": self.name or "unknown",
-                            "search_type": _kb_search_type,
-                            "results_count": str(len(final_documents)),
-                        },
-                    )
-            return final_documents
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — keep search errors visible after recording telemetry
-            if _kb_llmobs_handle is not None:
-                mark_llmobs_span_error(
-                    span=_kb_llmobs_handle.span,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                )
-            raise
-        finally:
-            if _kb_llmobs_handle is not None:
-                with contextlib.suppress(Exception):
-                    _kb_llmobs_handle.close()
 
     def __str__(self) -> str:
         """String representation of the knowledge base."""

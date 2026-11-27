@@ -9,12 +9,9 @@ import uuid
 import asyncpg
 import pytest
 
-from framework.knowledge.search_models import SearchParams
-from framework.knowledge.search_orchestrator import SearchExecutor
 from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
-from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
 
@@ -155,10 +152,6 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
 
         monkeypatch.setattr(pgvector_db, "tenant_asyncpg_connection", acquire)
         db = PGVectorDB(kb_id=kb_id)
-        kb = make_knowledge_base(name="Metadata sample", description="Public fixture")
-        kb._id = kb_id
-        kb._initialized = True
-        kb._vector_db = db
         denied = [
             "denied-doc",
             "private.pdf",
@@ -183,23 +176,30 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
             assert len(reads) == 2
             assert total == count
         else:
-            request = SearchParams(
-                query="Equal text",
-                top_k=count,
-                similarity_threshold=0.1,
+            ranked_lists = await pgvector_db.search_chunks(
+                [
+                    pgvector_db.ChunkSearchTarget(
+                        kb_id=kb_id,
+                        embedding_space="test-model",
+                        query_embeddings=([1.0, 0.0, 0.0],),
+                        vector_fields=(),
+                        title_alpha=0.0,
+                        field_alphas={},
+                        denied_resource_ids=tuple(denied),
+                    )
+                ],
+                queries=["Equal text"],
                 search_type=read_kind,
-                denied_resource_ids=denied,
+                alpha=0.5,
+                limit=count,
+                threshold=0.1,
                 metadata_filters={"approved": False, "amount": 0},
             )
-            results = await SearchExecutor(kb)._execute_single_search(
-                query=request.query,
-                query_embedding=[1.0, 0.0, 0.0],
-                top_k=count,
-                search_type=request.search_type,
-                request=request,
-            )
-            docs = [doc for doc, _score in results]
-            assert len(reads) == {"keyword": 1, "semantic": 1, "hybrid": 2}[read_kind]
+            assert len(reads) == 1
+            for _branch, results in ranked_lists:
+                docs = [doc for doc, _score in results][:count]
+                assert len(docs) == count
+                assert {doc.id for doc in docs} == {str(uuid.UUID(int=i + 10)) for i in range(count)}
         assert len(docs) == count
         assert {doc.id for doc in docs} == {str(uuid.UUID(int=i + 10)) for i in range(count)}
         assert all(doc.metadata["approved"] is False and type(doc.metadata["amount"]) is int for doc in docs)

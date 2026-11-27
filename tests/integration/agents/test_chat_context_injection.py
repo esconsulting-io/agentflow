@@ -1285,45 +1285,54 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
 @pytest.mark.parametrize("has_hits", [False, True])
 async def test_partial_kb_search_failure_reaches_chat_and_delegated_prompts(monkeypatch, has_hits):
     """A failed KB stays visible even when another KB succeeds with zero hits."""
-    from types import SimpleNamespace
     from uuid import uuid4
 
     from app.endpoints import execution as exec_mod
     from framework.execution.runtime_context import RuntimeContext
-    from framework.knowledge import automatic_search, delegated_retrieval
+    from framework.knowledge import automatic_search, delegated_retrieval, multi_kb_search
     from framework.knowledge.base import Document
+    from framework.knowledge.knowledge_base import KnowledgeBase
     from framework.models.kb_retrieval_options import KBRetrievalOptions
+    from tests.fixtures.knowledge_bases import make_knowledge_base
 
     healthy_id, failed_id = str(uuid4()), str(uuid4())
 
-    async def healthy_search(**_kwargs):
-        if not has_hits:
-            return []
-        return [
-            Document(
-                id=str(uuid4()),
-                content="Cancellation needs thirty days notice.",
-                metadata={
-                    "document_id": str(uuid4()),
-                    "chunk_index": 0,
-                    "source_file": "terms.pdf",
-                },
-            )
-        ]
+    class _Embedder:
+        def __init__(self, failure: Exception | None) -> None:
+            self.failure = failure
 
-    async def failed_search(**_kwargs):
-        raise RuntimeError("Search backend unavailable")
+        async def prepare_model(self, _tenant_id: str | None) -> str:
+            if self.failure is not None:
+                raise self.failure
+            return "openai/text-embedding-3-small"
+
+        async def embed_queries(self, queries: list[str]) -> list[list[float]]:
+            return [[1.0, 0.0] for _query in queries]
+
+    def _kb(kb_id: str, name: str, failure: Exception | None) -> KnowledgeBase:
+        kb = make_knowledge_base(name=name, description="test", kb_id=kb_id)
+        kb._initialized = True
+        kb._embedder = _Embedder(failure)
+        return kb
+
+    async def healthy_chunks(targets, **_kwargs):
+        assert [target.kb_id for target in targets] == [healthy_id]
+        if not has_hits:
+            return [("semantic", []), ("keyword", [])]
+        hit = Document(
+            id=str(uuid4()),
+            content="Cancellation needs thirty days notice.",
+            metadata={"kb_id": healthy_id, "document_id": str(uuid4()), "chunk_index": 0, "source_file": "terms.pdf"},
+        )
+        return [("semantic", [(hit, 0.9)]), ("keyword", [])]
 
     kbs = [
-        SimpleNamespace(
-            id=healthy_id, name="Contract terms", source_type="file", _initialized=True, search=healthy_search
-        ),
-        SimpleNamespace(
-            id=failed_id, name="Cancellation exceptions", source_type="file", _initialized=True, search=failed_search
-        ),
+        _kb(healthy_id, "Contract terms", None),
+        _kb(failed_id, "Cancellation exceptions", RuntimeError("Search backend unavailable")),
     ]
-    # Keep the real automatic search and fan-out; isolate only catalog loading
-    # and each KB's backend search, where the partial failure originates.
+    monkeypatch.setattr(multi_kb_search, "search_chunks", healthy_chunks)
+    # Keep the real automatic search; isolate only catalog loading, the embedding
+    # provider (where the failed KB's error originates) and the storage statement.
     monkeypatch.setattr(automatic_search, "list_agent_knowledge_base_records", AsyncMock(return_value=kbs))
     monkeypatch.setattr(automatic_search, "resolve_knowledge_base_records", AsyncMock(return_value=(kbs, [])))
     monkeypatch.setattr(delegated_retrieval, "readable_run_knowledge_bases", AsyncMock(return_value=kbs))

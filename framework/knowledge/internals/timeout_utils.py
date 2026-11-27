@@ -1,4 +1,4 @@
-"""Timeout budget of the retrieval tool, which fails loudly with ``TimeoutError`` instead of hanging."""
+"""The one timeout budget of a knowledge-base search, which fails loudly with ``TimeoutError`` instead of hanging."""
 
 from dataclasses import dataclass
 
@@ -8,9 +8,8 @@ class TimeoutConfig:
     """Timeout configuration for search operations.
 
     ``search_timeout`` of ``None`` resolves from the search-defaults YAML
-    (``retrieval_tool_timeout``), which sits above the ladder's per-KB budget
-    so slow stages fail at their own layer with a specific error instead of
-    tripping this generic outer timeout first.
+    (``retrieval_tool_timeout``). The retrieval tool and the search endpoints
+    each bound a whole search with it; the search itself has no inner budgets.
     """
 
     search_timeout: float | None = None

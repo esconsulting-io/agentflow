@@ -9,7 +9,7 @@ import pytest
 
 from framework.knowledge.base import Document
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-from tests.fixtures.vector_store import new_knowledge_base_id
+from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
 
 pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
 
@@ -56,7 +56,8 @@ async def test_semantic_search_applies_json_dsl_filters_before_ranking(processin
         s3_key=f"knowledge_bases/{database.kb_id}/filter-fixture.txt",
     )
 
-    date_filtered = await database.search(
+    date_filtered = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(10),
         top_k=5,
         threshold=-1.0,
@@ -71,7 +72,8 @@ async def test_semantic_search_applies_json_dsl_filters_before_ranking(processin
     )
     assert [document.content for document, _score in date_filtered] == [documents[0].content]
 
-    sibling_filtered = await database.search(
+    sibling_filtered = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(11),
         top_k=5,
         threshold=-1.0,
@@ -84,7 +86,8 @@ async def test_semantic_search_applies_json_dsl_filters_before_ranking(processin
     )
     assert [document.content for document, _score in sibling_filtered] == [documents[1].content]
 
-    source_filtered = await database.search(
+    source_filtered = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(12),
         top_k=5,
         threshold=-1.0,
@@ -113,7 +116,8 @@ async def test_keyword_search_accepts_punctuation_in_metadata_keys(processing_te
         s3_key=f"knowledge_bases/{database.kb_id}/punctuated-metadata-fixture.txt",
     )
 
-    results = await database.search(
+    results = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(31),
         top_k=5,
         threshold=-1.0,
@@ -163,7 +167,8 @@ async def test_semantic_search_filters_flat_metadata_and_reads_custom_as_an_ordi
         s3_key=f"knowledge_bases/{database.kb_id}/custom-metadata-fixture.txt",
     )
 
-    results = await database.search(
+    results = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(20),
         top_k=5,
         threshold=-1.0,
@@ -175,7 +180,8 @@ async def test_semantic_search_filters_flat_metadata_and_reads_custom_as_an_ordi
     assert [document.content for document, _score in results] == [platform_content]
     assert results[0][0].metadata["team"] == "platform"
 
-    existing = await database.search(
+    existing = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(20),
         top_k=5,
         threshold=-1.0,
@@ -185,7 +191,8 @@ async def test_semantic_search_filters_flat_metadata_and_reads_custom_as_an_ordi
     )
     assert {document.content for document, _score in existing} == {platform_content, sales_content}
 
-    missing = await database.search(
+    missing = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(20),
         top_k=5,
         threshold=-1.0,
@@ -195,7 +202,8 @@ async def test_semantic_search_filters_flat_metadata_and_reads_custom_as_an_ordi
     )
     assert {document.content for document, _score in missing} == {unlabeled_content, nested_content}
 
-    negated_existing = await database.search(
+    negated_existing = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(20),
         top_k=5,
         threshold=-1.0,
@@ -205,7 +213,8 @@ async def test_semantic_search_filters_flat_metadata_and_reads_custom_as_an_ordi
     )
     assert {document.content for document, _score in negated_existing} == {unlabeled_content, nested_content}
 
-    nested = await database.search(
+    nested = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(20),
         top_k=5,
         threshold=-1.0,
@@ -244,7 +253,8 @@ async def test_custom_metadata_values_never_project_nested_keys(processing_tenan
         s3_key=f"knowledge_bases/{database.kb_id}/non-object-custom-fixture.txt",
     )
 
-    existing = await database.search(
+    existing = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(40),
         top_k=5,
         threshold=-1.0,
@@ -252,7 +262,8 @@ async def test_custom_metadata_values_never_project_nested_keys(processing_tenan
         search_type="semantic",
         metadata_filters={"team": {"$exists": True}},
     )
-    missing = await database.search(
+    missing = await ranked_chunks(
+        database,
         query_embedding=_unit_vector(40),
         top_k=5,
         threshold=-1.0,
@@ -301,7 +312,8 @@ async def test_filters_preserve_scalar_types_and_bind_arbitrary_keys(processing_
         ({injected_key: "match"}, [documents[0].content]),
         ({"$not": {injected_key: {"$exists": True}}}, [documents[2].content]),
     ]:
-        results = await database.search(
+        results = await ranked_chunks(
+            database,
             query_embedding=_unit_vector(60),
             top_k=5,
             threshold=-1.0,

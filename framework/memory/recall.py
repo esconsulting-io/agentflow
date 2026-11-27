@@ -9,7 +9,7 @@ Archival recall blends two branches over the ``memories`` table (their SQL lives
 * a **keyword** branch — ``ts_rank`` FTS scoring.
 
 Both branches are wrapped as lightweight ``Document``s and combined with the
-shared :class:`ReciprocalRankFusion` used by the knowledge base, so memory
+shared ``reciprocal_rank_fusion`` used by the knowledge base, so memory
 reuses one fusion implementation instead of forking it. The empty-query "return
 all" view skips the semantic branch and uses the keyword branch's deterministic
 scope-then-recency ordering alone.
@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 
-# NOTE: the knowledge-base ``Document`` / ``ReciprocalRankFusion`` imports are
+# NOTE: the knowledge-base ``Document`` / ``reciprocal_rank_fusion`` imports are
 # deferred into ``fuse_archival_matches`` on purpose. This module is imported by
 # the database layer (``framework.database._memory_mixin``) during connection
 # bootstrap; keeping it free of top-level KB imports avoids coupling that
@@ -140,7 +140,7 @@ def fuse_archival_matches(
     per-branch relevance score. The result is truncated to ``limit``.
     """
     from framework.knowledge.base import Document
-    from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
+    from framework.knowledge.mixins.result_fusion import reciprocal_rank_fusion
 
     matches_by_id: dict[str, MemoryRecallMatch] = {}
 
@@ -151,6 +151,8 @@ def fuse_archival_matches(
             wrapped.append((Document(id=match.id, content=match.content), match.score))
         return wrapped
 
-    fused = ReciprocalRankFusion().fuse(_wrap(semantic_matches), _wrap(keyword_matches))
+    fused = reciprocal_rank_fusion(
+        [("semantic", 1.0, _wrap(semantic_matches)), ("keyword", 1.0, _wrap(keyword_matches))]
+    )
 
     return [replace(matches_by_id[document.id], score=float(rrf_score)) for document, rrf_score in fused[:limit]]

@@ -279,9 +279,8 @@ MUTATIONS: tuple[Mutation, ...] = (
         "M55-kb-search-funding-context",
         "app/endpoints/knowledge_bases/search.py",
         "with budget_context_scope(current_user.runtime_budget_context):\n"
-        "            search_results = await kb.search(query=params.query, params=params)",
-        "with budget_context_scope(None):\n"
-        "            search_results = await kb.search(query=params.query, params=params)",
+        "            async with asyncio.timeout(TimeoutConfig().get_timeout(1)):",
+        "with budget_context_scope(None):\n            async with asyncio.timeout(TimeoutConfig().get_timeout(1)):",
         "Search Preview embeds queries against the generic auth funder rather than the verified selected funder.",
         ("tests/unit/endpoints/test_kb_search_budget_context.py",),
     ),
@@ -289,8 +288,9 @@ MUTATIONS: tuple[Mutation, ...] = (
         "M56-multi-kb-search-funding-context",
         "app/endpoints/knowledge_bases/search.py",
         "with budget_context_scope(current_user.runtime_budget_context):\n"
-        "            result = await search_multiple_kbs(",
-        "with budget_context_scope(None):\n            result = await search_multiple_kbs(",
+        "            async with asyncio.timeout(TimeoutConfig().get_timeout(len(knowledge_bases))):",
+        "with budget_context_scope(None):\n"
+        "            async with asyncio.timeout(TimeoutConfig().get_timeout(len(knowledge_bases))):",
         "Concurrent multi-KB search loses the resolved funding identity at its embedding and rewrite boundary.",
         ("tests/unit/endpoints/test_kb_search_budget_context.py",),
     ),

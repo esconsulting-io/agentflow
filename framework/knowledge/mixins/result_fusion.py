@@ -1,338 +1,118 @@
-"""Reciprocal Rank Fusion (RRF) for combining semantic and lexical results."""
+"""Reciprocal Rank Fusion of ranked lists and Maximal Marginal Relevance selection."""
 
 from collections import defaultdict
-from typing import Any
+from collections.abc import Hashable, Mapping, Sequence
 
 import numpy as np
 
 from framework.knowledge.base import Document
 from framework.knowledge.search_config import get_fusion_config
-from framework.logging.enhanced_logger import get_logger
-
-logger = get_logger()
 
 
-async def apply_maximal_marginal_relevance(
-    results: list[tuple[Document, float]],
-    query_embedding: list[float],
-    lambda_param: float = 0.5,
-    top_k: int | None = None,
-) -> list[tuple[Document, float]]:
-    """
-    Apply MMR to balance relevance and diversity.
-    lambda_param: 1.0 = all relevance, 0.0 = all diversity
-    """
-
-    def _strip_embeddings(items: list[tuple[Document, float]]) -> list[tuple[Document, float]]:
-        for doc, _score in items:
-            doc.metadata.pop("embedding", None)
-        return items
-
-    if not results or len(results) <= 1:
-        return _strip_embeddings(results[:top_k] if top_k else results)
-
-    docs = [doc for doc, _ in results]
-    embedding_dim = len(query_embedding)
-
-    # Build doc embeddings, preferring cached embeddings from metadata
-    doc_embeddings = []
-    for doc in docs:
-        cached_embedding = doc.metadata.get("embedding")
-        if cached_embedding and len(cached_embedding) == embedding_dim:
-            doc_embeddings.append(cached_embedding)
-        else:
-            doc_embeddings.append(None)
-
-    query_emb = np.array(query_embedding)
-    query_norm = np.linalg.norm(query_emb)
-    if query_norm == 0:
-        return _strip_embeddings(results[:top_k] if top_k else results)
-
-    selected_docs = []
-    remaining_indices = list(range(len(results)))
-    mmr_scores = []
-
-    while remaining_indices and (top_k is None or len(selected_docs) < top_k):
-        best_score = -float("inf")
-        best_idx = None
-
-        for idx in remaining_indices:
-            # Docs without an embedding cannot be scored. A 0.0 sentinel would
-            # outrank genuinely-scored docs whose MMR score goes negative under
-            # low lambda, so exclude them from selection entirely; they are
-            # appended after all scored docs below (original order preserved).
-            if doc_embeddings[idx] is None:
-                continue
-            doc_emb = np.array(doc_embeddings[idx])
-            doc_norm = np.linalg.norm(doc_emb)
-            relevance = 0.0 if doc_norm == 0 else float(np.dot(query_emb, doc_emb) / (query_norm * doc_norm))
-
-            # ``selected_docs`` only ever holds embedded docs (un-embeddable
-            # ones are never selected), so every entry has an embedding here.
-            max_similarity = 0.0
-            for s in selected_docs:
-                s_emb = np.array(doc_embeddings[s])
-                s_norm = np.linalg.norm(s_emb)
-                if doc_norm > 0 and s_norm > 0:
-                    sim = float(np.dot(doc_emb, s_emb) / (doc_norm * s_norm))
-                    if sim > max_similarity:
-                        max_similarity = sim
-
-            mmr_score = lambda_param * relevance - (1 - lambda_param) * max_similarity
-
-            if mmr_score > best_score:
-                best_score = mmr_score
-                best_idx = idx
-
-        if best_idx is None:
-            # Only un-embeddable docs remain; stop scoring and let them fall
-            # through to the tail-append below.
-            break
-        selected_docs.append(best_idx)
-        remaining_indices.remove(best_idx)
-        mmr_scores.append(best_score)
-
-    mmr_results = []
-    for i, doc_idx in enumerate(selected_docs):
-        doc, original_score = results[doc_idx]
-        doc.metadata.pop("embedding", None)
-        doc.metadata = {
-            **doc.metadata,
-            "mmr_score": float(mmr_scores[i]),
-            "mmr_lambda": lambda_param,
-            "original_score": original_score,
-        }
-        mmr_results.append((doc, mmr_scores[i]))
-
-    # Append un-embeddable docs (in original order) after all genuinely-scored
-    # docs, up to top_k. They carry no MMR score, so they rank last by their
-    # original relevance score.
-    if top_k is None or len(mmr_results) < top_k:
-        for idx in remaining_indices:
-            if doc_embeddings[idx] is not None:
-                continue
-            doc, original_score = results[idx]
-            doc.metadata.pop("embedding", None)
-            doc.metadata = {**doc.metadata, "mmr_lambda": lambda_param, "original_score": original_score}
-            mmr_results.append((doc, original_score))
-            if top_k is not None and len(mmr_results) >= top_k:
-                break
-
-    return mmr_results
-
-
-class ReciprocalRankFusion:
-    """RRF: RRF_score = sum(1 / (k + rank_i))"""
-
-    def __init__(self, k: int | None = None):
-        fusion_config = get_fusion_config("reciprocal_rank_fusion")
-        self.k = k if k is not None else fusion_config.k_parameter
-
-    def fuse(
-        self,
-        semantic_results: list[tuple[Document, float]],
-        keyword_results: list[tuple[Document, float]],
-        *,
-        alpha: float | None = None,
-        rrf_k: int | None = None,
-    ) -> list[tuple[Document, float]]:
-        """Fuse two ranked lists; each document's ``source`` names the lists that contributed to its score.
-
-        ``rrf_k`` overrides the configured k for this call (``SearchParams``
-        validates request values). ``alpha`` is the semantic/keyword balance
-        (0=keyword, 1=semantic); ``None`` means unweighted RRF, and a list
-        whose weight is zero contributes nothing.
-        """
-        doc_map: dict[str, Document] = {}
-        rrf_scores: dict[str, float] = defaultdict(float)
-        source_info: dict[str, list[str]] = defaultdict(list)
-
-        local_k = self.k if rrf_k is None else rrf_k
-
-        if alpha is None:
-            semantic_w = keyword_w = 1.0
-        else:
-            alpha = float(alpha)
-            if not 0.0 <= alpha <= 1.0:
-                raise ValueError(f"alpha must be between 0.0 and 1.0, got {alpha}")
-            semantic_w, keyword_w = alpha, 1.0 - alpha
-
-        # Collect per-source scores for metadata
-        semantic_scores: dict[str, dict[str, Any]] = {}
-        keyword_scores: dict[str, dict[str, Any]] = {}
-        seen_semantic: set[str] = set()
-        seen_keyword: set[str] = set()
-
-        if semantic_w > 0.0:
-            semantic_rank = 0
-            for doc, _score in semantic_results:
-                doc_id = doc.id
-                if doc_id in seen_semantic:
-                    continue
-                seen_semantic.add(doc_id)
-                semantic_rank += 1
-                if doc_id not in doc_map:
-                    doc_map[doc_id] = doc
-                semantic_scores[doc_id] = {k: v for k, v in doc.metadata.items() if "semantic" in k.lower()}
-                rrf_scores[doc_id] += semantic_w * (1.0 / (local_k + semantic_rank))
-                source_info[doc_id].append("semantic")
-
-        if keyword_w > 0.0:
-            keyword_rank = 0
-            for doc, _score in keyword_results:
-                doc_id = doc.id
-                if doc_id in seen_keyword:
-                    continue
-                seen_keyword.add(doc_id)
-                keyword_rank += 1
-                if doc_id not in doc_map:
-                    doc_map[doc_id] = doc
-                keyword_scores[doc_id] = {
-                    k: v
-                    for k, v in doc.metadata.items()
-                    if "fts_rank" in k.lower() or "lexical_rank" in k.lower() or "keyword" in k.lower()
-                }
-                rrf_scores[doc_id] += keyword_w * (1.0 / (local_k + keyword_rank))
-                source_info[doc_id].append("keyword")
-
-        fused_results = []
-        for doc_id, rrf_score in rrf_scores.items():
-            doc = doc_map[doc_id]
-            sources = source_info[doc_id]
-            source = "both" if len(sources) > 1 else sources[0]
-
-            doc.metadata = {
-                **doc.metadata,
-                **semantic_scores.get(doc_id, {}),
-                **keyword_scores.get(doc_id, {}),
-                "rrf_score": rrf_score,
-                "fusion_sources": sources,
-                "source": source,
-            }
-            fused_results.append((doc, rrf_score))
-
-        # Deterministic sort: score desc, document id asc
-        fused_results.sort(key=lambda x: (-float(x[1] or 0.0), x[0].id))
-        return fused_results
-
-
-def fuse_cross_kb_results(
-    per_kb_results: list[tuple[str, list[Document]]],
+def reciprocal_rank_fusion(
+    ranked_lists: Sequence[tuple[str, float, Sequence[tuple[Document, float]]]],
+    *,
     k: int | None = None,
-) -> list[Document]:
+) -> list[tuple[Document, float]]:
+    """Fuse ``(name, weight, results)`` ranked lists into one list by weighted RRF.
+
+    Each document scores ``Σ weight / (k + rank)`` over the lists that hold it, where ``rank`` is its 1-based
+    position in that list and ``k`` defaults to the configured ``reciprocal_rank_fusion`` constant. A list with
+    zero weight contributes nothing. Documents are identified by ``Document.id``; the first occurrence supplies
+    the document and later occurrences only add metadata keys it lacks. Each fused document carries
+    ``rrf_score``, ``fusion_sources`` (the names of the lists that held it, in first-seen order) and ``source``
+    (that name, or ``"both"`` when more than one name contributed). Sorted by score descending then id.
     """
-    Fuse results from multiple knowledge bases by per-KB rank (RRF).
-
-    There is no commensurate way to compare raw relevance scores across
-    heterogeneous KBs: cosine ``semantic_score`` and ``ts_rank_cd``
-    ``ts_rank_score`` live on different scales, and re-sorting on them also
-    discards each KB's upstream ordering. Instead, each KB's list arrives in
-    its final intended order (post-rerank and, for semantic-only searches,
-    post-MMR — see ``KnowledgeBase.search``) and is fused with Reciprocal Rank Fusion::
-
-        score = Σ_kb 1 / (k + rank_in_that_kb)
-
-    ``k`` is the same RRF constant used for within-KB fusion
-    (``ReciprocalRankFusion().k``) — one source of truth.
-
-    Repeated hits are deduplicated only by stored ``Document.id``. Distinct
-    rows retain their evidence even when text or document metadata matches.
-    The best-RRF-positioned instance is kept and KB provenance is unioned into
-    ``fusion_sources``. A single KB through this path is an order-preserving
-    no-op (one rank list → RRF is strictly monotonic in rank).
-
-    Args:
-        per_kb_results: List of (kb_name, documents) tuples, each list already
-            in that KB's final order.
-
-    Returns:
-        Rank-fused list of Documents with ``rrf_score`` and unioned
-        ``fusion_sources`` in metadata.
-    """
-    rrf = ReciprocalRankFusion(k=k)
-    k = rrf.k
-
-    rrf_scores: dict[str, float] = defaultdict(float)
-    chosen_doc: dict[str, Document] = {}
-    chosen_rank: dict[str, int] = {}
-    chosen_kb: dict[str, str] = {}
-    source_kbs: dict[str, list[str]] = defaultdict(list)
-
-    for kb_name, docs in per_kb_results:
-        seen_in_kb: set[str] = set()
-        kb_rank = 0
-        for doc in docs:
-            key = doc.id
-            if key in seen_in_kb:
+    local_k = get_fusion_config("reciprocal_rank_fusion").k_parameter if k is None else k
+    documents: dict[str, Document] = {}
+    scores: dict[str, float] = defaultdict(float)
+    sources: dict[str, list[str]] = defaultdict(list)
+    for name, weight, results in ranked_lists:
+        if weight <= 0.0:
+            continue
+        seen: set[str] = set()
+        for doc, _score in results:
+            if doc.id in seen:
                 continue
-            seen_in_kb.add(key)
-            kb_rank += 1
-            rrf_scores[key] += 1.0 / (k + kb_rank)
-            if kb_name not in source_kbs[key]:
-                source_kbs[key].append(kb_name)
-            # Keep the instance with the strongest single-KB rank (smallest
-            # rank). RRF score is the sum across KBs; the kept Document is
-            # the best-positioned occurrence so its content/metadata is the
-            # one most relevant to the query.
-            if key not in chosen_doc or kb_rank < chosen_rank[key]:
-                chosen_doc[key] = doc
-                chosen_rank[key] = kb_rank
-                chosen_kb[key] = kb_name
+            seen.add(doc.id)
+            scores[doc.id] += weight / (local_k + len(seen))
+            if doc.id in documents:
+                documents[doc.id].metadata = {**doc.metadata, **documents[doc.id].metadata}
+            else:
+                documents[doc.id] = doc
+            if name not in sources[doc.id]:
+                sources[doc.id].append(name)
 
-    fused: list[Document] = []
-    for key, score in rrf_scores.items():
-        doc = chosen_doc[key]
-        sources = source_kbs[key]
+    fused = []
+    for doc_id, score in scores.items():
+        doc = documents[doc_id]
+        names = sources[doc_id]
         doc.metadata = {
             **doc.metadata,
-            "score": score,
             "rrf_score": score,
-            "fusion_sources": sources,
-            "kb_name": chosen_kb[key],
+            "fusion_sources": names,
+            "source": "both" if len(names) > 1 else names[0],
         }
-        fused.append(doc)
-
-    # Deterministic tie-break: RRF score desc, then stored chunk ID asc.
-    fused.sort(key=lambda d: (-float(d.metadata.get("rrf_score", 0.0)), d.id))
+        fused.append((doc, score))
+    fused.sort(key=lambda item: (-item[1], item[0].id))
     return fused
 
 
-def fuse_multi_query_results(
-    query_groups: dict[str, list[tuple[Document, float]]],
-    k: int,
-) -> list[tuple[Document, float]]:
+def maximal_marginal_relevance(
+    candidates: Sequence[tuple[Document, float]],
+    embeddings: Mapping[str, list[float]],
+    embedding_spaces: Mapping[str, Hashable],
+    *,
+    lambda_param: float,
+    top_k: int,
+) -> list[Document]:
+    """Select up to ``top_k`` of ``(document, relevance)`` candidates, trading relevance for diversity.
+
+    Each step picks the candidate maximizing ``λ·relevance − (1−λ)·max_similarity``, where ``max_similarity`` is
+    the highest cosine between its stored vector (``embeddings``) and an already selected candidate's. Vectors of
+    different ``embedding_spaces`` (models) are not comparable, so similarity is measured only within one space.
+    Candidates without a stored vector are never scored; they follow the scored ones in their original order.
     """
-    Apply RRF fusion across results from multiple query variants.
+    vectors = {doc.id: np.array(embeddings[doc.id]) for doc, _ in candidates if doc.id in embeddings}
 
-    Args:
-        query_groups: Dict mapping query strings to their (doc, score) results
-        k: RRF k parameter
+    def cosine(left: str, right: str) -> float:
+        norm = float(np.linalg.norm(vectors[left]) * np.linalg.norm(vectors[right]))
+        return 0.0 if norm == 0.0 else float(np.dot(vectors[left], vectors[right]) / norm)
 
-    Returns:
-        Fused list of (document, rrf_score) tuples
-    """
-    rrf = ReciprocalRankFusion(k=k)
-
-    doc_map: dict[str, Document] = {}
-    rrf_scores: dict[str, float] = defaultdict(float)
-
-    for query_results in query_groups.values():
-        sorted_results = sorted(
-            query_results,
-            key=lambda x: (-float(x[1] or 0.0), x[0].id),
+    def mmr_score(doc: Document, relevance: float, selected: list[tuple[Document, float]]) -> float:
+        max_similarity = max(
+            (
+                cosine(doc.id, chosen.id)
+                for chosen, _ in selected
+                if embedding_spaces[chosen.id] == embedding_spaces[doc.id]
+            ),
+            default=0.0,
         )
-        seen_in_query: set[str] = set()
-        query_rank = 0
-        for doc, _score in sorted_results:
-            doc_id = doc.id
-            if doc_id in seen_in_query:
-                continue
-            seen_in_query.add(doc_id)
-            query_rank += 1
-            if doc_id not in doc_map:
-                doc_map[doc_id] = doc
-            rrf_scores[doc_id] += 1.0 / (rrf.k + query_rank)
+        return lambda_param * relevance - (1 - lambda_param) * max_similarity
 
-    fused_results = [(doc_map[doc_id], score) for doc_id, score in rrf_scores.items()]
-    fused_results.sort(key=lambda x: (-float(x[1] or 0.0), x[0].id))
-    return fused_results
+    selected: list[tuple[Document, float]] = []
+    remaining = [(doc, relevance) for doc, relevance in candidates if doc.id in vectors]
+    while remaining and len(selected) < top_k:
+        scored = [
+            (mmr_score(doc, relevance, selected), position) for position, (doc, relevance) in enumerate(remaining)
+        ]
+        best_score, best_position = max(scored, key=lambda item: (item[0], -item[1]))
+        selected.append((remaining.pop(best_position)[0], best_score))
+
+    relevance_by_id = {doc.id: relevance for doc, relevance in candidates}
+    chosen = []
+    for doc, score in selected:
+        doc.metadata = {
+            **doc.metadata,
+            "mmr_score": float(score),
+            "mmr_lambda": lambda_param,
+            "original_score": relevance_by_id[doc.id],
+        }
+        chosen.append(doc)
+    for doc, relevance in candidates:
+        if len(chosen) >= top_k:
+            break
+        if doc.id not in vectors:
+            doc.metadata = {**doc.metadata, "mmr_lambda": lambda_param, "original_score": relevance}
+            chosen.append(doc)
+    return chosen

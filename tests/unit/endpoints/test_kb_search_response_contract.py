@@ -61,7 +61,7 @@ def test_search_response_model_validates_single_and_multi_shapes() -> None:
             "fusion_method": "reciprocal_rank_fusion",
             "knowledge_bases_searched": ["Docs"],
             "errors": [],
-            "kb_timings": [{"kb_name": "Docs", "duration_ms": 1.2, "result_count": 1}],
+            "kb_timings": [{"kb_name": "Docs", "result_count": 1}],
             # Evidence-budget flag emitted by multi-KB fusion; the strict
             # model must accept it or every live multi-KB search 500s.
             "truncated": False,

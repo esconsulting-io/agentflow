@@ -1,6 +1,6 @@
 """Live retrieval-pipeline regressions: candidate pools, ranking, fusion, and final-stage neighbor expansion.
 
-These tests use real PostgreSQL/pgvector tables and the real KnowledgeBase
+These tests use real PostgreSQL/pgvector tables and the real knowledge-base
 search path. The deterministic local embedder and reranker only replace paid
 provider calls; they do not replace storage, search, result processing, MMR,
 or the reranker contract under test.
@@ -8,6 +8,7 @@ or the reranker contract under test.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import os
 import uuid
 
@@ -15,11 +16,13 @@ import pytest
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.context.tool_context import current_auth_principal
+from framework.knowledge import multi_kb_search
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
+from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -73,26 +76,9 @@ class _ReverseReranker:
         return reranked[:top_n] if top_n is not None else reranked
 
 
-class _FailingMMREmbeddingDatabase:
-    def __init__(self, database: PGVectorDB) -> None:
-        self.database = database
-
-    async def search(self, **kwargs):
-        return await self.database.search(**kwargs)
-
-    async def fetch_embeddings_by_ids(self, _ids: list[str]) -> dict[str, list[float]]:
-        raise RuntimeError("stored embedding service unavailable")
-
-
-class _FailingNeighborDatabase:
-    def __init__(self, database: PGVectorDB) -> None:
-        self.database = database
-
-    async def search(self, **kwargs):
-        return await self.database.search(**kwargs)
-
-    async def fetch_neighbor_chunks_batch(self, _requests):
-        raise RuntimeError("neighbor storage unavailable")
+async def _search(kb: KnowledgeBase, query: str, *, params: SearchParams) -> list[Document]:
+    search = await search_knowledge_bases([kb], replace(params, query=query), limit=params.top_k)
+    return search.documents
 
 
 async def _fresh_database(tenant: str) -> PGVectorDB:
@@ -200,7 +186,8 @@ async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k(
         kb._embedder = _DeterministicEmbedder(query_embedding)
         kb._initialized = True
 
-        results = await kb.search(
+        results = await _search(
+            kb,
             "topic",
             params=SearchParams(
                 top_k=2,
@@ -237,7 +224,8 @@ async def test_live_reranker_receives_the_full_candidate_pool(processing_tenant)
     kb._reranker = reranker
     kb._initialized = True
 
-    results = await kb.search(
+    results = await _search(
+        kb,
         "retrieval candidate",
         params=SearchParams(top_k=3, search_type="keyword", rerank=True, enable_mmr=False),
     )
@@ -269,7 +257,8 @@ async def test_live_reranker_preserves_candidates_for_semantic_mmr(processing_te
     kb._reranker = reranker
     kb._initialized = True
 
-    results = await kb.search(
+    results = await _search(
+        kb,
         "semantic candidate",
         params=SearchParams(top_k=5, search_type="semantic", rerank=True, similarity_threshold=0.0),
     )
@@ -331,42 +320,8 @@ async def test_live_multi_kb_neighbors_remain_with_each_distinct_source(processi
 
 
 @pytest.mark.asyncio
-async def test_live_multi_query_rrf_uses_the_request_rrf_k(processing_tenant) -> None:
-    database = await _fresh_database(processing_tenant)
-    query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
-    await _seed_document(
-        database,
-        document_id="alpha-document",
-        contents=["alpha result"],
-    )
-    await _seed_document(
-        database,
-        document_id="beta-document",
-        contents=["beta result"],
-    )
-    kb = make_knowledge_base(name="live-multi-query", description="test", source_paths=[], tenant="tenant-a")
-    kb._vector_db = database
-    kb._embedder = _DeterministicEmbedder(query_embedding)
-    kb._initialized = True
-
-    results = await kb.search(
-        "alpha",
-        params=SearchParams(
-            top_k=2,
-            search_type="keyword",
-            enable_mmr=False,
-            rrf_k=1,
-            precomputed_queries=["alpha", "beta"],
-            precomputed_primary_query="alpha",
-        ),
-    )
-
-    assert [document.metadata["score"] for document in results] == [0.5, 0.5]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("search_type", ["keyword", "hybrid"])
-async def test_live_cross_kb_rrf_preserves_distinct_stored_sources_and_request_k(
+async def test_live_multi_kb_rrf_preserves_distinct_stored_sources_and_request_k(
     processing_tenant, search_type: str
 ) -> None:
     database_a = await _fresh_database(processing_tenant)
@@ -397,7 +352,8 @@ async def test_live_cross_kb_rrf_preserves_distinct_stored_sources_and_request_k
         limit=2,
     )
 
-    assert [result["score"] for result in response["results"]] == [0.5, 0.5]
+    # The two identical chunks hold ranks 1 and 2 of every ranked list; rrf_k=1 scores them 1/2 and 1/3.
+    assert [result["score"] for result in response["results"]] == pytest.approx([1 / 2, 1 / 3])
     assert {result["chunk"]["id"] for result in response["results"]} == {
         f"{database.kb_id}:{uuid.uuid5(uuid.NAMESPACE_URL, f'{database.kb_id}/shared-policy.txt').hex}:0"
         for database in (database_a, database_b)
@@ -430,7 +386,8 @@ async def test_live_hybrid_alpha_boundaries_exclude_zero_weight_branches(
     kb._embedder = _DeterministicEmbedder(query_embedding)
     kb._initialized = True
 
-    results = await kb.search(
+    results = await _search(
+        kb,
         "alpha exact phrase",
         params=SearchParams(
             top_k=2,
@@ -457,19 +414,23 @@ async def test_live_explicit_rerank_fails_without_a_configured_reranker(processi
     kb._initialized = True
 
     with pytest.raises(SearchError, match="rerank=True requested"):
-        await kb.search(
+        await _search(
+            kb,
             "rerank contract",
             params=SearchParams(top_k=1, search_type="keyword", rerank=True, enable_mmr=False),
         )
     with pytest.raises(SearchError, match="rerank=True requested"):
-        await kb.search(
+        await _search(
+            kb,
             "no matching document",
             params=SearchParams(top_k=1, search_type="keyword", rerank=True, enable_mmr=False),
         )
 
 
 @pytest.mark.asyncio
-async def test_live_mmr_failure_is_not_replaced_with_unranked_results(processing_tenant) -> None:
+async def test_live_mmr_failure_is_not_replaced_with_unranked_results(
+    processing_tenant, monkeypatch: pytest.MonkeyPatch
+) -> None:
     database = await _fresh_database(processing_tenant)
     query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
     await _seed_document(
@@ -478,12 +439,18 @@ async def test_live_mmr_failure_is_not_replaced_with_unranked_results(processing
         contents=["semantic failure target"],
     )
     kb = make_knowledge_base(name="live-mmr-failure", description="test", source_paths=[], tenant="tenant-a")
-    kb._vector_db = _FailingMMREmbeddingDatabase(database)
+    kb._vector_db = database
     kb._embedder = _DeterministicEmbedder(query_embedding)
     kb._initialized = True
 
-    with pytest.raises(SearchError, match="MMR reranking failed"):
-        await kb.search(
+    async def unavailable_embeddings(_ids: list[str]) -> dict[str, list[float]]:
+        raise RuntimeError("stored embedding service unavailable")
+
+    monkeypatch.setattr(multi_kb_search, "fetch_chunk_embeddings", unavailable_embeddings)
+
+    with pytest.raises(RuntimeError, match="stored embedding service unavailable"):
+        await _search(
+            kb,
             "semantic failure",
             params=SearchParams(
                 top_k=1,
@@ -495,7 +462,9 @@ async def test_live_mmr_failure_is_not_replaced_with_unranked_results(processing
 
 
 @pytest.mark.asyncio
-async def test_live_neighbor_failure_is_not_replaced_with_unexpanded_results(processing_tenant) -> None:
+async def test_live_neighbor_failure_is_not_replaced_with_unexpanded_results(
+    processing_tenant, monkeypatch: pytest.MonkeyPatch
+) -> None:
     database = await _fresh_database(processing_tenant)
     await _seed_document(
         database,
@@ -503,11 +472,17 @@ async def test_live_neighbor_failure_is_not_replaced_with_unexpanded_results(pro
         contents=["neighbor failure target", "neighbor failure context"],
     )
     kb = make_knowledge_base(name="live-neighbor-failure", description="test", source_paths=[], tenant="tenant-a")
-    kb._vector_db = _FailingNeighborDatabase(database)
+    kb._vector_db = database
     kb._initialized = True
 
-    with pytest.raises(SearchError, match="Neighboring chunk expansion failed"):
-        await kb.search(
+    async def unavailable_neighbors(_requests):
+        raise RuntimeError("neighbor storage unavailable")
+
+    monkeypatch.setattr(pgvector_db, "fetch_neighbor_chunks_across_kbs", unavailable_neighbors)
+
+    with pytest.raises(RuntimeError, match="neighbor storage unavailable"):
+        await _search(
+            kb,
             "neighbor failure target",
             params=SearchParams(top_k=1, search_type="keyword", neighboring_chunks_count=1),
         )
@@ -528,7 +503,8 @@ async def test_live_neighbor_count_honors_the_api_bound_of_ten(processing_tenant
     kb._vector_db = database
     kb._initialized = True
 
-    results = await kb.search(
+    results = await _search(
+        kb,
         "center retrieval target",
         params=SearchParams(top_k=1, search_type="keyword", neighboring_chunks_count=10),
     )
@@ -577,7 +553,8 @@ async def test_live_neighbors_attach_only_to_final_winners(processing_tenant, mo
     if mode == "rerank":
         kb._reranker = _ReverseReranker()
 
-    results = await kb.search(
+    results = await _search(
+        kb,
         "target",
         params=SearchParams(
             top_k=2,
@@ -611,8 +588,8 @@ async def test_live_multi_kb_neighbors_attach_only_to_fused_winners(processing_t
         limit=4,
     )
 
-    # Fused by per-KB rank: doc-a and doc-d lead their KBs, then doc-e and doc-f fill the limit and doc-g is cut.
-    # Neighbors that entered fusion as ranked hits would take doc-e's and doc-f's places.
+    # One ranking across both KBs: doc-d, doc-a and doc-e, then doc-f fill the limit and doc-g is cut.
+    # Neighbors that entered ranking as hits would take doc-e's and doc-f's places.
     chunks = [result["chunk"] for result in response["results"]]
     primaries = {chunk["content"] for chunk in chunks if not chunk["metadata"].get("is_context_chunk")}
     neighbors = {chunk["content"] for chunk in chunks if chunk["metadata"].get("is_context_chunk")}
@@ -639,8 +616,8 @@ async def test_live_adjacent_winners_stay_primary_with_their_ranked_metadata(pro
             top_k=2, search_type="hybrid", enable_mmr=False, similarity_threshold=0.0, neighboring_chunks_count=window
         )
 
-    ranked = await kb.search("target", params=params(0))
-    expanded = await kb.search("target", params=params(1))
+    ranked = await _search(kb, "target", params=params(0))
+    expanded = await _search(kb, "target", params=params(1))
 
     assert [document.content for document in ranked] == ["target target first answer", "target second answer"]
     by_content = {document.content: document for document in expanded}
@@ -677,8 +654,9 @@ async def test_live_single_kb_multi_search_keeps_the_reranked_order(processing_t
         "target target passage",
         "target target target passage",
     ]
+    # Each result keeps its real fused score; the reranker decides only the order.
     scores = [result["score"] for result in response["results"]]
-    assert scores[0] > scores[1] > scores[2]
+    assert scores[0] < scores[1] < scores[2]
 
 
 @pytest.mark.asyncio

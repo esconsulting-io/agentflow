@@ -144,5 +144,5 @@ class MultiKBSearchRequest(KBSearchRequest):
         default=None,
         ge=1,
         le=100,
-        description="Optional per-KB limit (defaults to limit)",
+        description="Depth of each ranked list before fusion (defaults to limit)",
     )

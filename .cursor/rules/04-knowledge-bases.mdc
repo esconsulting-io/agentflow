@@ -9,8 +9,8 @@ Advanced RAG system under `framework/knowledge/`.
 
 ### Core Components
 - `knowledge_base.py` — core KB implementation (~1748 lines)
-- `search_orchestrator.py` — advanced search coordination
-- `multi_kb_search.py` — multi-KB search coordination
+- `search_orchestrator.py` — query processing (rewrite, HyDE, multi-query)
+- `multi_kb_search.py` — the single search path: one ranking statement over every selected KB (`search_knowledge_bases`)
 - `access_policy.py` — shared owner/public/admin read-policy helpers
 - `search_config.py` / `search_models.py` — search configuration and models
 - `kb_config.py` — KB configuration

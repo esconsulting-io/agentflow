@@ -13,7 +13,7 @@ from __future__ import annotations
 import pytest
 
 from framework.knowledge.base import Document
-from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
+from framework.knowledge.mixins.result_fusion import maximal_marginal_relevance
 from framework.knowledge.search_config import _create_fallback_config, validate_search_config
 
 pytestmark = [pytest.mark.unit]
@@ -49,46 +49,36 @@ def test_neighboring_chunk_limit_rejects_invalid_values():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_mmr_does_not_select_unembedded_doc_over_relevant_one():
-    """With low lambda a real doc's MMR score goes negative; the 0.0 sentinel
-    of an un-embeddable doc must NOT outrank it."""
-    query_embedding = [1.0, 0.0]
+def test_mmr_does_not_select_unembedded_doc_over_relevant_one():
+    """With low lambda a real doc's MMR score goes negative; a doc without a stored vector must NOT outrank it."""
+    results = [(_doc("rel_a"), 0.9), (_doc("rel_b"), 0.8), (_doc("no_emb"), 0.7)]
+    embeddings = {"rel_a": [1.0, 0.0], "rel_b": [0.99, 0.14]}
 
-    # Two genuinely relevant docs (embeddings aligned with the query) and one
-    # un-embeddable doc. Under low lambda the second selected real doc gets a
-    # negative MMR score (diversity penalty dominates).
-    relevant_a = _doc("rel_a", embedding=[1.0, 0.0])
-    relevant_b = _doc("rel_b", embedding=[0.99, 0.14])
-    no_embedding = _doc("no_emb")  # no 'embedding' key
-
-    results = [(relevant_a, 0.9), (relevant_b, 0.8), (no_embedding, 0.7)]
-
-    mmr_results = await apply_maximal_marginal_relevance(
-        results,
-        query_embedding,
-        lambda_param=0.1,  # diversity-heavy → real docs can go negative
-        top_k=3,
+    selected = maximal_marginal_relevance(
+        results, embeddings, dict.fromkeys(embeddings, "model"), lambda_param=0.1, top_k=3
     )
 
-    selected_ids = [doc.id for doc, _ in mmr_results]
-    # Both genuinely-scored docs must be selected before the un-embeddable one.
-    assert selected_ids[:2] == ["rel_a", "rel_b"]
-    assert selected_ids[2] == "no_emb"
+    assert [doc.id for doc in selected] == ["rel_a", "rel_b", "no_emb"]
 
 
-@pytest.mark.asyncio
-async def test_mmr_top_k_excludes_unembedded_when_enough_real_docs():
+def test_mmr_top_k_excludes_unembedded_when_enough_real_docs():
     """When top_k is satisfied by scored docs, the un-embeddable doc is dropped."""
-    query_embedding = [1.0, 0.0]
-    results = [
-        (_doc("rel_a", embedding=[1.0, 0.0]), 0.9),
-        (_doc("rel_b", embedding=[0.9, 0.4]), 0.8),
-        (_doc("no_emb"), 0.7),
-    ]
+    results = [(_doc("rel_a"), 0.9), (_doc("rel_b"), 0.8), (_doc("no_emb"), 0.7)]
+    embeddings = {"rel_a": [1.0, 0.0], "rel_b": [0.9, 0.4]}
 
-    mmr_results = await apply_maximal_marginal_relevance(results, query_embedding, lambda_param=0.1, top_k=2)
+    selected = maximal_marginal_relevance(
+        results, embeddings, dict.fromkeys(embeddings, "model"), lambda_param=0.1, top_k=2
+    )
 
-    selected_ids = [doc.id for doc, _ in mmr_results]
-    assert selected_ids == ["rel_a", "rel_b"]
-    assert "no_emb" not in selected_ids
+    assert [doc.id for doc in selected] == ["rel_a", "rel_b"]
+
+
+def test_mmr_measures_redundancy_only_within_one_embedding_space():
+    """Stored vectors of different embedding models are not comparable, so they never penalize each other."""
+    results = [(_doc("a1"), 0.9), (_doc("a2"), 0.85), (_doc("b1"), 0.5)]
+    embeddings = {"a1": [1.0, 0.0], "a2": [1.0, 0.0], "b1": [1.0, 0.0]}
+    spaces = {"a1": "model-a", "a2": "model-a", "b1": "model-b"}
+
+    selected = maximal_marginal_relevance(results, embeddings, spaces, lambda_param=0.5, top_k=2)
+
+    assert [doc.id for doc in selected] == ["a1", "b1"]

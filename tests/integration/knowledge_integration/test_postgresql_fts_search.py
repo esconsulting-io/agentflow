@@ -13,7 +13,7 @@ import pytest
 
 from framework.knowledge.base import Document
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-from tests.fixtures.vector_store import new_knowledge_base_id
+from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
 
 pytestmark = [
     pytest.mark.integration,
@@ -67,8 +67,8 @@ async def test_keyword_search_is_case_insensitive_and_uses_english_stemming(proc
         ],
     )
 
-    lowercase = await database._keyword_search("run", top_k=10)
-    uppercase = await database._keyword_search("RUN", top_k=10)
+    lowercase = await ranked_chunks(database, search_type="keyword", query="run", top_k=10)
+    uppercase = await ranked_chunks(database, search_type="keyword", query="RUN", top_k=10)
 
     assert len(lowercase) == len(uppercase) == 1
     assert lowercase[0][0].content == uppercase[0][0].content == matching_content
@@ -110,8 +110,10 @@ async def test_keyword_search_applies_metadata_filters_before_limit(processing_t
         ],
     )
 
-    results = await database._keyword_search(
-        "customer renewal playbook",
+    results = await ranked_chunks(
+        database,
+        search_type="keyword",
+        query="customer renewal playbook",
         top_k=1,
         metadata_filters={"department": "support"},
     )
@@ -152,8 +154,10 @@ async def test_keyword_search_conjoins_logical_and_field_sibling_filters(process
         ],
     )
 
-    results = await database._keyword_search(
-        "customer renewal policy",
+    results = await ranked_chunks(
+        database,
+        search_type="keyword",
+        query="customer renewal policy",
         top_k=10,
         metadata_filters={
             "$or": [{"department": "support"}, {"department": "sales"}],
@@ -185,7 +189,7 @@ async def test_keyword_search_preserves_direct_bounded_rank_and_sql_order(proces
         ],
     )
 
-    results = await database._keyword_search("renewal", top_k=10)
+    results = await ranked_chunks(database, search_type="keyword", query="renewal", top_k=10)
     scores = [score for _document, score in results]
     raw_scores = [document.metadata["ts_rank_score"] for document, _score in results]
 

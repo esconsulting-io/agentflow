@@ -1,14 +1,13 @@
 """
-PostgreSQL + pgvector chunk store for one knowledge base.
+PostgreSQL + pgvector chunk store.
 
-Semantic search runs filtered HNSW probes on the tenant's shared ``kb_documents``
-table, keyword search runs PostgreSQL full-text search, and hybrid search fuses
-both with Reciprocal Rank Fusion.
+``PGVectorDB`` writes and reads the chunks of one knowledge base. ``search_chunks`` ranks the chunks of any
+number of a tenant's knowledge bases in one statement over the shared ``kb_documents`` table: filtered HNSW
+probes for the semantic lists and PostgreSQL full-text search for the keyword lists.
 """
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import json
@@ -25,8 +24,6 @@ from framework.knowledge.file_access import managed_file_read_predicate
 from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.metadata_filters import compile_metadata_filters
-from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
-from framework.knowledge.mixins.scoring import apply_freshness_boost
 from framework.knowledge.source_files import SourceGenerationConflict, SourceRemoval, SourceVersion
 from framework.knowledge.vectordb.reads import CHUNK_IDENTITY_COLUMNS, chunk_metadata
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
@@ -130,7 +127,7 @@ def _document_uuid(*, kb_id: str, source_file: str) -> str:
 
 
 class PGVectorDB:
-    """Chunk store and search for one knowledge base on PostgreSQL + pgvector."""
+    """Chunk store for one knowledge base on PostgreSQL + pgvector."""
 
     def __init__(self, *, kb_id: str, additional_vector_fields: list[str] | None = None):
         if not isinstance(kb_id, str) or not kb_id:
@@ -142,7 +139,6 @@ class PGVectorDB:
             raise ValueError(f"Unknown vector fields {unknown_fields}; allowed fields are {list(KB_VECTOR_FIELDS)}")
         self.kb_id = kb_id
         self.additional_vector_fields = resolved_fields
-        self._fusion = ReciprocalRankFusion()
 
     async def fetch_chunk_page(
         self,
@@ -769,296 +765,6 @@ class PGVectorDB:
                 for row in rows
             ]
 
-    async def _semantic_search(
-        self,
-        query_embedding: list[float],
-        top_k: int,
-        metadata_filters: dict | None = None,
-        title_alpha: float | None = None,
-        field_alphas: dict[str, float] | None = None,
-        denied_resource_ids: list[str] | None = None,
-    ) -> list[tuple[Document, float]]:
-        """
-        Return the blended-cosine candidate pool for ``top_k`` requested results.
-
-        The returned list holds up to ``max(top_k * PGVECTOR_SEMANTIC_OVERFETCH,
-        PGVECTOR_SEMANTIC_CANDIDATE_FLOOR)`` rows — the caller (``search``)
-        applies the threshold gate to this pool and cuts to ``top_k``
-        afterwards, so post-threshold survivors can still fill ``top_k``.
-
-        Score contract — one canonical relevance score, no intermediate gating:
-
-        * ``similarity`` is a single LINEAR weighted sum of per-source cosine
-          similarities: ``Σ wᵢ·simᵢ`` over only the terms whose embedding column
-          exists on this KB (body always; title/section and each configured
-          field only when present). This is NOT the older sequential convex
-          ``(1-α)·body + α·field`` chain; with default weights the ranking math
-          differs even before any threshold.
-        * Weights are renormalized to sum to 1.0 over exactly those EMITTED
-          terms, so a body-only KB yields ``similarity == raw_cosine`` (no
-          ``(1 - title_alpha - Σ field_alphas)`` down-scaling that silently sank
-          scores below ``threshold``). The body weight is the clamped residual
-          and absorbs any title/field budget without a backing column; a fully
-          degenerate config falls back to a pure body cosine score.
-        * No threshold is applied here. The single threshold cut lives in
-          ``search`` and runs on this score after optional freshness
-          decay and before RRF fusion.
-
-        Candidates come from index-eligible ANN probes (bare
-        ``col <=> $vec`` ORDER BY, satisfiable by the HNSW
-        ``vector_cosine_ops`` indexes): always the body probe, plus one probe
-        per title/field term whose renormalized weight is significant. Their PK
-        sets are unioned and the blended re-rank runs over only that superset,
-        so the planner never degrades to a full scan + in-memory sort and a
-        high-title / low-body chunk the body probe alone would miss is still
-        recalled (the field probe surfaces it before the blended re-rank).
-
-        Every KB of a tenant shares one table and one HNSW index per vector
-        column, so each probe is a filtered ANN scan. The probes run with
-        ``hnsw.iterative_scan = relaxed_order``: when the first ``ef_search``
-        neighbours hold too few rows of this KB (or too few that pass the
-        metadata filters), the scan keeps walking the graph until each probe
-        has its full candidate count or ``hnsw.max_scan_tuples`` tuples were
-        visited. Relaxed order is safe because the outer query re-ranks the
-        candidates by blended similarity.
-        """
-        # Push every filter into the DB so selectivity is applied BEFORE each
-        # probe's ``LIMIT`` cut — otherwise a selective metadata filter against
-        # the top vector matches can silently return zero rows even when
-        # matching documents exist further down the ranking.
-        params: list[Any] = [self.kb_id]
-        where_parts: list[str] = ["kb_id = $1"]
-        if denied_resource_ids:
-            params.append(sorted(set(denied_resource_ids)))
-            where_parts.append(managed_file_read_predicate(f"${len(params)}::text[]"))
-        meta_where, meta_params = compile_metadata_filters(metadata_filters, start_param=len(params) + 1)
-        if meta_where:
-            where_parts.append(meta_where)
-            params.extend(meta_params)
-        where_clause = " AND ".join(where_parts)
-
-        local_title_alpha = max(0.0, float(title_alpha) if title_alpha is not None else 0.0)
-        local_field_alphas = {
-            f: max(0.0, float(a)) for f, a in (field_alphas or {}).items() if f in self.additional_vector_fields
-        }
-        has_title = local_title_alpha > 0.0 and "title" in self.additional_vector_fields
-
-        # Renormalize the blend weights over exactly the EMITTED terms so they
-        # sum to 1.0. The body weight is the clamped residual after the
-        # title/field budget that actually has a backing column; for a plain KB
-        # this is 1.0, so ``similarity == raw_cosine``.
-        raw_weights: list[tuple[str, float]] = [
-            (
-                "body",
-                max(
-                    0.0,
-                    1.0 - (local_title_alpha if has_title else 0.0) - sum(local_field_alphas.values()),
-                ),
-            )
-        ]
-        if has_title:
-            raw_weights.append(("title", local_title_alpha))
-        raw_weights.extend((f"field:{f}", a) for f, a in local_field_alphas.items())
-
-        weight_sum = sum(w for _, w in raw_weights)
-        divisor = max(weight_sum, 1e-9)
-        norm_weights = {name: max(w / divisor, 1e-9) if w > 0.0 else 0.0 for name, w in raw_weights}
-
-        # asyncpg can't bind a vector param directly; pass pgvector literals.
-        # Weights are bound too (never f-string-interpolated) so the plan stays
-        # cache-friendly and float repr can't malform the SQL. Existing filter
-        # params come first to keep their positions stable.
-        bind_params: list[Any] = list(params)
-
-        def _bind_vec(vec: list[float]) -> str:
-            bind_params.append(_vec_to_literal(vec))
-            return f"${len(bind_params)}::vector"
-
-        def _bind_weight(w: float) -> str:
-            bind_params.append(w)
-            return f"${len(bind_params)}"
-
-        body_vec_ph = _bind_vec(query_embedding)
-        blend_terms = [f"COALESCE((1 - (t.embedding <=> {body_vec_ph})), 0) * {_bind_weight(norm_weights['body'])}"]
-
-        # Each significant title/field term contributes its own index-eligible
-        # ANN probe (bare distance ORDER BY on its HNSW-indexed column) to widen
-        # recall; below the significance floor the term still scores but doesn't
-        # add a probe. ``probes`` holds (col, vec_placeholder) for the candidate
-        # UNION; ``cand`` is bound once per probe.
-        probes: list[tuple[str, str]] = []
-
-        if has_title:
-            title_col = "title_embedding"
-            title_ph = _bind_vec(query_embedding)
-            blend_terms.append(
-                f"COALESCE((1 - (t.{title_col} <=> {title_ph})), 0) * {_bind_weight(norm_weights['title'])}"
-            )
-            if norm_weights["title"] >= settings.PGVECTOR_FIELD_PROBE_MIN_WEIGHT:
-                probes.append((title_col, title_ph))
-
-        for field in local_field_alphas:
-            col = f"{field}_embedding"
-            field_ph = _bind_vec(query_embedding)
-            w_name = f"field:{field}"
-            blend_terms.append(f"COALESCE((1 - (t.{col} <=> {field_ph})), 0) * {_bind_weight(norm_weights[w_name])}")
-            if norm_weights[w_name] >= settings.PGVECTOR_FIELD_PROBE_MIN_WEIGHT and col not in {c for c, _ in probes}:
-                probes.append((col, field_ph))
-
-        # The blended re-rank runs over the union of PK candidate sets, so the
-        # effective ef_search must be at least the per-probe candidate count or
-        # the HNSW graph traversal caps each probe below ``cand``.
-        # ef_search is itself bounded by PGVECTOR_HNSW_EF_SEARCH_MAX, so the
-        # per-probe ``LIMIT`` is clamped to that same ceiling.
-        cand = max(top_k * settings.PGVECTOR_SEMANTIC_OVERFETCH, settings.PGVECTOR_SEMANTIC_CANDIDATE_FLOOR)
-        effective_ef = min(max(settings.PGVECTOR_HNSW_EF_SEARCH, cand), settings.PGVECTOR_HNSW_EF_SEARCH_MAX)
-        cand = min(cand, effective_ef)
-        bind_params.append(cand)
-        cand_ph = f"${len(bind_params)}"
-
-        # Body probe is always present; field probes are unioned in. Each branch
-        # is independently HNSW-eligible (bare ``col <=> $vec`` ORDER BY) and
-        # restricted to the same filters; ``id`` is the PK so the union of PK
-        # sets is the exact candidate superset for the blended re-rank.
-        union_branches = [
-            f"(SELECT id FROM kb_documents WHERE {where_clause} AND embedding IS NOT NULL "
-            f"ORDER BY embedding <=> {body_vec_ph} LIMIT {cand_ph})"
-        ]
-        for col, vec_ph in probes:
-            union_branches.append(
-                f"(SELECT id FROM kb_documents WHERE {where_clause} AND {col} IS NOT NULL "
-                f"ORDER BY {col} <=> {vec_ph} LIMIT {cand_ph})"
-            )
-        cand_union = " UNION ".join(union_branches)
-
-        # The outer LIMIT reuses ``cand``: the whole candidate pool is
-        # returned — the caller's threshold gate + final top_k cut run on it
-        # (see method docstring).
-        blended_expr = " + ".join(blend_terms)
-        sql_final = (
-            f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, t.s3_key, "
-            f"({blended_expr}) AS similarity "
-            "FROM kb_documents AS t "
-            f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({cand_union}) AS cand)) "
-            f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {cand_ph}"
-        )
-
-        # SET LOCAL lasts only for the explicit transaction, so the HNSW scan
-        # settings apply to this query alone and never to the pooled session.
-        async with tenant_asyncpg_connection() as conn, conn.transaction():
-            await _require_iterative_index_scan(conn)
-            await conn.execute(
-                f"SET LOCAL hnsw.ef_search = {effective_ef}; "
-                "SET LOCAL hnsw.iterative_scan = relaxed_order; "
-                f"SET LOCAL hnsw.max_scan_tuples = {settings.PGVECTOR_HNSW_MAX_SCAN_TUPLES}"
-            )
-            rows = await conn.fetch(sql_final, *bind_params)
-
-        results: list[tuple[Document, float]] = []
-        for row in rows:
-            similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
-            md = chunk_metadata(row) | {"source": "semantic", "semantic_score": similarity}
-            results.append((Document(id=row["id"], content=row["content"], metadata=md), similarity))
-        return results
-
-    async def fetch_embeddings_by_ids(self, ids: list[str]) -> dict[str, list[float]]:
-        """Fetch stored vector embeddings for final result ids of this KB."""
-        if not ids:
-            return {}
-        async with tenant_asyncpg_connection() as conn:
-            rows = await conn.fetch(
-                "SELECT id, embedding FROM kb_documents WHERE kb_id = $1 AND id = ANY($2::text[])",
-                self.kb_id,
-                ids,
-            )
-
-        embeddings: dict[str, list[float]] = {}
-        for row in rows:
-            raw_embedding = row["embedding"]
-            if raw_embedding is None:
-                continue
-            if isinstance(raw_embedding, str):
-                parsed = json.loads(raw_embedding)
-            elif isinstance(raw_embedding, list):
-                parsed = raw_embedding
-            else:
-                parsed = list(raw_embedding)
-            if not isinstance(parsed, list):
-                raise ValueError(f"Stored embedding for document {row['id']!r} is not a list")
-            embeddings[str(row["id"])] = [float(value) for value in parsed]
-        return embeddings
-
-    async def _keyword_search(
-        self,
-        query: str,
-        top_k: int,
-        metadata_filters: dict | None = None,
-        denied_resource_ids: list[str] | None = None,
-    ) -> list[tuple[Document, float]]:
-        """
-        Perform keyword search using PostgreSQL full-text search (FTS).
-
-        Args:
-            query: Search query string
-            top_k: Number of results to return
-            metadata_filters: Optional metadata filters (pushed into the SQL
-                WHERE clause so they apply before ``LIMIT top_k``)
-
-        Returns:
-            List of (document, score) tuples from keyword search
-        """
-        if not query or not query.strip():
-            return []
-
-        params: list[Any] = [query.strip(), self.kb_id]
-        where_parts: list[str] = ["content_tsvector @@ websearch_to_tsquery('english', $1)", "kb_id = $2"]
-
-        if denied_resource_ids:
-            params.append(sorted(set(denied_resource_ids)))
-            where_parts.append(managed_file_read_predicate(f"${len(params)}::text[]"))
-        meta_where, meta_params = compile_metadata_filters(metadata_filters, start_param=len(params) + 1)
-        if meta_where:
-            where_parts.append(meta_where)
-            params.extend(meta_params)
-
-        where_clause = " AND ".join(where_parts)
-
-        # Use ts_rank_cd (cover density) for lexical ordering of admitted rows.
-        # Flag 32 applies rank / (rank + 1), bounding the direct PostgreSQL rank
-        # without changing its order. The FTS predicate is the admission boundary;
-        # this rank is not compared with cosine similarity or used as a cutoff.
-        # websearch_to_tsquery keeps AND semantics between terms (and supports
-        # quoted phrases / OR / negation) instead of forcing every term to OR,
-        # which floods RRF with single-term-only matches.
-        sql = f"""
-            SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key,
-                   ts_rank_cd(
-                       content_tsvector,
-                       websearch_to_tsquery('english', $1),
-                       32
-                   ) as rank
-            FROM kb_documents
-            WHERE {where_clause}
-            ORDER BY rank DESC, id ASC
-            LIMIT ${len(params) + 1}
-        """
-        params.append(top_k)
-
-        async with tenant_asyncpg_connection() as conn:
-            rows = await conn.fetch(sql, *params)
-
-        results: list[tuple[Document, float]] = []
-        for row in rows:
-            rank = float(row["rank"]) if row["rank"] is not None else 0.0
-            md = chunk_metadata(row) | {
-                "source": "keyword",
-                "search_source": "keyword",
-                "ts_rank_score": rank,
-                "fts_rank": rank,
-            }
-            results.append((Document(id=row["id"], content=row["content"], metadata=md), rank))
-        return results
-
     async def document_count(self) -> int:
         """Return the number of chunks stored for this KB; query errors propagate."""
         async with tenant_asyncpg_connection() as conn:
@@ -1096,100 +802,6 @@ class PGVectorDB:
             return None
         return Document(id=row["id"], content=row["content"], metadata=chunk_metadata(row))
 
-    def _storage_query_embedding(self, query_embedding: list[float]) -> list[float]:
-        """Zero-extend a query vector to the storage width; a wider or empty vector is a typed search error."""
-        try:
-            return pad_to_storage_dimension(query_embedding, native_dimension=len(query_embedding))
-        except EmbeddingDimensionError as exc:
-            raise VectorDBError(
-                message=f"Query embedding for KB {self.kb_id!r} cannot be searched: {exc}",
-                db_type="pgvector",
-                operation="search",
-                details={"kb_id": self.kb_id, "got_dim": len(query_embedding)},
-                retryable=False,
-            ) from exc
-
-    async def search(
-        self,
-        query_embedding: list[float],
-        top_k: int,
-        threshold: float,
-        query: str,
-        search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
-        metadata_filters: dict | None = None,
-        alpha: float | None = None,
-        rrf_k: int | None = None,
-        freshness_boost: bool | None = None,
-        freshness_half_life_days: float | None = None,
-        title_alpha: float | None = None,
-        field_alphas: dict[str, float] | None = None,
-        denied_resource_ids: list[str] | None = None,
-    ) -> list[tuple[Document, float]]:
-        """Return up to ``top_k`` (document, score) results for one query.
-
-        Score contract: relevance and freshness are separate axes.
-        ``threshold`` gates the undecayed blended cosine of the semantic
-        branch. It runs before freshness decay and before RRF fusion, so decay
-        (always <= 1) never pulls an aged-but-relevant chunk under the gate and
-        a strong keyword-only hit is never dropped by a semantic threshold.
-
-        The returned score depends on ``search_type``:
-
-        - ``semantic`` / ``keyword``: the relevance score, multiplied by the
-          freshness decay when ``freshness_boost`` is set.
-        - ``hybrid``: the RRF-fused score (sum of ``alpha``-weighted
-          ``1 / (rrf_k + rank)``). Freshness decay shapes only each branch's
-          ranking before fusion. A branch whose ``alpha`` weight is zero is not
-          run. Scores are not comparable across ``search_type`` values.
-
-        Surrounding-chunk context expansion happens at the KB's final result
-        stage, never here.
-        """
-        if search_type not in ("semantic", "keyword", "hybrid"):
-            raise ValueError(f"Unsupported search_type {search_type!r}")
-        if freshness_boost and freshness_half_life_days is None:
-            raise ValueError("freshness_boost requires freshness_half_life_days")
-
-        run_semantic = search_type == "semantic" or (search_type == "hybrid" and alpha != 0.0)
-        run_keyword = search_type == "keyword" or (search_type == "hybrid" and alpha != 1.0)
-        if run_semantic:
-            query_embedding = self._storage_query_embedding(query_embedding)
-
-        async def semantic_branch() -> list[tuple[Document, float]]:
-            if not run_semantic:
-                return []
-            candidates = await self._semantic_search(
-                query_embedding,
-                top_k,
-                metadata_filters,
-                title_alpha=title_alpha,
-                field_alphas=field_alphas,
-                denied_resource_ids=denied_resource_ids,
-            )
-            if threshold <= 0.0:
-                return candidates
-            return [(doc, score) for doc, score in candidates if score >= threshold]
-
-        async def keyword_branch() -> list[tuple[Document, float]]:
-            if not run_keyword:
-                return []
-            return await self._keyword_search(query, top_k, metadata_filters, denied_resource_ids=denied_resource_ids)
-
-        semantic_results, keyword_results = await asyncio.gather(semantic_branch(), keyword_branch())
-        if freshness_boost:
-            semantic_results = apply_freshness_boost(semantic_results, freshness_half_life_days)
-            keyword_results = apply_freshness_boost(keyword_results, freshness_half_life_days)
-
-        if search_type == "semantic":
-            results = semantic_results
-        elif search_type == "keyword":
-            results = keyword_results
-        else:
-            results = self._fusion.fuse(semantic_results, keyword_results, alpha=alpha, rrf_k=rrf_k)
-
-        results.sort(key=lambda item: (-item[1], item[0].id))
-        return results[:top_k]
-
 
 async def fetch_neighbor_chunks_across_kbs(
     requests: list[tuple[str, str, int, int]],
@@ -1223,3 +835,240 @@ async def fetch_neighbor_chunks_across_kbs(
             Document(id=row["id"], content=row["content"], metadata=chunk_metadata(row))
         )
     return fetched
+
+
+@dataclass(frozen=True)
+class ChunkSearchTarget:
+    """One knowledge base of a chunk search, with its own query vectors, vector-field weights and access denials.
+
+    ``embedding_space`` names the embedding model whose vectors this KB stores; KBs of one space share
+    ``query_embeddings``, one vector per searched query, which is empty when no semantic branch runs.
+    ``title_alpha`` and ``field_alphas`` weight this KB's additional vector fields against the body vector.
+    """
+
+    kb_id: str
+    embedding_space: str
+    query_embeddings: tuple[list[float], ...]
+    vector_fields: tuple[str, ...]
+    title_alpha: float
+    field_alphas: dict[str, float]
+    denied_resource_ids: tuple[str, ...]
+
+
+def _vector_column_weights(target: ChunkSearchTarget) -> dict[str, float]:
+    """The blend weight of each vector column of one KB, renormalized to sum to 1.0 over its emitted terms.
+
+    The body (``embedding``) weight is the clamped residual after the title/field budget that has a backing
+    column, so a KB without additional vector fields scores by its plain body cosine.
+    """
+    title_alpha = max(0.0, target.title_alpha)
+    has_title = title_alpha > 0.0 and "title" in target.vector_fields
+    field_alphas = {
+        field: max(0.0, alpha) for field, alpha in target.field_alphas.items() if field in target.vector_fields
+    }
+    raw = [("embedding", max(0.0, 1.0 - (title_alpha if has_title else 0.0) - sum(field_alphas.values())))]
+    if has_title:
+        raw.append(("title_embedding", title_alpha))
+    raw.extend((f"{field}_embedding", alpha) for field, alpha in field_alphas.items())
+    divisor = max(sum(weight for _, weight in raw), 1e-9)
+    weights: dict[str, float] = {}
+    for column, weight in raw:
+        weights[column] = weights.get(column, 0.0) + (max(weight / divisor, 1e-9) if weight > 0.0 else 0.0)
+    return weights
+
+
+def _storage_query_embedding(kb_id: str, query_embedding: list[float]) -> list[float]:
+    """Zero-extend a query vector to the storage width; a wider or empty vector is a typed search error."""
+    try:
+        return pad_to_storage_dimension(query_embedding, native_dimension=len(query_embedding))
+    except EmbeddingDimensionError as exc:
+        raise VectorDBError(
+            message=f"Query embedding for KB {kb_id!r} cannot be searched: {exc}",
+            db_type="pgvector",
+            operation="search",
+            details={"kb_id": kb_id, "got_dim": len(query_embedding)},
+            retryable=False,
+        ) from exc
+
+
+async def search_chunks(
+    targets: list[ChunkSearchTarget],
+    *,
+    queries: list[str],
+    search_type: Literal["semantic", "keyword", "hybrid"],
+    alpha: float,
+    limit: int,
+    threshold: float,
+    metadata_filters: dict | None,
+) -> list[tuple[Literal["semantic", "keyword"], list[tuple[Document, float]]]]:
+    """Rank the chunks of every target KB for every query in one SQL statement.
+
+    Returns ranked lists of ``(document, score)``, each sorted by score descending then chunk id: per query, one
+    semantic list per embedding space and one keyword list. A semantic list scores its KBs' chunks by the blended
+    cosine of the space's query vector over each KB's vector columns (``_vector_column_weights``); scores of
+    different embedding models are never ranked against each other. ``threshold`` keeps only semantic scores at or
+    above it. A keyword list ranks PostgreSQL full-text matches by
+    ``ts_rank_cd``. ``alpha`` of 0 (hybrid) skips the semantic branch and 1 skips the keyword branch.
+
+    Every KB of a tenant shares the ``kb_documents`` table and one HNSW index per vector column. Each semantic
+    list takes its candidates from bare-distance ANN probes, one per vector column its KBs weight,
+    run with ``hnsw.iterative_scan = relaxed_order`` so filtered probes keep walking the graph until they hold
+    their candidate count; the outer query re-ranks the candidates by blended similarity. Access denials and
+    metadata filters apply inside every probe, before its ``LIMIT``.
+    """
+    if search_type not in ("semantic", "keyword", "hybrid"):
+        raise ValueError(f"Unsupported search_type {search_type!r}")
+    run_semantic = search_type == "semantic" or (search_type == "hybrid" and alpha != 0.0)
+    run_keyword = search_type == "keyword" or (search_type == "hybrid" and alpha != 1.0)
+    if run_semantic and any(len(target.query_embeddings) != len(queries) for target in targets):
+        raise ValueError("Every target needs one query embedding per query for a semantic search")
+
+    params: list[Any] = []
+
+    def bind(value: Any) -> str:
+        params.append(value)
+        return f"${len(params)}"
+
+    targets_by_denial: dict[tuple[str, ...], list[str]] = {}
+    for target in targets:
+        targets_by_denial.setdefault(tuple(sorted(set(target.denied_resource_ids))), []).append(target.kb_id)
+    access_terms = []
+    for denied, kb_ids in targets_by_denial.items():
+        term = f"kb_id = ANY({bind(kb_ids)}::uuid[])"
+        if denied:
+            term += " AND " + managed_file_read_predicate(f"{bind(list(denied))}::text[]")
+        access_terms.append(f"({term})")
+    filters = f"({' OR '.join(access_terms)})"
+    meta_where, meta_params = compile_metadata_filters(metadata_filters, start_param=len(params) + 1)
+    if meta_where:
+        params.extend(meta_params)
+        filters += f" AND {meta_where}"
+
+    candidates = max(limit * settings.PGVECTOR_SEMANTIC_OVERFETCH, settings.PGVECTOR_SEMANTIC_CANDIDATE_FLOOR)
+    effective_ef = min(max(settings.PGVECTOR_HNSW_EF_SEARCH, candidates), settings.PGVECTOR_HNSW_EF_SEARCH_MAX)
+    candidates = min(candidates, effective_ef)
+    bound: dict[str, str] = {}
+
+    def bind_once(name: str, value: Any) -> str:
+        """Bind ``value`` the first time a statement part uses it; an unreferenced parameter has no type."""
+        if name not in bound:
+            bound[name] = bind(value)
+        return bound[name]
+
+    weights = {target.kb_id: _vector_column_weights(target) for target in targets}
+
+    ctes: list[str] = []
+    lists: list[tuple[Literal["semantic", "keyword"], str]] = []
+    targets_by_space: dict[str, list[ChunkSearchTarget]] = {}
+    for target in targets:
+        targets_by_space.setdefault(target.embedding_space, []).append(target)
+    for index, query in enumerate(queries):
+        if run_semantic:
+            # Cosine scores of different embedding models are not comparable, so each model's KBs form their own
+            # ranked list; fusion merges the lists by rank.
+            for space_index, space_targets in enumerate(targets_by_space.values()):
+                kb_ids = [target.kb_id for target in space_targets]
+                vector = _vec_to_literal(
+                    _storage_query_embedding(space_targets[0].kb_id, space_targets[0].query_embeddings[index])
+                )
+                vector_ph = f"{bind(vector)}::vector"
+                space_columns = ["embedding"] + sorted(
+                    {column for kb_id in kb_ids for column, weight in weights[kb_id].items() if weight > 0.0}
+                    - {"embedding"}
+                )
+                probes = []
+                for column in space_columns:
+                    probe_kb_ids = [
+                        kb_id
+                        for kb_id in kb_ids
+                        if column == "embedding"
+                        or weights[kb_id].get(column, 0.0) >= settings.PGVECTOR_FIELD_PROBE_MIN_WEIGHT
+                    ]
+                    if probe_kb_ids:
+                        probes.append(
+                            f"(SELECT id FROM kb_documents WHERE kb_id = ANY({bind(probe_kb_ids)}::uuid[]) "
+                            f"AND {filters} AND {column} IS NOT NULL "
+                            f"ORDER BY {column} <=> {vector_ph} LIMIT {bind_once('candidates', candidates)})"
+                        )
+                space_weights = (
+                    f"SELECT w.* FROM unnest({bind(kb_ids)}::uuid[]"
+                    + "".join(
+                        f", {bind([weights[kb_id].get(column, 0.0) for kb_id in kb_ids])}::float8[]"
+                        for column in space_columns
+                    )
+                    + f") AS w(kb_id, {', '.join(f'w_{column}' for column in space_columns)})"
+                )
+                similarity = " + ".join(
+                    f"w.w_{column} * COALESCE(1 - (t.{column} <=> {vector_ph}), 0)" for column in space_columns
+                )
+                name = f"semantic_{index}_{space_index}"
+                ctes.append(
+                    f"{name} AS (SELECT t.id, ({similarity}) AS score FROM kb_documents AS t "
+                    f"JOIN ({space_weights}) AS w ON w.kb_id = t.kb_id "
+                    f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({' UNION '.join(probes)}) AS cand)) "
+                    f"ORDER BY score DESC NULLS LAST, t.id ASC LIMIT {bind_once('candidates', candidates)})"
+                )
+                lists.append(("semantic", name))
+        if run_keyword and query.strip():
+            text_query = f"websearch_to_tsquery('english', {bind(query.strip())})"
+            ctes.append(
+                f"keyword_{index} AS (SELECT id, ts_rank_cd(content_tsvector, {text_query}, 32) AS score "
+                f"FROM kb_documents WHERE content_tsvector @@ {text_query} AND {filters} "
+                f"ORDER BY score DESC, id ASC LIMIT {bind_once('limit', limit)})"
+            )
+            lists.append(("keyword", f"keyword_{index}"))
+    if not lists:
+        return []
+
+    ranked = " UNION ALL ".join(
+        f"SELECT {position} AS list_index, id, score FROM {name}" for position, (_, name) in enumerate(lists)
+    )
+    sql = (
+        f"WITH {', '.join(ctes)}, ranked AS ({ranked}) "
+        "SELECT r.list_index, r.score, d.id, d.kb_id, d.content, d.chunk_metadata, d.document_id, d.chunk_index, "
+        "d.source_file, d.s3_key FROM ranked AS r JOIN kb_documents AS d ON d.id = r.id"
+    )
+    # SET LOCAL lasts only for the explicit transaction, so the HNSW scan settings apply to this query alone.
+    async with tenant_asyncpg_connection() as conn, conn.transaction():
+        if run_semantic:
+            await _require_iterative_index_scan(conn)
+            await conn.execute(
+                f"SET LOCAL hnsw.ef_search = {effective_ef}; "
+                "SET LOCAL hnsw.iterative_scan = relaxed_order; "
+                f"SET LOCAL hnsw.max_scan_tuples = {settings.PGVECTOR_HNSW_MAX_SCAN_TUPLES}"
+            )
+        rows = await conn.fetch(sql, *params)
+
+    results: list[list[tuple[Document, float]]] = [[] for _ in lists]
+    for row in rows:
+        branch = lists[row["list_index"]][0]
+        score = float(row["score"]) if row["score"] is not None else 0.0
+        if branch == "semantic":
+            if threshold > 0.0 and score < threshold:
+                continue
+            scores = {"source": "semantic", "semantic_score": score}
+        else:
+            scores = {"source": "keyword", "search_source": "keyword", "ts_rank_score": score, "fts_rank": score}
+        metadata = chunk_metadata(row) | {"kb_id": str(row["kb_id"])} | scores
+        results[row["list_index"]].append((Document(id=row["id"], content=row["content"], metadata=metadata), score))
+    for ranked_list in results:
+        ranked_list.sort(key=lambda item: (-item[1], item[0].id))
+    return [(branch, ranked_list) for (branch, _), ranked_list in zip(lists, results, strict=True)]
+
+
+async def fetch_chunk_embeddings(ids: list[str]) -> dict[str, list[float]]:
+    """Fetch the stored body vectors of the chunks ``ids`` (of any KBs), keyed by chunk id."""
+    if not ids:
+        return {}
+    async with tenant_asyncpg_connection() as conn:
+        rows = await conn.fetch("SELECT id, embedding FROM kb_documents WHERE id = ANY($1::text[])", ids)
+    embeddings: dict[str, list[float]] = {}
+    for row in rows:
+        raw_embedding = row["embedding"]
+        if raw_embedding is None:
+            continue
+        parsed = json.loads(raw_embedding) if isinstance(raw_embedding, str) else list(raw_embedding)
+        if not isinstance(parsed, list):
+            raise ValueError(f"Stored embedding for chunk {row['id']!r} is not a list")
+        embeddings[str(row["id"])] = [float(value) for value in parsed]
+    return embeddings

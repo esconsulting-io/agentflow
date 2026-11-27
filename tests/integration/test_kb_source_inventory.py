@@ -13,7 +13,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
-from tests.fixtures.vector_store import document_chunks
+from tests.fixtures.vector_store import document_chunks, ranked_chunks
 from tests.integration.test_kb_source_custody import _register, _source, _write
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -51,9 +51,17 @@ async def test_source_search_uses_stored_identity_before_ranking(source_kb, sear
     for condition, expected in cases:
         filters = {"document_id": condition}
         results = (
-            await database._keyword_search("evidence", top_k=1 if len(expected) == 1 else 5, metadata_filters=filters)
+            await ranked_chunks(
+                database,
+                search_type="keyword",
+                query="evidence",
+                top_k=1 if len(expected) == 1 else 5,
+                metadata_filters=filters,
+            )
             if search_type == "keyword"
-            else await database._semantic_search([0.1] * 1536, top_k=1, metadata_filters=filters)
+            else await ranked_chunks(
+                database, search_type="semantic", query_embedding=[0.1] * 1536, top_k=5, metadata_filters=filters
+            )
         )
         assert {document.metadata["document_id"] for document, _score in results} == expected, condition
 

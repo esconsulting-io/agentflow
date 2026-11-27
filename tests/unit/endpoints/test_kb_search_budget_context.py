@@ -142,13 +142,12 @@ async def test_failed_search_restores_callers_budget_context(monkeypatch: pytest
         runtime_budget_context=context,
     )
 
-    async def provider_search(**_kwargs):
+    async def provider_search(*_args, **_kwargs):
         assert get_current_budget_context() is context
         raise SearchError("Provider unavailable")
 
-    monkeypatch.setattr(
-        search, "get_authorized_kb_from_database", AsyncMock(return_value=SimpleNamespace(search=provider_search))
-    )
+    monkeypatch.setattr(search, "get_authorized_kb_from_database", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(search, "search_knowledge_bases", provider_search)
     original = tenant_budget_context("tenant-a")
     with budget_context_scope(original):
         with pytest.raises(ApiError) as error:

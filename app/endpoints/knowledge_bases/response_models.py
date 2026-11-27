@@ -30,7 +30,6 @@ class KnowledgeBaseSearchTimingResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kb_name: str
-    duration_ms: float
     result_count: int
 
 

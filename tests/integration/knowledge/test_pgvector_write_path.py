@@ -26,7 +26,7 @@ from framework.knowledge.index_state import publish_rebuilt_index_state
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
 from framework.llm.embedding_dimensions import EmbeddingDimensionError
 from tests.fixtures.knowledge_bases import make_knowledge_base
-from tests.fixtures.vector_store import tenant_asyncpg_dsn
+from tests.fixtures.vector_store import ranked_chunks, tenant_asyncpg_dsn
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.knowledge, pytest.mark.asyncio]
 
@@ -108,7 +108,7 @@ async def test_open_publication_leaves_other_publications_and_searches_unblocked
         observed.extend(row["mode"] for row in rows)
         await asyncio.wait_for(_publish(second, "guide", [_unit(3, _STORAGE_DIM)]), timeout=10)
         results = await asyncio.wait_for(
-            searched.search(_unit(2, _STORAGE_DIM), top_k=1, threshold=0.0, query="", search_type="semantic"),
+            ranked_chunks(searched, search_type="semantic", query_embedding=_unit(2, _STORAGE_DIM), top_k=1),
             timeout=10,
         )
         assert [doc.metadata["document_id"] for doc, _score in results] == ["handbook"]
@@ -137,7 +137,7 @@ async def test_narrower_model_vectors_are_zero_extended_and_searchable(processin
     assert values[_TITAN_DIM:] == [0.0] * (_STORAGE_DIM - _TITAN_DIM)
     assert values[:_TITAN_DIM] == pytest.approx(stored, abs=1e-6)
 
-    results = await db.search(stored, top_k=1, threshold=0.0, query="", search_type="semantic")
+    results = await ranked_chunks(db, search_type="semantic", query_embedding=stored, top_k=1)
     assert [(doc.metadata["chunk_index"], round(score, 5)) for doc, score in results] == [(0, 1.0)]
 
 
@@ -147,7 +147,7 @@ async def test_vectors_wider_than_the_column_are_rejected_on_write_and_search(pr
     with pytest.raises(EmbeddingDimensionError, match="does not fit the 1536-dimension storage column"):
         await _publish(db, "wide", [_unit(1, 3072)])
     with pytest.raises(VectorDBError, match="cannot be searched"):
-        await db.search(_unit(1, 3072), top_k=1, threshold=0.0, query="", search_type="semantic")
+        await ranked_chunks(db, search_type="semantic", query_embedding=_unit(1, 3072), top_k=1)
     assert await db.document_count() == 0
 
 
@@ -245,8 +245,8 @@ async def test_chunk_identities_are_stored_and_read_only_from_their_columns(proc
     )
 
     stored = await tenant_conn.fetchval("SELECT chunk_metadata FROM kb_documents WHERE kb_id = $1::uuid", kb_id)
-    [(document, _score)] = await db.search(
-        _unit(1, _STORAGE_DIM), top_k=1, threshold=0.0, query="", search_type="semantic"
+    [(document, _score)] = await ranked_chunks(
+        db, search_type="semantic", query_embedding=_unit(1, _STORAGE_DIM), top_k=1
     )
 
     assert json.loads(stored) == {"team": "ops"}

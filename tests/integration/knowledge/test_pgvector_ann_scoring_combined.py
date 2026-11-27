@@ -19,7 +19,7 @@ import pytest
 from framework.database.connection import tenant_asyncpg_connection
 from framework.knowledge.base import Document
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-from tests.fixtures.vector_store import new_knowledge_base_id
+from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
 
 pytestmark = [pytest.mark.core, pytest.mark.usefixtures("requires_database")]
 
@@ -85,7 +85,9 @@ async def test_body_only_similarity_equals_raw_cosine(processing_tenant):
 
     # Non-zero title/field alphas even though NO title/field column exists:
     # renormalization over emitted terms must cancel them out.
-    results = await db._semantic_search(q, top_k=1, title_alpha=0.3, field_alphas={"description": 0.2})
+    results = await ranked_chunks(
+        db, search_type="semantic", query_embedding=q, top_k=1, title_alpha=0.3, field_alphas={"description": 0.2}
+    )
     assert len(results) == 1
     expected = _cosine(q, doc_emb)
     actual = float(results[0][1])
@@ -148,8 +150,10 @@ async def test_high_title_low_body_chunk_is_recalled(processing_tenant):
 
     # Heavy title weight → title term is significant → its own ANN probe
     # surfaces `target` even though its body is the unique worst match.
-    results = await db._semantic_search(
-        query,
+    results = await ranked_chunks(
+        db,
+        search_type="semantic",
+        query_embedding=query,
         top_k=5,
         title_alpha=0.9,
     )
@@ -187,7 +191,7 @@ async def test_keyword_uses_websearch_to_tsquery_and_semantics(processing_tenant
         s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
     )
 
-    results = await db._keyword_search("alpha bravo", top_k=10)
+    results = await ranked_chunks(db, search_type="keyword", query="alpha bravo", top_k=10)
     uuids = {d.metadata.get("document_uuid") for d, _ in results}
     assert "ub" in uuids, f"doc containing both terms must match; got {uuids}"
     assert "ua" not in uuids, f"AND semantics: doc missing 'bravo' must NOT match websearch_to_tsquery; got {uuids}"
@@ -268,8 +272,10 @@ async def test_null_body_embedding_chunk_recalled_and_scored_via_title(processin
     # Title-weighted config: target title cosine = 1, distractor title
     # cosine = -1; target body is absent → body term must contribute 0
     # (not NULL) so the title term decides the score.
-    results = await db._semantic_search(
-        query,
+    results = await ranked_chunks(
+        db,
+        search_type="semantic",
+        query_embedding=query,
         top_k=5,
         title_alpha=0.9,
     )
@@ -310,8 +316,10 @@ async def test_title_only_alpha_null_body_rows_not_all_zero(processing_tenant):
     mid = _unit(911)
     await _insert_null_body_row(db, chunk_id="nb_lo", document_uuid="ulo", title_vec=list(mid))
 
-    results = await db._semantic_search(
-        query,
+    results = await ranked_chunks(
+        db,
+        search_type="semantic",
+        query_embedding=query,
         top_k=5,
         title_alpha=1.0,
     )

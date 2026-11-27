@@ -26,6 +26,7 @@ from app.endpoints.knowledge_bases import (
     create_from_files as create_from_files_endpoints,
     delete as delete_endpoints,
     list_get as list_get_endpoints,
+    search as knowledge_base_search,
 )
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import (
@@ -39,6 +40,7 @@ from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.multi_kb_search import KnowledgeSearch
 from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.memory.auto_recall import AutoRecallOutcome
@@ -363,7 +365,6 @@ def _build_test_kb(
     vector_db_type: str,
     source_paths: list[str],
     vector_db: Any,
-    search_documents: list[KBDocument] | None = None,
 ) -> KnowledgeBase:
     kb = make_knowledge_base(
         name=name,
@@ -378,18 +379,12 @@ def _build_test_kb(
     kb._vector_db = vector_db
     kb._initialized = False
     kb.initialize_calls = 0
-    kb.search_calls = 0
 
     async def _initialize() -> None:
         kb.initialize_calls += 1
         kb._initialized = True
 
-    async def _search(*, query: str, params: Any) -> list[KBDocument]:  # noqa: ARG001
-        kb.search_calls += 1
-        return list(search_documents or [])
-
     kb.initialize = _initialize  # type: ignore[method-assign]
-    kb.search = _search  # type: ignore[method-assign]
     return kb
 
 
@@ -499,19 +494,6 @@ def kb_catalog(monkeypatch):
         vector_db=FakePgVectorDB(listing_documents=private_listing_docs, doc_map_documents=private_doc_map_docs),
     )
 
-    fallback_documents = [
-        KBDocument(
-            id="fallback-search-chunk",
-            content="Search fallback chunk body",
-            metadata={
-                "source_file": "reports/fallback.txt",
-                "chunk_number": 7,
-                "llm_summary": "Fallback summary",
-                "chunk_quality": {"token_count": 19},
-                "language": "de",
-            },
-        )
-    ]
     fallback_kb = _build_test_kb(
         kb_id="33333333-3333-3333-3333-333333333333",
         name="FallbackKB",
@@ -520,7 +502,6 @@ def kb_catalog(monkeypatch):
         vector_db_type="faiss",
         source_paths=["/virtual/fallback/report.txt"],
         vector_db=FakeSearchOnlyVectorDB(),
-        search_documents=fallback_documents,
     )
 
     kbs_by_id = {
@@ -1256,26 +1237,28 @@ async def test_selected_account_direct_search_hides_sibling_marker(
     airport_kb.name = "Airport parking policy"
     airport_kb.description = "ACCOUNT_AIRPORT_YELLOW"
     airport_kb.owner_scope = _fixture_owner("ACCOUNT_AIRPORT_YELLOW")
-    airport_kb.search = AsyncMock(
-        return_value=[
-            KBDocument(
-                id="airport-policy-chunk",
-                content="ACCOUNT_AIRPORT_YELLOW permits overnight parking.",
-                metadata={"source_file": "airport-policy.txt", "chunk_index": 0},
-            )
-        ]
-    )
     downtown_kb.name = "Downtown parking policy"
     downtown_kb.owner_scope = _fixture_owner("ACCOUNT_DOWNTOWN_RED")
-    downtown_kb.search = AsyncMock(
-        return_value=[
-            KBDocument(
-                id="downtown-policy-chunk",
-                content="ACCOUNT_DOWNTOWN_RED permits validated parking.",
-                metadata={"source_file": "downtown-policy.txt", "chunk_index": 0},
-            )
-        ]
-    )
+    documents_by_kb = {
+        airport_kb.id: KBDocument(
+            id="airport-policy-chunk",
+            content="ACCOUNT_AIRPORT_YELLOW permits overnight parking.",
+            metadata={"source_file": "airport-policy.txt", "chunk_index": 0},
+        ),
+        downtown_kb.id: KBDocument(
+            id="downtown-policy-chunk",
+            content="ACCOUNT_DOWNTOWN_RED permits validated parking.",
+            metadata={"source_file": "downtown-policy.txt", "chunk_index": 0},
+        ),
+    }
+
+    async def search_selected_kb(knowledge_bases, _params, *, limit):
+        [kb] = knowledge_bases
+        return KnowledgeSearch(
+            documents=[documents_by_kb[kb.id]], searched=[kb], errors=[], truncated=False, list_depth=limit * 2
+        )
+
+    monkeypatch.setattr(knowledge_base_search, "search_knowledge_bases", search_selected_kb)
     await _assert_downtown_owns_local_not_airport(
         monkeypatch,
         downtown_kb_id=downtown_kb.id,
