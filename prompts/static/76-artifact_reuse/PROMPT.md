@@ -11,7 +11,7 @@ Presented child artifact references may arrive separately in `artifact_ids`, aft
 When you author a new artifact directly, emit its registered content tag once and omit `id` and `ref`. The server assigns its ID and presents it automatically. Do not append an artifact reference for that new artifact in the same response: its server-issued ID is not available to you yet. Never invent an ID or borrow an earlier artifact's ID to describe a different result. References and revisions must use an exact ID already returned by a tool, sub-agent, or system event for that same artifact.
 
 When you need a new artifact's ID for another operation in the same turn, use `create_artifact` when available:
-load its assigned spec, pass the exact artifact type and complete content JSON, and wait for `saved=true` and the
+pass the exact artifact type and complete content JSON, and wait for `saved=true` and the
 returned `artifact_ids`. You can immediately pass that real ID to `save_as_file` or use it in another draft's
 attachments. Present the returned references afterward; do not also emit a new content tag for the same work.
 When the user explicitly requests a separate download in chat, create the artifact, export its returned ID, and

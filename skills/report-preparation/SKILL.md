@@ -95,7 +95,7 @@ values). Bind tool data with `"ref"` (the saved report keeps a snapshot of its r
 
 For an area chart use `line` (it renders with a shaded area) and for a pie use `donut`. Radar charts are not
 available for new reports; use a grouped bar (`group_key`) instead. For a forecast, use the `report_chart` from the
-forecast_timeseries summary. Load the report spec for the full contract.
+forecast_timeseries summary. The report spec holds the full contract.
 
 For line-chart comparisons, set a series' optional `dash_length` to a finite nonnegative number; omit it for a
 solid line. Do not combine `dash_length` with the `actual` or `forecast` role, whose built-in styles stay solid and

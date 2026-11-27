@@ -77,7 +77,7 @@ To revise: read it with `read_artifact`, then call `update_artifact` with its id
     description=(
         "A self-contained visual HTML document rendered inline in a restricted sandbox. "
         f"{HTML_CANVAS_CAPABILITIES} Data-changing interactions require supported application components; "
-        "do not simulate them with decorative controls. Load the spec for the tag structure."
+        "do not simulate them with decorative controls."
     ),
     spec=HTML_CANVAS_SPEC,
 )

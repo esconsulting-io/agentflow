@@ -103,7 +103,7 @@ def _view_definition(content: dict[str, Any]) -> ArtifactViewDefinition | None:
     authored_content_preparer=_prepare_authored,
     view_definition=_view_definition,
     required_skills=("map-geography",),
-    description="Display geographic regions, supplied locations, paths and density in a saved interactive map. Load the assigned spec and geography references before authoring.",
+    description="Display geographic regions, supplied locations, paths and density in a saved interactive map.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

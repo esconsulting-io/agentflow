@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import ScatterChartContent, summarize_vi
     display_mode="inline",
     auto_open="never",
     content_schema=ScatterChartContent,
-    description="Show paired numeric observations. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Show paired numeric observations. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import ChartContent, summarize_visual
     display_mode="inline",
     auto_open="never",
     content_schema=ChartContent,
-    description="Combine named bar, line and area series on one category axis. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Combine named bar, line and area series on one category axis. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

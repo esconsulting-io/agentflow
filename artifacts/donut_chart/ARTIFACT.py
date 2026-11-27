@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import DonutChartContent, summarize_visu
     display_mode="inline",
     auto_open="never",
     content_schema=DonutChartContent,
-    description="Show category shares of a measured total. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Show category shares of a measured total. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

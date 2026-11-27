@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import YouTubeVideoContent, summarize_vi
     display_mode="inline",
     auto_open="never",
     content_schema=YouTubeVideoContent,
-    description="Embed one identified YouTube video without fetching provider metadata. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Embed one identified YouTube video without fetching provider metadata. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

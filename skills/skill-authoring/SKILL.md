@@ -21,7 +21,7 @@ that action in the Settings editor.
 3. Identify reusable scripts, references, or assets only when they prevent repeated work or provide necessary domain
    context. Keep the main instructions concise and use progressive disclosure for detailed references.
 4. Emit one `draft_skill` artifact as a raw XML tag containing one complete JSON object. Omit `id` for a new draft.
-   First call `load_artifact_spec(name="draft_skill")` and follow its complete JSON example and escaping
+   Follow the `draft_skill` spec's complete JSON example and escaping
    rules. Use double-quoted JSON strings with escaped quotes, backslashes and newlines; do not emit XML child
    fields or literal multiline strings. Encode angle brackets inside strings containing artifact tags as
    `\u003c` and `\u003e` so the stream cannot mistake them for envelope boundaries.

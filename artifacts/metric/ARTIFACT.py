@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import MetricContent, summarize_visual
     display_mode="inline",
     auto_open="never",
     content_schema=MetricContent,
-    description="Aggregate a field of an authorized dataset into one metric. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Aggregate a field of an authorized dataset into one metric. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

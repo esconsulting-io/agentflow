@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import WaterfallChartContent, summarize_
     display_mode="inline",
     auto_open="never",
     content_schema=WaterfallChartContent,
-    description="Show how a starting value becomes a final value through signed steps. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Show how a starting value becomes a final value through signed steps. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

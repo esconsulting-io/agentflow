@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import SparklineContent, summarize_visua
     display_mode="inline",
     auto_open="never",
     content_schema=SparklineContent,
-    description="Show a compact ordered numeric trend. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Show a compact ordered numeric trend. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

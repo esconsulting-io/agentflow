@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import TimelineContent, summarize_visual
     display_mode="inline",
     auto_open="never",
     content_schema=TimelineContent,
-    description="Present dated events or explicit progress states. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Present dated events or explicit progress states. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

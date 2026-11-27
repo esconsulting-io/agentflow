@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import HeatmapChartContent, summarize_vi
     display_mode="inline",
     auto_open="never",
     content_schema=HeatmapChartContent,
-    description="Show a measured grid across named categories. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Show a measured grid across named categories. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

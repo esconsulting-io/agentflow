@@ -11,10 +11,8 @@ tags:
 # Rich UI composition
 
 Standalone charts, tables, metrics and media are catalog artifacts. This skill does not grant an assignment.
-For a standalone chart, table or metric, choose its exact type from the available-artifacts catalog and call
-`load_artifact_spec` if that type's specification is not already loaded in this conversation. This applies to
-both inline rows and cached-result refs. This composition
-skill is not a prerequisite for a standalone chart and does not replace its specification. The specification owns
+For a standalone chart, table or metric, choose its exact type from the available-artifacts catalog. This
+composition skill is not a prerequisite for a standalone chart and does not replace its specification. The specification owns
 the data source, presentation options, limits, validation and update contract. Do not use a historical raw XML
 shape or an unavailable type merely because it appears in a prior message.
 

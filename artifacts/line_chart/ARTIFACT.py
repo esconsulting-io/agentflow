@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import LineChartContent, summarize_visua
     display_mode="inline",
     auto_open="never",
     content_schema=LineChartContent,
-    description="A trend chart over named dataset series. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="A trend chart over named dataset series. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

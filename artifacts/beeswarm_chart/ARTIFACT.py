@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import BeeswarmChartContent, summarize_v
     display_mode="inline",
     auto_open="never",
     content_schema=BeeswarmChartContent,
-    description="Show how one value is distributed across many points in each category. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Show how one value is distributed across many points in each category. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

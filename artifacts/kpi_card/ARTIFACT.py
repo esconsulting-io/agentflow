@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import KpiCardContent, summarize_visual
     display_mode="inline",
     auto_open="never",
     content_schema=KpiCardContent,
-    description="Present measured dashboard values with explicitly supplied changes or targets. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Present measured dashboard values with explicitly supplied changes or targets. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

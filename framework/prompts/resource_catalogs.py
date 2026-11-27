@@ -20,21 +20,19 @@ _SKILL_INSTRUCTION = (
 
 _ARTIFACT_INSTRUCTION = (
     "These are the artifact types you can emit; each entry is a one-line summary. "
-    "Before creating an artifact of a type whose spec is not already loaded in this conversation, call "
-    'load_artifact_spec(name="<name>") with the exact catalog name; '
-    "then follow the returned contract. This includes charts, tables and metrics, "
-    "whether their data comes from inline rows or a cached-result ref. "
+    "Before authoring a type whose spec is not in your current context, call "
+    'load_artifact_spec(name="<name>") with the exact catalog name and follow the returned contract; '
+    "this applies to every type, including charts bound to a cached-result ref, and is not needed to present "
+    'an existing artifact with <artifact ref="art_..." />. '
     "A summary, search result or historical chart is data or a locator, not the authoring schema. "
-    "When the user names a saved artifact type, match its <label> to the corresponding <name>, "
-    "load that type's spec, and emit its required runtime data in that exact tag. "
-    "A generic canvas generator cannot instantiate a saved artifact renderer. "
+    "When the user names a saved artifact type, match its <label> to the corresponding <name> "
+    "and emit its required runtime data in that exact tag. "
     "For revisions, read the saved content with read_artifact, then call update_artifact; "
     "pass its returned content_hash and wait for saved=true before claiming an edit. "
     "An artifact reference only presents existing content and cannot save changes. "
     "If the requested type is unavailable, explain that instead of substituting another type. "
-    'Presenting an existing artifact with <artifact ref="art_..." /> needs no spec load because it creates '
-    "no new content. Tool-produced types follow their producer tool's contract. "
-    "Skills teach procedures and composition; load_artifact_spec supplies the selected artifact's exact schema."
+    "Tool-produced types follow their producer tool's contract. "
+    "Skills teach procedures and composition; the spec is the artifact's exact schema."
 )
 
 _KNOWLEDGE_BASE_INSTRUCTION = (

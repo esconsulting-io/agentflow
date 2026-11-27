@@ -26,7 +26,7 @@ from framework.tools.draft import ToolDraftGenerationError
     label="Create Artifact",
     description=(
         "Create a new authored artifact in this conversation and return its real saved ID. "
-        "Load the assigned artifact spec first. To instantiate its saved example unchanged, set use_template=true "
+        "To instantiate its saved example unchanged, set use_template=true "
         "and omit content; this copies the full saved data without regenerating template wiring. "
         "Use this only when the supplied example matches the requested result; it may contain demo or dated data. "
         "For new authored data, supply complete content JSON and leave use_template=false. "

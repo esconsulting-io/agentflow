@@ -13,7 +13,7 @@ from framework.artifacts.inline_visuals import BubbleChartContent, summarize_vis
     display_mode="inline",
     auto_open="never",
     content_schema=BubbleChartContent,
-    description="Show paired observations with a numeric size dimension. Saved inline in the conversation; load the assigned spec before authoring.",
+    description="Show paired observations with a numeric size dimension. Saved inline in the conversation.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
