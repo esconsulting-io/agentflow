@@ -145,8 +145,9 @@ TOOL_DEFINITIONS: dict[AgentMcpToolName, types.Tool] = {
             "knowledge, and with your Syncly permissions, so it can create and change records. Pass the returned "
             "conversation_id to continue the same conversation. If the agent is still working when this call "
             "returns, the result has status 'running': call get_agent_run with its run_id; do not resend the message. "
-            "Repeating an identical message on the same conversation within 15 minutes returns the earlier run; pass "
-            "a new request_id to deliberately send it again. Steps that need approval in AgentFlow are declined."
+            "An identical message on the same conversation reuses any unfinished run, even if completion is "
+            "uncertain. Completed runs are reused for 15 minutes after completion. Pass a new request_id to "
+            "deliberately send it again. Steps that need approval in AgentFlow are declined."
         ),
         inputSchema=_schema(
             {
@@ -353,7 +354,10 @@ def _run_payload(run: AgentMcpRun) -> dict[str, Any]:
             "run_id": run.id,
             "status": "failed",
             "conversation_id": run.conversation_id,
-            "error": "The run was interrupted before it finished. Send the message again with a new request_id.",
+            "error": (
+                "Completion of this run cannot be confirmed; it may still be running. Check the conversation "
+                "before deliberately sending the message again with a new request_id."
+            ),
         }
     if run.status == "running":
         return {
@@ -441,6 +445,10 @@ async def _execute_run(
 
 
 async def _wait_for_run(context: AgentMcpRequestContext, run_id: str) -> dict[str, Any]:
+    # Authorize against the caller's tenant and grant before consulting the process-wide task cache.
+    run = await get_run(run_id=run_id, grant_id=context.grant_id)
+    if run is None:
+        raise AgentMcpToolError("Unknown run_id for this connection.")
     task = _LOCAL_RUNS.get(run_id)
     if task is not None:
         done, _pending = await asyncio.wait({task}, timeout=RUN_WAIT_SECONDS)
@@ -450,12 +458,12 @@ async def _wait_for_run(context: AgentMcpRequestContext, run_id: str) -> dict[st
         loop = asyncio.get_running_loop()
         deadline = loop.time() + RUN_WAIT_SECONDS
         while True:
-            run = await get_run(run_id=run_id, grant_id=context.grant_id)
-            if run is None:
-                raise AgentMcpToolError("Unknown run_id for this connection.")
             if run.status != "running" or run.stale or loop.time() + _RUN_POLL_SECONDS > deadline:
                 return _run_payload(run)
             await asyncio.sleep(_RUN_POLL_SECONDS)
+            run = await get_run(run_id=run_id, grant_id=context.grant_id)
+            if run is None:
+                raise AgentMcpToolError("Unknown run_id for this connection.")
     run = await get_run(run_id=run_id, grant_id=context.grant_id)
     if run is None:
         raise AgentMcpToolError("Unknown run_id for this connection.")

@@ -24,7 +24,7 @@ RunStatus = Literal["running", "completed", "failed"]
 
 # A finished run answers identical calls for this long; after that the same message starts a new turn.
 REUSE_WINDOW_SECONDS: Final = 15 * 60
-# A run still "running" after this long lost its worker (instance restart) and is reported as failed.
+# An older unfinished run reports uncertain completion. Age alone never authorizes replaying its side effects.
 STALE_RUN_SECONDS: Final = 30 * 60
 
 
@@ -66,7 +66,10 @@ def _row_to_run(row: Any) -> AgentMcpRun:
 async def start_or_reuse_run(
     *, grant_id: str, request_key: str, conversation_id: str | None
 ) -> tuple[AgentMcpRun, bool]:
-    """Return ``(run, created)``. Reuses a live or recently completed run with the same key; failures are retried.
+    """Return ``(run, created)``. Reuse unfinished and recently completed runs; failures are retried.
+
+    A stale timestamp cannot prove a running turn stopped before making side effects. Keep its request identity;
+    a caller must deliberately supply a new request_id to start another turn instead of automatically replaying it.
 
     A transaction-scoped advisory lock on ``(grant, key)`` makes two concurrent identical calls agree on one run.
     """
@@ -78,8 +81,8 @@ async def start_or_reuse_run(
         existing = await session.execute(
             sa_text(
                 _RUN_SELECT + "WHERE grant_id = :grant_id AND request_key = :request_key "
-                "AND status IN ('running', 'completed') "
-                "AND created_at > now() - make_interval(secs => :reuse_seconds) "
+                "AND (status = 'running' "
+                "OR (status = 'completed' AND updated_at > now() - make_interval(secs => :reuse_seconds))) "
                 "ORDER BY created_at DESC LIMIT 1"
             ),
             {
@@ -90,7 +93,7 @@ async def start_or_reuse_run(
             },
         )
         row = existing.first()
-        if row is not None and not row._mapping["stale"]:
+        if row is not None:
             return _row_to_run(row), False
         run_id = str(uuid.uuid4())
         await session.execute(

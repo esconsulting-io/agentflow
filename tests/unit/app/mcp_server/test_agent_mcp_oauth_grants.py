@@ -108,6 +108,10 @@ def scripted_session(monkeypatch: pytest.MonkeyPatch):
     return install
 
 
+async def _current_permissions(grant, _session):
+    return grant.user_permissions
+
+
 async def _redeem(**overrides: Any):
     arguments = {
         "code_hash": "code-hash",
@@ -117,6 +121,7 @@ async def _redeem(**overrides: Any):
         "code_verifier": VERIFIER,
         "refresh_token_hash": "new-refresh-hash",
         "refresh_ttl_seconds": 3600,
+        "authorize": _current_permissions,
     }
     arguments.update(overrides)
     return await redeem_authorization_code(**arguments)
@@ -176,6 +181,7 @@ async def _rotate(**overrides: Any):
         "public_id": PUBLIC_ID,
         "new_refresh_token_hash": "next-hash",
         "refresh_ttl_seconds": 3600,
+        "authorize": _current_permissions,
     }
     arguments.update(overrides)
     return await rotate_refresh_token(**arguments)

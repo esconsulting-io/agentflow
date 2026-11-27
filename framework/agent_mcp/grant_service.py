@@ -2,7 +2,8 @@
 
 A grant is one user's consent for one client to use one exposed agent URL. It starts with a single-use authorization
 code and, once that code is redeemed, holds a rotating refresh token. Every function here runs against the tenant
-database the caller has already bound with ``set_current_tenant``, and each opens exactly one session.
+database the caller has already bound with ``set_current_tenant``. Grant lifecycle operations own their sessions;
+upstream refresh primitives share the caller's transaction so its row lock covers the external token rotation.
 
 A redeemed code keeps its hash (with ``code_challenge`` cleared) so a replay is recognised and revokes the grant
 (RFC 6749 §4.1.2). A rotated refresh token is kept as ``previous_refresh_token_hash`` so presenting it again revokes
@@ -11,6 +12,7 @@ the grant (OAuth 2.1 refresh-token rotation).
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -18,6 +20,7 @@ from typing import Any
 import uuid
 
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_mcp.exposure_service import AgentMcpExposure, _row_to_exposure
 from framework.agent_mcp.tokens import pkce_s256_matches
@@ -71,6 +74,18 @@ class GrantRejected(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class GrantAuthorizationError(Exception):
+    """Fresh upstream authority could not be established; retryable failures preserve the client credential."""
+
+    def __init__(self, description: str, *, retryable: bool) -> None:
+        super().__init__(description)
+        self.description = description
+        self.retryable = retryable
+
+
+GrantAuthorizer = Callable[[AgentMcpGrant, AsyncSession], Awaitable[tuple[str, ...]]]
 
 
 def _row_to_grant(row: Any) -> AgentMcpGrant:
@@ -202,13 +217,16 @@ async def redeem_authorization_code(
     code_verifier: str,
     refresh_token_hash: str,
     refresh_ttl_seconds: int,
+    authorize: GrantAuthorizer,
 ) -> AgentMcpGrant:
     """Exchange an authorization code for the grant's first refresh token, in one transaction.
 
-    ``public_id`` is the resource the client named, or ``None`` when it sent none. The code is consumed whatever
-    the outcome. A replayed code, or any mismatch (client, redirect URI, resource,
-    PKCE, expiry, exposure), revokes the grant. Raises ``GrantRejected`` on every failure.
+    ``public_id`` is the resource the client named, or ``None`` when it sent none. Known replayed or invalid
+    credentials revoke the grant and raise ``GrantRejected``. Fresh authority is required under the same row lock:
+    permanent denial revokes the grant; a retryable failure preserves the client's code. Authority failures raise
+    ``GrantAuthorizationError`` after upstream credential updates or revocation commit.
     """
+    authorization_error: GrantAuthorizationError | None = None
     async with get_async_session() as session, session.begin():
         result = await session.execute(
             sa_text(_LOCK_GRANT_WITH_EXPOSURE + "WHERE g.code_hash = :code_hash FOR UPDATE OF g"),
@@ -239,25 +257,42 @@ async def redeem_authorization_code(
             reason = "PKCE verification failed"
 
         if reason is None:
-            updated = await session.execute(
-                sa_text(
-                    "UPDATE agent_mcp_grants g SET code_challenge = NULL, code_expires_at = NULL, "
-                    "refresh_token_hash = :refresh_token_hash, previous_refresh_token_hash = NULL, "
-                    "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "
-                    "last_used_at = now() "
-                    f"WHERE g.id = :id RETURNING {_GRANT_SELECT}"  # nosec B608 - column list is a module constant
-                ),
-                {"id": grant.id, "refresh_token_hash": refresh_token_hash, "refresh_ttl_seconds": refresh_ttl_seconds},
-            )
-            return _row_to_grant(updated.one())
+            try:
+                permissions = await authorize(grant, session)
+            except GrantAuthorizationError as exc:
+                authorization_error = exc
+                if not exc.retryable:
+                    reason = "upstream authorization rejected"
+            else:
+                updated = await session.execute(
+                    sa_text(
+                        "UPDATE agent_mcp_grants g SET user_permissions = CAST(:permissions AS jsonb), "
+                        "code_challenge = NULL, code_expires_at = NULL, "
+                        "refresh_token_hash = :refresh_token_hash, previous_refresh_token_hash = NULL, "
+                        "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "
+                        "last_used_at = now() "
+                        f"WHERE g.id = :id RETURNING {_GRANT_SELECT}"  # nosec B608 - column list is a module constant
+                    ),
+                    {
+                        "id": grant.id,
+                        "permissions": json.dumps(list(permissions)),
+                        "refresh_token_hash": refresh_token_hash,
+                        "refresh_ttl_seconds": refresh_ttl_seconds,
+                    },
+                )
+                return _row_to_grant(updated.one())
 
-        await session.execute(
-            sa_text(
-                "UPDATE agent_mcp_grants SET code_challenge = NULL, code_expires_at = NULL, "
-                "revoked_at = COALESCE(revoked_at, now()), upstream_refresh_token_encrypted = NULL WHERE id = :id"
-            ),
-            {"id": grant.id},
-        )
+        if reason is not None:
+            await session.execute(
+                sa_text(
+                    "UPDATE agent_mcp_grants SET code_challenge = NULL, code_expires_at = NULL, "
+                    "revoked_at = COALESCE(revoked_at, now()), upstream_refresh_token_encrypted = NULL WHERE id = :id"
+                ),
+                {"id": grant.id},
+            )
+    if authorization_error is not None:
+        raise authorization_error
+    assert reason is not None
     # Raise only after the transaction commits: raising inside ``session.begin()`` would roll back the revocation.
     logger.warning(
         f"Agent MCP authorization code rejected: {reason}",
@@ -274,13 +309,17 @@ async def rotate_refresh_token(
     public_id: str | None,
     new_refresh_token_hash: str,
     refresh_ttl_seconds: int,
+    authorize: GrantAuthorizer,
 ) -> AgentMcpGrant:
     """Rotate a refresh token, re-checking that the grant's exposure is still enabled at the same URL.
 
     ``public_id`` is the resource the client asked for, or ``None`` when it sent none. Presenting an already
     rotated token, a token for another client, or a token whose exposure was disabled or re-created revokes the
-    grant. Raises ``GrantRejected`` on every failure.
+    grant. Credential failures raise ``GrantRejected``. Fresh authority is required under the same row lock:
+    permanent denial revokes the grant; a retryable failure preserves the client's refresh token and any rotated
+    upstream credential. Authority failures raise ``GrantAuthorizationError`` after the transaction commits.
     """
+    authorization_error: GrantAuthorizationError | None = None
     async with get_async_session() as session, session.begin():
         result = await session.execute(
             sa_text(
@@ -313,19 +352,32 @@ async def rotate_refresh_token(
             revoke = False
 
         if reason is None:
-            updated = await session.execute(
-                sa_text(
-                    "UPDATE agent_mcp_grants g SET previous_refresh_token_hash = g.refresh_token_hash, "
-                    "refresh_token_hash = :new_hash, "
-                    "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "
-                    "last_used_at = now() "
-                    f"WHERE g.id = :id RETURNING {_GRANT_SELECT}"  # nosec B608 - column list is a module constant
-                ),
-                {"id": grant.id, "new_hash": new_refresh_token_hash, "refresh_ttl_seconds": refresh_ttl_seconds},
-            )
-            return _row_to_grant(updated.one())
+            try:
+                permissions = await authorize(grant, session)
+            except GrantAuthorizationError as exc:
+                authorization_error = exc
+                if not exc.retryable:
+                    reason = "upstream authorization rejected"
+            else:
+                updated = await session.execute(
+                    sa_text(
+                        "UPDATE agent_mcp_grants g SET user_permissions = CAST(:permissions AS jsonb), "
+                        "previous_refresh_token_hash = g.refresh_token_hash, "
+                        "refresh_token_hash = :new_hash, "
+                        "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "
+                        "last_used_at = now() "
+                        f"WHERE g.id = :id RETURNING {_GRANT_SELECT}"  # nosec B608 - column list is a module constant
+                    ),
+                    {
+                        "id": grant.id,
+                        "permissions": json.dumps(list(permissions)),
+                        "new_hash": new_refresh_token_hash,
+                        "refresh_ttl_seconds": refresh_ttl_seconds,
+                    },
+                )
+                return _row_to_grant(updated.one())
 
-        if revoke:
+        if reason is not None and revoke:
             await session.execute(
                 sa_text(
                     "UPDATE agent_mcp_grants SET revoked_at = COALESCE(revoked_at, now()), "
@@ -333,6 +385,9 @@ async def rotate_refresh_token(
                 ),
                 {"id": grant.id},
             )
+    if authorization_error is not None:
+        raise authorization_error
+    assert reason is not None
     # Raise only after the transaction commits: raising inside ``session.begin()`` would roll back the revocation.
     logger.warning(
         f"Agent MCP refresh token rejected: {reason}",
@@ -384,30 +439,22 @@ async def revoke_grant(*, grant_id: str, client_id: str) -> RevokedGrant | None:
     )
 
 
-async def get_upstream_refresh_token(grant_id: str) -> str | None:
-    """The encrypted Auth0 refresh token of an unrevoked grant, or ``None``."""
-    async with get_async_session() as session:
-        result = await session.execute(
-            sa_text(
-                "SELECT upstream_refresh_token_encrypted FROM agent_mcp_grants "
-                "WHERE id = :grant_id AND revoked_at IS NULL"
-            ),
-            {"grant_id": grant_id},
-        )
-        row = result.first()
+async def get_upstream_refresh_token(grant_id: str, *, session: AsyncSession) -> str | None:
+    """Lock and read an unrevoked grant's credential inside the caller's refresh transaction."""
+    result = await session.execute(
+        sa_text(
+            "SELECT upstream_refresh_token_encrypted FROM agent_mcp_grants "
+            "WHERE id = :grant_id AND revoked_at IS NULL FOR UPDATE"
+        ),
+        {"grant_id": grant_id},
+    )
+    row = result.first()
     return row._mapping["upstream_refresh_token_encrypted"] if row is not None else None
 
 
-async def replace_upstream_refresh_token(*, grant_id: str, expected: str, replacement: str | None) -> bool:
-    """Compare-and-swap the stored upstream token (Auth0 rotation, or clearing one Auth0 rejected)."""
-    async with get_async_session() as session, session.begin():
-        result = await session.execute(
-            sa_text(
-                "UPDATE agent_mcp_grants SET upstream_refresh_token_encrypted = :replacement "
-                "WHERE id = :grant_id AND revoked_at IS NULL AND upstream_refresh_token_encrypted = :expected "
-                "RETURNING id"
-            ),
-            {"grant_id": grant_id, "expected": expected, "replacement": replacement},
-        )
-        swapped = result.first() is not None
-    return swapped
+async def replace_upstream_refresh_token(*, grant_id: str, replacement: str | None, session: AsyncSession) -> None:
+    """Replace a credential while the caller holds the grant row lock."""
+    await session.execute(
+        sa_text("UPDATE agent_mcp_grants SET upstream_refresh_token_encrypted = :replacement WHERE id = :grant_id"),
+        {"grant_id": grant_id, "replacement": replacement},
+    )

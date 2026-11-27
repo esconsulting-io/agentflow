@@ -1,10 +1,10 @@
-"""The signed-in user's own Syncly API credential for ``ask_agent`` runs.
+"""Current upstream user authority for MCP token issuance and ``ask_agent`` runs.
 
 An ``ask_agent`` turn runs the agent's tools, and Syncly tools call the Syncly API. In SPA chat they carry the user's
 Auth0 access token, so Syncly applies that user's record permissions and records them as the actor. MCP clients only
 hold an AgentFlow token bound to one MCP URL, which must never be forwarded. So each grant keeps the user's Auth0
-refresh token (encrypted, captured at consent when the exposure allowed ``ask_agent``), and every run mints a fresh
-Auth0 access token from it and builds the principal exactly as a REST request would. Revoking the grant clears it.
+refresh token (encrypted, captured at consent for every connection). Token issuance and every agent run mint a
+fresh Auth0 access token and build the principal exactly as a REST request would. Revoking the grant clears it.
 """
 
 from __future__ import annotations
@@ -12,15 +12,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 import time
 
-from app.mcp_server.oauth.config import load_oauth_server_config
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.mcp_server.oauth.config import OAuthServerConfig, load_oauth_server_config
 from app.mcp_server.oauth.upstream import (
     Auth0Tokens,
     UpstreamDelegationError,
     UpstreamLoginError,
+    UpstreamUser,
     refresh_auth0_tokens,
     resolve_upstream_user,
 )
-from framework.agent_mcp.grant_service import get_upstream_refresh_token, replace_upstream_refresh_token
+from framework.agent_mcp.grant_service import (
+    AgentMcpGrant,
+    GrantAuthorizationError,
+    get_upstream_refresh_token,
+    replace_upstream_refresh_token,
+)
+from framework.database.connection import get_async_session, set_current_tenant
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.encryption import get_encryption_service
@@ -28,7 +37,7 @@ from framework.utils.encryption import get_encryption_service
 logger = get_logger()
 
 RECONNECT_MESSAGE = (
-    "Running this agent needs a fresh Syncly sign-in for this connection. Reconnect the agent in your MCP client "
+    "This connection needs a fresh Syncly sign-in. Reconnect the agent in your MCP client "
     "(remove and add it again, or use its re-authenticate option), then retry."
 )
 
@@ -56,39 +65,30 @@ async def delegated_user(*, grant_id: str, user_id: str, tenant: str) -> Delegat
     The resulting identity must be the grant's user in the grant's tenant; anything else (an account moved tenants,
     a token for someone else) is refused rather than run under a different identity.
     """
-    encrypted = await get_upstream_refresh_token(grant_id)
-    if encrypted is None:
-        raise UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True)
-    try:
-        refresh_token = _decrypt_upstream_token(encrypted)
-    except ValueError as exc:
-        logger.warning(
-            "Stored upstream token for agent MCP grant could not be decrypted",
-            event="agent_mcp.delegation.decrypt_failed",
-            data={"grant_id": grant_id},
-        )
-        raise UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True) from exc
-
     config = load_oauth_server_config()
     started = time.perf_counter()
-    try:
-        tokens = await refresh_auth0_tokens(config, refresh_token)
-    except UpstreamDelegationError as exc:
-        if exc.reconnect:
-            # Auth0 rejected it for good; drop it so later calls fail fast instead of retrying a dead session.
-            await replace_upstream_refresh_token(grant_id=grant_id, expected=encrypted, replacement=None)
-            raise UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True) from exc
-        raise
-    if tokens.refresh_token is not None and tokens.refresh_token != refresh_token:
-        # Auth0 refresh-token rotation: the old one is now spent, so persist the replacement before using the token.
-        await replace_upstream_refresh_token(
-            grant_id=grant_id, expected=encrypted, replacement=encrypt_upstream_token(tokens.refresh_token)
-        )
+    tokens = await _refresh_upstream_tokens(grant_id, config)
 
+    user = await _verified_grant_user(config, tokens, grant_id=grant_id, user_id=user_id, tenant=tenant)
+    logger.info(
+        "Minted delegated Syncly token for agent MCP run",
+        event="agent_mcp.delegation.minted",
+        data={"grant_id": grant_id, "duration_ms": round((time.perf_counter() - started) * 1000, 1)},
+    )
+    return DelegatedUser(principal=user.principal, access_token=tokens.access_token)
+
+
+async def _verified_grant_user(
+    config: OAuthServerConfig, tokens: Auth0Tokens, *, grant_id: str, user_id: str, tenant: str
+) -> UpstreamUser:
     try:
         user = await resolve_upstream_user(config, Auth0Tokens(access_token=tokens.access_token, id_token=None))
     except UpstreamLoginError as exc:
-        raise UpstreamDelegationError(exc.description, reconnect=True) from exc
+        raise UpstreamDelegationError(exc.description, reconnect=not exc.retryable) from exc
+    finally:
+        # The principal builder binds the verified user's tenant. A reassigned account must never redirect the
+        # caller's remaining grant writes (revocation included) away from the original tenant database.
+        set_current_tenant(tenant)
     if user.subject != user_id or user.tenant != tenant:
         logger.warning(
             "Delegated Syncly identity does not match the agent MCP grant",
@@ -96,12 +96,59 @@ async def delegated_user(*, grant_id: str, user_id: str, tenant: str) -> Delegat
             data={"grant_id": grant_id, "tenant_matches": user.tenant == tenant},
         )
         raise UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True)
-    logger.info(
-        "Minted delegated Syncly token for agent MCP run",
-        event="agent_mcp.delegation.minted",
-        data={"grant_id": grant_id, "duration_ms": round((time.perf_counter() - started) * 1000, 1)},
-    )
-    return DelegatedUser(principal=user.principal, access_token=tokens.access_token)
+    return user
+
+
+async def _refresh_locked_upstream_tokens(
+    grant_id: str, config: OAuthServerConfig, *, session: AsyncSession
+) -> Auth0Tokens | UpstreamDelegationError:
+    encrypted = await get_upstream_refresh_token(grant_id, session=session)
+    if encrypted is None:
+        return UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True)
+    try:
+        refresh_token = _decrypt_upstream_token(encrypted)
+    except ValueError:
+        logger.warning(
+            "Stored upstream token for agent MCP grant could not be decrypted",
+            event="agent_mcp.delegation.decrypt_failed",
+            data={"grant_id": grant_id},
+        )
+        return UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True)
+    try:
+        tokens = await refresh_auth0_tokens(config, refresh_token)
+    except UpstreamDelegationError as exc:
+        if not exc.reconnect:
+            raise
+        await replace_upstream_refresh_token(grant_id=grant_id, replacement=None, session=session)
+        return UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True)
+    if tokens.refresh_token is not None and tokens.refresh_token != refresh_token:
+        await replace_upstream_refresh_token(
+            grant_id=grant_id, replacement=encrypt_upstream_token(tokens.refresh_token), session=session
+        )
+    return tokens
+
+
+async def _refresh_upstream_tokens(grant_id: str, config: OAuthServerConfig) -> Auth0Tokens:
+    # Commit a rotated or permanently rejected credential before reporting the outcome to the caller.
+    async with get_async_session() as session, session.begin():
+        outcome = await _refresh_locked_upstream_tokens(grant_id, config, session=session)
+    if isinstance(outcome, UpstreamDelegationError):
+        raise outcome
+    return outcome
+
+
+async def current_grant_permissions(
+    grant: AgentMcpGrant, session: AsyncSession, *, config: OAuthServerConfig, tenant: str
+) -> tuple[str, ...]:
+    """Revalidate user/session authority before issuing an MCP token, inside its locked grant transaction."""
+    try:
+        outcome = await _refresh_locked_upstream_tokens(grant.id, config, session=session)
+        if isinstance(outcome, UpstreamDelegationError):
+            raise outcome
+        user = await _verified_grant_user(config, outcome, grant_id=grant.id, user_id=grant.user_id, tenant=tenant)
+    except UpstreamDelegationError as exc:
+        raise GrantAuthorizationError(exc.description, retryable=not exc.reconnect) from exc
+    return user.permissions
 
 
 async def end_upstream_session(encrypted: str | None) -> None:

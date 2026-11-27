@@ -1,6 +1,7 @@
 # Agent MCP servers
 
-Status: implemented on `claude/agentflow-agent-mcp-server-azvzrm`, behind `AGENT_MCP_SERVER_ENABLED` (default off).
+Status: implemented. `AGENT_MCP_SERVER_ENABLED` controls availability; its code default is off, and deployment
+configuration is authoritative.
 
 ## What it does
 
@@ -25,22 +26,41 @@ the agent.
 its tools, can write, spends budget, and records a normal conversation the user can open in the SPA. An admin must
 add it to the exposure's `enabled_tools`; the consent page then states that the agent will act as the user.
 
-- **Acts as the user.** With `ask_agent` enabled, the Auth0 login also requests `offline_access`, and the consent
-  step stores the user's Auth0 refresh token on the grant, encrypted with `ENCRYPTION_KEY`. Each run mints a fresh
+- **Acts as the user.** Auth0 login requests `offline_access`, and every connection stores the user's Auth0 refresh
+  token on its grant, encrypted with `ENCRYPTION_KEY`. Each MCP token issuance and agent run mints a fresh
   Auth0 access token (audience = the Syncly API) from it, verifies it with the normal user verifier, checks it is the
-  grant's user and tenant, and passes it as the run's bearer. Syncly tools therefore reach the Syncly API with the
-  user's own token: their record permissions and their audit identity, exactly as in SPA chat. Auth0 rotation is
-  persisted; an Auth0 rejection drops the stored token and tells the user to reconnect. Revoking the grant clears
-  it (and `/oauth/revoke` also revokes it at Auth0). The MCP access token is still never forwarded.
-- **No duplicate turns.** Runs live in `agent_mcp_runs`, keyed by grant plus a hash of (conversation, message,
-  optional `request_id`). A retried or repeated identical call within 15 minutes returns the existing run instead of
-  starting another; the run id is also the chat `message_id`, so core's per-message dedupe agrees. A concurrent
-  duplicate is serialized by an advisory lock.
+  grant's user and tenant. Agent runs pass the resulting Auth0 token as their bearer. Syncly tools therefore reach
+  the Syncly API with the user's own token: their record permissions and their audit identity, exactly as in SPA chat. Auth0 rotation is
+  persisted under a grant row lock that covers the provider refresh and credential write across API replicas;
+  a permanent Auth0 rejection drops the stored token and tells the user to reconnect, while a temporary outage
+  preserves it. Revoking the grant clears it (and `/oauth/revoke` also revokes it at Auth0). The MCP access token
+  is still never forwarded.
+- **Unfinished retries preserve identity.** Runs live in `agent_mcp_runs`, keyed by grant plus a hash of
+  (conversation, message, optional `request_id`). A repeated identical call reuses an unfinished run regardless of
+  age: a stale timestamp cannot prove that its side effects stopped. Completed results are reused for 15 minutes
+  after completion. A new `request_id` deliberately starts a different turn; failed runs can also be retried. The
+  run id is the chat `message_id`, so core's per-message dedupe agrees. An advisory lock serializes concurrent
+  identical requests.
 - **Outlives one call.** The turn runs detached from the HTTP request. `ask_agent` waits up to 45 s; a slower turn
   returns `status: running` and a `run_id`, and `get_agent_run` returns the recorded result from any API instance.
-  A run still `running` after 30 minutes is reported as interrupted.
+  A run still `running` after 30 minutes reports uncertain completion. It may still be running: inspect the
+  conversation before deliberately retrying with a new `request_id`. A repeated request never automatically
+  replaces that unfinished run.
 - **No approval prompts.** MCP clients cannot answer them mid-turn, so the turn runs non-interactive (a server-only
   flag on the chat request that no JSON body can set) and steps that need approval are declined.
+
+### Current authorization and token lifetime
+
+Both authorization-code redemption and MCP refresh-token exchange verify a newly issued Auth0 access token,
+require the same subject and tenant, and replace the grant's permission snapshot with its verified permission
+claims before minting an MCP token. Read-only connections retain an encrypted upstream session too; a missing or
+permanently rejected session requires reconnection. Provider or identity-verifier outages return retryable
+`503 temporarily_unavailable`, preserve the client's code/refresh token, and retain any rotated upstream credential.
+
+Already issued MCP access tokens keep their configured lifetime (15 minutes by default). Demotion and upstream
+session revocation prevent renewed authority; they do not retrospectively invalidate an existing signed JWT before
+its expiry. Revoking the MCP grant itself or disabling its exposure still rejects requests immediately. No upstream
+network call is added to MCP read requests.
 
 ## URLs
 

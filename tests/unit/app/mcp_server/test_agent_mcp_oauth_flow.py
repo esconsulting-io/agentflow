@@ -7,7 +7,7 @@ contract; the persistence decisions themselves are covered in ``test_agent_mcp_o
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 import html
 import re
@@ -74,6 +74,8 @@ class _Store:
             last_used_at=now,
             revoked_at=None,
         )
+        permissions = await kwargs["authorize"](grant, None)
+        grant = replace(grant, user_permissions=permissions)
         self.by_refresh[kwargs["refresh_token_hash"]] = grant
         return grant
 
@@ -81,6 +83,8 @@ class _Store:
         grant = self.by_refresh.pop(kwargs["refresh_token_hash"], None)
         if grant is None or grant.client_id != kwargs["client_id"]:
             raise GrantRejected("rejected")
+        permissions = await kwargs["authorize"](grant, None)
+        grant = replace(grant, user_permissions=permissions)
         self.by_refresh[kwargs["new_refresh_token_hash"]] = grant
         return grant
 
@@ -126,6 +130,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def agent_name(principal: Any, agent_id: str) -> str | None:
         return "Sales Agent" if state.agent_accessible and agent_id == "agent-1" else None
 
+    async def current_permissions(_grant, _session, *, config, tenant):
+        assert tenant == TENANT
+        return ("agents:read",)
+
+    monkeypatch.setattr(routes, "current_grant_permissions", current_permissions)
     monkeypatch.setattr(upstream, "_auth0_transport", httpx.MockTransport(auth0_token_endpoint))
     monkeypatch.setattr(routes, "resolve_upstream_user", resolve_user)
     monkeypatch.setattr(routes, "get_enabled_exposure_by_public_id", exposure_by_public_id)
@@ -447,7 +456,7 @@ async def test_unexposed_resource_is_denied_after_login(world: _World) -> None:
     assert _query(response.headers["location"])["error"] == "access_denied"
 
 
-async def test_auth0_session_is_kept_encrypted_only_for_exposures_that_allow_ask_agent(world: _World) -> None:
+async def test_auth0_session_is_kept_encrypted_for_read_only_and_execution_grants(world: _World) -> None:
     from framework.utils.encryption import get_encryption_service
 
     async with _browser() as browser:
@@ -462,9 +471,11 @@ async def test_auth0_session_is_kept_encrypted_only_for_exposures_that_allow_ask
         await browser.post("/oauth/consent", data={"ticket": _consent_ticket(callback.text), "decision": "approve"})
 
     read_only, can_run = list(world.store.by_code.values())
-    # The login always asks Auth0 for offline_access; a read-only exposure still discards the refresh token.
+    # Read-only tokens also renew from current upstream authority; no grant relies on a permanent login snapshot.
     assert "offline_access" in parse_qs(urlsplit(started.headers["location"]).query)["scope"][0]
-    assert read_only["upstream_refresh_token_encrypted"] is None
+    read_only_stored = read_only["upstream_refresh_token_encrypted"]
+    assert "auth0-refresh-token" not in read_only_stored
+    assert get_encryption_service().decrypt(read_only_stored) == "auth0-refresh-token"
     stored = can_run["upstream_refresh_token_encrypted"]
     assert "auth0-refresh-token" not in stored and "auth0-refresh-token" not in callback.text
     assert get_encryption_service().decrypt(stored) == "auth0-refresh-token"

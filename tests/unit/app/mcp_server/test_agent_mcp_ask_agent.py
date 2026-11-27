@@ -7,6 +7,7 @@ Postgres in the live QA run), the chat pipeline (``_chat_with_agent_impl``), and
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -166,14 +167,28 @@ async def test_a_slow_turn_hands_back_a_run_id_and_keeps_running(world: _World, 
     assert len(world.chat_calls) == 1
 
 
-async def test_another_grants_run_is_unknown(world: _World) -> None:
-    run = await tools.TOOL_HANDLERS["ask_agent"](_context(), {"message": "Create Acme"})
+async def test_another_grants_live_local_run_is_unknown(world: _World, monkeypatch) -> None:
+    monkeypatch.setattr(tools, "RUN_WAIT_SECONDS", 0)
+    world.release.clear()
+    owner = _context()
+    first = await tools.TOOL_HANDLERS["ask_agent"](owner, {"message": "Create Acme"})
+    run_id = first["run_id"]
+    task = tools._LOCAL_RUNS[run_id]
     other = _context()
     object.__setattr__(other, "grant_id", "grant-2")
-    tools._LOCAL_RUNS.clear()
-
+    try:
+        # Keep the local task present: clearing it tests only the correctly scoped database path.
+        monkeypatch.setattr(tools, "RUN_WAIT_SECONDS", 5)
+        waiter = asyncio.create_task(tools.TOOL_HANDLERS["get_agent_run"](other, {"run_id": run_id}))
+        world.release.set()
+        with pytest.raises(tools.AgentMcpToolError, match="Unknown run_id"):
+            await waiter
+    finally:
+        world.release.set()
+        await task
     with pytest.raises(tools.AgentMcpToolError, match="Unknown run_id"):
-        await tools.TOOL_HANDLERS["get_agent_run"](other, {"run_id": run["run_id"]})
+        await tools.TOOL_HANDLERS["get_agent_run"](other, {"run_id": run_id})
+    assert (await tools.TOOL_HANDLERS["get_agent_run"](owner, {"run_id": run_id}))["answer"] == "Created the account."
 
 
 async def test_no_usable_syncly_session_fails_the_run_and_asks_to_reconnect(world: _World) -> None:
@@ -199,13 +214,12 @@ def test_no_api_request_can_make_a_turn_non_interactive() -> None:
 def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"encrypted": get_encryption_service().encrypt("rt-1"), "swaps": [], "auth0": []}
 
-    async def get_upstream_refresh_token(grant_id: str) -> str | None:
+    async def get_upstream_refresh_token(grant_id: str, *, session: Any) -> str | None:
         return state["encrypted"]
 
-    async def replace_upstream_refresh_token(*, grant_id: str, expected: str, replacement: str | None) -> bool:
+    async def replace_upstream_refresh_token(*, grant_id: str, replacement: str | None, session: Any) -> None:
         state["swaps"].append(get_encryption_service().decrypt(replacement) if replacement else None)
         state["encrypted"] = replacement
-        return True
 
     def auth0(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == f"{AUTH0_ISSUER}oauth/token"
@@ -223,6 +237,15 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             permissions=(),
         )
 
+    @asynccontextmanager
+    async def transaction():
+        yield
+
+    @asynccontextmanager
+    async def session_scope():
+        yield SimpleNamespace(begin=transaction)
+
+    monkeypatch.setattr(delegation, "get_async_session", session_scope)
     monkeypatch.setattr(delegation, "get_upstream_refresh_token", get_upstream_refresh_token)
     monkeypatch.setattr(delegation, "replace_upstream_refresh_token", replace_upstream_refresh_token)
     monkeypatch.setattr(delegation, "resolve_upstream_user", resolve)

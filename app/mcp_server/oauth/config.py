@@ -69,7 +69,7 @@ def load_oauth_server_config() -> OAuthServerConfig:
     _reject_scoped_installation()
     issuer = agent_mcp_issuer()
     try:
-        # ask_agent keeps each user's Auth0 refresh token encrypted at rest; refuse to start without the key.
+        # Every grant keeps an encrypted Auth0 refresh token for current-authority checks; require its key.
         get_encryption_service()
     except ValueError as exc:
         raise RuntimeError(f"Agent MCP needs ENCRYPTION_KEY to store upstream sign-ins: {exc}") from exc

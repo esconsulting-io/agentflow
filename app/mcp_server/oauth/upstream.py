@@ -6,9 +6,9 @@ principal builder every AgentFlow request uses. The tenant comes from the verifi
 post-login Action.
 
 The login also asks for ``offline_access``. The Auth0 refresh token it returns is the only upstream credential kept:
-encrypted on the grant, it lets ``ask_agent`` mint the user's own short-lived Syncly API token for each run, so the
-agent's tools reach Syncly as that user (same permissions and audit actor as SPA chat). The Auth0 access token from
-the login is used once to identify the user and then dropped; the MCP access token is never forwarded anywhere.
+encrypted on every grant, it revalidates current permissions before MCP token issuance and lets ``ask_agent`` mint
+the user's own short-lived Syncly API token for each run (same permissions and audit actor as SPA chat). The Auth0
+access token from login identifies the user once and is then dropped; the MCP access token is never forwarded.
 """
 
 from __future__ import annotations
@@ -38,9 +38,10 @@ _auth0_transport: httpx.AsyncBaseTransport | None = None
 class UpstreamLoginError(Exception):
     """Auth0 login could not be completed. ``description`` is safe to show to the user."""
 
-    def __init__(self, description: str) -> None:
+    def __init__(self, description: str, *, retryable: bool = False) -> None:
         super().__init__(description)
         self.description = description
+        self.retryable = retryable
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,7 +266,7 @@ async def resolve_upstream_user(config: OAuthServerConfig, tokens: Auth0Tokens) 
             data={"status": exc.status_code},
         )
         if exc.status_code >= 500:
-            raise UpstreamLoginError("Sign-in is temporarily unavailable. Please try again.") from exc
+            raise UpstreamLoginError("Sign-in is temporarily unavailable. Please try again.", retryable=True) from exc
         raise UpstreamLoginError("Your account cannot be used to connect this agent.") from exc
     permissions = tuple(_extract_token_scopes({key: value for key, value in claims.items() if key != "scope"}))
     # The raw provider subject, not the canonical ``afp:`` id: the MCP route rebuilds the principal from Auth0-shaped

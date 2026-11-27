@@ -11,6 +11,7 @@ Transaction tickets are bound to an HttpOnly browser cookie, so a flow cannot be
 
 from __future__ import annotations
 
+from functools import partial
 import re
 import time
 from typing import Final
@@ -21,7 +22,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 import jwt
 from starlette.datastructures import ImmutableMultiDict
 
-from app.mcp_server.delegation import encrypt_upstream_token, end_upstream_session
+from app.mcp_server.delegation import current_grant_permissions, encrypt_upstream_token, end_upstream_session
 from app.mcp_server.oauth.clients import (
     ClientError,
     ClientMetadataError,
@@ -64,6 +65,7 @@ from framework.agent_mcp.contract import (
 )
 from framework.agent_mcp.grant_service import (
     AgentMcpGrant,
+    GrantAuthorizationError,
     GrantRejected,
     create_grant_with_code,
     get_enabled_exposure_by_public_id,
@@ -352,16 +354,12 @@ async def auth0_callback(request: Request) -> Response:
     except ClientError as exc:
         return error_page(exc.description)
     can_run_agent = ASK_AGENT_TOOL in exposure.enabled_tools
-    # Only exposures that allow ask_agent keep the user's Auth0 session. Ciphertext only: the ticket is signed, not
-    # secret, and lives in the consent form for at most the transaction TTL.
-    upstream = (
-        encrypt_upstream_token(auth0_tokens.refresh_token)
-        if can_run_agent and auth0_tokens.refresh_token is not None
-        else None
-    )
-    if can_run_agent and upstream is None:
+    # Every connection must renew from current user authority, including read-only grants. The consent ticket is
+    # signed rather than secret, so it carries ciphertext only.
+    upstream = encrypt_upstream_token(auth0_tokens.refresh_token) if auth0_tokens.refresh_token is not None else None
+    if upstream is None:
         logger.warning(
-            "Auth0 returned no refresh token; ask_agent will ask this user to reconnect",
+            "Auth0 returned no refresh token; MCP token issuance will require reconnection",
             event="agent_mcp.oauth.no_upstream_refresh_token",
             data={"tenant": user.tenant, "public_id": exposure.public_id},
         )
@@ -553,6 +551,13 @@ async def token(request: Request) -> Response:
                 code_verifier=verifier,
                 refresh_token_hash=hash_opaque_token(refresh_token),
                 refresh_ttl_seconds=config.refresh_token_ttl_seconds,
+                authorize=partial(current_grant_permissions, config=config, tenant=tenant),
+            )
+        except GrantAuthorizationError as exc:
+            return _oauth_error(
+                "temporarily_unavailable" if exc.retryable else "invalid_grant",
+                exc.description,
+                status_code=503 if exc.retryable else 400,
             )
         except GrantRejected:
             return _oauth_error("invalid_grant", "The authorization code is invalid, expired, or already used")
@@ -574,6 +579,13 @@ async def token(request: Request) -> Response:
                 public_id=public_id,
                 new_refresh_token_hash=hash_opaque_token(refresh_token),
                 refresh_ttl_seconds=config.refresh_token_ttl_seconds,
+                authorize=partial(current_grant_permissions, config=config, tenant=tenant),
+            )
+        except GrantAuthorizationError as exc:
+            return _oauth_error(
+                "temporarily_unavailable" if exc.retryable else "invalid_grant",
+                exc.description,
+                status_code=503 if exc.retryable else 400,
             )
         except GrantRejected:
             return _oauth_error("invalid_grant", "The refresh token is invalid, expired, or revoked")
