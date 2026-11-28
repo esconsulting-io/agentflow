@@ -24,6 +24,20 @@ _REDIS_POLL_INTERVAL_SECONDS = float(os.getenv("APPROVAL_REDIS_POLL_INTERVAL_SEC
 _REDIS_REQUEST_LIVENESS_TTL_SECONDS = 300
 _REDIS_REQUEST_HEARTBEAT_SECONDS = 30
 _REDIS_RETRY_MAX_SECONDS = 30.0
+_RESPOND_TO_OWNED_REQUEST_SCRIPT = """
+local current = redis.call("GET", KEYS[1])
+if not current or current == ARGV[1] then
+    return 0
+end
+local ttl = redis.call("TTL", KEYS[1])
+if ttl <= 0 then
+    ttl = tonumber(ARGV[3])
+end
+if redis.call("SET", KEYS[2], ARGV[2], "EX", ttl, "NX") then
+    return 1
+end
+return 2
+"""
 _HEARTBEAT_OWNED_LEASE_SCRIPT = """
 local current = redis.call("GET", KEYS[1])
 if current == ARGV[1] then
@@ -48,6 +62,15 @@ class _LeaseHeartbeatStatus(IntEnum):
     BLOCKED = 0
     REFRESHED = 1
     RESTORED = 2
+
+
+class RemoteApprovalOutcome(IntEnum):
+    """How a decision for another process's approval ended; 0-2 are the respond script's return codes."""
+
+    NO_OWNER = 0
+    ACCEPTED = 1
+    ALREADY_DECIDED = 2
+    UNAVAILABLE = 3
 
 
 class ApprovalCoordinationOwner(Protocol):
@@ -103,12 +126,6 @@ class ApprovalRedisCoordinator:
     def response_key(request_id: str, tenant_name: str | None) -> str:
         tenant = tenant_name or _REDIS_GLOBAL_TENANT
         return f"{_REDIS_RESPONSE_PREFIX}{tenant}:{request_id}"
-
-    @staticmethod
-    def is_orphan_claim(raw_request: str | bytes) -> bool:
-        if isinstance(raw_request, bytes):
-            raw_request = raw_request.decode()
-        return raw_request == _REDIS_ORPHAN_CLAIM
 
     @staticmethod
     def decode_response(request_id: str, raw_response: str | bytes) -> ApprovalResponse:
@@ -436,7 +453,7 @@ class ApprovalRedisCoordinator:
         approver_id: str,
         reason: str | None,
         modified_arguments: dict[str, Any] | None,
-    ) -> bool | None:
+    ) -> RemoteApprovalOutcome:
         redis = await self.get_redis()
         if redis is None:
             if self.coordination_required():
@@ -444,26 +461,11 @@ class ApprovalRedisCoordinator:
                     f"Approval response miss for {request.id}: no local pending request and Redis is unavailable "
                     "for cross-worker approval responses."
                 )
-            return None
+            return RemoteApprovalOutcome.UNAVAILABLE
 
         request_tenant = self.owner._request_tenant(request.id)
         request_key = self.request_key(request.id, request_tenant)
         response_key = self.response_key(request.id, request_tenant)
-        try:
-            raw_request = await redis.get(request_key)
-        except Exception as exc:  # noqa: BLE001 - response endpoint should degrade to fail-closed 409/404
-            logger.warning(f"Failed to load Redis approval request {request.id}: {exc}")
-            return None
-        if not raw_request:
-            if self.coordination_required():
-                logger.warning(
-                    f"Approval response miss for {request.id}: no local pending request and no Redis mirror."
-                )
-            return False
-        if self.is_orphan_claim(raw_request):
-            logger.info(f"Approval response rejected for {request.id}: orphan settlement already claimed")
-            return False
-
         response = ApprovalResponse(
             request_id=request.id,
             status=status,
@@ -473,24 +475,26 @@ class ApprovalRedisCoordinator:
             escalated=request.escalated,
         )
         try:
-            ttl = await redis.ttl(request_key)
-            ttl_seconds = (
-                int(ttl) if isinstance(ttl, int) and ttl > 0 else self.ttl_seconds(request.timeout_seconds, False)
-            )
-            claimed = await redis.set(
+            result = await redis.eval(
+                _RESPOND_TO_OWNED_REQUEST_SCRIPT,
+                2,
+                request_key,
                 response_key,
+                _REDIS_ORPHAN_CLAIM,
                 response.model_dump_json(),
-                ex=ttl_seconds,
-                nx=True,
+                self.ttl_seconds(request.timeout_seconds, False),
             )
         except Exception as exc:  # noqa: BLE001 - caller must not see false success
             logger.warning(f"Failed to persist Redis approval response {request.id}: {exc}")
-            return None
-        if not claimed:
+            return RemoteApprovalOutcome.UNAVAILABLE
+        outcome = RemoteApprovalOutcome(result)
+        if outcome == RemoteApprovalOutcome.ACCEPTED:
+            logger.info(f"Approval {request.id} {status.value} by {approver_id} via Redis")
+        elif outcome == RemoteApprovalOutcome.ALREADY_DECIDED:
             logger.info(f"Approval {request.id} already has a mirrored terminal decision")
-            return False
-        logger.info(f"Approval {request.id} {status.value} by {approver_id} via Redis")
-        return True
+        else:
+            logger.info(f"Approval response for {request.id} found no live owner lease")
+        return outcome
 
     async def delete_state(self, request_id: str, *, tenant_name: str | None = None) -> None:
         redis = await self.get_redis()

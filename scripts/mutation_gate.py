@@ -144,6 +144,26 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
     ),
     Mutation(
+        "M156-remote-approval-decision-requires-live-owner",
+        "framework/services/approval_redis_coordination.py",
+        "if not current or current == ARGV[1] then\n    return 0\nend\nlocal ttl",
+        "if not current then\n    return 0\nend\nlocal ttl",
+        "A decision submitted after orphan cleanup took over the approval is acknowledged as accepted although "
+        "no live process will ever apply it.",
+        ("tests/integration/test_approval_redis_ownership.py::test_remote_decision_cannot_follow_orphan_takeover",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M157-remote-approval-keeps-first-decision",
+        "framework/services/approval_redis_coordination.py",
+        'if redis.call("SET", KEYS[2], ARGV[2], "EX", ttl, "NX") then\n',
+        'if redis.call("SET", KEYS[2], ARGV[2], "EX", ttl) then\n',
+        "Two competing decisions both report acceptance and the later one overwrites the decision the first "
+        "approver was told was accepted.",
+        ("tests/integration/test_approval_redis_ownership.py::test_competing_decisions_keep_the_first_payload",),
+        requires_database=True,
+    ),
+    Mutation(
         "M154-processing-heartbeat-requires-own-generation",
         "framework/batch/job_store.py",
         "                          AND claim_generation = :claim_generation\n"

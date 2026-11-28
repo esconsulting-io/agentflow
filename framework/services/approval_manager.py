@@ -26,7 +26,7 @@ from framework.models.approval_models import (
     ApprovalTimelineState,
     ApprovalTimeoutError,
 )
-from framework.services.approval_redis_coordination import ApprovalRedisCoordinator
+from framework.services.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
 from framework.services.artifact_service import APPROVAL_ARTIFACT_TYPE, ArtifactService
 from framework.utils.redis_pool import get_shared_redis
 
@@ -716,20 +716,22 @@ class ApprovalManager:
             reason=reason,
             modified_arguments=modified_arguments,
         )
-        if remote_response is True:
+        if remote_response == RemoteApprovalOutcome.ACCEPTED:
             logger.info(
                 f"Approval {action_label} for {request.id} was accepted by the live owner for durable resolution."
             )
             return ApprovalDecisionOutcome.ACCEPTED
 
-        if remote_response is None and _distributed_approval_coordination_required():
+        if remote_response == RemoteApprovalOutcome.ALREADY_DECIDED:
+            return ApprovalDecisionOutcome.REJECTED
+        if remote_response == RemoteApprovalOutcome.UNAVAILABLE and _distributed_approval_coordination_required():
             logger.warning(
                 f"Approval {action_label} for {request.id} could not verify remote ownership because Redis "
                 "was unavailable."
             )
             return ApprovalDecisionOutcome.REJECTED
         if (
-            remote_response is False
+            remote_response == RemoteApprovalOutcome.NO_OWNER
             and _distributed_approval_coordination_required()
             and not self.redis_coordination.lease_absence_can_orphan(request)
         ):

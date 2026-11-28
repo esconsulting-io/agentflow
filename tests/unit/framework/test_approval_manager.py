@@ -113,6 +113,19 @@ class _FakeApprovalRedis:
         self.mget_calls += 1
         return [self.values.get(key) for key in keys]
 
+    async def eval(self, script, numkeys, request_key, response_key, orphan_claim, payload, fallback_ttl):
+        assert script == approval_redis_module._RESPOND_TO_OWNED_REQUEST_SCRIPT
+        assert numkeys == 2
+        current = await self.get(request_key)
+        if current is None or current == orphan_claim:
+            return approval_redis_module.RemoteApprovalOutcome.NO_OWNER
+        if response_key in self.values:
+            return approval_redis_module.RemoteApprovalOutcome.ALREADY_DECIDED
+        ttl = self.ttls.get(request_key, -1)
+        self.values[response_key] = payload
+        self.ttls[response_key] = ttl if ttl > 0 else fallback_ttl
+        return approval_redis_module.RemoteApprovalOutcome.ACCEPTED
+
     def pipeline(self, *, transaction: bool):
         assert transaction is False
         redis = self
@@ -916,7 +929,7 @@ async def test_orphan_claim_fences_owner_restore_and_remote_decision(monkeypatch
 
     assert claimed == {request.id: True}
     assert refreshed == {request.id: approval_redis_module._LeaseHeartbeatStatus.BLOCKED}
-    assert accepted is False
+    assert accepted == approval_redis_module.RemoteApprovalOutcome.NO_OWNER
     assert orphaned is True
     assert settled is True
     assert (await future).status == ApprovalStatus.ORPHANED
