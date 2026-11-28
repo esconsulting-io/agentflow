@@ -86,6 +86,19 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M93-local-flag-overrides-production-security",
+        "config/settings.py",
+        "    if settings.LOCAL_DEVELOPMENT:\n"
+        '        raise RuntimeError("LOCAL_DEVELOPMENT=true is not allowed in production-like environments")\n',
+        "",
+        "Production boots with local-development features: the public runtime-session signing key and internal "
+        "error details.",
+        (
+            "tests/integration/test_production_local_development_boot.py::"
+            "test_production_like_boot_rejects_the_local_development_flag[production]",
+        ),
+    ),
+    Mutation(
         "M127-parent-watchdog-ignores-capacity-wait",
         "framework/agents/tool_executor.py",
         "                    + TOOL_CONCURRENCY_WAIT_SECONDS\n",

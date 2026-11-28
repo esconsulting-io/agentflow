@@ -849,6 +849,8 @@ if settings.DEV_AUTH_BYPASS and not local_development_features_enabled():
 def _validate_production_security_config() -> None:
     if not production_like_environment():
         return
+    if settings.LOCAL_DEVELOPMENT:
+        raise RuntimeError("LOCAL_DEVELOPMENT=true is not allowed in production-like environments")
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
     if AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED:
