@@ -154,3 +154,23 @@ async def test_exhausted_retry_raises_original_exception():
         await RetryManager.execute_with_retry(fail_with_connection_error, config)
 
     assert attempts == 2
+
+
+def test_retry_after_on_litellm_headers_is_read_when_response_headers_lack_it():
+    """A Responses API 429 whose ``response`` carries unrelated headers still
+    yields the wait litellm recorded on ``litellm_response_headers``."""
+    import httpx
+    from litellm.exceptions import RateLimitError
+
+    from framework.llm.retry_manager import provider_retry_after_seconds
+
+    request = httpx.Request("POST", "https://api.openai.com/v1/responses")
+    exc = RateLimitError(
+        message="rate limited",
+        llm_provider="openai",
+        model="gpt-6-luna",
+        response=httpx.Response(429, headers={"content-type": "application/json"}, request=request),
+    )
+    exc.litellm_response_headers = {"retry-after": "7"}
+
+    assert provider_retry_after_seconds(exc) == 7.0

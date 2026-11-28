@@ -63,14 +63,16 @@ def provider_retry_after_seconds(exc: BaseException) -> float | None:
     Reads the provider response's ``retry-after-ms`` header, then ``Retry-After``
     in delta-seconds or HTTP-date form. litellm keeps the provider headers on the
     error's ``response`` for chat completions and on ``litellm_response_headers``
-    for the Responses API. A header the provider sent in neither form carries no
-    usable wait and is treated as absent.
+    for the Responses API; both sources are read. A header the provider sent in
+    neither form carries no usable wait and is treated as absent.
     """
-    response_headers = getattr(getattr(exc, "response", None), "headers", None)
-    raw_headers = response_headers if response_headers else getattr(exc, "litellm_response_headers", None)
-    if not raw_headers:
-        return None
-    headers = httpx.Headers(raw_headers)
+    headers = httpx.Headers()
+    for source in (
+        getattr(getattr(exc, "response", None), "headers", None),
+        getattr(exc, "litellm_response_headers", None),
+    ):
+        if source:
+            headers.update(httpx.Headers(source))
     retry_after_ms = headers.get("retry-after-ms")
     if retry_after_ms is not None:
         try:
