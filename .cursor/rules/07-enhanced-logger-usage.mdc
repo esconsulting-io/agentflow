@@ -1,25 +1,30 @@
 ---
-description: EnhancedLogger does not support %-style positional args — use f-strings
+description: EnhancedLogger takes one message plus keyword-only context — format with f-strings, put fields in data=
 globs: "**/*.py"
 alwaysApply: true
 ---
-# EnhancedLogger: No %-style Format Args
+# EnhancedLogger: Inline Messages, Keyword-Only Context
 
-`get_logger()` returns an `EnhancedLogger`, NOT a stdlib `logging.Logger`. Its methods have this signature:
+`get_logger()` returns an `EnhancedLogger`, NOT a stdlib `logging.Logger`. Every level method takes exactly one
+positional message; all context is keyword-only and explicitly named:
 
 ```python
-def info(self, msg: str, event=None, data=None, agent=None, tool=None, ...)
+def info(self, msg: str, *, event=None, data=None, agent=None, tool=None, exc_info=None,
+         conversation_id=None, message_id=None, call_id=None)
 ```
 
-Positional args after `msg` are **not** format args — they map to `event`, `data`, `agent`, etc.
+There are no `%`-style format args and no stdlib `extra=`. Either one raises `TypeError` at the call site.
 
 ```python
-# WRONG — "%s" stays literal, "my_provider" silently becomes `event`
+# WRONG — TypeError: format args are not accepted
 logger.info("Connected to %s (status=%d)", provider, status)
+
+# WRONG — TypeError: structured fields go in data=, not extra=
+logger.info("Connected", extra={"provider": provider})
 
 # CORRECT — format inline
 logger.info(f"Connected to {provider} (status={status})")
 
-# CORRECT — using structured fields intentionally
+# CORRECT — structured fields an operator may filter on
 logger.info(f"Connected to {provider}", event="provider_connect", data={"status": status})
 ```

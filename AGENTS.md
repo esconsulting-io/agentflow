@@ -81,7 +81,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 | `04-knowledge-bases` | RAG pipeline, PGVector, document sources, search, KB endpoints |
 | `05-testing-and-ops` | Test runner, quality standards, Makefile, migrations, Docker, debugging |
 | `06-pre-commit-lint` | Required pre-commit ruff checks |
-| `07-enhanced-logger-usage` | EnhancedLogger method signatures and no `%`-style positional format args |
+| `07-enhanced-logger-usage` | EnhancedLogger keyword-only context; no `%`-style format args or stdlib `extra=` |
 | `08-status-progress` | Inline progress copy via `progress_updates=(ProgressPhrase(...),)` on `@artifact`, `@tool`, and `@sub_agent` |
 | `09-code-structure` | Single sources of truth, validation layering, absent vs empty, data access, endpoint shape |
 
@@ -91,7 +91,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Imports**: Absolute only. Relative imports banned by ruff TID rule.
 - **litellm**: Pinned to an exact version in `pyproject.toml`. Versions 1.82.7 and 1.82.8 were compromised (supply chain attack, 2026-03-24); skip those two when bumping. Always verify the target release on PyPI / GitHub advisories before upgrading.
 - **Datadog LLM Observability**: Keep `ddtrace>=4.15.6` for the CVE-2026-116588 (URL query obfuscation ReDoS) and CVE-2026-116589 (IAST crash) fixes, which also carries the 4.8.2 W3C baggage-header DoS fix, as well as `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
-- **EnhancedLogger**: `get_logger()` returns `EnhancedLogger` (not stdlib `logging.Logger`), so format messages inline and use `event=` / `data=` fields instead of `%`-style positional args.
+- **EnhancedLogger**: `get_logger()` returns `EnhancedLogger` (not stdlib `logging.Logger`). Format messages inline and pass context as keyword-only `event=` / `data=` (never `extra=`); `%`-style format args and unknown keywords raise `TypeError`.
 - **Diagnostics redaction**: Use `framework/security/redaction.py` (`redact_text`, `redact_value`) for tool errors and externally visible diagnostics so nested secrets are removed while LLM token metric keys remain intact.
 - **UI icon wire contract**: Every bundled agent/tool/artifact/mention/KB/event icon is an exact key from `framework/ui_icon_contract.py` (`UI_ICON_KEYS`); clients map each key to a glyph. Never normalize values or add compatibility aliases; change the producer to the canonical key. Adding a key is a contract change every client must render. AF003 (`scripts/check_icon_contract.py`, CI lint and pre-commit) rejects bundled Python/YAML producers outside that set; `tests/unit/framework/test_ui_icon_contract.py` keeps the KB and timeline vocabularies inside it. Default mentions to `keyword-tag`.
 - **Bundled content packs**: any directory under `content_packs/` is a bundled pack with the same layout as a content root (`prompts/`, `mentions/`, `entity_resolvers/`, …). Their prompt blocks, mention definitions, and entity resolvers load generically when present unless `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`; a checkout with no packs loads nothing. Customer-owned content belongs in an `AgentFlowExtension`, not this directory. The framework hardcodes no pack name.

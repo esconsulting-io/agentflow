@@ -1936,7 +1936,7 @@ async def generate_agent_lab_recommendations(
             except Exception:  # noqa: BLE001 - preserve the queue failure while still removing evidence below.
                 logger.exception(
                     "Failed to publish Agent Lab recommendation queue failure",
-                    extra={"session_id": session_id},
+                    data={"session_id": session_id},
                 )
         await remove_agent_lab_recommendation_evidence(session_id, evidence_part_id, job_id)
         raise

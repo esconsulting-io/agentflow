@@ -937,7 +937,7 @@ async def _load_async_job_parent_agent(agent_id: str) -> Any:
 
     logger.warning(
         "Async job registry lookup unavailable; falling back to direct agent factory build",
-        extra={"agent_id": agent_id, **registry_details},
+        data={"agent_id": agent_id, **registry_details},
     )
     from framework.agents.agent_factory import AgentFactory
 
@@ -986,7 +986,7 @@ async def _deliver_batch_webhook(
     except UnsafeUrlError as exc:
         logger.error(
             "Batch webhook URL rejected",
-            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
         return
 
@@ -1032,7 +1032,7 @@ async def _deliver_batch_webhook(
                             # same redirect 302 -> 302 -> 302.
                             logger.error(
                                 "Batch webhook redirect rejected",
-                                extra={"job_id": job_id, "status": response.status},
+                                data={"job_id": job_id, "status": response.status},
                             )
                             return
                         response.raise_for_status()
@@ -1040,7 +1040,7 @@ async def _deliver_batch_webhook(
                 except Exception as exc:  # noqa: BLE001 - webhook delivery is best-effort and retried
                     logger.warning(
                         "Batch webhook delivery failed",
-                        extra={"job_id": job_id, "attempt": attempt + 1, "error": str(exc)},
+                        data={"job_id": job_id, "attempt": attempt + 1, "error": str(exc)},
                     )
                     if attempt < 2:
                         await asyncio.sleep(2**attempt)
@@ -1066,13 +1066,13 @@ async def _finish_batch_job_without_pending_items(
             current = await get_status(job_id)
             logger.warning(
                 "Batch job has no item checkpoints but mark_failed did not advance the job",
-                extra={
+                data={
                     "job_id": job_id,
                     "tenant_id": tenant_id,
                     "current_status": current.get("status") if current else None,
                 },
             )
-        logger.warning(error, extra={"job_id": job_id, "tenant_id": tenant_id})
+        logger.warning(error, data={"job_id": job_id, "tenant_id": tenant_id})
         return False
 
     failed_items = int(status_counts.get("failed", 0))
@@ -1085,13 +1085,13 @@ async def _finish_batch_job_without_pending_items(
             current = await get_status(job_id)
             logger.warning(
                 "Batch job has only failed item checkpoints but mark_failed did not advance the job",
-                extra={
+                data={
                     "job_id": job_id,
                     "tenant_id": tenant_id,
                     "current_status": current.get("status") if current else None,
                 },
             )
-        logger.warning(error, extra={"job_id": job_id, "tenant_id": tenant_id})
+        logger.warning(error, data={"job_id": job_id, "tenant_id": tenant_id})
         return False
 
     completed = await mark_completed(ownership)
@@ -1101,18 +1101,18 @@ async def _finish_batch_job_without_pending_items(
         if current_status == "cancelled":
             logger.info(
                 "Batch job has no pending items and remains cancelled by user request",
-                extra={"job_id": job_id, "tenant_id": tenant_id},
+                data={"job_id": job_id, "tenant_id": tenant_id},
             )
         else:
             logger.warning(
                 "Batch job has no pending items but mark_completed did not advance the job",
-                extra={"job_id": job_id, "tenant_id": tenant_id, "current_status": current_status},
+                data={"job_id": job_id, "tenant_id": tenant_id, "current_status": current_status},
             )
         return False
     await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
     logger.info(
         f"Batch job {job_id} completed from checkpoint with no pending items",
-        extra={"job_id": job_id, "tenant_id": tenant_id},
+        data={"job_id": job_id, "tenant_id": tenant_id},
     )
     return True
 
@@ -1197,7 +1197,7 @@ async def process_batch_job(
     if ownership is None:
         logger.info(
             "Skipping batch job processing because job is not queued",
-            extra={"job_id": job_id, "tenant_id": tenant_id},
+            data={"job_id": job_id, "tenant_id": tenant_id},
         )
         return
     batch_call_id = f"batch_{job_id}"
@@ -1286,7 +1286,7 @@ async def process_batch_job(
             if refreshed is None:
                 logger.info(
                     "Stopping batch job because the processing lease is no longer active",
-                    extra={"job_id": job_id, "tenant_id": tenant_id},
+                    data={"job_id": job_id, "tenant_id": tenant_id},
                 )
                 return
 
@@ -1299,7 +1299,7 @@ async def process_batch_job(
             if current_status == "cancelled":
                 logger.info(
                     "Batch job completed work but remains cancelled by user request",
-                    extra={"job_id": job_id, "tenant_id": tenant_id},
+                    data={"job_id": job_id, "tenant_id": tenant_id},
                 )
             else:
                 # `mark_completed` only returns False when the row has
@@ -1309,7 +1309,7 @@ async def process_batch_job(
                 # caller — log the anomaly and skip the webhook.
                 logger.warning(
                     "Skipping completed webhook because mark_completed did not advance the job",
-                    extra={
+                    data={
                         "job_id": job_id,
                         "tenant_id": tenant_id,
                         "current_status": current_status,
@@ -1320,7 +1320,7 @@ async def process_batch_job(
 
         logger.info(
             f"Batch job {job_id} completed successfully",
-            extra={
+            data={
                 "job_id": job_id,
                 "tenant_id": tenant_id,
                 "total_items": total_items,
@@ -1334,12 +1334,12 @@ async def process_batch_job(
             await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
         logger.info(
             f"Batch job {job_id} cancelled",
-            extra={"job_id": job_id, "tenant_id": tenant_id},
+            data={"job_id": job_id, "tenant_id": tenant_id},
         )
     except BatchJobClaimLost:
         logger.info(
             "Stopping batch job because its processing claim was lost",
-            extra={"job_id": job_id, "tenant_id": tenant_id},
+            data={"job_id": job_id, "tenant_id": tenant_id},
         )
     except asyncio.TimeoutError:
         # `str(asyncio.TimeoutError())` is the empty string, so falling through
@@ -1348,7 +1348,7 @@ async def process_batch_job(
         timeout_message = f"Batch chunk timed out after {BATCH_CHUNK_TIMEOUT_SECONDS}s"
         logger.error(
             timeout_message,
-            extra={"job_id": job_id, "tenant_id": tenant_id},
+            data={"job_id": job_id, "tenant_id": tenant_id},
         )
         if await mark_failed(ownership, timeout_message):
             with contextlib.suppress(Exception):
@@ -1358,7 +1358,7 @@ async def process_batch_job(
         logger.error(
             f"Batch job {job_id} failed: {exc}",
             exc_info=True,
-            extra={
+            data={
                 "job_id": job_id,
                 "tenant_id": tenant_id,
                 "error": str(exc),
@@ -1509,7 +1509,7 @@ async def process_provider_batch_submission(
     if ownership is None:
         logger.info(
             "Skipping provider batch submission because job is not queued",
-            extra={"job_id": job_id, "tenant_id": tenant_id},
+            data={"job_id": job_id, "tenant_id": tenant_id},
         )
         return
     request: CompletionRequest | None = None
@@ -1713,7 +1713,7 @@ async def poll_submitted_provider_batch_job(
     except BatchJobClaimLost:
         logger.info(
             "Stopping provider batch polling because its claim was lost",
-            extra={"job_id": ownership.job_id, "tenant_id": tenant_id},
+            data={"job_id": ownership.job_id, "tenant_id": tenant_id},
         )
     finally:
         if not lease_closed:
@@ -1742,7 +1742,7 @@ async def _poll_owned_provider_batch_job(
         logger.error(
             f"Submitted provider batch has an invalid durable request for job {job_id}: {exc}",
             exc_info=True,
-            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
         return await fail_provider_batch_poll(ownership, str(exc))
 
@@ -1858,14 +1858,14 @@ async def _poll_owned_provider_batch_job(
         logger.error(
             f"Provider batch polling evidence is incomplete for job {job_id}; releasing for retry: {exc}",
             exc_info=True,
-            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
         return await release_provider_poll_lease(ownership)
     except Exception as exc:
         logger.error(
             f"Provider batch polling failed transiently for job {job_id}; releasing for retry: {exc}",
             exc_info=True,
-            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
         return await release_provider_poll_lease(ownership)
 
@@ -2008,7 +2008,7 @@ async def process_async_job(
     if current_status != "queued":
         logger.info(
             "Skipping async job because it is no longer queued",
-            extra={"job_id": job_id, "tenant_id": tenant_id, "status": current_status or "missing"},
+            data={"job_id": job_id, "tenant_id": tenant_id, "status": current_status or "missing"},
         )
         return
 
@@ -2452,7 +2452,7 @@ async def process_goal_continuation_follow_up_job(
     if ownership is None:
         logger.info(
             "Skipping goal continuation follow-up job because job is not queued",
-            extra={"job_id": job_id, "continuation_id": continuation_id},
+            data={"job_id": job_id, "continuation_id": continuation_id},
         )
         return
 
@@ -2696,7 +2696,7 @@ async def process_goal_start_follow_up_job(
         logger.warning(f"mark_processing raised for goal start job {job_id}; cleaning up", exc_info=True)
         return
     if ownership is None:
-        logger.info("Skipping goal start follow-up job because job is not queued", extra={"job_id": job_id})
+        logger.info("Skipping goal start follow-up job because job is not queued", data={"job_id": job_id})
         return
 
     heartbeat_stop = asyncio.Event()
@@ -2912,7 +2912,7 @@ async def process_artifact_goal_follow_up_job(
     if ownership is None:
         logger.info(
             "Skipping artifact goal follow-up job because it is not queued",
-            extra={"job_id": job_id, "tenant_id": tenant_id},
+            data={"job_id": job_id, "tenant_id": tenant_id},
         )
         return
 
@@ -2987,7 +2987,7 @@ async def process_artifact_goal_follow_up_job(
             current = await get_status(job_id)
             logger.warning(
                 "Artifact goal follow-up job completed work but terminal status did not advance",
-                extra={
+                data={
                     "job_id": job_id,
                     "tenant_id": tenant_id,
                     "current_status": current.get("status") if current else None,
@@ -3023,7 +3023,7 @@ async def process_artifact_goal_follow_up_job(
         logger.error(
             "Artifact goal follow-up job failed",
             exc_info=True,
-            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
         await mark_failed(ownership, str(exc))
     finally:
@@ -3516,7 +3516,7 @@ async def _heartbeat_processing_lease(
             except Exception as exc:  # noqa: BLE001 - heartbeat failure should not kill the running job
                 logger.warning(
                     f"Failed to refresh background {role} job processing lease",
-                    extra={"job_id": job_id, "error": str(exc)},
+                    data={"job_id": job_id, "error": str(exc)},
                 )
                 if utc_now_aware() >= ownership.lease_expires_at:
                     protected_task.cancel()
@@ -3525,7 +3525,7 @@ async def _heartbeat_processing_lease(
             if not refreshed:
                 logger.warning(
                     f"Background {role} job processing lease was not refreshed",
-                    extra={"job_id": job_id},
+                    data={"job_id": job_id},
                 )
                 # A completed or failed row is this run's own finished work. A
                 # cancelled row is a stop request (a stop that could not reach
@@ -3594,7 +3594,7 @@ async def _finalize_background_job(
             except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
                 logger.error(
                     f"Failed to mark background {role} job cancelled",
-                    extra={"job_id": job_id, "error": str(exc)},
+                    data={"job_id": job_id, "error": str(exc)},
                 )
         elif terminal_status == "completed":
             try:
@@ -3602,7 +3602,7 @@ async def _finalize_background_job(
             except (ValueError, TypeError, RuntimeError) as exc:
                 logger.error(
                     f"Failed to mark background {role} job completed",
-                    extra={"job_id": job_id, "error": str(exc)},
+                    data={"job_id": job_id, "error": str(exc)},
                 )
         else:
             try:
@@ -3610,7 +3610,7 @@ async def _finalize_background_job(
             except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
                 logger.error(
                     f"Failed to mark background {role} job failed",
-                    extra={"job_id": job_id, "error": str(exc)},
+                    data={"job_id": job_id, "error": str(exc)},
                 )
         if not terminal_applied:
             current = await get_status(job_id)
@@ -3618,12 +3618,12 @@ async def _finalize_background_job(
             if current_status == "cancelled":
                 logger.info(
                     f"Skipping background {role} finalization because job is already cancelled",
-                    extra={"job_id": job_id, "tool_call_id": tool_call_id},
+                    data={"job_id": job_id, "tool_call_id": tool_call_id},
                 )
             else:
                 logger.warning(
                     f"Skipping background {role} finalization because terminal status did not advance",
-                    extra={"job_id": job_id, "tool_call_id": tool_call_id, "current_status": current_status},
+                    data={"job_id": job_id, "tool_call_id": tool_call_id, "current_status": current_status},
                 )
         return
 
@@ -3634,7 +3634,7 @@ async def _finalize_background_job(
     except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
         logger.error(
             f"Failed to finalize background {role} job",
-            extra={
+            data={
                 "job_id": job_id,
                 "conversation_id": conversation_id,
                 "tool_call_id": tool_call_id,
@@ -3721,7 +3721,7 @@ async def _finalize_background_job(
     except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
         logger.error(
             f"Failed to finalize background {role} job",
-            extra={
+            data={
                 "job_id": job_id,
                 "conversation_id": conversation_id,
                 "tool_call_id": tool_call_id,
@@ -3736,12 +3736,12 @@ async def _finalize_background_job(
         if current_status == "cancelled":
             logger.info(
                 f"Skipping background {role} finalization because job is already cancelled",
-                extra={"job_id": job_id, "tool_call_id": tool_call_id},
+                data={"job_id": job_id, "tool_call_id": tool_call_id},
             )
         else:
             logger.warning(
                 f"Skipping background {role} finalization because terminal status did not advance",
-                extra={"job_id": job_id, "tool_call_id": tool_call_id, "current_status": current_status},
+                data={"job_id": job_id, "tool_call_id": tool_call_id, "current_status": current_status},
             )
         return
 
@@ -3750,7 +3750,7 @@ async def _finalize_background_job(
     except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
         logger.warning(
             f"Failed to notify conversation stream after background {role} completion",
-            extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+            data={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
         )
 
     try:
@@ -3758,7 +3758,7 @@ async def _finalize_background_job(
     except (ValueError, TypeError, RuntimeError) as exc:
         logger.warning(
             f"Failed to clear stale last_response_id after background {role} completion",
-            extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+            data={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
         )
 
     if subtree_stop is not None:
@@ -3771,7 +3771,7 @@ async def _finalize_background_job(
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.warning(
                 f"Failed to schedule background {role} follow-up outbox apply",
-                extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+                data={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
             )
 
 
@@ -3819,7 +3819,7 @@ async def _execute_background_job(
         await deregister_call(job_id)
         logger.info(
             f"Skipping background {role} job because job is not queued",
-            extra={"job_id": job_id, "tool_call_id": tool_call_id},
+            data={"job_id": job_id, "tool_call_id": tool_call_id},
         )
         return
     with detached_root_turn(), job_claim_scope(ownership):
@@ -3882,7 +3882,7 @@ async def _execute_background_job(
                 if background_status == "failed":
                     logger.error(
                         f"Background {role} job failed via event stream",
-                        extra={
+                        data={
                             "job_id": job_id,
                             "tool_call_id": tool_call_id,
                             "tool_name": tool_name,
@@ -3938,7 +3938,7 @@ async def _execute_background_job(
                 scheduler_cancelled = True
                 logger.warning(
                     f"Background {role} job cancelled externally (CancelledError)",
-                    extra={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
+                    data={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
                 )
                 raise
             except BatchJobClaimLost:
@@ -4332,7 +4332,7 @@ async def process_kb_ingest_job(
     if ownership is None:
         logger.info(
             "Skipping KB ingest job because job is not queued",
-            extra={"job_id": job_id, "tenant_id": tenant_id},
+            data={"job_id": job_id, "tenant_id": tenant_id},
         )
         return
     heartbeat_stop = asyncio.Event()
@@ -4456,7 +4456,7 @@ async def process_kb_ingest_job(
                     if refreshed is None:
                         logger.info(
                             "Stopping KB ingest job because the processing lease is no longer active",
-                            extra={"job_id": job_id, "tenant_id": tenant_id},
+                            data={"job_id": job_id, "tenant_id": tenant_id},
                         )
                         return
                     ownership = refreshed

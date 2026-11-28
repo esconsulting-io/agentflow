@@ -849,11 +849,7 @@ async def _preview_system_prompt_for_agent(
             except ValueError as exc:
                 if not is_saved_prompt_config:
                     raise
-                logger.warning(
-                    "Prompt preview rejected an invalid saved prompt composition for agent %s: %s",
-                    id,
-                    exc,
-                )
+                logger.warning(f"Prompt preview rejected an invalid saved prompt composition for agent {id}: {exc}")
                 raise _saved_prompt_configuration_invalid(exc) from exc
 
         preview_results = await asyncio.gather(
@@ -890,11 +886,7 @@ async def _preview_system_prompt_for_agent(
             )
         except ValueError as exc:
             if is_saved_prompt_config:
-                logger.warning(
-                    "Prompt preview rejected an invalid saved prompt composition for agent %s: %s",
-                    id,
-                    exc,
-                )
+                logger.warning(f"Prompt preview rejected an invalid saved prompt composition for agent {id}: {exc}")
                 raise _saved_prompt_configuration_invalid(exc) from exc
             raise _composition_invalid("Invalid prompt composition.", exc) from exc
         user_profile = cast(RequestUserProfile | None, preview_results[4])

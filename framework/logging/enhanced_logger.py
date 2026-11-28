@@ -355,16 +355,16 @@ class EnhancedLogger:
         self,
         level: int,
         msg: str,
+        *,
         event: str | None = None,
         data: dict[str, Any] | None = None,
         agent: str | None = None,
         tool: str | None = None,
-        exc_info: Any | None = None,
+        exc_info: Any = None,
         conversation_id: str | None = None,
         message_id: str | None = None,
         call_id: str | None = None,
-        **kwargs,  # noqa: ARG002
-    ):
+    ) -> None:
         """Internal logging method with context."""
         if level < self.min_level:
             return
@@ -395,97 +395,191 @@ class EnhancedLogger:
     def debug(
         self,
         msg: str,
-        event: str | None = None,
-        data: dict[str, Any] | None = None,
-        agent: str | None = None,
-        tool: str | None = None,
-        call_id: str | None = None,
-        **kwargs,
-    ):
-        """Log a debug message."""
-        self._log(logging.DEBUG, msg, event, data, agent, tool, call_id=call_id, **kwargs)
-
-    def info(
-        self,
-        msg: str,
-        event: str | None = None,
-        data: dict[str, Any] | None = None,
-        agent: str | None = None,
-        tool: str | None = None,
-        call_id: str | None = None,
-        **kwargs,
-    ):
-        """Log an info message."""
-        self._log(logging.INFO, msg, event, data, agent, tool, call_id=call_id, **kwargs)
-
-    def warning(
-        self,
-        msg: str,
-        event: str | None = None,
-        data: dict[str, Any] | None = None,
-        agent: str | None = None,
-        tool: str | None = None,
-        call_id: str | None = None,
-        **kwargs,
-    ):
-        """Log a warning message."""
-        self._log(logging.WARNING, msg, event, data, agent, tool, call_id=call_id, **kwargs)
-
-    def error(
-        self,
-        msg: str,
-        event: str | None = None,
-        data: dict[str, Any] | None = None,
-        agent: str | None = None,
-        tool: str | None = None,
-        exc_info: Any = True,
-        call_id: str | None = None,
-        **kwargs,
-    ):
-        """Log an error message."""
-        self._log(logging.ERROR, msg, event, data, agent, tool, exc_info, call_id=call_id, **kwargs)
-
-    def critical(
-        self,
-        msg: str,
-        event: str | None = None,
-        data: dict[str, Any] | None = None,
-        agent: str | None = None,
-        tool: str | None = None,
-        exc_info: Any = True,
-        call_id: str | None = None,
-        **kwargs,
-    ):
-        """Log a critical message."""
-        self._log(logging.CRITICAL, msg, event, data, agent, tool, exc_info, call_id=call_id, **kwargs)
-
-    def exception(
-        self,
-        msg: str,
-        event: str | None = None,
-        data: dict[str, Any] | None = None,
-        agent: str | None = None,
-        tool: str | None = None,
-        call_id: str | None = None,
-        **kwargs,
-    ):
-        """Log an exception message."""
-        self._log(logging.ERROR, msg, event, data, agent, tool, exc_info=True, call_id=call_id, **kwargs)
-
-    def log(
-        self,
-        level: int,
-        msg: str,
+        *,
         event: str | None = None,
         data: dict[str, Any] | None = None,
         agent: str | None = None,
         tool: str | None = None,
         exc_info: Any = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
         call_id: str | None = None,
-        **kwargs,
-    ):
+    ) -> None:
+        """Log a debug message."""
+        self._log(
+            logging.DEBUG,
+            msg,
+            exc_info=exc_info,
+            event=event,
+            data=data,
+            agent=agent,
+            tool=tool,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            call_id=call_id,
+        )
+
+    def info(
+        self,
+        msg: str,
+        *,
+        event: str | None = None,
+        data: dict[str, Any] | None = None,
+        agent: str | None = None,
+        tool: str | None = None,
+        exc_info: Any = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        call_id: str | None = None,
+    ) -> None:
+        """Log an info message."""
+        self._log(
+            logging.INFO,
+            msg,
+            exc_info=exc_info,
+            event=event,
+            data=data,
+            agent=agent,
+            tool=tool,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            call_id=call_id,
+        )
+
+    def warning(
+        self,
+        msg: str,
+        *,
+        event: str | None = None,
+        data: dict[str, Any] | None = None,
+        agent: str | None = None,
+        tool: str | None = None,
+        exc_info: Any = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        call_id: str | None = None,
+    ) -> None:
+        """Log a warning message."""
+        self._log(
+            logging.WARNING,
+            msg,
+            exc_info=exc_info,
+            event=event,
+            data=data,
+            agent=agent,
+            tool=tool,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            call_id=call_id,
+        )
+
+    def error(
+        self,
+        msg: str,
+        *,
+        event: str | None = None,
+        data: dict[str, Any] | None = None,
+        agent: str | None = None,
+        tool: str | None = None,
+        exc_info: Any = True,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        call_id: str | None = None,
+    ) -> None:
+        """Log an error message."""
+        self._log(
+            logging.ERROR,
+            msg,
+            exc_info=exc_info,
+            event=event,
+            data=data,
+            agent=agent,
+            tool=tool,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            call_id=call_id,
+        )
+
+    def critical(
+        self,
+        msg: str,
+        *,
+        event: str | None = None,
+        data: dict[str, Any] | None = None,
+        agent: str | None = None,
+        tool: str | None = None,
+        exc_info: Any = True,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        call_id: str | None = None,
+    ) -> None:
+        """Log a critical message."""
+        self._log(
+            logging.CRITICAL,
+            msg,
+            exc_info=exc_info,
+            event=event,
+            data=data,
+            agent=agent,
+            tool=tool,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            call_id=call_id,
+        )
+
+    def exception(
+        self,
+        msg: str,
+        *,
+        event: str | None = None,
+        data: dict[str, Any] | None = None,
+        agent: str | None = None,
+        tool: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        call_id: str | None = None,
+    ) -> None:
+        """Log an exception message."""
+        self._log(
+            logging.ERROR,
+            msg,
+            exc_info=True,
+            event=event,
+            data=data,
+            agent=agent,
+            tool=tool,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            call_id=call_id,
+        )
+
+    def log(
+        self,
+        level: int,
+        msg: str,
+        *,
+        event: str | None = None,
+        data: dict[str, Any] | None = None,
+        agent: str | None = None,
+        tool: str | None = None,
+        exc_info: Any = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        call_id: str | None = None,
+    ) -> None:
         """Log a message at the specified level."""
-        self._log(level, msg, event, data, agent, tool, exc_info, call_id=call_id, **kwargs)
+        self._log(
+            level,
+            msg,
+            exc_info=exc_info,
+            event=event,
+            data=data,
+            agent=agent,
+            tool=tool,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            call_id=call_id,
+        )
 
 
 _enhanced_logger_singleton = None

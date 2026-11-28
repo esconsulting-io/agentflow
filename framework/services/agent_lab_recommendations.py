@@ -701,7 +701,7 @@ async def recommend_agent_lab_configurations(
     )
     logger.info(
         "Agent Lab recommendation analyst model resolved",
-        extra={"resolved_model": resolved_model.model},
+        data={"resolved_model": resolved_model.model},
     )
     # Web startup registers the shared service; standalone workers do not run
     # application startup, so construct the same service at that boundary.

@@ -449,9 +449,11 @@ class ToolManager:
                 f"Filtered tools for agent '{self.agent_name}': "
                 f"{len(filtered_tools)}/{len(self._tools_by_id)} tools selected",
                 agent=self.agent_name,
-                tool_filter=tool_filter,
-                selected_count=len(filtered_tools),
-                total_count=len(self._tools_by_id),
+                data={
+                    "tool_filter": tool_filter,
+                    "selected_count": len(filtered_tools),
+                    "total_count": len(self._tools_by_id),
+                },
             )
 
         return self._format_tools(filtered_tools, format=format)

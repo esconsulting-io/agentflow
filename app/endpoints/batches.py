@@ -720,7 +720,7 @@ async def cancel_batch(
             logger.error(
                 "Provider batch cancellation failed",
                 exc_info=True,
-                extra={"batch_id": batch_id, "user_id": current_user.user_id, "error": str(exc)},
+                data={"batch_id": batch_id, "user_id": current_user.user_id, "error": str(exc)},
             )
             raise HTTPException(status_code=502, detail="Provider batch cancellation failed") from exc
 
@@ -749,7 +749,7 @@ async def cancel_batch(
 
     logger.info(
         "Batch cancellation requested",
-        extra={"batch_id": batch_id, "user_id": current_user.user_id},
+        data={"batch_id": batch_id, "user_id": current_user.user_id},
     )
     return {
         "success": True,

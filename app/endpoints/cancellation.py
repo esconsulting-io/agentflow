@@ -986,7 +986,7 @@ async def cancel_background_task(
         await cancel_call(task_id, tenant=current_user.tenant_name, user_id=current_user.user_id)
         logger.info(
             "Processing background sub-agent task cancelled",
-            extra={"task_id": task_id, "tool_call_id": tool_call_id, "user_id": current_user.user_id},
+            data={"task_id": task_id, "tool_call_id": tool_call_id, "user_id": current_user.user_id},
         )
         return {
             "success": True,
@@ -1005,7 +1005,7 @@ async def cancel_background_task(
                 detail=f"Background task '{task_id}' could not be cancelled from state '{fresh_status}'",
             )
 
-        logger.info("Queued background task cancelled", extra={"task_id": task_id, "user_id": current_user.user_id})
+        logger.info("Queued background task cancelled", data={"task_id": task_id, "user_id": current_user.user_id})
         return {
             "success": True,
             "task_id": task_id,
@@ -1040,7 +1040,7 @@ async def cancel_background_task(
 
     logger.info(
         "Background task cancellation requested",
-        extra={"task_id": task_id, "tool_call_id": tool_call_id, "user_id": current_user.user_id},
+        data={"task_id": task_id, "tool_call_id": tool_call_id, "user_id": current_user.user_id},
     )
     return {
         "success": True,

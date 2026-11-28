@@ -49,7 +49,7 @@ async def remove_agent_lab_recommendation_evidence(session_id: str, evidence_par
     except Exception:  # noqa: BLE001 - cleanup must not change the job outcome.
         logger.exception(
             "Failed to remove Agent Lab recommendation evidence",
-            extra={"job_id": job_id, "session_id": session_id, "evidence_part_id": evidence_part_id},
+            data={"job_id": job_id, "session_id": session_id, "evidence_part_id": evidence_part_id},
         )
 
 
@@ -223,7 +223,7 @@ async def _finalize_failed_recommendation(
     except Exception:  # noqa: BLE001 - preserve the original terminal job failure.
         logger.exception(
             "Failed to publish Agent Lab recommendation failure state",
-            extra={"job_id": ownership.job_id, "session_id": session_id, "attempt_id": attempt_id},
+            data={"job_id": ownership.job_id, "session_id": session_id, "attempt_id": attempt_id},
         )
     await mark_failed(ownership, job_error)
 

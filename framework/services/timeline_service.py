@@ -161,7 +161,7 @@ def _terminal_outcome_metadata(extra_metadata: dict[str, Any] | None) -> dict[st
         except (ValueError, TypeError) as exc:
             logger.warning(
                 "Ignoring invalid persisted terminal outcome metadata while building timeline",
-                extra={"terminal_outcome": extra_metadata.get("terminal_outcome"), "error": str(exc)},
+                data={"terminal_outcome": extra_metadata.get("terminal_outcome"), "error": str(exc)},
             )
     return {}
 
