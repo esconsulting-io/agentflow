@@ -1346,6 +1346,32 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
         requires_database=True,
     ),
+    Mutation(
+        "M158-eval-abort-counts-across-scenarios",
+        "scripts/eval/run.py",
+        "        dataset = item.dataset\n        root_target = item.root_target\n",
+        "        abort_state.consecutive_instant_failures = 0\n"
+        "        dataset = item.dataset\n        root_target = item.root_target\n",
+        "A run against a server whose health check passes but whose every turn fails instantly replays the whole "
+        "dataset, because each scenario forgets the failures of the scenarios before it.",
+        (
+            "tests/integration/test_eval_run_failure_circuit.py::"
+            "test_run_aborts_after_three_instant_failures_across_scenarios[1-1]",
+        ),
+    ),
+    Mutation(
+        "M159-eval-abort-counts-turns-without-conversation",
+        "scripts/eval/run.py",
+        "            if abort_state.record_result(result):\n",
+        "            if not can_continue_conversation:\n                break\n\n"
+        "            if abort_state.record_result(result):\n",
+        "A failed first turn that ends its scenario for lack of a conversation id skips the abort check, so the "
+        "runner starts another scenario against a server that has already failed three times.",
+        (
+            "tests/integration/test_eval_run_failure_circuit.py::"
+            "test_run_aborts_after_three_instant_failures_across_scenarios[1-2]",
+        ),
+    ),
 )
 
 

@@ -1850,10 +1850,23 @@ def _resolve_dataset_root_target(
     return _resolve_agent_target("MainAgent", by_id, by_name)
 
 
+_INSTANT_FAILURE_MS = 100
+_INSTANT_FAILURES_BEFORE_ABORT = 3
+
+
 @dataclass
 class _RunAbortState:
+    """Run-wide count of consecutive instant turn failures, shared by every replayed scenario."""
+
     consecutive_instant_failures: int = 0
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def record_result(self, result: EvalRunResult) -> bool:
+        """Count one completed turn and return whether the run should abort."""
+        if result.error and result.latency_ms < _INSTANT_FAILURE_MS:
+            self.consecutive_instant_failures += 1
+        else:
+            self.consecutive_instant_failures = 0
+        return self.consecutive_instant_failures >= _INSTANT_FAILURES_BEFORE_ABORT
 
 
 @dataclass(frozen=True)
@@ -1916,9 +1929,6 @@ async def _replay_work_item(
                 return _ReplayWorkResult(skipped=True)
             async with print_lock:
                 print(f"  {_PASS} Server recovered — resuming replay.")
-
-        async with abort_state.lock:
-            abort_state.consecutive_instant_failures = 0
 
         dataset = item.dataset
         root_target = item.root_target
@@ -2024,31 +2034,23 @@ async def _replay_work_item(
             if result.error:
                 total_errors += 1
 
-            should_abort = False
-            async with abort_state.lock:
-                if result.error:
-                    if result.latency_ms < 100:
-                        abort_state.consecutive_instant_failures += 1
-                    else:
-                        abort_state.consecutive_instant_failures = 0
-                else:
-                    abort_state.consecutive_instant_failures = 0
-                should_abort = abort_state.consecutive_instant_failures >= 3
-
-            if not can_continue_conversation:
-                async with print_lock:
-                    print(f"  {_FAIL} Missing conversation id — skipping remaining turns in this repeat.")
-                break
-
-            if should_abort:
+            if abort_state.record_result(result):
                 abort_event.set()
                 async with print_lock:
-                    print(f"\n  {_FAIL} 3 consecutive instant failures — server appears down. Aborting.")
+                    print(
+                        f"\n  {_FAIL} {_INSTANT_FAILURES_BEFORE_ABORT} consecutive instant failures — "
+                        "server appears down. Aborting."
+                    )
                 return _ReplayWorkResult(
                     total_turns=total_turns,
                     total_errors=total_errors,
                     aborted=True,
                 )
+
+            if not can_continue_conversation:
+                async with print_lock:
+                    print(f"  {_FAIL} Missing conversation id — skipping remaining turns in this repeat.")
+                break
 
         return _ReplayWorkResult(total_turns=total_turns, total_errors=total_errors)
 
