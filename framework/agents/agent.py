@@ -151,6 +151,7 @@ from framework.llm.reasoning import (
     agent_turn_reasoning,
 )
 from framework.llm.response_formats import (
+    ResponseFormat,
     ResponseFormatValidationError,
     validate_response,
     validate_response_format,
@@ -4377,6 +4378,24 @@ class Agent(PromptMixin, Executable):
                 )
         return plan
 
+    async def resolve_turn_model(
+        self, model: str | None, *, response_format: ResponseFormat | None
+    ) -> ResolvedTenantModel:
+        """The model a run of this agent's turns resolves to.
+
+        An explicit ``model`` (a run override) or a ``response_format`` must resolve as given; without either, the
+        agent's configured model falls through the tenant model waterfall when it cannot run.
+        """
+        return await resolve_tenant_model(
+            get_tenant_id(),
+            model or self.config.llm_config.get("model"),
+            task=f"agent '{self.name}'",
+            principal=get_auth_principal(),
+            allow_fallback=model is None and response_format is None,
+            require_json_object=response_format is not None and response_format["type"] == "json_object",
+            require_json_schema=response_format is not None and response_format["type"] == "json_schema",
+        )
+
     async def _prepare_run(
         self,
         *,
@@ -4629,14 +4648,8 @@ class Agent(PromptMixin, Executable):
                 "Resolve model policy",
                 result=model_policy_result,
             ):
-                resolved_tenant_model = await resolve_tenant_model(
-                    get_tenant_id(),
-                    current_model,
-                    task=f"agent '{self.name}'",
-                    principal=get_auth_principal(),
-                    allow_fallback=normalized_model is None and validated_response_format is None,
-                    require_json_object=requires_json_object,
-                    require_json_schema=requires_json_schema,
+                resolved_tenant_model = await self.resolve_turn_model(
+                    normalized_model, response_format=validated_response_format
                 )
                 if not supports_vision(resolved_tenant_model.model) and count_attachment_images(
                     [*(context.conversation_history or []), {"role": "user", "content": input}]

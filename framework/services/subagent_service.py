@@ -64,11 +64,42 @@ from framework.services.prompt_config_service import (
     invalidate_prompt_block_caches,
     require_prompt_cache_tenant_name,
 )
+from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
 
 logger = get_logger()
+
+
+async def _validated_sub_agent_locks(agent: AgentConfig, locked_arguments: object, *, session: AsyncSession) -> dict:
+    """The arguments a workspace fixes on sub-agent ``agent``, as its tool-call arguments validate them.
+
+    Raises:
+        ValueError: ``agent`` is not a sub-agent, an argument is not one a workspace may fix on it, a value does not
+            validate, or a fixed model is not enabled in the workspace.
+    """
+    from framework.agents.sub_agent import SUB_AGENT_LOCKABLE_ARGUMENT_NAMES, SubAgent, SubAgentArguments
+    from framework.agents.sub_agent_model_choice import sub_agent_locked_arguments
+    from framework.database.connection import get_current_tenant
+    from framework.tools.argument_locks import require_enabled_model_locks
+
+    implementation: type = SubAgent
+    if agent.is_system_agent:
+        AgentFactory.ensure_implementations_registered()
+        implementation = AgentFactory.list_implementations()[agent.name]
+    if not issubclass(implementation, SubAgent):
+        raise ValueError(f"Agent '{agent.name}' is not a sub-agent; only a sub-agent's arguments can be fixed")
+    owner = SubAgentArguments(implementation, agent.name)
+    fixed = sub_agent_locked_arguments(
+        owner, locked_arguments, lockable=SUB_AGENT_LOCKABLE_ARGUMENT_NAMES & owner.control_field_names
+    )
+    if fixed:
+        tenant_id = get_current_tenant()
+        if tenant_id is None:
+            raise LookupError("Saving a sub-agent's fixed arguments requires a tenant context")
+        await require_enabled_model_locks(owner, fixed, tenant_id=tenant_id, session=session)
+    return fixed
 
 
 class InvalidPromptCompositionError(ValueError):
@@ -779,6 +810,10 @@ class SubAgentService:
         async with db.async_session_factory() as session:
             if "llm_config" in updates:
                 await db.lock_agent_model_policy_in_session(session)
+            if LOCKED_ARGUMENTS_KEY in metadata:
+                metadata[LOCKED_ARGUMENTS_KEY] = await _validated_sub_agent_locks(
+                    agent, metadata[LOCKED_ARGUMENTS_KEY], session=session
+                )
             updated = await db.update_agent_configuration_in_session(
                 session, agent_id, updates, metadata_patch=metadata, admin_settings_update=True
             )

@@ -828,11 +828,13 @@ async def _execute_model_override_capture(
 
 
 @pytest.mark.asyncio
-async def test_dispatch_runs_sub_agent_on_the_parent_run_model():
+async def test_a_delegation_without_a_model_runs_the_sub_agent_on_its_own_model_not_the_parent_run_model():
+    """Fails when the parent run's model (the composer choice) reaches a sub-agent whose call names no model."""
     events, sub = await _execute_model_override_capture(model="openai/gpt-5.4")
 
     assert any(event.type == EventType.END and event.call_id == "tc_model_override_1" for event in events)
-    assert sub.run_kwargs["model"] == "openai/gpt-5.4"
+    assert sub.run_kwargs["model"] is None
+    assert sub.run_kwargs["reasoning"] is None
 
 
 @pytest.mark.asyncio

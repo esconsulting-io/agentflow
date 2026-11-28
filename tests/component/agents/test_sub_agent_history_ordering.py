@@ -579,7 +579,8 @@ class TestInitialSeqPropagation:
         assert payload["top_p"] == 0.42
         assert payload["frequency_penalty"] == 0.1
         assert payload["presence_penalty"] == -0.4
-        assert "reasoning" not in payload
+        # The call names no effort and the parent's reasoning is never inherited.
+        assert payload["reasoning"] is None
         assert "reasoning_effort" not in payload
         assert payload["persist_trace_phases"] is True
         assert payload["voice"] == "friendly"
@@ -951,6 +952,7 @@ class TestInitialSeqPropagation:
             ),
         ):
             await process_sub_agent_job(
+                locked_arguments={},
                 job_id="job_seq_forwarding",
                 sub_agent=sub,
                 raw_args='{"message":"hello","blocking":false}',

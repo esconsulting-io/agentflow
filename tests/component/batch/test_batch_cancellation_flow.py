@@ -237,6 +237,7 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
         patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()) as complete_part,
     ):
         await process_sub_agent_job(
+            locked_arguments={},
             job_id="sub_agent_job_skip",
             sub_agent=sub_agent,
             raw_args="{}",
@@ -271,6 +272,7 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
         pytest.raises(ValueError, match="Unsupported background sub-agent model override"),
     ):
         await process_sub_agent_job(
+            locked_arguments={},
             job_id="sub_agent_job_invalid_model",
             sub_agent=sub_agent,
             raw_args="{}",
@@ -436,6 +438,7 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
         patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
     ):
         await process_sub_agent_job(
+            locked_arguments={},
             job_id="sub_agent_job_cancelled",
             sub_agent=sub_agent,
             raw_args="{}",

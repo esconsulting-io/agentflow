@@ -2155,13 +2155,14 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
         turn_reasoning_anchor_call_id=None,
     )
 
-    make_runner, background_config, setup_task = await executor._build_sub_agent_runner(
+    make_runner, background_config, setup_task, _run_choice = await executor._build_sub_agent_runner(
         batch,
         sub_agent=sub_agent,
         tool_name=sub_agent.name,
         tool_call_id="child-call",
         raw_args=json.dumps({"message": "research this", "blocking": True}),
         tool_args={"message": "research this", "blocking": True},
+        locked_arguments={},
         sub_agent_control_field_names=frozenset({"blocking"}),
         start_part_coro=None,
         execution_part_started=False,

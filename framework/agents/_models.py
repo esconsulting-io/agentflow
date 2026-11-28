@@ -316,7 +316,6 @@ class SubAgentToolOverrides:
     """
 
     supplied_fields: frozenset[str]
-    temperature: float | None = None
     blocking: bool | None = None
     voice: str | None = None
     style: str | None = None
@@ -332,7 +331,6 @@ def resolve_sub_agent_tool_overrides(
     supplied_fields = frozenset(tool_args).intersection(active_control_fields)
     return SubAgentToolOverrides(
         supplied_fields=supplied_fields,
-        temperature=tool_args.get("temperature") if "temperature" in supplied_fields else None,
         blocking=tool_args.get("blocking") if "blocking" in supplied_fields else None,
         voice=tool_args.get("voice") if "voice" in supplied_fields else None,
         style=tool_args.get("style") if "style" in supplied_fields else None,

@@ -24,6 +24,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agents._models import resolve_sub_agent_tool_overrides
+from framework.agents.sub_agent_model_choice import resolve_sub_agent_run_choice
 from framework.batch.background_follow_up import (
     BACKGROUND_FOLLOW_UP_OPERATION,
     background_result_extra_metadata,
@@ -2282,6 +2283,7 @@ async def process_async_job(
                     request_context=request_context,
                     approval_config=approval_config,
                     timeout_seconds=timeout_seconds,
+                    locked_arguments=parent_agent.tool_manager.get_locked_arguments(tool_name),
                     **sub_agent_guard_kwargs,
                 )
             return
@@ -3243,11 +3245,11 @@ def _validate_sub_agent_approval_arguments(
 def _stored_sub_agent_arguments(sub_agent: Any, *, tool_name: str, raw_args: str) -> dict[str, Any]:
     """The arguments a queued sub-agent job was dispatched with, as the sub-agent's tool schema accepts them.
 
-    A job or a continued attempt stored before ``model``, ``reasoning`` and ``include_reasoning`` were caller-only
-    can carry them in its arguments. They are left out here: the run takes its model and reasoning from the job's
-    saved configuration. Attempts stored while sub-agents had a ``completion_mode`` control carry that argument
-    too; it is left out unless the sub-agent's own input schema declares a field of that name. Arguments an
-    approver edits are validated as supplied.
+    A job or a continued attempt stored while ``temperature``, ``reasoning`` or ``include_reasoning`` were tool-call
+    arguments carries them; they are left out here, and the run takes its sampling and reasoning from the job's saved
+    configuration. Attempts stored while sub-agents had a ``completion_mode`` control carry that argument too; it is
+    left out unless the sub-agent's own input schema declares a field of that name. Arguments an approver edits are
+    validated as supplied.
     """
     schema_fields = sub_agent.args_schema.model_fields.keys()
     omitted_field_names = (sub_agent.control_field_names | {"completion_mode"}) - schema_fields
@@ -3266,8 +3268,6 @@ def _apply_sub_agent_controls(
     active_fields = getattr(sub_agent, "control_field_names", frozenset())
     overrides = resolve_sub_agent_tool_overrides(tool_args, active_fields)
     supplied = overrides.supplied_fields
-    if "temperature" in supplied:
-        runner_kwargs["temperature"] = overrides.temperature
     if "voice" in supplied:
         runner_kwargs["voice"] = overrides.voice
     if "style" in supplied:
@@ -3289,6 +3289,7 @@ async def _approved_sub_agent_runner(
     root_call_id: str | None,
     cancellation_token: asyncio.Event,
     runner_kwargs: dict[str, Any],
+    locked_arguments: Mapping[str, Any],
     parent_agent_id: str | None = None,
     expected_relationship_fingerprints: dict[str, str] | None = None,
     unattended: bool,
@@ -3342,6 +3343,10 @@ async def _approved_sub_agent_runner(
         tool_args=tool_args,
         runner_kwargs=runner_kwargs,
     )
+    # An approver may change the model or reasoning effort; the approved arguments decide what the child runs on.
+    run_choice = await resolve_sub_agent_run_choice(sub_agent, tool_args, locked_arguments, tool_name=tool_name)
+    runner_kwargs["model"] = run_choice.model
+    runner_kwargs["reasoning"] = run_choice.reasoning
     # The request is the replay source for explicit continuations. Save the
     # approved handoff before running so a successor cannot restore rejected input.
     if conversation_id is not None:
@@ -4021,10 +4026,14 @@ async def process_sub_agent_job(
     request_context: RuntimeContext | None = None,
     approval_config: ApprovalConfig | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
+    locked_arguments: Mapping[str, Any],
     parent_agent_id: str | None = None,
     expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
-    """Execute a queued background sub-agent job and persist terminal state."""
+    """Execute a queued background sub-agent job and persist terminal state.
+
+    ``locked_arguments`` are the arguments the workspace fixed on the sub-agent, which an approval edit cannot set.
+    """
     cancellation_token = await register_call(job_id, require_distributed=True)
     try:
         if type(persist_trace_phases) is not bool:
@@ -4077,6 +4086,7 @@ async def process_sub_agent_job(
                 root_call_id=root_call_id,
                 cancellation_token=cancellation_token,
                 runner_kwargs=runner_kwargs,
+                locked_arguments=locked_arguments,
                 parent_agent_id=parent_agent_id,
                 expected_relationship_fingerprints=expected_relationship_fingerprints,
                 unattended=request_context is not None and request_context.automated,

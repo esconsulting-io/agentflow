@@ -61,7 +61,8 @@ async def generate_image(
         aspect_ratio: Gemini aspect ratio. Omit for OpenAI.
         background: OpenAI background: auto, opaque or transparent. Transparency requires PNG or WebP.
         output_format: png, or jpeg/webp when the model supports them (OpenAI).
-        model: Image-generation model id enabled in the workspace. Omit unless the user asked for a specific model.
+        model: Image-generation model id; list_models(kind="image_generation") lists the ones you can use. Omit
+            unless the user asked for a specific model.
     """
     identity = runtime.identity
     conversation = runtime.conversation

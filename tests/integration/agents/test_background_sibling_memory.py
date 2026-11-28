@@ -169,6 +169,7 @@ async def _run_background_job(sub_agent: SubAgent, conversation_id: str, call_id
     payload = await _job_payload(conversation_id, call_id)
     await process_sub_agent_job(
         sub_agent_async_job_id(conversation_id, call_id),
+        locked_arguments={},
         sub_agent=sub_agent,
         raw_args=payload["raw_args"],
         tool_call_id=payload["tool_call_id"],

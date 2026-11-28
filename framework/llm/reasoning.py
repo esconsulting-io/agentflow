@@ -237,6 +237,19 @@ def request_reasoning_efforts(capabilities: ReasoningCapabilities | None) -> lis
     return [effort for effort in capabilities.supported_efforts if effort != "none"]
 
 
+def accepted_reasoning_efforts(spec: ModelSpec | None) -> list[ReasoningEffortValue]:
+    """The flat effort values ``ReasoningConfig.from_effort`` turns into an intent ``resolve_reasoning`` accepts for
+    ``spec``, in effort order; ``"none"`` (reasoning off) is listed when the model can stop reasoning."""
+    accepted: list[ReasoningEffortValue] = []
+    for effort in REASONING_EFFORT_ORDER:
+        try:
+            resolve_reasoning(ReasoningConfig.from_effort(effort), spec)
+        except ReasoningNotSupportedError:
+            continue
+        accepted.append(effort)
+    return accepted
+
+
 REASONING_BUDGET_LABEL_PREFIX = "budget:"
 
 

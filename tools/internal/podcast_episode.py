@@ -601,7 +601,8 @@ async def create_podcast_episode(
         voice_a_id: Host A xAI voice id; built-in enum values or an 8-character custom id.
         voice_b_id: Host B xAI voice id; built-in enum values or an 8-character custom id.
         language: BCP-47 language code for xAI TTS.
-        model: Script-writing model id enabled in the workspace. Omit unless the user asked for a specific model.
+        model: Script-writing model id; list_models(kind="chat") lists the ones you can use. Omit unless the user
+            asked for a specific model.
     """
     if not isinstance(brief, str) or not brief.strip():
         raise ToolError("brief is required.", tool_name=_TOOL_NAME)

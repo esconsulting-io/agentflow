@@ -1527,7 +1527,8 @@ async def model_council(
         question: The question or decision to deliberate. Phrase it the way you
             want the Council to consider it — they see this verbatim.
         models: The model id of each council member, in seat order: 2-5 distinct models enabled in the
-            workspace, each seated exactly once. Omit to seat the workspace default council models.
+            workspace (list_models(kind="chat") lists them), each seated exactly once. Omit to seat the
+            workspace default council models.
         council_size: How many council members to convene, 2-5. With models, omit it (it is len(models));
             a different value is refused. Without models, it seats the first council_size workspace default
             council models; omit both to seat the whole default list.

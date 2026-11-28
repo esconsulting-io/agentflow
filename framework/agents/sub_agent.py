@@ -8,7 +8,7 @@ interface. Set ``blocking=False`` at the call site to run in the background
 
 Inherits Agent's ``run()`` / ``_do()`` loop; differs by:
 - ``role = ExecutionType.SUB_AGENT`` (dispatch discriminator)
-- tool-call ``args_schema`` (handoff payload plus temperature/blocking/response-shaping controls)
+- tool-call ``args_schema`` (handoff payload plus model/reasoning-effort/blocking/response-shaping controls)
 - ``execute_as_tool()`` adapter that unpacks those fields and calls ``run()``
 - ``parent_agent_id`` for multi-agent attribution
 """
@@ -22,10 +22,10 @@ from datetime import datetime
 from enum import Enum
 from functools import cached_property, lru_cache
 import json
-from typing import Any, ClassVar, cast
+from typing import Annotated, Any, ClassVar, TypeAlias, cast
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, create_model, model_validator
 from pydantic_core import PydanticCustomError
 
 from framework.agents.agent import Agent
@@ -33,7 +33,7 @@ from framework.artifacts.defaults import ProgressPhrase
 from framework.context.tool_context import get_personalization, set_personalization
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.model_registry import JsonSchemaModelArgument, ReasoningEffortValue, normalize_supported_model_id
 from framework.llm.reasoning import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
@@ -55,8 +55,14 @@ from framework.utils.serialization import safe_json_loads
 logger = get_logger()
 
 # Controls only calling code sets, as ``execute_as_tool`` keyword arguments. They are not tool-call arguments:
-# the tool schema does not declare them and refuses a call or an approval edit that supplies one.
-_CALLER_ONLY_CONTROL_FIELD_NAMES = frozenset({"model", "reasoning", "include_reasoning"})
+# the tool schema does not declare them and refuses a call or an approval edit that supplies one. ``reasoning`` is
+# the structured intent the framework derives from the ``reasoning_effort`` argument.
+_CALLER_ONLY_CONTROL_FIELD_NAMES = frozenset({"temperature", "reasoning", "include_reasoning"})
+# The tool-call arguments a workspace admin may fix on a sub-agent.
+SUB_AGENT_LOCKABLE_ARGUMENT_NAMES = frozenset({"model", "reasoning_effort"})
+
+
+_OptionalModelArgument: TypeAlias = JsonSchemaModelArgument | None
 
 
 def _string_option_enum(name: str, options: dict[str, tuple[str, str]]) -> Any:
@@ -71,13 +77,26 @@ _VERBOSITY_OPTION_TYPE = _string_option_enum("SubAgentVerbosityOption", VERBOSIT
 def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
     """The controls a sub-agent tool call accepts as arguments."""
     return {
-        "temperature": (
-            float | None,
+        "model": (
+            _OptionalModelArgument,
             Field(
                 default=None,
-                ge=0.0,
-                le=2.0,
-                description="Temperature override.",
+                description=(
+                    "Chat model id to run this sub-agent on. Omit it to use the sub-agent's default model; set it "
+                    "only when the task clearly calls for a different model. Call list_models to see the models "
+                    "you can choose."
+                ),
+            ),
+        ),
+        "reasoning_effort": (
+            ReasoningEffortValue | None,
+            Field(
+                default=None,
+                description=(
+                    "Reasoning effort for this run; 'none' turns reasoning off. Omit it to use the sub-agent's "
+                    "default; set it only when the task clearly calls for deeper or lighter reasoning. list_models "
+                    "shows the efforts each model supports."
+                ),
             ),
         ),
         "voice": (
@@ -215,6 +234,52 @@ def _catalog_input_schema_openai(implementation: type["SubAgent"]) -> dict[str, 
     return _input_schema_openai(implementation, implementation.__name__)
 
 
+@lru_cache(maxsize=512)
+def _catalog_parameters_schema_without(
+    implementation: type["SubAgent"], argument_names: frozenset[str]
+) -> dict[str, Any]:
+    schema = _catalog_input_schema_openai(implementation)
+    variant = {
+        **schema,
+        "properties": {name: field for name, field in schema["properties"].items() if name not in argument_names},
+    }
+    if isinstance(schema.get("required"), list):
+        variant["required"] = [name for name in schema["required"] if name not in argument_names]
+    return variant
+
+
+def _validate_argument_value(args_schema: type[BaseModel], owner: str, name: str, value: Any) -> Any:
+    field = args_schema.model_fields.get(name)
+    if field is None:
+        raise ValueError(f"sub-agent '{owner}' has no argument '{name}'")
+    adapter = TypeAdapter(Annotated[field.annotation, *field.metadata] if field.metadata else field.annotation)
+    try:
+        return adapter.dump_python(adapter.validate_python(value), mode="json")
+    except ValidationError as exc:
+        raise ValueError("; ".join(error["msg"] for error in exc.errors())) from exc
+
+
+class SubAgentArguments:
+    """The tool-call arguments of a sub-agent class under one name, as workspace argument locks read them.
+
+    Satisfies :class:`~framework.tools.argument_locks.ArgumentOwner` without building the sub-agent.
+    """
+
+    strict_runtime_contract: ClassVar[bool] = True
+
+    def __init__(self, implementation: type["SubAgent"], name: str) -> None:
+        self.implementation = implementation
+        self.name = name
+        self.args_schema: type[BaseModel] = _args_schema(implementation, name)
+        self.control_field_names = _control_field_names(implementation)
+
+    def parameters_schema_without(self, argument_names: frozenset[str]) -> dict[str, Any]:
+        return _catalog_parameters_schema_without(self.implementation, argument_names)
+
+    def validate_argument_value(self, name: str, value: Any) -> Any:
+        return _validate_argument_value(self.args_schema, self.name, name, value)
+
+
 def sub_agent_tool_definition(
     implementation: type["SubAgent"], *, name: str, description: str | None
 ) -> dict[str, Any]:
@@ -258,6 +323,8 @@ class SubAgent(Agent):
     # collection where it isn't.
     # ``label`` already lives on ``Executable``.
     group: str | None = None
+    # Workspace argument locks classify the model and reasoning-effort arguments by their declared types.
+    strict_runtime_contract: ClassVar[bool] = True
     icon_variant: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
@@ -302,7 +369,7 @@ class SubAgent(Agent):
         """
         return _control_field_names(type(self))
 
-    @cached_property
+    @property
     def args_schema(self) -> type[BaseModel]:
         """Pydantic schema for tool calling — rejects unknown fields and caller-only controls.
 
@@ -313,12 +380,28 @@ class SubAgent(Agent):
         tool-protocol surface as ``Tool`` and can be stored directly in
         ``ToolManager`` (no fake-Tool wrapper).
         """
+        return self._args_schema_model
+
+    @cached_property
+    def _args_schema_model(self) -> type[BaseModel]:
         return _args_schema(type(self), self.name)
 
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:
         """OpenAI JSON-schema parameters block — same surface as ``Tool``."""
         return _input_schema_openai(type(self), self.name)
+
+    def parameters_schema_without(self, argument_names: frozenset[str]) -> dict[str, Any]:
+        """The parameter schema with ``argument_names`` (the workspace's locked arguments) left out."""
+        return _catalog_parameters_schema_without(type(self), argument_names)
+
+    def validate_argument_value(self, name: str, value: Any) -> Any:
+        """``value`` as plain JSON data once argument ``name``'s own type accepts it.
+
+        Raises:
+            ValueError: The sub-agent has no such argument, or its type refuses ``value``.
+        """
+        return _validate_argument_value(self.args_schema, self.name, name, value)
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:
@@ -413,6 +496,8 @@ class SubAgent(Agent):
                 ``call_id`` would never receive the parent's cancel signal.
         """
         active_control_fields = self.control_field_names
+        if "reasoning_effort" in kwargs and "reasoning_effort" in active_control_fields:
+            raise TypeError("execute_as_tool takes the resolved reasoning=ReasoningConfig, not reasoning_effort")
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
         if model is not None and "model" in active_control_fields:

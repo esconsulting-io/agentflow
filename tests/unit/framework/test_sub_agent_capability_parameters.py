@@ -142,18 +142,14 @@ class TestSubAgentCapabilityParameters:
         assert matching_tools[0].approval_config.enabled is True
         assert matching_tools[0].approval_config.timeout_seconds == 120
 
-    def test_sub_agent_default_schema_hides_expensive_control_fields_from_llm(self):
+    def test_sub_agent_default_schema_offers_model_and_effort_but_no_caller_only_control(self):
         sub = CapabilitySubAgentForTest()
 
-        assert "model" not in sub.args_schema.model_fields
-        assert "reasoning" not in sub.args_schema.model_fields
-        assert "include_reasoning" not in sub.args_schema.model_fields
-        assert "reasoning_effort" not in sub.args_schema.model_fields
-        assert "model" not in sub.input_schema_openai["properties"]
-        assert "reasoning" not in sub.input_schema_openai["properties"]
-        assert "include_reasoning" not in sub.input_schema_openai["properties"]
-        assert "reasoning_effort" not in sub.input_schema_openai["properties"]
-        assert sub.input_schema_openai["properties"]["temperature"]["description"] == "Temperature override."
+        for caller_only in ("temperature", "reasoning", "include_reasoning"):
+            assert caller_only not in sub.args_schema.model_fields
+            assert caller_only not in sub.input_schema_openai["properties"]
+        assert "list_models" in sub.input_schema_openai["properties"]["model"]["description"]
+        assert "list_models" in sub.input_schema_openai["properties"]["reasoning_effort"]["description"]
         assert Draft202012Validator(sub.input_schema_openai["properties"]["voice"]).is_valid(None)
         assert sub.input_schema_openai["properties"]["voice"]["anyOf"][0]["enum"] == [
             "default",
@@ -248,11 +244,11 @@ class TestSubAgentCapabilityParameters:
         assert issubclass(sub.args_schema, TypedHandoffInput)
         schema = sub.input_schema_openai
         assert schema["required"] == ["account_id", "action"]
-        assert "model" not in sub.args_schema.model_fields
         assert set(schema["properties"]) == {
             "account_id",
             "action",
-            "temperature",
+            "model",
+            "reasoning_effort",
             "voice",
             "style",
             "verbosity",

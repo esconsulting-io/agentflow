@@ -62,6 +62,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "edit_file",
         "edit_settings",
         "get_url_context",
+        "list_models",
         "model_council",
         "planning",
         "python_analysis",
@@ -105,6 +106,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "get_url_context",
+        "list_models",
         "search_web",
     },
     "SlackAgent": _DOMAIN_AGENT_TOOLS,

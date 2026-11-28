@@ -45,13 +45,12 @@ def test_default_sub_agent_uses_standard_message_schema():
 def test_default_sub_agent_compacts_nullable_tool_schema_without_dropping_constraints():
     schema = DefaultSubAgent().input_schema_openai
 
-    assert schema["properties"]["temperature"] == {
-        "type": ["number", "null"],
-        "default": None,
-        "minimum": 0.0,
-        "maximum": 2.0,
-        "description": "Temperature override.",
-    }
+    assert "temperature" not in schema["properties"]
+    assert schema["properties"]["model"]["type"] == ["string", "null"]
+    effort = Draft202012Validator(schema["properties"]["reasoning_effort"])
+    assert effort.is_valid(None)
+    assert effort.is_valid("high")
+    assert not effort.is_valid("extreme")
     voice = Draft202012Validator(schema["properties"]["voice"])
     assert voice.is_valid(None)
     assert voice.is_valid("professional")

@@ -89,6 +89,7 @@ from framework.services.tenant_llm_service import (
     resolve_reflection_model_from_policy,
     resolved_agent_llm_config,
 )
+from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
 
 router = APIRouter(tags=["agents"])
 
@@ -183,6 +184,12 @@ class AgentDetail(AgentSummary):
     reflection_model: JsonSchemaModelId | None = Field(description="Null inherits the tenant reflection judge.")
     reflection_criteria: str | None
     require_approval: bool = Field(description="Whether a parent's delegation to this agent requires approval.")
+    locked_arguments: dict[str, Any] = Field(
+        description=(
+            "The delegation arguments (model, reasoning_effort) a workspace admin fixed on this sub-agent: hidden "
+            "from delegating agents and filled with these values. Empty for a reader who is not a tenant admin."
+        )
+    )
     animation_type: str | None
 
 
@@ -369,6 +376,13 @@ class AgentUpdateRequest(_AgentSettings):
     reflection_model: JsonSchemaModelId | None = None
     reflection_criteria: ReflectionCriteria | None = None
     require_approval: StrictBool | SkipJsonSchema[None] = None
+    locked_arguments: dict[str, Any] | SkipJsonSchema[None] = Field(
+        default=None,
+        description=(
+            "The whole map of delegation arguments to fix on this sub-agent ({} fixes none). Only model and "
+            "reasoning_effort can be fixed, a fixed model must be enabled in the workspace."
+        ),
+    )
     voice: str | SkipJsonSchema[None] = None
     style: str | SkipJsonSchema[None] = None
     verbosity: str | SkipJsonSchema[None] = None
@@ -577,12 +591,13 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
     entry, payload = catalog[agent_id]
     config = entry.config
     names = {other_id: other_payload["name"] for other_id, (_entry, other_payload) in catalog.items()}
+    is_admin = await _is_admin(current_user)
     return AgentDetail(
         **_summary_values(
             payload,
             parent_ids=parents.get(agent_id, []),
             names=names,
-            is_admin=await _is_admin(current_user),
+            is_admin=is_admin,
             model_policy=await _tenant_model_policy(current_user),
             reflection_model=config.reflection_model,
         ),
@@ -596,6 +611,7 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
         reflection_model=config.reflection_model,
         reflection_criteria=config.reflection_criteria,
         require_approval=_requires_delegation_approval(config),
+        locked_arguments=(config.metadata or {}).get(LOCKED_ARGUMENTS_KEY, {}) if is_admin else {},
         animation_type=(config.metadata or {}).get("animation_type"),
     )
 

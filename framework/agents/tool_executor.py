@@ -22,6 +22,7 @@ from framework.agents.history_rebuilder import (
 )
 from framework.agents.hydration_retention import evict_tool_results_for_compaction
 from framework.agents.message_seq import SEQ_KEY, message_seq
+from framework.agents.sub_agent_model_choice import SubAgentRunChoice, resolve_sub_agent_run_choice
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
@@ -122,7 +123,7 @@ from framework.services.internal_service_credentials import get_internal_api_tok
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
-from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments
+from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments, shown_locked_arguments
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,
@@ -2943,9 +2944,7 @@ class ToolExecutor:
                     tool_blocking=tool_blocking,
                 )
 
-        locked_arguments = (
-            self.tool_manager.get_locked_arguments(tool_name) if tool_obj is not None and not is_sub_agent else {}
-        )
+        locked_arguments = self.tool_manager.get_locked_arguments(tool_name) if tool_obj is not None else {}
         return _PreparedToolCall(
             locked_arguments=locked_arguments,
             tool_name=tool_name,
@@ -2969,6 +2968,7 @@ class ToolExecutor:
         tool_call_id: str,
         raw_args: str,
         tool_args: dict[str, Any],
+        locked_arguments: dict[str, Any],
         sub_agent_control_field_names: frozenset[str],
         start_part_coro: Any | None,
         execution_part_started: bool,
@@ -2977,9 +2977,11 @@ class ToolExecutor:
         Callable[[], Any],
         dict[str, Any],
         asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None,
+        SubAgentRunChoice,
     ]:
         """Resolve a sub-agent dispatch: in-process runner factory, background
-        job ``extra_config`` payload, and the deferred setup task.
+        job ``extra_config`` payload, the deferred setup task, and the model and
+        reasoning effort the run was asked to use.
 
         Pulled out of ``_run_single_tool`` so that method has one runner-factory
         assignment site (no ``make_runner`` redeclaration) and a flatter body.
@@ -2990,6 +2992,8 @@ class ToolExecutor:
                 f"Sub-agent depth limit ({MAX_SUB_AGENT_DEPTH}) exceeded — "
                 f"possible recursive delegation cycle involving '{tool_name}'"
             )
+        # Refuse an unusable model or effort before any sub-agent scope row is written.
+        run_choice = await resolve_sub_agent_run_choice(sub_agent, tool_args, locked_arguments, tool_name=tool_name)
         # Write the delegated query as a user part inside the sub-agent scope.
         delegated_query = sub_agent._extract_message_from_tool_input(raw_args)
         # Prior sub-agent memory comes only from finished invocations, so a
@@ -3051,21 +3055,17 @@ class ToolExecutor:
             delegated_query_started_at=delegated_query_started_at,
         )
 
-        # A parent's explicit run overrides remain available to delegated agents:
-        # the child inherits the parent run's model, and its temperature unless
-        # the tool call supplies one. The parent reasoning selector is never
-        # inherited; the child runs with its own configured reasoning.
+        # The child runs on the model and reasoning effort the call asked for, else
+        # its own configuration; the parent run's model and reasoning never reach it.
+        # The parent run's explicit sampling overrides remain available to it.
         tool_overrides = resolve_sub_agent_tool_overrides(tool_args, sub_agent_control_field_names)
-        sa_model_override = batch.params.model
-        sa_temperature = tool_overrides.temperature
-        sa_temperature_override = sa_temperature if sa_temperature is not None else batch.params.temperature
         sa_voice_override = tool_overrides.voice
         sa_style_override = tool_overrides.style
         sa_verbosity_override = tool_overrides.verbosity
 
         logger.debug(
-            f"Sub-agent '{tool_name}' resolved: model={sa_model_override}, "
-            f"temperature={sa_temperature_override} (call_id={tool_call_id})"
+            f"Sub-agent '{tool_name}' resolved: model={run_choice.model}, "
+            f"reasoning={run_choice.reasoning} (call_id={tool_call_id})"
         )
 
         blocking_dispatch_kwargs = {
@@ -3080,8 +3080,9 @@ class ToolExecutor:
             "conversation_history": scoped_history,
             "initial_seq": child_initial_seq,
             "seq_block_end": child_seq_block_end,
-            "model": sa_model_override,
-            "temperature": sa_temperature_override,
+            "model": run_choice.model,
+            "reasoning": run_choice.reasoning,
+            "temperature": batch.params.temperature,
             "max_tokens": batch.params.max_tokens,
             "top_p": batch.params.top_p,
             "frequency_penalty": batch.params.frequency_penalty,
@@ -3115,8 +3116,9 @@ class ToolExecutor:
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
             "seq_block_end": child_seq_block_end,
-            "model": sa_model_override,
-            "temperature": sa_temperature_override,
+            "model": run_choice.model,
+            "reasoning": run_choice.reasoning.model_dump(mode="json") if run_choice.reasoning is not None else None,
+            "temperature": batch.params.temperature,
             "max_tokens": batch.params.max_tokens,
             "top_p": batch.params.top_p,
             "frequency_penalty": batch.params.frequency_penalty,
@@ -3138,12 +3140,15 @@ class ToolExecutor:
         def make_runner() -> Any:
             return sub_agent.execute_as_tool(**blocking_dispatch_kwargs)
 
-        return make_runner, dispatch_extra_config, sub_agent_setup_task
+        return make_runner, dispatch_extra_config, sub_agent_setup_task, run_choice
 
     async def _filled_arguments(self, prepared: _PreparedToolCall, tool_args: dict[str, Any]) -> dict[str, Any]:
-        """The locked and default values the framework fills into a plain tool call; none for a sub-agent."""
-        if prepared.tool_obj is None or prepared.is_sub_agent:
+        """The values the framework fills into a call: a plain tool's locks and resolved defaults, or the values a
+        workspace fixed on a sub-agent (an unset sub-agent argument keeps the sub-agent's own configuration)."""
+        if prepared.tool_obj is None:
             return {}
+        if prepared.is_sub_agent:
+            return shown_locked_arguments(prepared.locked_arguments)
         return await framework_filled_arguments(prepared.tool_obj, tool_args, prepared.locked_arguments)
 
     async def _build_tool_runner(
@@ -3271,6 +3276,7 @@ class ToolExecutor:
         result_cache_duration_ms: int | None = None
         execution_started_at: datetime | None = None
         emit_synthetic_terminal_progress = False
+        sub_agent_run_choice: SubAgentRunChoice | None = None
 
         async def _emit_terminal_error_once(event: Event) -> None:
             # A single call_id must yield at most one terminal ERROR. Both the
@@ -3530,6 +3536,8 @@ class ToolExecutor:
                                 cached_meta["models_used"] = runner_consumption_result.models_used
                                 if runner_consumption_result.reasoning_effort is not None:
                                     cached_meta["primary_reasoning_effort"] = runner_consumption_result.reasoning_effort
+                            if sub_agent_run_choice is not None:
+                                cached_meta.update(sub_agent_run_choice.recorded_metadata())
                             if cached_summary is not None:
                                 cached_meta[CACHED_TOOL_RESULT_KEY] = cached_summary
                             # Outbox the write so it survives a process kill between
@@ -3870,13 +3878,19 @@ class ToolExecutor:
                         label="Prepare sub-agent",
                         input_data={"tool_name": tool_name, "tool_call_id": tool_call_id},
                     ) as setup_span:
-                        make_runner, dispatch_extra_config, sub_agent_setup_task = await self._build_sub_agent_runner(
+                        (
+                            make_runner,
+                            dispatch_extra_config,
+                            sub_agent_setup_task,
+                            sub_agent_run_choice,
+                        ) = await self._build_sub_agent_runner(
                             batch,
                             sub_agent=tool_obj,
                             tool_name=tool_name,
                             tool_call_id=tool_call_id,
                             raw_args=raw_args,
                             tool_args=tool_args,
+                            locked_arguments=locked_arguments,
                             sub_agent_control_field_names=sub_agent_control_field_names,
                             start_part_coro=_start_part_coro,
                             execution_part_started=execution_part_started,

@@ -20,11 +20,11 @@ call's input sees a bound argument as its system value's label, never its value.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from types import NoneType, UnionType
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, Union, get_args, get_origin
 
 from pydantic import AfterValidator, BaseModel
 
@@ -45,6 +45,25 @@ if TYPE_CHECKING:
     from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
+
+
+class ArgumentOwner(Protocol):
+    """An executable whose tool-call arguments a workspace may fix or bind: a tool or a sub-agent.
+
+    Only an owner with ``strict_runtime_contract`` classifies its model, reasoning-effort and choice arguments by
+    their declared types.
+    """
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def args_schema(self) -> type[BaseModel] | None: ...
+
+    def parameters_schema_without(self, argument_names: frozenset[str]) -> dict[str, Any]: ...
+
+    def validate_argument_value(self, name: str, value: Any) -> Any: ...
+
 
 LOCKED_ARGUMENTS_KEY = "locked_arguments"
 BOUND_ARGUMENTS_KEY = "bound_arguments"
@@ -69,7 +88,8 @@ class ModelArgumentUnavailableError(ToolError):
 
     The message addresses the agent, which may pick another model. When a workspace admin fixed the argument, the
     agent cannot change it, and :func:`address_locked_argument_refusal` readdresses the refusal to the admin.
-    ``alternatives`` are the models the agent may choose instead; ``None`` when ``reason`` already names them.
+    ``alternatives`` are the values the agent may choose instead; ``None`` when ``reason`` already names them.
+    ``omitted_uses`` names what the call runs with when the agent omits the argument.
     """
 
     def __init__(
@@ -80,16 +100,18 @@ class ModelArgumentUnavailableError(ToolError):
         model: str,
         purpose: str,
         reason: str,
-        alternatives: list[str] | None,
+        alternatives: Sequence[str] | None,
+        omitted_uses: str = "the workspace default",
     ) -> None:
         choices = "" if alternatives is None else f", or choose one of: {', '.join(alternatives) or '(none)'}"
         super().__init__(
-            f"{argument} '{model}' cannot {purpose}: {reason} Omit {argument} to use the workspace default{choices}.",
+            f"{argument} '{model}' cannot {purpose}: {reason} Omit {argument} to use {omitted_uses}{choices}.",
             tool_name=tool_name,
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
         self.argument = argument
+        self.alternatives = alternatives
         self.locked_message = (
             f"The {argument} '{model}' a workspace admin fixed for tool '{tool_name}' is unavailable and cannot "
             f"{purpose}: {reason} A workspace admin needs to update this tool's lock on '{argument}'."
@@ -123,12 +145,12 @@ def _field_type(field: FieldInfo) -> Any:
     return Annotated[field.annotation, *field.metadata] if field.metadata else field.annotation
 
 
-def _settable_argument_names(tool: Tool) -> list[str]:
+def _settable_argument_names(tool: ArgumentOwner) -> list[str]:
     """The arguments of ``tool`` a workspace may fix or bind: every argument its agent-facing schema declares."""
     return sorted(set(tool.parameters_schema_without(frozenset())["properties"]) - UNLOCKABLE_ARGUMENT_NAMES)
 
 
-def _require_settable(tool: Tool, name: str, setting: str) -> None:
+def _require_settable(tool: ArgumentOwner, name: str, setting: str) -> None:
     if name in UNLOCKABLE_ARGUMENT_NAMES:
         raise ValueError(f"Argument '{name}' of tool '{tool.name}' is reserved and cannot be {setting}")
     settable = _settable_argument_names(tool)
@@ -136,7 +158,7 @@ def _require_settable(tool: Tool, name: str, setting: str) -> None:
         raise ValueError(f"Tool '{tool.name}' has no argument '{name}'; arguments: {settable}")
 
 
-def validate_locked_arguments(tool: Tool, locked_arguments: object) -> dict[str, Any]:
+def validate_locked_arguments(tool: ArgumentOwner, locked_arguments: object) -> dict[str, Any]:
     """Return ``locked_arguments`` as the values the tool's own argument validation accepts.
 
     Raises:
@@ -156,7 +178,7 @@ def validate_locked_arguments(tool: Tool, locked_arguments: object) -> dict[str,
 
 
 async def require_enabled_model_locks(
-    tool: Tool, locked_arguments: Mapping[str, Any], *, tenant_id: str, session: AsyncSession
+    tool: ArgumentOwner, locked_arguments: Mapping[str, Any], *, tenant_id: str, session: AsyncSession
 ) -> None:
     """Refuse a fixed model argument, or a fixed council-models list, naming a model the workspace's model settings
     do not enable.
@@ -241,7 +263,7 @@ def _binding_refusal(schema: Mapping[str, Any], root: Mapping[str, Any], value: 
 
 
 def validate_bound_arguments(
-    tool: Tool, bound_arguments: object, *, locked_arguments: Mapping[str, Any]
+    tool: ArgumentOwner, bound_arguments: object, *, locked_arguments: Mapping[str, Any]
 ) -> dict[str, str]:
     """Return ``bound_arguments`` after checking each binding against the tool's own argument validation.
 
@@ -278,7 +300,7 @@ def validate_bound_arguments(
     return validated
 
 
-def configured_locked_arguments(tool: Tool, configuration: Mapping[str, Any]) -> dict[str, Any]:
+def configured_locked_arguments(tool: ArgumentOwner, configuration: Mapping[str, Any]) -> dict[str, Any]:
     """The locked arguments a tool row's ``configuration`` carries: each fixed value and a
     :class:`SystemValueBinding` for each bound argument; empty when it carries neither."""
     locked_arguments = configuration.get(LOCKED_ARGUMENTS_KEY, {})
@@ -302,6 +324,24 @@ def apply_locked_arguments(
     """Return ``arguments`` with every locked argument filled in: a fixed value as it is, a bound system value as
     ``runtime`` resolves it. A caller-supplied locked argument is refused, and so is a bound system value the call
     does not carry."""
+    refuse_supplied_locked_arguments(tool_name, arguments, locked_arguments)
+    return {
+        **arguments,
+        **{
+            name: (
+                resolve_system_value(tool_name, name, value.value, runtime)
+                if isinstance(value, SystemValueBinding)
+                else value
+            )
+            for name, value in locked_arguments.items()
+        },
+    }
+
+
+def refuse_supplied_locked_arguments(
+    tool_name: str, arguments: Mapping[str, Any], locked_arguments: Mapping[str, Any]
+) -> None:
+    """Refuse a call whose ``arguments`` supply an argument a workspace admin fixed or bound."""
     supplied = sorted(locked_arguments.keys() & arguments.keys())
     if supplied:
         names = ", ".join(f"'{name}'" for name in supplied)
@@ -314,17 +354,6 @@ def apply_locked_arguments(
             tool_name=tool_name,
             details={"locked_arguments": supplied},
         )
-    return {
-        **arguments,
-        **{
-            name: (
-                resolve_system_value(tool_name, name, value.value, runtime)
-                if isinstance(value, SystemValueBinding)
-                else value
-            )
-            for name, value in locked_arguments.items()
-        },
-    }
 
 
 def shown_locked_arguments(locked_arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -428,7 +457,7 @@ def _background_effort(model: str | None) -> str | None:
     return "none" if reasoning.mode == "disabled" else None
 
 
-def _optional_arguments(tool: Tool) -> dict[str, tuple[Any, tuple[Any, ...], bool]]:
+def _optional_arguments(tool: ArgumentOwner) -> dict[str, tuple[Any, tuple[Any, ...], bool]]:
     """The type of each optional argument of a code-defined tool, which classifies its model, reasoning-effort and
     choice arguments."""
     if not getattr(tool, "strict_runtime_contract", False) or tool.args_schema is None:
@@ -503,43 +532,95 @@ async def resolve_workspace_models(tenant_id: str, *, principal: Any, policy: Te
     )
 
 
-async def resolve_chat_model_argument(
-    model: str, *, argument: str, tool_name: str, purpose: str
-) -> ResolvedTenantModel:
-    """The chat model a tool call runs on when its ``argument`` names ``model``.
+@dataclass(frozen=True, slots=True)
+class ChatModelChoices:
+    """The chat models a chat-model argument accepts for the current principal, in waterfall order, and the
+    workspace default model when it is one of them (``None`` otherwise)."""
 
-    A model the tenant cannot run with strict JSON Schema responses is refused with
-    :class:`ModelArgumentUnavailableError` naming the models it can run, never replaced. ``purpose`` completes the
-    refusal "model 'x' cannot ...".
+    models: tuple[str, ...]
+    default: str | None
+
+
+async def chat_model_choices() -> ChatModelChoices:
+    """The :class:`ChatModelChoices` of the current tenant and principal.
+
+    A model is a choice when the principal's effective model policy enables it, it produces strict JSON Schema, its
+    provider has not refused this credential, and dispatch can price it: exactly the models
+    :func:`resolve_chat_model_argument` accepts.
     """
     from framework.context.tool_context import get_auth_principal, get_tenant_id
     from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+    from framework.llm.model_registry import get_model_category, supports_json_schema_response_format
+    from framework.llm.provider_model_access import resolve_provider_model_access
     from framework.services.tenant_llm_service import (
-        TenantModelPolicyError,
         chat_model_waterfall,
         get_tenant_llm_service,
-        resolve_tenant_model,
+        resolve_model_access_availability,
     )
 
     tenant_id = get_tenant_id()
-    try:
-        return await resolve_tenant_model(tenant_id, model, allow_fallback=False, require_json_schema=True)
-    except TenantModelPolicyError as error:
-        policy = merge_runtime_effective_model_policy(
-            await get_tenant_llm_service().get_model_policy(tenant_id), get_auth_principal()
+    principal = get_auth_principal()
+    tenant_policy = await get_tenant_llm_service().get_model_policy(tenant_id)
+    policy = merge_runtime_effective_model_policy(tenant_policy, principal)
+    accepted = {
+        model
+        for model in policy.enabled_models
+        if get_model_category(model) == "chat"
+        and policy.is_model_enabled(model)
+        and supports_json_schema_response_format(model)
+        and resolve_model_access_availability(model).available
+    }
+    if tenant_id and accepted:
+        access = await resolve_provider_model_access(
+            tenant_id=tenant_id, model_ids=sorted(accepted), credential_mode=policy.mode, cached_only=True
         )
-        raise ModelArgumentUnavailableError(
-            tool_name=tool_name,
-            argument=argument,
-            model=model,
-            purpose=purpose,
-            reason=str(error),
-            alternatives=chat_model_waterfall(policy, (), require_json_schema=True),
-        ) from error
+        accepted -= {model for model, entry in access.items() if entry.accessible is False}
+    waterfall = [model for model in chat_model_waterfall(policy, (), require_json_schema=True) if model in accepted]
+    default = await resolve_default_model(tenant_id, principal=principal, policy=tenant_policy)
+    return ChatModelChoices(
+        models=(*waterfall, *sorted(accepted - set(waterfall))),
+        default=default if default in accepted else None,
+    )
+
+
+async def resolve_chat_model_argument(
+    model: str, *, argument: str, tool_name: str, purpose: str, omitted_uses: str = "the workspace default"
+) -> ResolvedTenantModel:
+    """The chat model a tool call runs on when its ``argument`` names ``model``.
+
+    A model that is not one of the :func:`chat_model_choices` is refused with :class:`ModelArgumentUnavailableError`
+    naming the choices, never replaced. ``purpose`` completes the refusal "model 'x' cannot ...", and
+    ``omitted_uses`` names what the call runs on without the argument.
+    """
+    from framework.context.tool_context import get_tenant_id
+    from framework.services.tenant_llm_service import (
+        TenantModelPolicyError,
+        resolve_model_access_availability,
+        resolve_tenant_model,
+    )
+
+    choices = await chat_model_choices()
+    try:
+        resolved = await resolve_tenant_model(get_tenant_id(), model, allow_fallback=False, require_json_schema=True)
+    except TenantModelPolicyError as error:
+        reason = str(error)
+    else:
+        if resolved.model in choices.models:
+            return resolved
+        reason = resolve_model_access_availability(model).reason or "the workspace cannot run it."
+    raise ModelArgumentUnavailableError(
+        tool_name=tool_name,
+        argument=argument,
+        model=model,
+        purpose=purpose,
+        reason=reason,
+        alternatives=list(choices.models),
+        omitted_uses=omitted_uses,
+    )
 
 
 def argument_defaults(
-    tool: Tool, values: Mapping[str, Any], default_models: Mapping[ModelArgumentKind, str | None]
+    tool: ArgumentOwner, values: Mapping[str, Any], default_models: Mapping[ModelArgumentKind, str | None]
 ) -> dict[str, str | None]:
     """The value each model and reasoning-effort argument of ``tool`` runs with when it is unset.
 
@@ -638,7 +719,7 @@ async def framework_filled_arguments(
 
 
 def lockable_arguments(
-    tool: Tool, locked_arguments: Mapping[str, Any], workspace_models: WorkspaceModels
+    tool: ArgumentOwner, locked_arguments: Mapping[str, Any], workspace_models: WorkspaceModels
 ) -> list[LockableArgument]:
     """The optional model and string-choice arguments of ``tool``, classified by their types.
 
