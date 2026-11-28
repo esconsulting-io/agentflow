@@ -9,7 +9,7 @@ format/structure rules live in the schemas.
 from textwrap import dedent
 
 # Multi-query expansion prompt. Paired with a json_schema response_format
-# (see MultiQueryProcessor) so the model returns {"queries": [...]} directly.
+# (framework/knowledge/query_processing.py) so the model returns {"queries": [...]} directly.
 MULTI_QUERY_EXPANSION_PROMPT = dedent(
     """\
 You are a retrieval assistant. Generate {num_queries} diverse alternative \

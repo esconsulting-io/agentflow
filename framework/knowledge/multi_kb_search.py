@@ -33,10 +33,10 @@ from framework.knowledge.kb_search_model_view import chunk_section
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import maximal_marginal_relevance, reciprocal_rank_fusion
 from framework.knowledge.mixins.scoring import apply_freshness_boost
+from framework.knowledge.query_processing import search_queries
 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker as Reranker
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams, SearchType
-from framework.knowledge.search_orchestrator import QueryProcessor
 from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget, fetch_chunk_embeddings, search_chunks
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
 from framework.logging.enhanced_logger import get_logger
@@ -49,7 +49,6 @@ from framework.observability.llmobs import (
 from framework.observability.metrics import MetricsClient
 from framework.observability.tracing import start_span
 from framework.security.redaction import redact_text
-from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
 
@@ -192,18 +191,20 @@ async def search_knowledge_bases(
 ) -> KnowledgeSearch:
     """Search ``knowledge_bases`` as one corpus and return up to ``limit`` ranked documents.
 
-    The query is processed once and embedded once per embedding model, then every KB's chunks are ranked in one
-    statement (``search_chunks``): one semantic and one keyword list per query, each ``candidate_limit`` deep
-    (default ``2 * limit``, times ``RERANKER_EXPANSION_FACTOR`` when reranking). Freshness decay reorders each
-    list, Reciprocal Rank Fusion merges them (semantic lists weighted ``alpha``, keyword lists ``1 - alpha``),
-    then the optional reranker and, for semantic search, MMR choose the final documents. Neighbour chunks are
-    attached last and never affect ranking.
+    The query is processed once (``search_queries``: rewrite, HyDE, expansion) and embedded once per embedding
+    model, then every KB's chunks are ranked in one statement (``search_chunks``): one semantic and one keyword list
+    per query, each ``candidate_limit`` deep (default ``2 * limit``, times ``RERANKER_EXPANSION_FACTOR`` when
+    reranking). Freshness decay reorders each list, Reciprocal Rank Fusion merges them (semantic lists weighted
+    ``alpha``, keyword lists ``1 - alpha``), then the optional reranker and, for semantic search, MMR choose the
+    final documents. Neighbour chunks are attached last and never affect ranking.
 
     Each KB keeps its own embedding model, vector-field weights, reranker and the caller's access denials; KBs of
     different embedding models are ranked in separate semantic lists and merged by rank. A document's ``score`` is
     the raw list score when a single list was ranked and the RRF score otherwise, and ``rrf_score`` is always its
     fused score; a reranker's score is ``rerank_score``. The documents are in final order.
     """
+    if not knowledge_bases:
+        return KnowledgeSearch(documents=[], searched=[], errors=[], truncated=False, list_depth=0)
     search_type = cast(SearchType, params.search_type).value
     if params.rerank is True:
         missing = [kb.name for kb in knowledge_bases if kb.reranker is None]
@@ -234,8 +235,8 @@ async def search_knowledge_bases(
                 await asyncio.gather(*(_require_searchable(kb) for kb in knowledge_bases), return_exceptions=isolate),
                 errors,
             )
-            processed, processed_queries = await QueryProcessor(searchable[0]).process_query(params)
-            queries = list(dict.fromkeys(processed_queries))
+            prepared = await search_queries(params)
+            queries = prepared.queries
 
             embeddings_by_kb: dict[str, tuple[list[float], ...]] = {}
             if search_type == "semantic" or (search_type == "hybrid" and params.alpha != 0.0):
@@ -311,7 +312,7 @@ async def search_knowledge_bases(
             if reranking and candidates:
                 candidates = await _rerank(
                     candidates[: limit * RERANKER_EXPANSION_FACTOR],
-                    query=processed.processed_query,
+                    query=prepared.primary,
                     kb_by_id=kb_by_id,
                     limit=limit,
                     keep_all=use_mmr,
@@ -420,21 +421,6 @@ async def search_multiple_kbs(
         "enable_mmr": params.enable_mmr and search_type == "semantic",
         "mmr_lambda": params.mmr_lambda,
     }
-    # Query rewrite, HyDE and query expansion are skipped when no "llm_service" is registered; name the skipped
-    # processors so the caller sees the no-op.
-    if not ServiceRegistry.has("llm_service"):
-        skipped = [
-            name
-            for name, requested in (
-                ("query_rewrite", params.enable_query_rewrite),
-                ("hyde", params.enable_hyde),
-                ("query_expansion", params.enable_query_expansion),
-            )
-            if requested
-        ]
-        if skipped:
-            advanced_features["llm_processors_skipped"] = {"reason": "no_llm_service", "requested": skipped}
-
     return {
         "results": formatted_results,
         "total_results": len(formatted_results),

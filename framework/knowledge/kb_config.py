@@ -83,7 +83,7 @@ class KnowledgeBaseSettings(BaseModel):
     default_field_alphas: dict[VectorField, float] = Field(default_factory=dict)
     reranker_model: StrictStr | None = None
     reranker_top_n: int = Field(default=10, gt=0)
-    # Per-processor overrides for MultiQueryProcessor / HyDEProcessor, keyed "multi_query" / "hyde".
+    # Stored per-KB query-processing overrides, keyed "multi_query" / "hyde"; searches do not read them.
     query_processor_config: dict[StrictStr, Any] = Field(default_factory=dict)
     # Source-specific settings keyed by source kind (``website`` crawl knobs, the ``file`` image-text policy)
     # plus the processing status and refresh/reindex flags their writers own.

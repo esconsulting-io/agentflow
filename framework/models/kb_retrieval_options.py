@@ -32,7 +32,10 @@ _SEARCH_TUNING_FIELDS = (
 
 
 class KBRetrievalOptions(BaseModel):
-    """An agent's retrieval defaults, used by its automatic retrieval and by its ``retrieval`` tool calls."""
+    """An agent's retrieval defaults, used by its automatic retrieval and by its ``retrieval`` tool calls.
+
+    ``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` select the query processing both run.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -46,6 +49,34 @@ class KBRetrievalOptions(BaseModel):
         description="Maximum expansion queries including the primary query; rewriting also retains original wording.",
     )
     search_type: SearchTypeName = Field(default=DEFAULT_RETRIEVAL_SEARCH_TYPE)
+    enable_hyde: StrictBool = Field(
+        default=False,
+        description="Also search a hypothetical answer passage generated from the query (one extra LLM call).",
+    )
+
+
+def query_processing_values(
+    *,
+    enable_query_rewrite: bool,
+    query_count: int | None,
+    enable_query_expansion: bool,
+    enable_hyde: bool,
+    conversation_history: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """The ``SearchParams`` query-processing values of retrieval settings.
+
+    ``query_count`` counts the primary query, so it expands into ``query_count - 1`` variants; ``None`` leaves
+    expansion to ``enable_query_expansion``. The history reaches the rewriter only when rewriting is on.
+    """
+    values: dict[str, Any] = {
+        "enable_query_rewrite": enable_query_rewrite,
+        "enable_query_expansion": query_count > 1 if query_count is not None else enable_query_expansion,
+        "enable_hyde": enable_hyde,
+        "conversation_history": conversation_history if enable_query_rewrite else None,
+    }
+    if query_count is not None and query_count > 1:
+        values["query_variant_count"] = query_count - 1
+    return values
 
 
 def search_tuning_values(request: Any) -> dict[str, Any]:
@@ -118,9 +149,7 @@ class RetrievalOptions(BaseModel):
 
     def to_search_params(self, *, query: str, conversation_history: list[dict[str, Any]] | None) -> SearchParams:
         """Search parameters for resolved options; the history reaches the rewriter only when rewriting is on."""
-        enable_query_rewrite = self._resolved("enable_query_rewrite")
         neighboring_chunks_count = self._resolved("neighboring_chunks_count")
-        query_count = self.query_count
         return SearchParams(
             query=query,
             top_k=self._resolved("limit"),
@@ -130,19 +159,17 @@ class RetrievalOptions(BaseModel):
                 if self.similarity_threshold is not None
                 else DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD
             ),
-            enable_query_rewrite=enable_query_rewrite,
-            enable_query_expansion=query_count > 1 if query_count is not None else bool(self.enable_query_expansion),
-            query_processor_config=(
-                {"multi_query": {"num_queries": query_count - 1, "include_original": True}}
-                if query_count is not None and query_count > 1
-                else None
+            **query_processing_values(
+                enable_query_rewrite=self._resolved("enable_query_rewrite"),
+                query_count=self.query_count,
+                enable_query_expansion=bool(self.enable_query_expansion),
+                enable_hyde=bool(self.enable_hyde),
+                conversation_history=conversation_history,
             ),
-            enable_hyde=bool(self.enable_hyde),
             enable_surrounding_chunks=bool(self.enable_surrounding_chunks) or neighboring_chunks_count > 0,
             neighboring_chunks_count=neighboring_chunks_count,
             enable_mmr=True if self.enable_mmr is None else self.enable_mmr,
             mmr_lambda=self.mmr_lambda if self.mmr_lambda is not None else get_global_mmr_lambda(),
-            conversation_history=conversation_history if enable_query_rewrite else None,
             **search_tuning_values(self),
         )
 

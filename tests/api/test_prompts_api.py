@@ -575,7 +575,7 @@ def prompt_api_harness(monkeypatch):
                 "similarity_threshold": params.similarity_threshold,
                 "enable_query_rewrite": params.enable_query_rewrite,
                 "neighbors": params.neighboring_chunks_count,
-                "query_processor_config": params.query_processor_config,
+                "query_variant_count": params.query_variant_count,
             }
         )
         return AutomaticKnowledgeSearch(
@@ -1474,7 +1474,7 @@ async def test_full_preview_renders_staged_resource_assignments(
         assert kb_calls[0]["neighbors"] == 2
         assert kb_calls[0]["enable_query_rewrite"] is True
         assert kb_calls[0]["search_type"] == "keyword"
-        assert kb_calls[0]["query_processor_config"]["multi_query"]["num_queries"] == 3
+        assert kb_calls[0]["query_variant_count"] == 3
     else:
         assert kb_calls == []
     rendered = {block["block_id"]: block["body"] for block in body["rendered_blocks"]}

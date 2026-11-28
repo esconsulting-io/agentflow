@@ -1,7 +1,6 @@
 """Mocked-LLM unit tests for the strict json_schema refactor.
 
 Covers every call site converted to `strict_json_schema` response_format:
-  - MultiQueryProcessor / HyDEProcessor (framework.knowledge.query_processors)
   - sleep-time memory update (framework.memory.sleep_time)
   - doc enrichment (framework.knowledge.metadata_extractor)
   - llm_recommend endpoint (app.endpoints.llm)
@@ -15,9 +14,7 @@ integration behave correctly. No network calls, no real LLM.
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -32,77 +29,6 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
 def _fake_completion(content: str) -> SimpleNamespace:
     """Shape a fake LLM completion matching the (result.choices[0].message.content) access path."""
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
-
-
-# ---------------------------------------------------------------------------
-# Query processors: MultiQuery + HyDE
-# ---------------------------------------------------------------------------
-
-
-class TestMultiQueryProcessor:
-    def test_parse_valid_payload(self):
-        from framework.knowledge.query_processors.multi_query import _parse_queries
-
-        got = _parse_queries(_fake_completion(json.dumps({"queries": ["a", "b", "c"]})), "orig", "MultiQuery")
-        assert got == ["a", "b", "c"]
-
-    def test_parse_filters_empty_and_whitespace(self):
-        from framework.knowledge.query_processors.multi_query import _parse_queries
-
-        got = _parse_queries(_fake_completion(json.dumps({"queries": ["a", "", "  ", "b"]})), "orig", "MultiQuery")
-        assert got == ["a", "b"]
-
-    def test_parse_filters_non_strings(self):
-        from framework.knowledge.query_processors.multi_query import _parse_queries
-
-        got = _parse_queries(_fake_completion(json.dumps({"queries": ["a", 42, None, "b"]})), "orig", "MultiQuery")
-        assert got == ["a", "b"]
-
-    def test_parse_raises_on_non_json(self):
-        from framework.knowledge.query_processors.base import QueryProcessorError
-        from framework.knowledge.query_processors.multi_query import _parse_queries
-
-        with pytest.raises(QueryProcessorError, match="non-JSON"):
-            _parse_queries(_fake_completion("not json"), "orig", "MultiQuery")
-
-    def test_parse_raises_on_missing_key(self):
-        from framework.knowledge.query_processors.base import QueryProcessorError
-        from framework.knowledge.query_processors.multi_query import _parse_queries
-
-        with pytest.raises(QueryProcessorError, match="missing `queries`"):
-            _parse_queries(_fake_completion(json.dumps({"wrong_key": ["x"]})), "orig", "MultiQuery")
-
-
-class TestHyDEProcessor:
-    def test_parse_valid(self):
-        from framework.knowledge.query_processors.hyde import _parse_passage
-
-        got = _parse_passage(
-            _fake_completion(json.dumps({"passage": "A hypothetical answer."})),
-            "q",
-            "HyDE",
-        )
-        assert got == "A hypothetical answer."
-
-    def test_parse_strips_whitespace(self):
-        from framework.knowledge.query_processors.hyde import _parse_passage
-
-        got = _parse_passage(_fake_completion(json.dumps({"passage": "  trimmed  "})), "q", "HyDE")
-        assert got == "trimmed"
-
-    def test_parse_raises_on_non_json(self):
-        from framework.knowledge.query_processors.base import QueryProcessorError
-        from framework.knowledge.query_processors.hyde import _parse_passage
-
-        with pytest.raises(QueryProcessorError, match="non-JSON"):
-            _parse_passage(_fake_completion("plain text"), "q", "HyDE")
-
-    def test_parse_raises_on_missing_key(self):
-        from framework.knowledge.query_processors.base import QueryProcessorError
-        from framework.knowledge.query_processors.hyde import _parse_passage
-
-        with pytest.raises(QueryProcessorError, match="missing `passage`"):
-            _parse_passage(_fake_completion(json.dumps({"wrong": "x"})), "q", "HyDE")
 
 
 # ---------------------------------------------------------------------------
@@ -259,88 +185,6 @@ class TestLLMRecommendSchema:
         props = schema["json_schema"]["schema"]["properties"]
         assert props["index"]["minimum"] == 0
         assert props["index"]["maximum"] == 3
-
-
-# ---------------------------------------------------------------------------
-# Integration-style tests: end-to-end processor flow with a mocked LLM
-# ---------------------------------------------------------------------------
-
-
-class TestMultiQueryProcessorIntegration:
-    """Drive MultiQueryProcessor.process_query end-to-end with a mocked LLM."""
-
-    @pytest.mark.asyncio
-    async def test_happy_path(self):
-        from framework.knowledge.query_processors.multi_query import MultiQueryProcessor
-
-        llm = AsyncMock()
-        llm.create_chat_completion = AsyncMock(
-            return_value=_fake_completion(json.dumps({"queries": ["variant 1", "variant 2", "variant 3"]}))
-        )
-        processor = MultiQueryProcessor(llm_service=llm)
-        result = await processor.process_query("original query")
-        # include_original=True by default → original prepended.
-        assert "original query" in result.queries
-        assert "variant 1" in result.queries
-        # Schema-enforced call
-        kwargs = llm.create_chat_completion.await_args.kwargs
-        assert kwargs["response_format"]["type"] == "json_schema"
-        assert kwargs["response_format"]["json_schema"]["strict"] is True
-
-    @pytest.mark.asyncio
-    async def test_filters_duplicate_of_original(self):
-        from framework.knowledge.query_processors.multi_query import MultiQueryProcessor
-
-        llm = AsyncMock()
-        llm.create_chat_completion = AsyncMock(
-            return_value=_fake_completion(json.dumps({"queries": ["original query", "variant"]}))
-        )
-        processor = MultiQueryProcessor(llm_service=llm)
-        result = await processor.process_query("original query")
-        # The original-as-variant dedupes; case-insensitive dedupe keeps one.
-        lowered = [q.lower() for q in result.queries]
-        assert lowered.count("original query") == 1
-
-    @pytest.mark.asyncio
-    async def test_raises_query_processor_error_on_bad_json(self):
-        from framework.knowledge.query_processors.base import QueryProcessorError
-        from framework.knowledge.query_processors.multi_query import MultiQueryProcessor
-
-        llm = AsyncMock()
-        llm.create_chat_completion = AsyncMock(return_value=_fake_completion("not valid json at all"))
-        processor = MultiQueryProcessor(llm_service=llm)
-        with pytest.raises(QueryProcessorError):
-            await processor.process_query("q")
-
-
-class TestHyDEProcessorIntegration:
-    @pytest.mark.asyncio
-    async def test_happy_path(self):
-        from framework.knowledge.query_processors.hyde import HyDEProcessor
-
-        llm = AsyncMock()
-        llm.create_chat_completion = AsyncMock(
-            return_value=_fake_completion(json.dumps({"passage": "A detailed hypothetical answer."}))
-        )
-        processor = HyDEProcessor(llm_service=llm)
-        result = await processor.process_query("query")
-        # Original first, then passage
-        assert result.queries[0] == "query"
-        assert result.queries[1] == "A detailed hypothetical answer."
-
-    @pytest.mark.asyncio
-    async def test_include_original_false(self):
-        from framework.knowledge.query_processors.base import QueryProcessorConfig
-        from framework.knowledge.query_processors.hyde import HyDEProcessor
-
-        llm = AsyncMock()
-        llm.create_chat_completion = AsyncMock(return_value=_fake_completion(json.dumps({"passage": "passage"})))
-        processor = HyDEProcessor(
-            llm_service=llm,
-            config=QueryProcessorConfig(enabled=True, parallel=True, priority=40, config={"include_original": False}),
-        )
-        result = await processor.process_query("q")
-        assert result.queries == ["passage"]
 
 
 class TestMetadataFilterOperators:

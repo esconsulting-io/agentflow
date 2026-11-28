@@ -1,7 +1,3 @@
-import json
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
-
 import pytest
 
 from app.schemas.knowledge_bases import KBSearchRequest
@@ -12,39 +8,6 @@ from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("query_count", [1, 5])
-@pytest.mark.parametrize("rewrite", [False, True])
-async def test_agent_query_budget_caps_overproduced_variants(monkeypatch, query_count, rewrite):
-    from framework.knowledge.search_orchestrator import QueryProcessor
-    from framework.services.service_registry import ServiceRegistry
-
-    llm = SimpleNamespace(
-        create_chat_completion=AsyncMock(
-            return_value=SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        message=SimpleNamespace(content=json.dumps({"queries": [f"variant {i}" for i in range(10)]}))
-                    )
-                ]
-            )
-        )
-    )
-    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm)
-    rewriter = SimpleNamespace(rewrite=AsyncMock(return_value="rewritten"))
-    params = resolve_agent_retrieval_options(
-        KBRetrievalOptions(query_count=query_count, enable_query_rewrite=rewrite), None
-    ).to_search_params(query="original", conversation_history=None)
-
-    _, queries = await QueryProcessor(SimpleNamespace(query_rewriter=rewriter)).process_query(params)
-
-    primary = "rewritten" if rewrite else "original"
-    expected = (["original"] if rewrite else []) + [primary] + [f"variant {i}" for i in range(query_count - 1)]
-    assert queries == expected
-    assert llm.create_chat_completion.await_count == int(query_count > 1)
-    assert rewriter.rewrite.await_count == int(rewrite)
 
 
 @pytest.mark.parametrize("field", ["vector_weight", "keyword_weight", "filters_sql"])
@@ -155,7 +118,6 @@ def test_explicit_run_overrides_preserve_false_and_zero_over_agent_retrieval_def
     assert params.enable_surrounding_chunks is False
     assert params.enable_query_rewrite is False
     assert params.enable_query_expansion is False
-    assert params.query_processor_config is None
     legacy = resolve_agent_retrieval_options(defaults, RetrievalOptions(enable_query_expansion=False))
     assert legacy.query_count is None
     assert legacy.enable_query_expansion is False

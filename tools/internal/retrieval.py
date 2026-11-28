@@ -38,8 +38,13 @@ from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
-from framework.models.kb_retrieval_options import KB_RETRIEVAL_LIMIT_MAX, KBRetrievalOptions
+from framework.models.kb_retrieval_options import (
+    KB_RETRIEVAL_LIMIT_MAX,
+    KBRetrievalOptions,
+    query_processing_values,
+)
 from framework.security.redaction import redact_text
+from framework.services.conversation_service import ConversationService
 
 SearchType = Literal["semantic", "keyword", "hybrid"]
 RetrievalQuery = Annotated[str, Field(min_length=1, max_length=1000)]
@@ -77,7 +82,8 @@ class _KnowledgeBaseResolution:
 
 
 async def _agent_retrieval_defaults(agent_id: str | None) -> KBRetrievalOptions:
-    """The calling agent's retrieval settings; a run without an agent has no settings and uses their defaults.
+    """The calling agent's retrieval settings: its default limit and search type and the query processing (rewrite,
+    expansion, HyDE) its automatic retrieval also runs. A run without an agent has no settings and uses their defaults.
 
     An agent id with no agent row has no knowledge bases, so the call is KNOWLEDGE_BASE_NOT_AVAILABLE.
     """
@@ -242,10 +248,9 @@ async def retrieval(
         raise ToolError(
             f"Invalid metadata_filters: {exc}", tool_name="retrieval", error_type="INVALID_ARGUMENT", is_retryable=False
         ) from exc
-    if limit is None or search_type is None:
-        defaults = await _agent_retrieval_defaults(runtime.identity.agent_id)
-        limit = defaults.limit if limit is None else limit
-        search_type = defaults.search_type if search_type is None else search_type
+    settings = await _agent_retrieval_defaults(runtime.identity.agent_id)
+    limit = settings.limit if limit is None else limit
+    search_type = settings.search_type if search_type is None else search_type
     requested_ids = [str(kb_id) for kb_id in knowledge_bases] if knowledge_bases is not None else None
     document_scope = None
     if source is not None:
@@ -337,6 +342,17 @@ async def retrieval(
                     search_type=search_type,
                     metadata_filters=effective_filters,
                     neighboring_chunks_count=_NEIGHBORING_CHUNKS_PER_SIDE,
+                    **query_processing_values(
+                        enable_query_rewrite=settings.enable_query_rewrite,
+                        query_count=settings.query_count,
+                        enable_query_expansion=False,
+                        enable_hyde=settings.enable_hyde,
+                        conversation_history=(
+                            await ConversationService.recent_history_for_rewrite(conversation_id)
+                            if settings.enable_query_rewrite
+                            else None
+                        ),
+                    ),
                 )
                 result = await search_multiple_kbs(knowledge_bases=available_kbs, params=params, limit=limit)
 

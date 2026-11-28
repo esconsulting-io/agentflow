@@ -166,7 +166,7 @@ lever; the loop and tool code that consumes them stays fixed (see Section 3).
 | `PLANNING_DIRECTIVE` | Per-turn system reminder that nudges toward planning when planning is enabled (`framework/agents/agent.py`) |
 | `REFLECTION_RUBRIC` | Self-critique rubric for the `reflection` tool judge (`tools/internal/reflection.py`) |
 | `REFINEMENT_PROMPT` / `REFINEMENT_PROMPT_NO_CRITIQUE` | Post-critique retry instruction fed back to the agent |
-| `QUERY_REWRITE_PROMPT` | Retrieval query rewrite prompt (`framework/knowledge/query_rewriters/llm_rewriter.py`) |
+| `QUERY_REWRITE_PROMPT` | Retrieval query rewrite prompt (`framework/knowledge/query_processing.py`) |
 
 The forced-final-turn wrap-up wording is an inline string literal inside
 `framework/agents/agent.py` (not a `templates.py` constant); it is part of the

@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import time
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
@@ -75,6 +76,7 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.s3_service import get_s3_service
+from framework.services.service_registry import ServiceRegistry
 from framework.tools.result_bounding import (
     count_tool_message_tokens,
     fit_tool_messages_to_model,
@@ -467,6 +469,7 @@ async def _run(
     agent_id: str | None,
     user_id: str = _U1,
     knowledge_base_scope: list[str] | None = None,
+    history: tuple[str, ...] = (),
 ) -> list[Event]:
     async with tenant_context(seeded.tenant):
         set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=user_id, agent_id=agent_id)
@@ -474,6 +477,8 @@ async def _run(
             conversation = await ConversationService.create_conversation(
                 owner_user_id=user_id, agent_id=agent_id, title="Retrieval citation sources"
             )
+            for seq, message in enumerate(history, start=1):
+                await ConversationService.add_user_message_part(conversation.id, message, seq)
             runtime = build_tool_runtime_context(
                 call_id=RealTestDataFactory.create_unique_id("retrieval-call"),
                 tenant_id=seeded.tenant,
@@ -672,9 +677,24 @@ async def test_an_empty_run_scope_searches_nothing(seeded: Seeded) -> None:
     )
 
 
-async def test_an_agent_without_kbs_gets_an_empty_search_that_says_why(seeded: Seeded) -> None:
-    """Fails when an unfiltered search by an agent with no KBs errors or reads as an empty search."""
+async def test_an_agent_without_kbs_gets_an_empty_search_that_says_why(
+    seeded: Seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an unfiltered search by an agent with no KBs errors, reads as an empty search, or runs a ranking
+    statement over zero knowledge bases."""
+    ranking_statements: list[str] = []
+    fetch = asyncpg.connection.Connection.fetch
+
+    async def counting_fetch(self: asyncpg.connection.Connection, query: str, *args: Any, **kwargs: Any) -> Any:
+        if query.startswith("WITH ") and "ranked AS" in query:
+            ranking_statements.append(query)
+        return await fetch(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(asyncpg.connection.Connection, "fetch", counting_fetch)
+
     model_view = _model_view(await _run(seeded, {"query": _WARRANTY_QUERY}, agent_id=seeded.agent_w))
+
+    assert ranking_statements == []
 
     assert model_view == {
         "results": [],
@@ -799,6 +819,133 @@ async def test_a_partial_search_failure_reaches_the_model_without_provider_diagn
     model_view = build_kb_search_model_view(result)
     assert len(model_view["results"]) == 1
     assert model_view["errors"] == [{"kb_name": seeded.kb_e.name, "error": "SearchError"}]
+
+
+class _ScriptedRewriteLLM:
+    """The ``llm_service`` answering the query-rewrite call with ``rewrite``; an exception is raised instead."""
+
+    def __init__(self, rewrite: str | Exception) -> None:
+        self.rewrite = rewrite
+        self.prompts: list[str] = []
+
+    async def create_chat_completion(self, **kwargs: Any) -> Any:
+        assert kwargs["response_format"] is None
+        self.prompts.append(kwargs["messages"][0]["content"])
+        if isinstance(self.rewrite, Exception):
+            raise self.rewrite
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self.rewrite))])
+
+
+async def _set_retrieval_options(seeded: Seeded, agent_id: str, **options: Any) -> None:
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.update(Agent)
+                .where(Agent.id == agent_id)
+                .values(kb_retrieval_options=KBRetrievalOptions(**options).model_dump())
+            )
+            await session.commit()
+
+
+class _ScriptedHydeLLM:
+    """The ``llm_service`` answering the HyDE call with ``passage`` as strict JSON; an exception is raised instead."""
+
+    def __init__(self, passage: str | Exception) -> None:
+        self.passage = passage
+        self.calls: list[str] = []
+
+    async def create_chat_completion(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs["response_format"]["json_schema"]["name"])
+        if isinstance(self.passage, Exception):
+            raise self.passage
+        content = json.dumps({"passage": self.passage})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+
+async def test_an_agent_with_query_rewrite_searches_the_conversation_aware_rewrite(
+    seeded: Seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a retrieval tool call ignores the agent's query-rewrite setting or does not search the rewrite."""
+    await _set_retrieval_options(seeded, seeded.agent_x, enable_query_rewrite=True)
+    llm = _ScriptedRewriteLLM("Heronfield widget warranty")
+    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm)
+
+    result = _result(
+        await _run(
+            seeded,
+            {"query": "How long does it last?", "knowledge_bases": [seeded.kb_a.id], "limit": 1},
+            agent_id=seeded.agent_x,
+            history=("Tell me about the Heronfield widget's coverage.",),
+        )
+    )
+
+    [prompt] = llm.prompts
+    assert "Tell me about the Heronfield widget's coverage." in prompt
+    assert "How long does it last?" in prompt
+    [hit] = result["results"]
+    assert "37-month limited warranty" in hit["chunk"]["content"]
+
+
+async def test_a_failing_query_rewrite_fails_the_retrieval_call(
+    seeded: Seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rewrite failure is replaced by a search of the unrewritten query."""
+    await _set_retrieval_options(seeded, seeded.agent_x, enable_query_rewrite=True)
+    monkeypatch.setitem(
+        ServiceRegistry._services, "llm_service", _ScriptedRewriteLLM(RuntimeError("rewrite provider outage"))
+    )
+
+    error = _error(
+        await _run(
+            seeded,
+            {"query": _WARRANTY_QUERY, "knowledge_bases": [seeded.kb_a.id], "limit": 1},
+            agent_id=seeded.agent_x,
+            history=("Tell me about the Heronfield widget.",),
+        )
+    )
+
+    assert error["error_type"] == "RETRIEVAL_EXECUTION_ERROR"
+    assert "rewrite provider outage" in error["error_message"]
+
+
+@pytest.mark.parametrize("enable_hyde", [True, False])
+async def test_an_agent_with_hyde_also_searches_the_hypothetical_passage(
+    seeded: Seeded, monkeypatch: pytest.MonkeyPatch, enable_hyde: bool
+) -> None:
+    """Fails when a retrieval tool call ignores the agent's HyDE setting, or calls the LLM with HyDE off."""
+    await _set_retrieval_options(seeded, seeded.agent_x, enable_hyde=enable_hyde, search_type="semantic")
+    llm = _ScriptedHydeLLM("The widget warranty lasts thirty-seven months.")
+    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm)
+
+    result = _result(
+        await _run(
+            seeded,
+            {"query": "How long is coverage?", "knowledge_bases": [seeded.kb_a.id], "limit": 3},
+            agent_id=seeded.agent_x,
+        )
+    )
+
+    assert llm.calls == (["hyde_passage"] if enable_hyde else [])
+    found_warranty = any("37-month limited warranty" in hit["chunk"]["content"] for hit in result["results"])
+    assert found_warranty is enable_hyde
+
+
+async def test_a_failing_hyde_passage_fails_the_retrieval_call(seeded: Seeded, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a HyDE failure is replaced by a search of the query alone."""
+    await _set_retrieval_options(seeded, seeded.agent_x, enable_hyde=True)
+    monkeypatch.setitem(
+        ServiceRegistry._services, "llm_service", _ScriptedHydeLLM(RuntimeError("hyde provider outage"))
+    )
+
+    error = _error(
+        await _run(
+            seeded, {"query": _WARRANTY_QUERY, "knowledge_bases": [seeded.kb_a.id], "limit": 1}, agent_id=seeded.agent_x
+        )
+    )
+
+    assert error["error_type"] == "RETRIEVAL_EXECUTION_ERROR"
+    assert "hyde provider outage" in error["error_message"]
 
 
 async def test_malformed_arguments_are_rejected_before_any_search(seeded: Seeded) -> None:

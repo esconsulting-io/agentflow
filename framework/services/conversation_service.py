@@ -2083,8 +2083,7 @@ class ConversationService:
         """Return the most recent user/agent turns as role/content dicts for
         the conversation-aware KB query rewriter.
 
-        Empty list on no conversation / fetch failure — the rewriter no-ops
-        on empty history so callers can treat "no history" uniformly.
+        Empty list when there is no conversation; the rewrite runs only on a history with text.
         """
         if not conversation_id:
             return []
@@ -2100,22 +2099,18 @@ class ConversationService:
         from framework.database.migration_models import ConversationPart, visible_root_message_part_filter
 
         limit = ConversationService.REWRITE_HISTORY_TURNS * 4
-        try:
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                stmt = (
-                    sa.select(ConversationPart.part_type, ConversationPart.content)
-                    .where(
-                        ConversationPart.conversation_id == conversation_id,
-                        *visible_root_message_part_filter(),
-                    )
-                    .order_by(ConversationPart.seq.desc())
-                    .limit(limit)
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            stmt = (
+                sa.select(ConversationPart.part_type, ConversationPart.content)
+                .where(
+                    ConversationPart.conversation_id == conversation_id,
+                    *visible_root_message_part_filter(),
                 )
-                rows = (await session.execute(stmt)).all()
-        except Exception as exc:  # noqa: BLE001 — history is optional; degrade silently
-            logger.warning(f"Could not load history for query rewrite: {exc}")
-            return []
+                .order_by(ConversationPart.seq.desc())
+                .limit(limit)
+            )
+            rows = (await session.execute(stmt)).all()
 
         # rows came back in DESC order; reverse for chronological output.
         messages: list[dict[str, Any]] = []

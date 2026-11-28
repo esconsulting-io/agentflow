@@ -13,13 +13,11 @@ scoring:
 
 # Performance constants
 performance:
-  # Search timeouts. query_processing_llm_timeout bounds each HyDE / multi-query
-  # LLM call. retrieval_tool_timeout is the one budget of a search: the
-  # retrieval tool's bound over KB resolution (including a cold KB load), query
-  # processing, embedding, the ranking statement, reranking and citation
-  # assignment (x1.5 for large batches), and the bound the search endpoints
-  # apply to a search. See framework/knowledge/internals/timeout_utils.py.
-  query_processing_llm_timeout: 8.0
+  # retrieval_tool_timeout is the one budget of a search: the retrieval tool's
+  # bound over KB resolution (including a cold KB load), query processing
+  # (rewrite, HyDE, expansion), embedding, the ranking statement, reranking and
+  # citation assignment (x1.5 for large batches), and the bound the search
+  # endpoints apply to a search. See framework/knowledge/internals/timeout_utils.py.
   retrieval_tool_timeout: 32.0
   # Query-embedding retry policy: provider retries (with the provider SDK's
   # exponential backoff) of one query-embedding request that fails with a

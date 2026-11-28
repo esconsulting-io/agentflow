@@ -918,6 +918,8 @@ async def search_chunks(
     """
     if search_type not in ("semantic", "keyword", "hybrid"):
         raise ValueError(f"Unsupported search_type {search_type!r}")
+    if not targets:
+        raise ValueError("search_chunks needs at least one target knowledge base")
     run_semantic = search_type == "semantic" or (search_type == "hybrid" and alpha != 0.0)
     run_keyword = search_type == "keyword" or (search_type == "hybrid" and alpha != 1.0)
     if run_semantic and any(len(target.query_embeddings) != len(queries) for target in targets):

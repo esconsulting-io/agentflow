@@ -5,7 +5,7 @@ This module provides structured data models for search operations.
 SearchParams is the primary model for configuring KB searches.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
@@ -42,20 +42,15 @@ class SearchParams:
     search_type: SearchType | str = SearchType.HYBRID
     similarity_threshold: float | None = None  # Uses YAML config default if None
 
-    # Query enhancement
-    # - enable_query_rewrite: single conversation-aware rewrite, runs before
-    #   the pipeline, replaces the query. Requires conversation_history.
-    # - enable_query_expansion: generate N diverse alternative queries via
-    #   MultiQueryProcessor; each variant is searched and results fused.
-    # - enable_hyde: hypothetical-answer embedding (HyDE).
+    # Query processing (framework.knowledge.query_processing), each step one LLM call:
+    # - enable_query_rewrite: a conversation-aware rewrite of the query from conversation_history; it becomes
+    #   the primary query and the original wording is still searched. No history, no rewrite.
+    # - enable_hyde: also search a hypothetical answer passage.
+    # - enable_query_expansion: also search up to query_variant_count alternative phrasings.
     enable_query_rewrite: bool = False
     enable_query_expansion: bool = False
+    query_variant_count: int = 5
     enable_hyde: bool = False
-    # Optional per-processor config overrides. Keys: "multi_query", "hyde".
-    query_processor_config: dict[str, dict[str, Any]] | None = None
-    # Recent conversation turns for conversation-aware query rewriting.
-    # The rewriter ignores it when `enable_query_rewrite` is False and
-    # no-ops when the list is empty.
     conversation_history: list[dict[str, Any]] | None = None
 
     # Result processing
@@ -99,6 +94,11 @@ class SearchParams:
         if self.neighboring_chunks_count > 0:
             object.__setattr__(self, "enable_surrounding_chunks", True)
 
+        if isinstance(self.query_variant_count, bool) or not isinstance(self.query_variant_count, int):
+            raise ValueError(f"query_variant_count must be an integer, got {self.query_variant_count!r}")
+        if self.query_variant_count < 1:
+            raise ValueError(f"query_variant_count must be at least 1, got {self.query_variant_count!r}")
+
         # Validate alpha range
         if not (0.0 <= self.alpha <= 1.0):
             raise ValueError("alpha must be between 0.0 and 1.0")
@@ -131,21 +131,3 @@ class SearchParams:
             object.__setattr__(self, "similarity_threshold", validated["similarity_threshold"])
         object.__setattr__(self, "top_k", validated["top_k"])
         object.__setattr__(self, "neighboring_chunks_count", validated["context_window"])
-
-
-@dataclass
-class ProcessedQuery:
-    """
-    Represents a query after processing (rewriting, expansion, etc.).
-    """
-
-    original_query: str
-    processed_query: str
-    processing_steps: list[str] = field(default_factory=list)
-    processing_metadata: dict[str, Any] = field(default_factory=dict)
-
-    def add_processing_step(self, step: str, details: dict[str, Any] | None = None):
-        """Add a processing step with optional details."""
-        self.processing_steps.append(step)
-        if details:
-            self.processing_metadata[step] = details

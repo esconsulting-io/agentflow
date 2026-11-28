@@ -3774,7 +3774,7 @@ async def test_chat_stream_emits_preparation_progress_after_run_started(monkeypa
         assert params.top_k == 3
         assert params.neighboring_chunks_count == 2
         assert params.search_type.value == "keyword"
-        assert params.query_processor_config["multi_query"]["num_queries"] == 3
+        assert params.query_variant_count == 3
     else:
         search.assert_not_awaited()
     assert any(event["content"]["phase"] == "prep_kb_search" for event in progress_events) is automatic

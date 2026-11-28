@@ -69,7 +69,6 @@ from framework.knowledge.kb_persistence import (
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.processing_status import with_processing_status
 from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
-from framework.knowledge.query_rewriters.llm_rewriter import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
 from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.knowledge.source_files import (
@@ -93,7 +92,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import RetryStrategy
 from framework.plugins.contracts import ScopeRef
 from framework.security.redaction import redact_value
-from framework.services import ServiceRegistry
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
     resolve_tenant_model,
@@ -229,7 +227,6 @@ class KnowledgeBase:
         self._index_stale = False
         self._vector_db = None
         self._reranker = None
-        self._query_rewriter = None
         self._contextual_processor = None
         self._initialized = False
         self._force_rebuild_after_failure = False
@@ -579,20 +576,6 @@ class KnowledgeBase:
             )
 
         return self._reranker
-
-    @property
-    def query_rewriter(self) -> LLMQueryRewriter | None:
-        """Get query rewriter for conversation-aware query enhancement.
-
-        Returns None when the LLM service isn't registered (e.g. during
-        tests with partial bootstrapping). Callers gate on
-        `bool(query_rewriter)`.
-        """
-        if self._query_rewriter is None:
-            if not ServiceRegistry.has("llm_service"):
-                return None
-            self._query_rewriter = LLMQueryRewriter(llm_service=ServiceRegistry.get("llm_service"))
-        return self._query_rewriter
 
     @property
     def contextual_processor(self) -> ContextualChunkProcessor | None:

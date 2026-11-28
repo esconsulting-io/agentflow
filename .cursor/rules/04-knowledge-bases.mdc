@@ -9,7 +9,7 @@ Advanced RAG system under `framework/knowledge/`.
 
 ### Core Components
 - `knowledge_base.py` — core KB implementation (~1748 lines)
-- `search_orchestrator.py` — query processing (rewrite, HyDE, multi-query)
+- `query_processing.py` — query processing (rewrite, HyDE, multi-query), shared by every search
 - `multi_kb_search.py` — the single search path: one ranking statement over every selected KB (`search_knowledge_bases`)
 - `access_policy.py` — shared owner/public/admin read-policy helpers
 - `search_config.py` / `search_models.py` — search configuration and models
@@ -40,8 +40,7 @@ framework/knowledge/
   internals/      # Internal utilities, resource management
   mixins/         # Hybrid search, result fusion, metadata filtering
   processors/     # Document processors
-  query_processors/  # Query enhancement
-  query_rewriters/   # Query rewriting
+  query_processing.py  # Rewrite, HyDE, multi-query
   rerankers/      # Result reranking
   sources/        # Document format parsers
   vectordb/       # Vector database backends (PGVector only)
@@ -235,6 +234,5 @@ Response: { documents: [{ id, content, metadata, score? }], total_results, searc
 - `config/chunking_defaults.yaml` — text segmentation settings
 
 ## Query Processing
-- **Query enhancement**: `query_processors/` — pre-search query modification
-- **Query rewriting**: `query_rewriters/` — query reformulation for better recall
+- **Query processing**: `query_processing.py` — rewrite, HyDE and multi-query expansion; one path for the retrieval tool, automatic retrieval and the search endpoints; a failing step fails the search
 - **Reranking**: `rerankers/` — post-search result reranking
