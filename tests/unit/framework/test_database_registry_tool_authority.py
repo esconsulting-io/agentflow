@@ -617,8 +617,8 @@ async def test_assignment_snapshots_do_not_special_case_internal_capability_name
     registry = DatabaseBackedRegistry()
     cached = _agent("MainAgent", "root", {"search_web"})
     _warm(registry, cached)
-    rebuilt = _agent("MainAgent", "root", {"reflection", "search_web"})
-    live = {"root": _snapshot("root", "MainAgent", "reflection", "search_web")}
+    rebuilt = _agent("MainAgent", "root", {"planning", "search_web"})
+    live = {"root": _snapshot("root", "MainAgent", "planning", "search_web")}
 
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),

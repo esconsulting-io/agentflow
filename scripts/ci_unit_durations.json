@@ -192,7 +192,6 @@
   "tests/unit/framework/test_max_turns_resilience.py::test_max_turns_prior_answer_fallback_obeys_response_guardrails[unguarded]": 0.3,
   "tests/unit/framework/test_max_turns_resilience.py::test_max_turns_with_no_prior_work_still_errors": 0.3,
   "tests/unit/framework/test_max_turns_resilience.py::test_reasoning_only_stream_timeout_retries_turn_and_refunds_budget": 0.5,
-  "tests/unit/framework/test_max_turns_resilience.py::test_reflection_buffered_content_stream_timeout_retries_without_leaking_draft": 0.5,
   "tests/unit/framework/test_max_turns_resilience.py::test_stream_retry_counter_resets_after_productive_tool_turn": 1.0,
   "tests/unit/framework/test_max_turns_resilience.py::test_third_consecutive_stream_timeout_is_terminal_original_error": 1.5,
   "tests/unit/framework/test_max_turns_resilience.py::test_transient_empty_response_does_not_consume_turn_budget": 0.3,

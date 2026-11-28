@@ -10,7 +10,7 @@
     "test_a_stop_while_the_response_check_is_pending_publishes_nothing_when_the_check_passes",
     "test_an_answer_forced_after_the_turn_budget_is_checked_and_retried_before_it_is_published",
     "test_an_llm_response_guardrail_judges_the_draft_and_its_evidence_drives_the_repair",
-    "test_reflection_and_a_response_guardrail_judge_the_draft_together_and_share_one_retry",
+    "test_a_response_guardrail_judges_the_draft_and_its_rejection_costs_one_retry",
     "test_the_answer_kept_when_the_forced_final_comes_back_empty_still_obeys_the_response_guardrail"
   ],
   "tests/integration/test_agent_tool_assignment_authority.py": [

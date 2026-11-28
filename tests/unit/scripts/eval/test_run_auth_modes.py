@@ -86,7 +86,7 @@ class _FakeStreamResponse:
                 '"content":{"name":"prepare_model_stream","role":"phase"}}'
             ),
             ('data: {"type":"start","parent_call_id":"root-call","content":{"name":"search_records","role":"tool"}}'),
-            'data: {"type":"start","parent_call_id":"root-call","content":{"name":"agent.reflect","role":"task"}}',
+            'data: {"type":"start","parent_call_id":"root-call","content":{"name":"kb.search","role":"task"}}',
             'data: {"type":"delta","content":"done"}',
             (
                 'data: {"type":"end","content":{"result":"done","input_tokens":7,"output_tokens":11,'
@@ -164,8 +164,8 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert result.status == "scheduled"
     assert result.direct_tool_calls == ["search_records"]
     assert result.sub_agent_calls == ["RecordsAgent"]
-    assert result.task_calls == ["agent.reflect"]
-    assert result.tool_calls == ["RecordsAgent", "search_records", "agent.reflect"]
+    assert result.task_calls == ["kb.search"]
+    assert result.tool_calls == ["RecordsAgent", "search_records", "kb.search"]
 
 
 @pytest.mark.asyncio

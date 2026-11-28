@@ -453,14 +453,14 @@ class _GatedGuardrailModel(GuardrailModel):
 
 
 @pytest.mark.parametrize("forced_final", [False, True], ids=["final_answer", "forced_final_answer"])
-async def test_reflection_and_a_response_guardrail_judge_the_draft_together_and_share_one_retry(
+async def test_a_response_guardrail_judges_the_draft_and_its_rejection_costs_one_retry(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
     forced_final: bool,
 ) -> None:
-    """Fails when the response guardrail no longer judges a draft on its own now that agents have no reflection
-    judge, when its rejection costs more than one retry or repair instruction, or when a rejected draft is published,
-    on a final answer or on the answer forced after the turn budget ran out."""
+    """Fails when the response guardrail no longer judges a draft, when its rejection costs more than one retry or
+    repair instruction, or when a rejected draft is published, on a final answer or on the answer forced after the
+    turn budget ran out."""
     main, _research = await bootstrapped_agents()
     slug = await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
     llm = _TurnLLM("First draft.", "Corrected draft (CRM report).", delegate_first=forced_final)

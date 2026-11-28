@@ -324,7 +324,7 @@ async def test_agent_core_changes_commit_once_and_audit_exact_values(monkeypatch
     assert audit.await_args.kwargs["after"] == {"response.voice": "professional", "model.maxTurns": 20}
 
 
-async def test_non_main_system_agent_restricts_edits_to_existing_reflection_controls(
+async def test_non_main_system_agent_settings_are_not_editable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     system_agent = _agent(is_system_agent=True, name="ResearchAgent")

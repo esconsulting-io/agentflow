@@ -2,9 +2,8 @@
 
 These pure helpers are the single source of truth for distinguishing
 multimodal turns from text-only turns and for extracting the text portion of
-a content-part list. They back the planning text view and the reflection
-vision-gating decision, so their behaviour on malformed / mixed input is
-load-bearing.
+a content-part list. They back the planning text view, so their behaviour on
+malformed / mixed input is load-bearing.
 """
 
 import pytest

@@ -370,7 +370,7 @@ class TestRealToolSelectionScenarios:
         agent._llm_service = MockLLMService()
 
         # Add mock internal tools
-        internal_tools = ["reasoning", "planning", "reflection"]
+        internal_tools = ["reasoning", "planning"]
         external_tools = ["salesforce_query", "snowflake_query", "gmail_send"]
 
         all_tools = []

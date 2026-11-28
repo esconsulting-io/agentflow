@@ -31,7 +31,7 @@ pytestmark = pytest.mark.unit
 
 
 def test_active_turn_system_steering_is_allowed_after_current_user():
-    """Temporary reflection/guardrail steering must satisfy Anthropic ordering."""
+    """Temporary guardrail steering must satisfy Anthropic ordering."""
     steering = _active_turn_system_message("Please revise the answer.")
     messages = [
         {"role": MessageRole.SYSTEM, "content": "stable instructions"},

@@ -2,7 +2,7 @@
 
 The first system message (the agent's role/instructions) anchors at index
 0. All other messages — including additional system-role messages like
-refinements injected mid-conversation by the reflection loop — stay in
+refinements injected mid-conversation by a guardrail retry — stay in
 their original chronological position alongside the rest of the body.
 The summary replaces the OLDEST conversation messages, not interleaved
 clusters.
@@ -117,7 +117,7 @@ async def test_first_system_anchored_refinement_stays_chronological(monkeypatch)
         {"role": "assistant", "content": "a3"},
         {"role": "user", "content": "u4"},
         {"role": "assistant", "content": "a4"},
-        # Refinement injected mid-conversation by the reflection loop.
+        # Refinement injected mid-conversation by a guardrail retry.
         {"role": "system", "content": "<refinement>retry</refinement>"},
         {"role": "user", "content": "u5"},
         {"role": "assistant", "content": "a5"},

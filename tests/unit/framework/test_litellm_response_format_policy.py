@@ -7,7 +7,7 @@ from framework.llm.litellm_service import LiteLLMService
 STRICT_RESPONSE_FORMAT = {
     "type": "json_schema",
     "json_schema": {
-        "name": "reflection_result",
+        "name": "judge_result",
         "strict": True,
         "schema": {
             "type": "object",

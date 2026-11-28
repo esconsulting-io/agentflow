@@ -410,7 +410,7 @@ def test_provider_boundary_rejects_unmarked_trailing_system_notice(_enable_prior
     messages = [
         {"role": "system", "content": "stable instructions"},
         {"role": "user", "content": "research this"},
-        {"role": "system", "content": "reflection feedback"},
+        {"role": "system", "content": "guardrail feedback"},
     ]
 
     with pytest.raises(ValueError, match="ordered mid-history system/developer"):
