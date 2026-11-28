@@ -1,0 +1,127 @@
+"""Migration 0384 lets tenants whose saved skills require retired tools bootstrap again."""
+
+from __future__ import annotations
+
+import importlib
+from uuid import uuid4
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+import pytest
+from sqlalchemy import text
+
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
+from framework.database.connection import get_database
+from framework.database.migration_models import Agent, SkillModel
+from framework.skills.runtime import list_runtime_skills
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+_MIGRATION = importlib.import_module("migrations.versions.0384_drop_retired_tool_skill_requirements")
+
+
+async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_converges(
+    processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A selected skill naming a retired tool fails tenant bootstrap; after the upgrade every retired name is
+    replaced by its successor or removed, authored data and unrelated rows are untouched, a repeat upgrade
+    changes nothing, and bootstrap grants the successors to the agent selecting the skill."""
+    db = await get_database()
+    await bootstrap_tenant(db)
+    suffix = uuid4().hex[:12]
+    agent_id = f"retired-tool-skill-{suffix}"
+    saved = {
+        "successors": (["model_election", "search_web", "read_file", "create_artifact_for_review"], True),
+        "existing-successor": (["model_council", "model_election"], True),
+        "removed": (
+            ["get_user_location", "get_current_weather", "search_web", "get_weather_forecast", "validate_artifact"],
+            True,
+        ),
+        "inactive": (["read_file", "validate_artifact"], False),
+        "unaffected": (["search_web"], True),
+    }
+    ids = {key: uuid4() for key in saved}
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
+        session.add_all(
+            SkillModel(
+                id=ids[key],
+                name=f"retired-{key}-{suffix}",
+                description="Saved tenant workflow",
+                body="Preserve this authored text mentioning read_file.",
+                frontmatter={"audience": "tenant authored"},
+                required_tools=tools,
+                is_active=active,
+                available=active,
+                revision=4,
+            )
+            for key, (tools, active) in saved.items()
+        )
+        await session.flush()
+        for key, (_, active) in saved.items():
+            if active:
+                await session.execute(
+                    text("INSERT INTO agent_skills (agent_id, skill_id, is_active) VALUES (:agent, :skill, true)"),
+                    {"agent": agent_id, "skill": ids[key]},
+                )
+        await session.commit()
+
+    with pytest.raises(TenantBootstrapError):
+        await bootstrap_tenant(db)
+
+    async def snapshots():
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                text("SELECT * FROM skills WHERE id = ANY(CAST(:ids AS uuid[]))"), {"ids": list(ids.values())}
+            )
+            return {row["id"]: dict(row) for row in rows.mappings()}
+
+    async def upgrade():
+        async with db.async_session_factory() as session:
+            connection = await session.connection()
+
+            def apply(sync_connection):
+                monkeypatch.setattr(_MIGRATION, "op", Operations(MigrationContext.configure(sync_connection)))
+                _MIGRATION.upgrade()
+
+            await connection.run_sync(apply)
+            await session.commit()
+
+    before = await snapshots()
+    await upgrade()
+    after = await snapshots()
+    expected = {
+        "successors": ["search_web", "model_council", "read_attachment", "create_artifact"],
+        "existing-successor": ["model_council"],
+        "removed": ["search_web"],
+        "inactive": ["read_attachment"],
+    }
+    changed = {"required_tools", "revision", "updated_at"}
+    for key, tools in expected.items():
+        skill_id = ids[key]
+        assert {k: v for k, v in after[skill_id].items() if k not in changed} == {
+            k: v for k, v in before[skill_id].items() if k not in changed
+        }
+        assert after[skill_id]["required_tools"] == tools
+        assert after[skill_id]["revision"] > 4
+    assert after[ids["unaffected"]] == before[ids["unaffected"]]
+    await upgrade()
+    assert await snapshots() == after
+
+    await bootstrap_tenant(db)
+    async with db.async_session_factory() as session:
+        granted = set(
+            (
+                await session.execute(
+                    text(
+                        "SELECT tool.name FROM agent_tools AS grant_row "
+                        "JOIN tools AS tool ON tool.id = grant_row.tool_id "
+                        "WHERE grant_row.agent_id = :agent_id AND grant_row.is_active"
+                    ),
+                    {"agent_id": agent_id},
+                )
+            ).scalars()
+        )
+    assert {"model_council", "read_attachment", "create_artifact", "search_web"} <= granted
+    skills = {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent_id)}
+    assert {f"retired-{key}-{suffix}" for key, (_, active) in saved.items() if active} <= skills
