@@ -181,6 +181,7 @@ async def _run_background_job(sub_agent: SubAgent, conversation_id: str, call_id
         scoped_history=payload["scoped_history"],
         depth=payload["depth"],
         initial_seq=payload["initial_seq"],
+        requested_arguments=None,
     )
 
 

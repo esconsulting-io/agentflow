@@ -755,7 +755,7 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
             else None,
         )
 
-    background_result, background_status = await _consume_background_runner_events(
+    background_result, background_status, _run_metadata = await _consume_background_runner_events(
         runner=failed_stream(),
         conversation_id=conversation.id,
         root_call_id=root_call_id,

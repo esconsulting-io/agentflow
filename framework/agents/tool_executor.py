@@ -22,7 +22,11 @@ from framework.agents.history_rebuilder import (
 )
 from framework.agents.hydration_retention import evict_tool_results_for_compaction
 from framework.agents.message_seq import SEQ_KEY, message_seq
-from framework.agents.sub_agent_model_choice import SubAgentRunChoice, resolve_sub_agent_run_choice
+from framework.agents.sub_agent_model_choice import (
+    SubAgentRunChoice,
+    resolve_sub_agent_run_choice,
+    with_recorded_request,
+)
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
@@ -905,6 +909,7 @@ async def _consume_runner_events(
     emit_synthetic_progress: bool,
     event_timeout: float | None,
     persist_foreground_interaction: Callable[[Event, ExecutionContext], None],
+    sub_agent_run_choice: SubAgentRunChoice | None,
     tool_request_seq: int | None = None,
     runner_start_phase: TracePhase | None = None,
 ) -> _RunnerConsumptionResult:
@@ -1008,6 +1013,10 @@ async def _consume_runner_events(
                 event_with_seq = dataclasses.replace(event, seq=context.next_seq())
             if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
                 tool_result_artifact_ids(event_with_seq.content.get("result"))
+            if sub_agent_run_choice is not None:
+                event_with_seq = with_recorded_request(
+                    event_with_seq, call_id=tool_call_id, recorded=sub_agent_run_choice.recorded_metadata()
+                )
 
             is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
             if event_with_seq.starts_user_interaction_wait:
@@ -3118,6 +3127,8 @@ class ToolExecutor:
             "seq_block_end": child_seq_block_end,
             "model": run_choice.model,
             "reasoning": run_choice.reasoning.model_dump(mode="json") if run_choice.reasoning is not None else None,
+            # What the call asked for, recorded beside what the background run reports it ran on.
+            "requested_arguments": dict(run_choice.requested),
             "temperature": batch.params.temperature,
             "max_tokens": batch.params.max_tokens,
             "top_p": batch.params.top_p,
@@ -3977,6 +3988,7 @@ class ToolExecutor:
                     "event_timeout": _event_timeout,
                     "persist_foreground_interaction": self._persist_foreground_interaction,
                     "tool_request_seq": tool_request_seq,
+                    "sub_agent_run_choice": sub_agent_run_choice,
                 }
                 if is_sub_agent and batch.trace_parent_call_id is not None:
                     runner_start_phase = TracePhase.start(

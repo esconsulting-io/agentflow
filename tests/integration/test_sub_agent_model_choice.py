@@ -28,7 +28,7 @@ from framework.agents.history_rebuilder import rebuild
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import get_job
-from framework.batch.processor import _approved_sub_agent_runner, _stored_sub_agent_arguments
+from framework.batch.processor import _approved_sub_agent_runner, _stored_sub_agent_arguments, process_sub_agent_job
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
@@ -52,6 +52,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.subagent_service import SubAgentService
+from framework.services.timeline_service import TimelineBuilder
 from framework.tools.argument_locks import (
     FILLED_ARGUMENTS_KEY,
     ModelArgumentUnavailableError,
@@ -141,7 +142,9 @@ async def _chat(
     *,
     composer_model: str | None = None,
     model_policy_overlay: dict[str, Any] | None = None,
+    live_events: list[dict[str, Any]] | None = None,
 ) -> str:
+    """Run one chat turn; with ``live_events``, stream it verbosely and collect every SSE event there."""
     db = await _bootstrapped(monkeypatch)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
@@ -151,15 +154,25 @@ async def _chat(
         tenant_name=os.environ["TENANT"],
         runtime_model_policy_overlay=model_policy_overlay,
     )
+    streamed = live_events is not None
     response = await execution._chat_with_agent_impl(
         request=BaseAgentRequest(
-            message=_QUESTION, message_id=f"message_{uuid4().hex}", stream=False, model=composer_model
+            message=_QUESTION,
+            message_id=f"message_{uuid4().hex}",
+            stream=streamed,
+            verbose=streamed,
+            model=composer_model,
         ),
         id=agent.id,
         current_user=principal,
         credentials=None,
     )
-    return response["conversation_id"]
+    if live_events is None:
+        return response["conversation_id"]
+    frames = [chunk.decode() if isinstance(chunk, bytes) else chunk async for chunk in response.body_iterator]
+    live_events.extend(json.loads(line[6:]) for line in "".join(frames).splitlines() if line.startswith("data: {"))
+    (accepted,) = [event for event in live_events if event["type"] == "stream_accepted"]
+    return accepted["content"]["conversation_id"]
 
 
 async def _parts_by_call(conversation_id: str, part_type: str) -> dict[str, Any]:
@@ -178,19 +191,35 @@ async def test_a_delegation_runs_the_sub_agent_on_the_model_and_effort_it_names(
     requires_database: str,  # noqa: ARG001 - prerequisite gate
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a delegation's ``model`` or ``reasoning_effort`` does not reach the child's LLM request, or when
-    the sub-agent response no longer records what was asked for next to what ran."""
+    """Fails when a delegation's ``model`` or ``reasoning_effort`` does not reach the child's LLM request, when the
+    sub-agent call's END event, live or reloaded, stops reporting what was asked for beside its result, or
+    when those requested values leak into the tool result the delegating agent reads."""
     effort = next(e for e in accepted_reasoning_efforts(get_model_spec(_CHOSEN_MODEL)) if e != "none")
 
     llm = _DelegatingLLM([{"model": _CHOSEN_MODEL, "reasoning_effort": effort}])
-    conversation_id = await _chat(monkeypatch, llm, composer_model=_PARENT_RUN_MODEL)
+    live: list[dict[str, Any]] = []
+    conversation_id = await _chat(monkeypatch, llm, composer_model=_PARENT_RUN_MODEL, live_events=live)
 
     assert llm.models["child"] == [_CHOSEN_MODEL]
     assert llm.child_reasoning == [ReasoningConfig(mode="effort", effort=effort)]
     (call_id,) = llm.delegation_ids
-    response = (await _parts_by_call(conversation_id, "sub_agent_response"))[call_id]
-    assert response.extra_metadata["requested_model"] == _CHOSEN_MODEL
-    assert response.extra_metadata["requested_reasoning_effort"] == effort
+    requested = {"requested_model": _CHOSEN_MODEL, "requested_reasoning_effort": effort}
+    db = await get_database()
+    # Read as the tenant-scope timeline does, without the chatting user's grant.
+    loaded = await db.get_conversation_timeline_data(
+        conversation_id, user_id=canonical_test_user_id("timeline-reader"), run_limit=None, require_user_grant=False
+    )
+    assert loaded is not None
+    reloaded = [
+        event
+        for message in TimelineBuilder(loaded.parts, metrics=[]).build()
+        for event in message.get("unifiedEvents", [])
+    ]
+    for events in (live, reloaded):
+        (end,) = [event for event in events if event["type"] == "end" and event["call_id"] == call_id]
+        assert {key: end["content"][key] for key in requested} == requested
+        assert end["content"]["result"] == "child done"
+    assert json.loads(_tool_result(llm.root_requests[1], call_id)) == "child done"
 
 
 def _unrunnable_model(runnable: tuple[str, ...]) -> str:
@@ -493,6 +522,7 @@ async def test_a_background_delegation_carries_its_effort_and_an_approver_edit_r
                 ReasoningConfig(mode="effort", effort=dispatched_effort),
             )
 
+            approved_ends: list[dict[str, Any]] = []
             for approved_edit in (
                 {**dispatched_args, "temperature": 0.3},
                 {**dispatched_args, "reasoning_effort": approved_effort},
@@ -510,13 +540,15 @@ async def test_a_background_delegation_carries_its_effort_and_an_approver_edit_r
                     parent_call_id=context.call_id,
                     root_call_id=context.call_id,
                     cancellation_token=asyncio.Event(),
-                    runner_kwargs={"model": config["model"], "reasoning": config["reasoning"]},
+                    runner_kwargs={"call_id": call_id, "model": config["model"], "reasoning": config["reasoning"]},
                     locked_arguments={},
                     unattended=False,
                 )
 
                 async def _drain(runner=runner, approved_edit=approved_edit) -> None:
                     async for event in runner:
+                        if event.type == EventType.END and event.call_id == call_id:
+                            approved_ends.append(event.content)
                         if event.type == EventType.APPROVAL_REQUIRED:
                             await get_approval_manager().respond_to_approval(
                                 event.content["id"],
@@ -536,6 +568,90 @@ async def test_a_background_delegation_carries_its_effort_and_an_approver_edit_r
             _CHOSEN_MODEL,
             ReasoningConfig(mode="effort", effort=approved_effort),
         )
+        (approved_end,) = approved_ends
+        assert (approved_end["requested_model"], approved_end["requested_reasoning_effort"]) == (
+            _CHOSEN_MODEL,
+            approved_effort,
+        )
+    finally:
+        await ConversationService.delete_conversation(conv.id)
+
+
+async def test_a_background_delegation_records_what_it_asked_for_on_its_saved_response(
+    owned_agent_runtime, monkeypatch
+) -> None:
+    """Fails when a background delegation's queued job drops the ``model`` / ``reasoning_effort`` the call asked for,
+    or when the worker's saved response stops recording them, the values the reloaded timeline END reports."""
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "model-choice-internal-token")
+    user_id = owned_agent_runtime.identity.user_id
+    parent = Agent(name="BackgroundRecorder", description="t")
+    child = _RecordingChild("RecordedChild")
+    parent.register_sub_agent(child)
+    effort = next(e for e in accepted_reasoning_efforts(get_model_spec(_CHOSEN_MODEL)) if e != "none")
+    conv = await ConversationService.create_conversation(
+        title="Background request", owner_user_id=user_id, agent_id=owned_agent_runtime.identity.agent_id
+    )
+    context = ExecutionContext(
+        call_id=build_call_id("background_recorder"),
+        stream=True,
+        verbose=True,
+        conversation_id=conv.id,
+        message_id="m_background_request",
+        conversation_history=[],
+        user_id=user_id,
+    )
+    call_id = build_call_id("recorded_child")
+    arguments = {"message": "original", "blocking": False, "model": _CHOSEN_MODEL, "reasoning_effort": effort}
+    executor = ToolExecutor(
+        tool_manager=parent.tool_manager, memory_manager=parent.memory_manager, agent_name=parent.name
+    )
+    requested = {"requested_model": _CHOSEN_MODEL, "requested_reasoning_effort": effort}
+    try:
+        async with _parent_turn(owned_agent_runtime, conv.id, context.call_id):
+            async for _event in executor.execute(
+                tool_calls=[
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": child.name, "arguments": json.dumps(arguments)},
+                    }
+                ],
+                context=context,
+                content="",
+                params=LLMCallOverrides(model=_PARENT_RUN_MODEL),
+                request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
+            ):
+                pass
+            job_id = json.loads(_tool_result(context.conversation_history, call_id))["task_id"]
+            job = await get_job(job_id)
+            assert job is not None
+            config = job["metadata"]["config"]
+            assert config["requested_arguments"] == {"model": _CHOSEN_MODEL, "reasoning_effort": effort}
+
+            await process_sub_agent_job(
+                job_id,
+                sub_agent=child,
+                raw_args=config["raw_args"],
+                tool_call_id=config["tool_call_id"],
+                tool_name=config["tool_name"],
+                conversation_id=config["conversation_id"],
+                message_id=config["message_id"],
+                parent_call_id=config["parent_call_id"],
+                root_call_id=config["root_call_id"],
+                scoped_history=config["scoped_history"],
+                depth=config["depth"],
+                initial_seq=config["initial_seq"],
+                seq_block_end=config["seq_block_end"],
+                model=config["model"],
+                reasoning=config["reasoning"],
+                locked_arguments={},
+                requested_arguments=config["requested_arguments"],
+            )
+
+        (run,) = child.runs
+        assert run["model"] == _CHOSEN_MODEL
+        response = (await _parts_by_call(conv.id, "sub_agent_response"))[call_id]
+        assert {key: response.extra_metadata[key] for key in requested} == requested
     finally:
         await ConversationService.delete_conversation(conv.id)
 

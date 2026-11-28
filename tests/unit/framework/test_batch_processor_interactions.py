@@ -917,6 +917,7 @@ async def test_background_sub_agent_job_uses_saved_controls_without_approval(mon
         depth=1,
         temperature=0.9,
         voice="candid",
+        requested_arguments=None,
     )
 
     # ``temperature`` is no longer a tool-call argument: a job stored with one runs with its saved temperature.
@@ -979,7 +980,7 @@ async def test_background_runner_excludes_approval_wait_from_execution_timeout(
     approval_decision.set()
     await approval_wait_finished.wait()
     execution_finished.set()
-    result, status = await result_task
+    result, status, _run_metadata = await result_task
 
     assert result == {"success": True}
     assert status == "completed"
@@ -1024,7 +1025,7 @@ async def test_background_runner_reports_approval_wait_state_changes() -> None:
         )
         yield Event.end(call_id="call-1", result={"success": True})
 
-    result, status = await processor._consume_background_runner_events(
+    result, status, _run_metadata = await processor._consume_background_runner_events(
         runner=_runner(),
         conversation_id=None,
         root_call_id=None,

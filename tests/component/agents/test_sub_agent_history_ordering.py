@@ -975,6 +975,7 @@ class TestInitialSeqPropagation:
                 style="step-by-step",
                 verbosity="high",
                 persist_trace_phases=True,
+                requested_arguments=None,
             )
 
         assert SeqCapturingBatchSub.captured_initial_seq == 777

@@ -532,6 +532,7 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
             scoped_history=resumed["scoped_history"],
             depth=resumed["depth"],
             initial_seq=resumed.get("initial_seq"),
+            requested_arguments=None,
         )
 
         (run,) = child.runs

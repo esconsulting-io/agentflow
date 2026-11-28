@@ -2484,7 +2484,7 @@ async def test_exhausted_child_remains_incomplete_through_background_consumer(mo
 
     monkeypatch.setattr(Agent, "_process_chat_turn", _partial_turn)
     monkeypatch.setattr(SubAgent, "_do", _exhausted_run)
-    result, status = await _consume_background_runner_events(
+    result, status, _run_metadata = await _consume_background_runner_events(
         runner=child.run(input="Continue counting", call_id="child", parent_call_id="parent", root_call_id="parent"),
         conversation_id=None,
         root_call_id="parent",

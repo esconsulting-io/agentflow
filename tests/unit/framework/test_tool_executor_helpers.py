@@ -519,6 +519,7 @@ async def test_consume_runner_events_keeps_artifact_ids_private_and_closes_runne
         emit_synthetic_progress=False,
         event_timeout=None,
         persist_foreground_interaction=lambda _event, _context: None,
+        sub_agent_run_choice=None,
     )
 
     assert result.final_result == {"artifact_ids": ["art_nested", "art_second"]}
@@ -555,6 +556,7 @@ async def test_consume_runner_events_traces_runner_close():
         emit_synthetic_progress=False,
         event_timeout=None,
         persist_foreground_interaction=lambda _event, _context: None,
+        sub_agent_run_choice=None,
     )
 
     queued_events = []
@@ -599,6 +601,7 @@ async def test_consume_runner_events_marks_runner_close_failure():
         emit_synthetic_progress=False,
         event_timeout=None,
         persist_foreground_interaction=lambda _event, _context: None,
+        sub_agent_run_choice=None,
     )
 
     close_events = []
@@ -646,6 +649,7 @@ async def test_consume_runner_events_marks_base_exception_runner_close_failure()
             emit_synthetic_progress=False,
             event_timeout=None,
             persist_foreground_interaction=lambda _event, _context: None,
+            sub_agent_run_choice=None,
         )
 
     close_events = []
@@ -696,6 +700,7 @@ async def test_synthetic_progress_keeps_owner_in_metadata_not_status_copy():
         emit_synthetic_progress=True,
         event_timeout=None,
         persist_foreground_interaction=lambda _event, _context: None,
+        sub_agent_run_choice=None,
     )
 
     progress_events = []
@@ -738,6 +743,7 @@ async def test_consume_runner_events_rejects_malformed_artifact_ids_before_forwa
             emit_synthetic_progress=False,
             event_timeout=None,
             persist_foreground_interaction=lambda _event, _context: None,
+            sub_agent_run_choice=None,
         )
 
     assert event_queue.empty()

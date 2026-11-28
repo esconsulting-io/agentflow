@@ -24,7 +24,12 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agents._models import resolve_sub_agent_tool_overrides
-from framework.agents.sub_agent_model_choice import resolve_sub_agent_run_choice
+from framework.agents.sub_agent_model_choice import (
+    end_event_run_metadata,
+    recorded_request_metadata,
+    resolve_sub_agent_run_choice,
+    with_recorded_request,
+)
 from framework.batch.background_follow_up import (
     BACKGROUND_FOLLOW_UP_OPERATION,
     background_result_extra_metadata,
@@ -2284,6 +2289,7 @@ async def process_async_job(
                     approval_config=approval_config,
                     timeout_seconds=timeout_seconds,
                     locked_arguments=parent_agent.tool_manager.get_locked_arguments(tool_name),
+                    requested_arguments=_requested_arguments_from_payload(request_payload),
                     **sub_agent_guard_kwargs,
                 )
             return
@@ -3156,9 +3162,11 @@ async def _consume_background_runner_events(
     role: str,
     tool_call_id: str,
     interaction_state_changes: asyncio.Queue[tuple[str, bool]] | None = None,
-) -> tuple[Any, str]:
+) -> tuple[Any, str, dict[str, Any]]:
+    """The call's result and status, and the model data its own END reports for the saved response row."""
     background_result: Any = None
     status = "completed"
+    run_metadata: dict[str, Any] = {}
     async for event in runner:
         if interaction_state_changes is not None and event.type in (
             USER_INTERACTION_WAIT_START_EVENTS | USER_INTERACTION_WAIT_TERMINAL_EVENTS
@@ -3197,6 +3205,8 @@ async def _consume_background_runner_events(
             and terminal_outcome_from_metadata(terminal_metadata)[0] is None
         ):
             continue
+        if event.type == EventType.END and event.call_id == tool_call_id and isinstance(event.content, dict):
+            run_metadata = end_event_run_metadata(event.content)
         if event.type == EventType.ERROR or (event.type == EventType.END and isinstance(event.content, dict)):
             background_result = (
                 event.content if event.type == EventType.ERROR else get_full_tool_result(event.content.get("result"))
@@ -3220,7 +3230,25 @@ async def _consume_background_runner_events(
                 or (isinstance(background_result, dict) and background_result.get("success") is False)
                 else "completed"
             )
-    return background_result, status
+    return background_result, status, run_metadata
+
+
+def _requested_arguments_from_payload(request_payload: Mapping[str, Any]) -> dict[str, str] | None:
+    """The ``model`` / ``reasoning_effort`` a queued sub-agent call asked for; ``None`` when it was queued before
+    dispatch recorded them.
+
+    Raises:
+        ValueError: The payload names another argument or a value that is not a non-empty string.
+    """
+    if "requested_arguments" not in request_payload:
+        return None
+    requested = request_payload["requested_arguments"]
+    if not isinstance(requested, dict):
+        raise ValueError("requested_arguments must be an object")
+    for name, value in requested.items():
+        if name not in {"model", "reasoning_effort"} or not isinstance(value, str) or not value:
+            raise ValueError(f"requested_arguments has an invalid entry {name!r}")
+    return requested
 
 
 def _validate_sub_agent_approval_arguments(
@@ -3369,13 +3397,14 @@ async def _approved_sub_agent_runner(
         if parent_agent_id is not None and child_id is not None
         else None
     )
+    recorded = run_choice.recorded_metadata()
     if execution_guard_context is None:
         async for event in sub_agent.execute_as_tool(message=approved_raw_args, **runner_kwargs):
-            yield event
+            yield with_recorded_request(event, call_id=tool_call_id, recorded=recorded)
         return
     async with execution_guard_context:
         async for event in sub_agent.execute_as_tool(message=approved_raw_args, **runner_kwargs):
-            yield event
+            yield with_recorded_request(event, call_id=tool_call_id, recorded=recorded)
 
 
 async def _await_background_runner_result(
@@ -3388,7 +3417,7 @@ async def _await_background_runner_result(
     tool_call_id: str,
     cancellation_token: asyncio.Event,
     timeout_seconds: float,
-) -> tuple[Any, str]:
+) -> tuple[Any, str, dict[str, Any]]:
     interaction_state_changes: asyncio.Queue[tuple[str, bool]] = asyncio.Queue()
     runner_task = asyncio.create_task(
         _consume_background_runner_events(
@@ -3544,9 +3573,11 @@ async def _finalize_background_job(
     success: bool,
     producer_outcome: Literal["completed", "failed"] | None,
     background_result: Any,
+    run_metadata: Mapping[str, Any],
     terminal_status: str | None = None,
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> None:
+    """Persist a background call's terminal state; ``run_metadata`` is the model data its own END reported."""
     job_id = ownership.job_id
     output_data = background_result_output_data(background_result)
     terminal_status = terminal_status or (
@@ -3648,7 +3679,8 @@ async def _finalize_background_job(
                     output_data=output_data,
                     error_info=output_data if terminal_status == "failed" else None,
                     status=terminal_status,
-                    extra_metadata=background_result_extra_metadata(background_result),
+                    extra_metadata={**(background_result_extra_metadata(background_result) or {}), **run_metadata}
+                    or None,
                     session=session,
                 )
                 if completed_part is None:
@@ -3762,6 +3794,7 @@ async def _execute_background_job(
     error/cancel/timeout handling, _finalize_background_job, deregister_call.
     """
     background_result: Any = None
+    run_metadata: dict[str, Any] = {}
     success = False
     background_terminal_status: str | None = None
     scheduler_cancelled = False
@@ -3826,7 +3859,7 @@ async def _execute_background_job(
                     asyncio.timeout(timeout_seconds) if ownership.has_native_event_wait else contextlib.nullcontext()
                 ):
                     with delegation_resume_scope(resume_state):
-                        background_result, background_status = await _await_background_runner_result(
+                        background_result, background_status, run_metadata = await _await_background_runner_result(
                             runner=runner,
                             conversation_id=conversation_id,
                             root_call_id=root_call_id,
@@ -3952,6 +3985,7 @@ async def _execute_background_job(
                         else None
                     ),
                     background_result=background_result,
+                    run_metadata=run_metadata,
                     terminal_status=background_terminal_status,
                     knowledge_base_scope=knowledge_base_scope,
                 )
@@ -3988,6 +4022,7 @@ async def _execute_background_job(
                         success=False,
                         producer_outcome="failed",
                         background_result=failure,
+                        run_metadata={},
                         terminal_status="failed",
                         knowledge_base_scope=knowledge_base_scope,
                     )
@@ -4027,12 +4062,15 @@ async def process_sub_agent_job(
     approval_config: ApprovalConfig | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     locked_arguments: Mapping[str, Any],
+    requested_arguments: Mapping[str, str] | None,
     parent_agent_id: str | None = None,
     expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state.
 
     ``locked_arguments`` are the arguments the workspace fixed on the sub-agent, which an approval edit cannot set.
+    ``requested_arguments`` are the ``model`` / ``reasoning_effort`` the dispatched call asked for; ``None`` for a job
+    queued before dispatch recorded them. An approved call records what its approved arguments ask for instead.
     """
     cancellation_token = await register_call(job_id, require_distributed=True)
     try:
@@ -4096,6 +4134,15 @@ async def process_sub_agent_job(
                 message=json.dumps(tool_args, ensure_ascii=False),
                 **runner_kwargs,
             )
+            if requested_arguments:
+                recorded = recorded_request_metadata(requested_arguments)
+                unrecorded_runner = runner
+
+                async def _recording_runner() -> AsyncIterator[Event]:
+                    async for event in unrecorded_runner:
+                        yield with_recorded_request(event, call_id=tool_call_id, recorded=recorded)
+
+                runner = _recording_runner()
             if parent_agent_id is not None:
                 child_id = getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None)
                 if child_id is None:

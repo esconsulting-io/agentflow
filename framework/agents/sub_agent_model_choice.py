@@ -24,6 +24,7 @@ from framework.llm.reasoning import (
     resolve_reasoning,
 )
 from framework.llm.response_formats import validate_response_format
+from framework.models.executable import Event, EventType
 from framework.tools.argument_locks import (
     LOCKED_ARGUMENTS_KEY,
     ArgumentOwner,
@@ -58,12 +59,49 @@ class SubAgentRunChoice:
 
     def recorded_metadata(self) -> dict[str, str]:
         """The ``tool_response`` ``extra_metadata`` entries that record what this run was asked to use."""
-        recorded: dict[str, str] = {}
-        if "model" in self.requested:
-            recorded[REQUESTED_MODEL_KEY] = self.requested["model"]
-        if "reasoning_effort" in self.requested:
-            recorded[REQUESTED_REASONING_EFFORT_KEY] = self.requested["reasoning_effort"]
-        return recorded
+        return recorded_request_metadata(self.requested)
+
+
+_REQUESTED_ARGUMENT_KEYS = {"model": REQUESTED_MODEL_KEY, "reasoning_effort": REQUESTED_REASONING_EFFORT_KEY}
+
+
+def recorded_request_metadata(requested: Mapping[str, str]) -> dict[str, str]:
+    """The ``extra_metadata`` entries that record the ``model`` / ``reasoning_effort`` a sub-agent call asked for."""
+    return {_REQUESTED_ARGUMENT_KEYS[name]: value for name, value in requested.items()}
+
+
+def with_recorded_request(event: Event, *, call_id: str, recorded: Mapping[str, str]) -> Event:
+    """``event`` with what the sub-agent call ``call_id`` asked for added beside its result, when it is that call's END.
+
+    Only the END's ``result`` reaches the delegating agent, so a value the workspace fixed stays hidden from it.
+    """
+    if not recorded or event.type != EventType.END or event.call_id != call_id or not isinstance(event.content, dict):
+        return event
+    return dataclasses.replace(event, content={**event.content, **recorded})
+
+
+def end_event_run_metadata(content: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``extra_metadata`` entries a call's own END content gives: the models it ran on, the primary reasoning
+    effort, and for a sub-agent call what it asked for."""
+    metadata: dict[str, Any] = {}
+    models_used = content.get("models_used")
+    if models_used:
+        metadata["models_used"] = list(models_used)
+        custom_metrics = content.get("custom_metrics")
+        effort = custom_metrics.get("primary_reasoning_effort") if isinstance(custom_metrics, Mapping) else None
+        if effort is not None:
+            metadata["primary_reasoning_effort"] = effort
+    metadata.update(recorded_requested_arguments(content))
+    return metadata
+
+
+def recorded_requested_arguments(extra_metadata: Mapping[str, Any]) -> dict[str, str]:
+    """The requested-model entries a sub-agent call's ``tool_response`` ``extra_metadata`` recorded."""
+    return {
+        key: extra_metadata[key]
+        for key in (REQUESTED_MODEL_KEY, REQUESTED_REASONING_EFFORT_KEY)
+        if key in extra_metadata
+    }
 
 
 def sub_agent_locked_arguments(

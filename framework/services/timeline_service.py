@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import re
 from typing import Any, cast
 
+from framework.agents.sub_agent_model_choice import recorded_requested_arguments
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
 from framework.context_usage import public_context_usage_from_metrics
 from framework.database.base import (
@@ -1676,8 +1677,9 @@ class TimelineBuilder:
     @staticmethod
     def _end_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):
         content = _cap_output_for_timeline(terminal_part.output_data, terminal_part.extra_metadata, call_type=call_type)
-        if call_type == "tool":
-            # The live END event reports the models from the call's execution metrics; the saved row carries them.
+        if call_type in {"tool", "sub_agent"}:
+            # The live END event reports the models from the call's execution metrics, and for a sub-agent call
+            # the model and effort it was asked to use; the saved row carries them.
             llm_usage: dict[str, Any] = {}
             models_used = terminal_part.extra_metadata.get("models_used")
             if models_used:
@@ -1685,7 +1687,15 @@ class TimelineBuilder:
                 reasoning_effort = terminal_part.extra_metadata.get("primary_reasoning_effort")
                 if reasoning_effort is not None:
                     llm_usage["custom_metrics"] = {"primary_reasoning_effort": reasoning_effort}
-            content = {**cast(dict[str, Any], Event.end(call_id=ep.call_id, result=content).content), **llm_usage}
+            if call_type == "tool":
+                content = {**cast(dict[str, Any], Event.end(call_id=ep.call_id, result=content).content), **llm_usage}
+            else:
+                llm_usage.update(recorded_requested_arguments(terminal_part.extra_metadata))
+                if llm_usage:
+                    if not isinstance(content, dict):
+                        raise ValueError(f"Sub-agent call {ep.call_id} saved a result that is not a stored envelope")
+                    # A sub-agent's saved result is already its stored ``{"type", "result"}`` envelope.
+                    content = {**content, **llm_usage}
         return {
             "type": "end",
             "call_id": ep.call_id,

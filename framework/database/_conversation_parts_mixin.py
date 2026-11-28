@@ -146,6 +146,9 @@ class _ConversationPartsMixin:
             # The models and reasoning effort a tool call's own LLM requests ran with.
             "models_used",
             "primary_reasoning_effort",
+            # The model and reasoning effort a sub-agent call was asked to use, shown beside what ran.
+            "requested_model",
+            "requested_reasoning_effort",
         }
     )
     _CANONICAL_REPLAY_COLUMNS = frozenset(

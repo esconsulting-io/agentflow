@@ -76,7 +76,7 @@ async def _run_mock_background_job(
     monkeypatch.setattr(
         processor,
         "_await_background_runner_result",
-        AsyncMock(return_value=(result, "completed")),
+        AsyncMock(return_value=(result, "completed", {})),
     )
     monkeypatch.setattr(processor, "save_results", save_results)
     monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
@@ -144,7 +144,7 @@ async def test_execute_background_job_publishes_failed_runner_payload(
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor.ExecutionService, "begin_queued_execution_part", AsyncMock())
     monkeypatch.setattr(
-        processor, "_await_background_runner_result", AsyncMock(return_value=(failed_payload, "failed"))
+        processor, "_await_background_runner_result", AsyncMock(return_value=(failed_payload, "failed", {}))
     )
     monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
     monkeypatch.setattr(processor, "deregister_call", AsyncMock())
@@ -250,6 +250,7 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
             scoped_history=[],
             depth=1,
             request_context=None,
+            requested_arguments=None,
         )
 
     assert sub_agent.called is False
@@ -286,6 +287,7 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
             depth=1,
             model="not-a-supported-model",
             request_context=None,
+            requested_arguments=None,
         )
 
     register_mock.assert_awaited_once_with("sub_agent_job_invalid_model", require_distributed=True)
@@ -353,7 +355,7 @@ async def test_consume_background_runner_events_uses_terminal_metadata_status():
             seq=1,
         )
 
-    result, status = await _consume_background_runner_events(
+    result, status, _run_metadata = await _consume_background_runner_events(
         runner=_runner(),
         conversation_id=None,
         root_call_id="root_1",
@@ -451,6 +453,7 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
             scoped_history=[],
             depth=1,
             request_context=None,
+            requested_arguments=None,
         )
 
     register_mock.assert_awaited_once_with("sub_agent_job_cancelled", require_distributed=True)

@@ -265,7 +265,7 @@ async def _drive_background_job(monkeypatch: pytest.MonkeyPatch, rows: dict[str,
     monkeypatch.setattr(
         processor,
         "_await_background_runner_result",
-        AsyncMock(return_value=({"ok": True}, "completed")),
+        AsyncMock(return_value=({"ok": True}, "completed", {})),
     )
     monkeypatch.setattr(processor, "save_results", AsyncMock())
     monkeypatch.setattr(processor, "deregister_call", AsyncMock())

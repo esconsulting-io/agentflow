@@ -889,7 +889,7 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
     )
     terminal = Event.end(call_id="root_call", result={"ok": True})
 
-    result, status = await _consume_background_runner_events(
+    result, status, _run_metadata = await _consume_background_runner_events(
         runner=_event_stream(interaction, terminal),
         conversation_id="conv_1",
         root_call_id="root_call",
@@ -907,7 +907,7 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
 async def test_background_runner_treats_error_message_end_payload_as_success():
     payload = {"data": [1], "error_message": "2 of 10 fetches failed", "error_type": "PartialFetchWarning"}
 
-    result, status = await _consume_background_runner_events(
+    result, status, _run_metadata = await _consume_background_runner_events(
         runner=_event_stream(Event.end(call_id="root_call", result=payload)),
         conversation_id=None,
         root_call_id="root_call",
@@ -922,7 +922,7 @@ async def test_background_runner_treats_error_message_end_payload_as_success():
 
 @pytest.mark.asyncio
 async def test_background_runner_treats_error_event_as_failure():
-    result, status = await _consume_background_runner_events(
+    result, status, _run_metadata = await _consume_background_runner_events(
         runner=_event_stream(Event.error(call_id="root_call", error_message="boom", error_type="RuntimeError")),
         conversation_id=None,
         root_call_id="root_call",
@@ -939,7 +939,7 @@ async def test_background_runner_treats_error_event_as_failure():
 async def test_background_runner_treats_success_false_end_payload_as_failure():
     payload = {"success": False, "error_message": "boom", "error_type": "ToolError"}
 
-    result, status = await _consume_background_runner_events(
+    result, status, _run_metadata = await _consume_background_runner_events(
         runner=_event_stream(Event.end(call_id="root_call", result=payload)),
         conversation_id=None,
         root_call_id="root_call",
@@ -1089,6 +1089,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         approval_config=expected_approval,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
         locked_arguments={},
+        requested_arguments=None,
     )
     clear_context_mock.assert_called_once()
 
@@ -1465,7 +1466,7 @@ async def test_background_completion_retains_full_client_bounded_result(shape):
     async def runner():
         yield Event.end(call_id="background_large", result=bounded_tool_result_to_jsonable(payload))
 
-    result, status = await _consume_background_runner_events(
+    result, status, _run_metadata = await _consume_background_runner_events(
         runner=runner(),
         conversation_id=None,
         root_call_id=None,
