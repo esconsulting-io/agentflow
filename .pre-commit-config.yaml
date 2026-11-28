@@ -77,6 +77,14 @@ repos:
         pass_filenames: false
         types: [python]
 
+      - id: check-icon-contract
+        name: Keep bundled icons on the UI icon contract
+        entry: python scripts/check_icon_contract.py
+        language: python
+        additional_dependencies: [pyyaml==6.0.3]
+        pass_filenames: false
+        files: ^((agents|app|artifacts|config|content_packs|examples|framework|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|scripts/check_icon_contract\.py)$
+
       - id: check-migration-conflicts
         name: Check for database migration conflicts
         entry: bash

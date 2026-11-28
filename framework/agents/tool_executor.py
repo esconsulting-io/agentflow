@@ -326,12 +326,12 @@ def _background_display_config(display_metadata: dict[str, Any] | None) -> dict[
         return {}
 
     display_config: dict[str, str] = {}
-    field_map = {
-        "display_name": "display_name",
-        "icon": "display_icon",
-        "icon_color": "display_icon_color",
-    }
-    for source_key, output_key in field_map.items():
+    fields = (
+        ("display_name", "display_name"),
+        ("icon", "display_icon"),
+        ("icon_color", "display_icon_color"),
+    )
+    for source_key, output_key in fields:
         value = display_metadata.get(source_key)
         if isinstance(value, str) and value:
             display_config[output_key] = value
