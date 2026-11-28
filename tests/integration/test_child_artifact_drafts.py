@@ -21,7 +21,11 @@ import sqlalchemy as sa
 
 from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.conversations import _build_conversation_stream_snapshot
-from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
+from framework.artifacts.child_drafts import (
+    ArtifactAuthoringScope,
+    artifact_authoring_scope,
+    artifact_draft_placeholder,
+)
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_async_session, get_database
@@ -264,6 +268,53 @@ async def test_a_child_artifact_is_hidden_from_every_user_read_until_the_root_pr
     assert published.content["content"] == _SECRET
     assert draft.id in await _user_visible_ids(calls.conversation_id)
     assert await _summary_event_count(draft.id) == 1
+
+
+async def test_user_reads_keep_structured_tool_data_that_reuses_artifact_field_names(calls: Calls) -> None:
+    """Fails when tool JSON whose artifact-named fields hold objects or lists breaks the user-visible projection
+    or is withheld, or when the draft it names stops being withheld."""
+    draft = await _create_report(calls.child)
+    document = {"resourceType": "DocumentReference", "type": {"text": "Progress note"}}
+    lookup = {"artifact_id": {"system": "ehr", "value": "note-7"}, "artifact_ids": [{"system": "ehr"}]}
+    await ExecutionService.complete_execution_part(
+        build_execution_part_id(calls.conversation_id, calls.child.agent_call_id),
+        output_data={
+            "document": document,
+            "lookup": lookup,
+            "draft": {"artifact_id": draft.id, "content": _SECRET},
+            "snapshot": {"artifact_id": "art_earlier_child_revision", "content": _SECRET},
+        },
+    )
+    lookup_call_id = f"call_lookup_{uuid.uuid4().hex[:12]}"
+    await ExecutionService.start_execution_part(
+        call_id=lookup_call_id,
+        conversation_id=calls.conversation_id,
+        tool_name="execute_sql",
+        part_type="tool_request",
+        input_data={"query": "select notes"},
+        parent_call_id=calls.root.agent_call_id,
+        root_call_id=calls.root.agent_call_id,
+        seq=10,
+        status="running",
+    )
+    await ExecutionService.complete_execution_part(
+        build_execution_part_id(calls.conversation_id, lookup_call_id), output_data=lookup
+    )
+    snapshot = json.dumps(await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER), default=str)
+    public = withhold_drafts_from_parts(
+        await ConversationService.get_conversation_parts(calls.conversation_id),
+        await load_artifact_privacy_context(calls.conversation_id),
+    )
+
+    assert _SECRET not in snapshot and draft.id not in snapshot
+    outputs = {part.call_id: part.output_data for part in public if part.part_type.endswith("_response")}
+    assert outputs[calls.child.agent_call_id] == {
+        "document": document,
+        "lookup": lookup,
+        "draft": artifact_draft_placeholder(None),
+        "snapshot": artifact_draft_placeholder(None),
+    }
+    assert outputs[lookup_call_id] == lookup
 
 
 async def test_conversation_messages_withhold_historical_child_snapshot_and_keep_published_root_item(

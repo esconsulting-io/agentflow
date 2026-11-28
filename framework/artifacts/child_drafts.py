@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Set
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -69,18 +69,24 @@ def artifact_draft_placeholder(artifact_type: Any) -> dict[str, Any]:
     }
 
 
+def _is_string_member(value: Any, members: Set[str]) -> bool:
+    """Artifact field names also occur in ordinary tool JSON, where their values may be objects or lists."""
+    return isinstance(value, str) and value in members
+
+
 def child_scope_live_payload(payload: Any) -> Any:
     """Replace a delegated execution's live artifact frame with the draft placeholder."""
     scope = current_artifact_authoring_scope()
     if scope is None or not scope.delegated:
         return payload
-    if not isinstance(payload, Mapping) or payload.get("type") not in _ARTIFACT_LIVE_CONTENT_TYPES:
+    if not isinstance(payload, Mapping) or not _is_string_member(payload.get("type"), _ARTIFACT_LIVE_CONTENT_TYPES):
         return payload
     from framework.services.artifact_service import INTERNAL_ARTIFACT_TYPES
 
-    if payload.get("artifact_type") in INTERNAL_ARTIFACT_TYPES:
+    artifact_type = payload.get("artifact_type")
+    if _is_string_member(artifact_type, INTERNAL_ARTIFACT_TYPES):
         return payload
-    return artifact_draft_placeholder(payload.get("artifact_type"))
+    return artifact_draft_placeholder(artifact_type)
 
 
 def referenced_artifact_ids(value: Any) -> set[str]:
@@ -90,12 +96,12 @@ def referenced_artifact_ids(value: Any) -> set[str]:
 
 def _draft_reference_type(value: Mapping[str, Any], draft_ids: frozenset[str]) -> tuple[bool, Any]:
     artifact_type = value.get("artifact_type")
-    if value.get("artifact_id") in draft_ids:
+    if _is_string_member(value.get("artifact_id"), draft_ids):
         return True, artifact_type
-    if "artifact_type" in value and value.get("id") in draft_ids:
+    if "artifact_type" in value and _is_string_member(value.get("id"), draft_ids):
         return True, artifact_type
     artifact_ids = value.get("artifact_ids")
-    if isinstance(artifact_ids, list) and any(item in draft_ids for item in artifact_ids):
+    if isinstance(artifact_ids, list) and any(_is_string_member(item, draft_ids) for item in artifact_ids):
         return True, artifact_type
     return False, None
 
@@ -159,11 +165,12 @@ def withhold_artifact_drafts(value: Any, draft_ids: frozenset[str], *, historica
     if isinstance(value, str):
         return _withhold_text(value, draft_ids, historical_snapshots=historical_snapshots)
     if isinstance(value, Mapping):
+        artifact_ids = value.get("artifact_ids")
         if historical_snapshots and (
-            value.get("type") in _ARTIFACT_LIVE_CONTENT_TYPES
-            or ("artifact_type" in value and ("id" in value or "content" in value))
-            or "artifact_id" in value
-            or "artifact_ids" in value
+            _is_string_member(value.get("type"), _ARTIFACT_LIVE_CONTENT_TYPES)
+            or ("artifact_type" in value and (isinstance(value.get("id"), str) or "content" in value))
+            or isinstance(value.get("artifact_id"), str)
+            or (isinstance(artifact_ids, list) and any(isinstance(item, str) for item in artifact_ids))
         ):
             return artifact_draft_placeholder(value.get("artifact_type"))
         is_draft_reference, artifact_type = _draft_reference_type(value, draft_ids)
