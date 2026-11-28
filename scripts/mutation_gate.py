@@ -396,6 +396,23 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
     ),
     Mutation(
+        "M84-interrupted-provider-close",
+        "framework/llm/litellm_service.py",
+        "    await await_cancellation_safe(finish_close())\n",
+        "    await finish_close()\n",
+        "Cancellation releases the LLM slot while the provider connection is still open.",
+        ("tests/integration/test_provider_stream_close.py",),
+    ),
+    Mutation(
+        "M85-provider-close-swallows-cancellation",
+        "framework/llm/litellm_service.py",
+        "    await await_cancellation_safe(finish_close())\n",
+        "    with contextlib.suppress(asyncio.CancelledError):\n"
+        "        await await_cancellation_safe(finish_close())\n",
+        "Provider cleanup finishes but the caller's cancellation is lost, so a cancelled turn keeps running.",
+        ("tests/integration/test_provider_stream_close.py",),
+    ),
+    Mutation(
         "M1-connection-reuse",
         "framework/llm/http_client.py",
         "keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,",

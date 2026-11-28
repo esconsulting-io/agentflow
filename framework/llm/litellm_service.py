@@ -1359,8 +1359,12 @@ def _redacted_provider_span(*args: Any, **kwargs: Any) -> Iterator[Any]:
 
 
 async def _close_async_resource(resource: Any) -> None:
+    """Close a provider stream resource; cancellation waits for the close, then propagates."""
     close = getattr(resource, "aclose", None) or getattr(resource, "close", None)
-    if callable(close):
+    if not callable(close):
+        return
+
+    async def finish_close() -> None:
         try:
             maybe_awaitable = close()
             if inspect.isawaitable(maybe_awaitable):
@@ -1371,6 +1375,8 @@ async def _close_async_resource(resource: Any) -> None:
                 event="llm.stream.close_failed",
                 data={"resource_type": type(resource).__name__, "error_type": type(exc).__name__},
             )
+
+    await await_cancellation_safe(finish_close())
 
 
 class _PrefetchedAsyncStream:
