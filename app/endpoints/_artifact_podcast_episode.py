@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from copy import deepcopy
 from typing import Any
 import uuid
@@ -13,8 +12,8 @@ from pydantic.alias_generators import to_camel
 
 from app.endpoints._artifact_action_helpers import RequireArtifact
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from artifacts.podcast_episode import audio as podcast_audio
 from framework.artifacts.progress import ArtifactProgressContractError, require_artifact_progress_state
-from framework.attachments import ingest_bytes
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -22,12 +21,10 @@ from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUs
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
-from tools.internal import podcast_episode as podcast_tool
 
 logger = get_logger()
 
 _ARTIFACT_TYPE = "podcast_episode"
-_ACTION_SOURCE = "podcast_audio"
 _PROGRESS_CONTRACT_ERROR_DETAIL = "Podcast episode artifact progress configuration is invalid."
 
 
@@ -66,9 +63,9 @@ def _require_podcast_episode_artifact(artifact: ArtifactData, artifact_id: str) 
 
 def _resolve_language(value: str | None) -> str:
     if value is None:
-        return podcast_tool._DEFAULT_LANGUAGE
+        return podcast_audio.DEFAULT_LANGUAGE
     try:
-        return podcast_tool._language_code(value)
+        return podcast_audio.language_code(value)
     except ToolError as exc:
         raise HTTPException(status_code=400, detail=_tool_error_message(exc)) from exc
 
@@ -98,6 +95,7 @@ def _content_with_updated_voices(
     *,
     voice_a_id: str,
     voice_b_id: str,
+    language: str,
 ) -> dict[str, Any]:
     updated = deepcopy(content)
     script = updated.get("script")
@@ -124,7 +122,8 @@ def _content_with_updated_voices(
     updated["tts_provider"] = "xai"
     updated["voice_a_id"] = voice_a_id
     updated["voice_b_id"] = voice_b_id
-    updated.setdefault("audio_content_type", podcast_tool._MP3_CONTENT_TYPE)
+    updated["language"] = language
+    updated.setdefault("audio_content_type", podcast_audio.MP3_CONTENT_TYPE)
     return updated
 
 
@@ -169,71 +168,49 @@ async def regenerate_podcast_episode_audio(
         raise HTTPException(status_code=400, detail="Podcast artifact content is invalid.")
 
     try:
-        voice_a_id = podcast_tool._voice_id(
+        voice_a_id = podcast_audio.voice_id(
             body.voice_a_id or artifact.content.get("voice_a_id"),
-            podcast_tool._DEFAULT_VOICE_A,
+            podcast_audio.DEFAULT_VOICE_A,
         )
-        voice_b_id = podcast_tool._voice_id(
+        voice_b_id = podcast_audio.voice_id(
             body.voice_b_id or artifact.content.get("voice_b_id"),
-            podcast_tool._DEFAULT_VOICE_B,
+            podcast_audio.DEFAULT_VOICE_B,
         )
     except ToolError as exc:
         raise HTTPException(status_code=_tool_error_status(exc), detail=_tool_error_message(exc)) from exc
-    language = _resolve_language(body.language)
+    # Episodes saved before the content recorded a language were spoken in the default language.
+    language = _resolve_language(body.language if body.language is not None else artifact.content.get("language"))
     content = _content_with_updated_voices(
         artifact.content,
         voice_a_id=voice_a_id,
         voice_b_id=voice_b_id,
+        language=language,
     )
 
     try:
-        await _set_progress(artifact_id, index=1)
-        execution_plan = await podcast_tool._resolve_xai_tts_execution_plan(current_user.tenant_name)
         dispatch_id = uuid.uuid4().hex
-        chunks = await podcast_tool._synthesize_segments(
+        audio = await podcast_audio.record_episode_audio(
             content,
-            execution_plan=execution_plan,
+            conversation_id=artifact.conversation_id,
             language=language,
             tenant_id=current_user.tenant_name,
+            agent_id="universal",
+            uploaded_by_user_id=current_user.user_id,
             usage_context=LLMUsageContext(
                 agent_name=SYSTEM_USAGE_AGENT_NAME,
                 conversation_id=artifact.conversation_id,
                 call_id=f"podcast_regeneration:{dispatch_id}",
             ),
             usage_event_key_prefix=f"xai_tts:{artifact_id}:regeneration:{dispatch_id}",
+            advance=lambda index: _set_progress(artifact_id, index=index),
         )
-
-        await _set_progress(artifact_id, index=2)
-        audio_bytes, duration_seconds = await asyncio.to_thread(podcast_tool._stitch_mp3_segments, chunks)
-
-        await _set_progress(artifact_id, index=3)
-        title = str(content.get("title") or "Podcast Episode")
-        result = await ingest_bytes(
-            content_bytes=audio_bytes,
-            filename=f"{podcast_tool._slugify(title)}.mp3",
-            content_type=podcast_tool._MP3_CONTENT_TYPE,
-            agent_id="universal",
-            conversation_id=artifact.conversation_id,
-            tenant=current_user.tenant_name,
-            source=_ACTION_SOURCE,
-            uploaded_by_user_id=current_user.user_id,
-            max_size_bytes=podcast_tool._MAX_PODCAST_BYTES,
-        )
-
-        content.update(
-            {
-                "audio_file_id": result["file_id"],
-                "audio_filename": result["name"],
-                "audio_content_type": result["content_type"],
-                "duration_seconds": duration_seconds,
-                "size_bytes": result["size"],
-            }
-        )
+        content.update(audio)
         updated = await ArtifactService.update_artifact_content_state_with_context(
             artifact_id,
             content,
             {"stream_status": "complete", "status_label": None, "progress_phase": None},
             updated_by_part_id=current_user.user_id,
+            server_managed_write=True,
         )
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
@@ -242,10 +219,10 @@ async def regenerate_podcast_episode_audio(
             success=True,
             message="Podcast audio regenerated successfully",
             artifact_id=artifact_id,
-            audio_file_id=str(result["file_id"]),
-            audio_filename=str(result["name"]),
-            duration_seconds=float(duration_seconds),
-            size_bytes=int(result["size"]),
+            audio_file_id=str(audio["audio_file_id"]),
+            audio_filename=str(audio["audio_filename"]),
+            duration_seconds=float(audio["duration_seconds"]),
+            size_bytes=int(audio["size_bytes"]),
             voice_a_id=voice_a_id,
             voice_b_id=voice_b_id,
         )
@@ -255,7 +232,7 @@ async def regenerate_podcast_episode_audio(
         message = _tool_error_message(exc)
         await ArtifactService.update_artifact_state(
             artifact_id,
-            {"stream_status": "error", "status_label": message[:160]},
+            {"stream_status": "error", "status_label": message[: podcast_audio.STATUS_LABEL_MAX_CHARS]},
         )
         raise HTTPException(status_code=_tool_error_status(exc), detail=message) from exc
     except Exception:

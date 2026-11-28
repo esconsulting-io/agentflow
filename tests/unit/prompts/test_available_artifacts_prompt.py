@@ -61,7 +61,6 @@ def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> No
             _artifact("report", "Use when the user needs a polished report."),
             _artifact("draft_plan", "Produced by the planning tool."),
             _artifact("model_council", "Produced by the Model Council tool."),
-            _artifact("podcast_episode", "Produced by the podcast tool."),
             _artifact("python_execution_result", "Dormant preview contract."),
         ]
     )
@@ -70,7 +69,6 @@ def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> No
     for hidden_name in (
         "draft_plan",
         "model_council",
-        "podcast_episode",
         "python_execution_result",
     ):
         assert hidden_name not in rendered

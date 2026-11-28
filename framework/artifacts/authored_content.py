@@ -77,6 +77,10 @@ class AuthoredArtifactContent:
         default = get_artifact_default(name)
         if default is None:
             return content
+        if previous is None:
+            server_managed = sorted(key for key in default.server_managed_content_keys if content.get(key) is not None)
+            if server_managed:
+                raise AuthoredArtifactValidationError(f"{', '.join(server_managed)} are set by the server; omit them")
         if default.accepts_attachments:
             content = await self._enrich_attachments(name, content)
         if default.authored_content_preparer is not None:

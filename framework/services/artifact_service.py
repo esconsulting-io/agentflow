@@ -19,7 +19,11 @@ import sqlalchemy as sa
 from framework.artifacts import Artifact, get_artifact
 from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.catalog import get_artifact_labels
-from framework.artifacts.child_drafts import ArtifactAuthoringScope, current_artifact_authoring_scope
+from framework.artifacts.child_drafts import (
+    ArtifactAuthoringScope,
+    artifact_authoring_scope,
+    current_artifact_authoring_scope,
+)
 from framework.artifacts.context_writer import (
     artifact_id_hint,
     build_artifact_action_event_payload,
@@ -33,6 +37,7 @@ from framework.artifacts.custom_renderer import (
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.defaults import (
+    ArtifactAfterCreate,
     artifact_server_managed_content_keys,
     artifact_server_managed_state_keys,
     get_artifact_default,
@@ -75,6 +80,7 @@ from framework.models.approval_models import (
     parse_approval_datetime,
     validate_approval_timeout_seconds,
 )
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
@@ -543,6 +549,12 @@ def _build_artifact_action_event_builder(spec: Any | None, summarizer: Any | Non
     return _build_locked_action_events
 
 
+async def _run_after_create(after_create: ArtifactAfterCreate, artifact: ArtifactData) -> None:
+    # The work outlives the authoring execution, so its writes target the saved row, not a draft revision.
+    with artifact_authoring_scope(None):
+        await after_create(artifact)
+
+
 def _new_artifact_id() -> str:
     return f"art_{uuid.uuid4().hex[:12]}"
 
@@ -782,7 +794,11 @@ class ArtifactService:
         validate_content: bool = True,
         write_context: bool = True,
     ) -> ArtifactData:
-        """Create a new artifact and persist its replay summary in the same transaction."""
+        """Create a new artifact and persist its replay summary in the same transaction.
+
+        A type that declares ``after_create`` is saved executing, and its hook starts in the background once the
+        artifact is committed.
+        """
         db = await get_database()
         normalized_content = (
             await _validate_content_for_persistence(
@@ -791,7 +807,12 @@ class ArtifactService:
             if validate_content
             else content
         )
-        normalized_state = normalize_artifact_state(artifact_type, state if state is not None else {})
+        default = get_artifact_default(artifact_type)
+        after_create = default.after_create if default is not None and validate_content else None
+        initial_state = state if state is not None else {}
+        if after_create is not None:
+            initial_state = {**initial_state, "stream_status": "executing"}
+        normalized_state = normalize_artifact_state(artifact_type, initial_state)
         artifact = _new_artifact_data(
             conversation_id=conversation_id,
             artifact_type=artifact_type,
@@ -806,15 +827,22 @@ class ArtifactService:
         )
         if write_context and artifact.draft is None:
             system_events = await _build_artifact_summary_events(db, artifact, normalized_content, normalized_state)
-            return await db.create_artifact_with_system_events(
+            created = await db.create_artifact_with_system_events(
                 artifact,
                 system_events,
                 review_marker_projection=review_marker_projection,
             )
-        return await db.create_artifact(
-            artifact,
-            review_marker_projection=review_marker_projection,
-        )
+        else:
+            created = await db.create_artifact(
+                artifact,
+                review_marker_projection=review_marker_projection,
+            )
+        if after_create is not None:
+            fire_and_forget(
+                _run_after_create(after_create, created),
+                description=f"{artifact_type} after_create for {created.id}",
+            )
+        return created
 
     @staticmethod
     async def get_artifact(artifact_id: str) -> ArtifactData | None:
@@ -1378,11 +1406,14 @@ class ArtifactService:
         expected_content_hash: str | None = None,
         published_draft_revision_id: str | None = None,
         selected_draft: ArtifactData | None = None,
+        server_managed_write: bool = False,
     ) -> ArtifactData | None:
         """Replace content, merge state, and persist summary context atomically.
 
         A publication verifies the private selection before applying the existing server-managed content
         protection and state merge to the locked published row; selection never bypasses those policies.
+        ``server_managed_write`` marks a write by the server step that owns the type's server-managed content
+        keys, which that protection would otherwise refuse for a model-authored type.
         """
         if (published_draft_revision_id is None) != (selected_draft is None):
             raise ValueError("Draft publication requires exactly its selected draft snapshot")
@@ -1394,7 +1425,7 @@ class ArtifactService:
             return None
         artifact_id = current.id
 
-        protect_action_content = is_llm_authored_artifact_type(current.artifact_type)
+        protect_action_content = is_llm_authored_artifact_type(current.artifact_type) and not server_managed_write
         if protect_action_content:
             content = _preserve_server_managed_content(current.artifact_type, current.content, content, current.state)
         normalized_content = (

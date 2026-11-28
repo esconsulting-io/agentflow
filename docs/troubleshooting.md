@@ -47,9 +47,9 @@ For production, send a valid Auth0 bearer token whose issuer/audience pair
 is enrolled in `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` (user routes) or
 `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` (machine-to-machine routes).
 
-## Podcast Tool Fails With FFmpeg
+## Podcast Audio Fails With FFmpeg
 
-`create_podcast_episode` stitches xAI TTS segments with FFmpeg. The app uses a
+Podcast episode audio is stitched from xAI TTS segments with FFmpeg. The app uses a
 packaged FFmpeg binary when system `ffmpeg` is not on `PATH`; `make doctor`
 shows which backend is available. If both are missing, install dependencies:
 

@@ -39,6 +39,10 @@ _RETIRED_TOOL_MESSAGES = {
         "create_motion_html_canvas was retired. Author the motion canvas inline as a complete "
         "<motion_html_canvas> tag in your response; the server validates it when saving."
     ),
+    "create_podcast_episode": (
+        "create_podcast_episode was retired. Write the episode inline as a complete <podcast_episode> tag "
+        "with its hosts and script; the server records the audio after it is saved."
+    ),
     "SlackAgent": (
         "SlackAgent is not a sub-agent of this agent. Do the Slack work directly with your Slack search, read and "
         "send tools; if you have none, tell the user Slack is not connected for this agent."

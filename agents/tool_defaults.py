@@ -58,7 +58,6 @@ _DOMAIN_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS - _DOMAIN_AGENT_EXCLUDED_TOOL_NAMES
 SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     MAIN_AGENT_NAME: _DEFAULT_AGENT_TOOLS
     | {
-        "create_podcast_episode",
         "edit_file",
         "edit_settings",
         "get_url_context",

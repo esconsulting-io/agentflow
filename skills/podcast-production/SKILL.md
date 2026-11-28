@@ -6,15 +6,13 @@ tags:
   - audio
   - podcast
   - briefing
-required_tools:
-  - create_podcast_episode
 required_artifacts:
   - podcast_episode
 ---
 
 # Podcast Production
 
-Create concise, useful podcast episodes with `create_podcast_episode`. The tool writes a two-host script, generates xAI text-to-speech audio, stores the MP3 as a scoped attachment, and returns its ID in `artifact_ids`.
+Write concise, useful two-host podcast episodes as a `<podcast_episode>` artifact. Load its spec with `load_artifact_spec("podcast_episode")` for the exact tag contract. You write the script; after the tag is saved the server records xAI text-to-speech audio for each turn, stitches the MP3 and stores it as a scoped attachment. Recording continues after your response ends and the episode card shows its progress, so tell the user the audio is being recorded rather than that it is ready.
 
 Use this skill when the user wants:
 - A listenable recap of account activity, research, meeting notes, a report, or a decision.
@@ -23,18 +21,9 @@ Use this skill when the user wants:
 
 Do not use it when the user only wants written copy, a visual HTML canvas, a long-form edited show, RSS publishing, or voice cloning.
 
-## Inputs To Prepare
+## Before Writing
 
-Before calling the tool, gather only the context needed for a focused episode.
-
-- `brief`: the listener goal and topic.
-- `source_context`: compact facts, notes, records, or research the script must reflect.
-- `title`: optional, short, human-readable.
-- `duration_minutes`: 2-10 minutes. Prefer 2-4 minutes unless the user asks for depth.
-- `style_instruction`: optional tone, e.g. executive briefing, customer-friendly recap, analytical explainer.
-- `voice_a_id` / `voice_b_id`: optional xAI voices for each host (see Choosing Voices).
-
-The script is written by `xai/grok-4.3` (tenant model policy may remap it); the tool does not take a script model, so do not offer the user a choice of model. Audio generation is always xAI TTS in v1.
+Gather only the facts the episode needs: the listener goal, the relevant records, research or notes, and the takeaway. Pick a length of 2-4 minutes unless the user asks for depth (at most 10), at about 135 spoken words per minute. Audio is always xAI TTS.
 
 ## Choosing Voices
 
@@ -44,29 +33,20 @@ Set `voice_a_id`/`voice_b_id` deliberately from the episode style. The five xAI 
 - Warm customer-friendly recap: warm + balanced, e.g. `ara` + `sal`.
 - Energetic explainer: energetic + confident, e.g. `eve` + `rex`.
 
-When no style signal exists, use the sensible default of `ara` (host A) + `rex` (host B).
+When no style signal exists, use the default of `ara` (host A) + `rex` (host B).
 
 ## Script Quality
 
-The tool enforces the script-quality bar (lead with the point, short spoken turns, source-grounded facts with their stakes, no invented data or filler, sparing speech tags, AI-generated disclosure). Your job is to hand it tight inputs: a focused `brief`, compact `source_context`, and a clear `style_instruction` so it has a real point to lead with.
+- Lead with the point: the listener should know the takeaway within the first two turns.
+- Keep turns short and spoken, written as someone would say them aloud.
+- Ground every claim in the gathered facts and say why each one matters. Never invent data or pad with banter.
+- Use speech tags sparingly and end with a useful wrap-up, not a promo.
 
-## Recommended Call Pattern
+## After Saving
 
-Use a short brief and compact source context:
+A saved episode's script, hosts, voices and language cannot be revised; write a new episode for a different script. The user can change voices from the episode card.
 
-```text
-create_podcast_episode(
-  brief="Create a 3-minute executive audio briefing on Acme's renewal posture and next best actions.",
-  source_context="<only the relevant account facts, activity, risks, and recommendations>",
-  title="Acme Renewal Briefing",
-  duration_minutes=3,
-  style_instruction="Crisp executive briefing. Conversational, but not chatty."
-)
-```
-
-Include `<artifact ref="RETURNED_ID" />` in the response to show the episode, using the ID returned in `artifact_ids`.
-
-If the user asks to attach the generated MP3 to an email or Slack draft, call:
+If the user asks to attach the recorded MP3 to an email or Slack draft, call:
 
 ```text
 save_as_file(ref="<podcast artifact id>", format="mp3")

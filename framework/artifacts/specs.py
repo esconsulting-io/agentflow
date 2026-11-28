@@ -35,6 +35,7 @@ from framework.artifacts.action_specs import (
     ToolAction,
 )
 from framework.artifacts.defaults import (
+    ArtifactAfterCreate,
     ArtifactAutoOpen,
     ArtifactBackendActionRoute,
     ArtifactCacheRefNormalizer,
@@ -237,6 +238,7 @@ def artifact(
     derived_content_keys: Sequence[str] = (),
     content_preparer: ArtifactContentPreparer | None = None,
     authored_content_preparer: AuthoredContentPreparer | None = None,
+    after_create: ArtifactAfterCreate | None = None,
     accepts_attachments: bool = False,
     stream_preview_requires: Sequence[Sequence[str]] = (),
     parse_error_message: str | None = None,
@@ -353,7 +355,7 @@ def artifact(
     - ``parse_error_message`` is the author feedback when the tag body does
       not parse.
 
-    Logic unique to one type uses at most these three hooks:
+    Logic unique to one type uses at most these four hooks:
 
     - ``authored_content_preparer(content, previous, author)`` (async)
       prepares model-authored content (streamed tags, ``create_artifact``,
@@ -367,6 +369,9 @@ def artifact(
       the projection of saved content the agent reads and edits, for content
       that cannot be expressed as read-only keys, and its restore onto saved
       content.
+    - ``after_create(artifact)`` (async) is server work, such as recording audio, started in the background
+      once an artifact created with its content is committed. Such an artifact is saved with
+      ``stream_status="executing"``, and the hook owns every later state, including the terminal one.
     - ``view_definition(content)`` (sync) returns the ``ArtifactViewDefinition``
       naming the view-controllable maps and visuals of a saved artifact, or
       ``None`` when it has none.
@@ -450,6 +455,8 @@ def artifact(
     validated_export_formats = _validate_export_formats(name, export_formats, default_export_format)
     if authored_content_preparer is not None and not inspect.iscoroutinefunction(authored_content_preparer):
         raise TypeError(f"@artifact(name={name!r}) authored_content_preparer must be an async function.")
+    if after_create is not None and not inspect.iscoroutinefunction(after_create):
+        raise TypeError(f"@artifact(name={name!r}) after_create must be an async function.")
     if view_definition is not None and (not callable(view_definition) or inspect.iscoroutinefunction(view_definition)):
         raise TypeError(f"@artifact(name={name!r}) view_definition must be a synchronous function.")
     if not isinstance(accepts_attachments, bool):
@@ -546,6 +553,7 @@ def artifact(
                 derived_content_keys=validated_derived_content_keys,
                 content_preparer=content_preparer,
                 authored_content_preparer=authored_content_preparer,
+                after_create=after_create,
                 accepts_attachments=accepts_attachments,
                 stream_preview_requires=tuple(tuple(group) for group in stream_preview_requires),
                 parse_error_message=parse_error_message,

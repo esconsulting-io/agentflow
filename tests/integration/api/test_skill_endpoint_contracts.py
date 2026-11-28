@@ -283,7 +283,6 @@ async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_clo
     assert catalog.status_code == 200, catalog.text
     tools = {tool["name"]: tool for tool in catalog.json()}
     expected = {
-        "create_podcast_episode": (["load_skill"], ["podcast-production"]),
         "planning": (["update_plan", "load_skill"], ["planning"]),
     }
     for tool_name, (required_tools, required_skills) in expected.items():

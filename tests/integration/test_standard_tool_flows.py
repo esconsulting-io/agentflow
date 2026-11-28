@@ -562,7 +562,6 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
 @pytest.mark.parametrize(
     ("tool_name", "playbook", "expected"),
     [
-        ("create_podcast_episode", "podcast-production", {"podcast-production"}),
         ("planning", "planning", {"planning"}),
     ],
 )
@@ -588,7 +587,6 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
 
     outputs = await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)
     assert [output.name for output in outputs] == {
-        "create_podcast_episode": ["podcast_episode"],
         "planning": ["draft_plan"],
     }[tool_name]
     async with db.async_session_factory() as session:

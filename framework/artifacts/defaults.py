@@ -34,6 +34,7 @@ from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.artifacts.authored_content import AuthoredArtifactContent
+    from framework.database.base import ArtifactData
 
 logger = get_logger()
 
@@ -111,6 +112,7 @@ ArtifactContentPreparer = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 AuthoredContentPreparer = Callable[
     [dict[str, Any], dict[str, Any] | None, "AuthoredArtifactContent"], Awaitable[dict[str, Any]]
 ]
+ArtifactAfterCreate = Callable[["ArtifactData"], Awaitable[None]]
 
 
 @dataclass(slots=True, frozen=True)
@@ -179,6 +181,9 @@ class ArtifactDefault:
     # Async preparation of model-authored content (streamed tags, create_artifact, update_artifact) before
     # persistence validation: ``(content, previous, author)`` where ``author`` is the per-stream author.
     authored_content_preparer: AuthoredContentPreparer | None = None
+    # Server work started in the background once an artifact created with its content is committed. The artifact
+    # is saved with ``stream_status="executing"`` and the hook owns every later state, including the terminal one.
+    after_create: ArtifactAfterCreate | None = None
     # Authored ``attachments`` are validated, ``art_id`` entries materialized and uploads enriched.
     accepts_attachments: bool = False
     # A streamed draft is previewable (and completed if its closing tag never arrives) once any one group of

@@ -1,9 +1,9 @@
-"""The ``model`` argument of ``generate_image`` and ``create_podcast_episode`` through a real agent's tool executor.
+"""The ``model`` argument of ``generate_image`` through a real agent's tool executor.
 
-Real PostgreSQL, Redis admission, tenant model policy, tool catalog and workspace argument locks. Only the provider
-calls are substituted: the image provider request (``generate_image_bytes``), the script model's SDK call, and the
-podcast's speech synthesis and audio stitching. The assertions read the model each provider request named, the call's
-live START input, the saved tool rows and their reloaded timeline, the agent-facing schema and the tool catalog.
+Real PostgreSQL, Redis admission, tenant model policy, tool catalog and workspace argument locks. Only the image
+provider request (``generate_image_bytes``) is substituted. The assertions read the model each provider request
+named, the call's live START input, the saved tool rows and their reloaded timeline, the agent-facing schema and the
+tool catalog.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
-import litellm
 import pytest
 import pytest_asyncio
 
@@ -28,7 +27,6 @@ from framework.models.executable import Event, EventType
 from framework.services import image_generation_service as images
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
-from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
 from framework.services.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
@@ -36,25 +34,13 @@ from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_html_canvas_persistence import _OWNER, _artifacts, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal import generate_image as image_tool, podcast_episode as podcast_tool
+from tools.internal import generate_image as image_tool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _GEMINI_IMAGE = "gemini/gemini-3.1-flash-image"
 _OPENAI_IMAGE = "openai/gpt-image-1.5"
 _IMAGE_ARGUMENTS = {"prompt": "a lighthouse at dusk", "title": "Lighthouse"}
-_PODCAST_ARGUMENTS = {"brief": "Renewal recap"}
-_SCRIPT = {
-    "title": "Renewal Briefing",
-    "description": "A quick account recap.",
-    "source_summary": "Built from account notes.",
-    "hosts": ["Maya", "Noah"],
-    "script": [
-        {"speaker": "A", "text": "Here is the setup."},
-        {"speaker": "B", "text": "Here is the next move."},
-    ],
-    "ai_disclosure": "AI-generated audio.",
-}
 
 
 @dataclass
@@ -64,7 +50,6 @@ class _Workspace:
     # The tenant's strict-JSON-schema chat models in waterfall order; the first is the workspace default.
     chat_models: list[str]
     image_requests: list[str] = field(default_factory=list)
-    script_requests: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -85,7 +70,7 @@ class _Dispatched:
             event
             for message in TimelineBuilder(self.parts, []).build()
             for event in message.get("unifiedEvents", [])
-            if event["type"] == "start" and event.get("call_name") in {"generate_image", "create_podcast_episode"}
+            if event["type"] == "start" and event.get("call_name") in {"generate_image"}
         ]
         return start["content"]["input"]
 
@@ -96,7 +81,7 @@ class _Dispatched:
 
 @pytest_asyncio.fixture
 async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) -> AsyncIterator[_Workspace]:
-    """A bootstrapped, funded tenant whose MainAgent has both tools, with OpenAI, Anthropic and Gemini platform keys,
+    """A bootstrapped, funded tenant whose MainAgent has the image tool, with OpenAI, Anthropic and Gemini keys,
     both image models enabled and the Gemini image model as the workspace default image model."""
     from config import settings as config_settings
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
@@ -139,32 +124,9 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
         runtime.image_requests.append(kwargs["model"])
         return images.GeneratedImage(b"generated-media", "image/png", "png", 1024, 1024, kwargs["model"])
 
-    async def script_provider(**kwargs: Any) -> litellm.ModelResponse:
-        runtime.script_requests.append(kwargs["model"])
-        return litellm.ModelResponse(
-            model=kwargs["model"],
-            choices=[
-                {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps(_SCRIPT)}}
-            ],
-            usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-        )
-
     storage = SimpleNamespace(upload_file=AsyncMock(return_value="attachments/test-output"), delete_file=AsyncMock())
     monkeypatch.setattr("framework.attachments.ingestion.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr(image_tool, "generate_image_bytes", image_provider)
-    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm.LiteLLMService())
-    monkeypatch.setattr(llm.litellm, "acompletion", script_provider)
-    monkeypatch.setattr(podcast_tool, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
-    monkeypatch.setattr(podcast_tool, "_resolve_xai_tts_execution_plan", AsyncMock(return_value=SimpleNamespace()))
-    monkeypatch.setattr(podcast_tool, "_synthesize_segments", AsyncMock(return_value=[b"segment"]))
-    monkeypatch.setattr(podcast_tool, "_stitch_mp3_segments", lambda _chunks: (b"episode-audio", 120.0))
-    monkeypatch.setattr(
-        podcast_tool,
-        "ingest_bytes",
-        AsyncMock(
-            return_value={"file_id": "file-episode", "name": "episode.mp3", "content_type": "audio/mpeg", "size": 13}
-        ),
-    )
     try:
         yield runtime
     finally:
@@ -357,90 +319,6 @@ async def test_locked_image_model_is_hidden_refused_when_supplied_and_runs_every
     assert locked.requested_input() == _IMAGE_ARGUMENTS
 
 
-async def test_podcast_script_model_omitted_runs_the_workspace_default_and_a_chosen_model_runs_as_chosen(
-    workspace: _Workspace,
-) -> None:
-    """Fails when a podcast without ``model`` writes its script on another model than the workspace default chat
-    model, when its Input does not show that model while the replayed call keeps only what the agent sent, when the
-    catalog reports another default, or when a chosen script model is replaced."""
-    default_model, chosen_model = workspace.chat_models[0], workspace.chat_models[-1]
-    assert default_model != chosen_model
-    catalog_entry = await _catalog_model_argument(workspace, "create_podcast_episode")
-
-    omitted = await _dispatch(workspace, "create_podcast_episode", _PODCAST_ARGUMENTS)
-    chosen = await _dispatch(workspace, "create_podcast_episode", {**_PODCAST_ARGUMENTS, "model": chosen_model})
-
-    assert workspace.script_requests == [default_model, chosen_model]
-    assert omitted.live_input == omitted.shown_input() == {**_PODCAST_ARGUMENTS, "model": default_model}
-    assert omitted.requested_input() == _PODCAST_ARGUMENTS
-    assert chosen.live_input == {**_PODCAST_ARGUMENTS, "model": chosen_model}
-    assert catalog_entry == {
-        "name": "model",
-        "kind": "chat_model",
-        "options": None,
-        "nullable": True,
-        "resolved_default": default_model,
-    }
-    episodes = await _artifacts(workspace.tenant, workspace.conversation_id)
-    assert sorted(episode.content["script_model"] for episode in episodes) == sorted([default_model, chosen_model])
-    assert {episode.state["stream_status"] for episode in episodes} == {"complete"}
-
-
-async def test_podcast_script_model_the_workspace_cannot_run_is_refused_without_a_substitute(
-    workspace: _Workspace,
-) -> None:
-    """Fails when a script model the tenant has not enabled reaches a provider, leaves an episode artifact behind, or
-    is refused without the chat models the workspace can run."""
-    from framework.llm.model_registry import (
-        get_model_provider,
-        get_supported_model_ids,
-        supports_json_schema_response_format,
-    )
-
-    unavailable = next(
-        model
-        for model in get_supported_model_ids()
-        if supports_json_schema_response_format(model)
-        and get_model_provider(model, default=None) not in {"openai", "anthropic", "openrouter", "google", "gemini"}
-    )
-
-    refused = await _dispatch(workspace, "create_podcast_episode", {**_PODCAST_ARGUMENTS, "model": unavailable})
-    image_model = await _dispatch(workspace, "create_podcast_episode", {**_PODCAST_ARGUMENTS, "model": _OPENAI_IMAGE})
-
-    assert (refused.error()["error_type"], refused.error()["retryable"]) == ("VALIDATION_ERROR", False)
-    assert refused.error()["error_message"].startswith(f"model '{unavailable}' cannot write this podcast script: ")
-    assert refused.error()["error_message"].endswith(
-        f"Omit model to use the workspace default, or choose one of: {', '.join(workspace.chat_models)}."
-    )
-    assert "must support strict JSON Schema responses" in image_model.error()["error_message"]
-    assert workspace.script_requests == []
-    assert await _artifacts(workspace.tenant, workspace.conversation_id) == []
-
-
-async def test_locked_podcast_script_model_is_hidden_refused_when_supplied_and_runs_every_call(
-    workspace: _Workspace,
-) -> None:
-    """Fails when a workspace-locked script model is offered to the agent, accepted from it, or not the model the
-    script is written on and the call shows in its Input."""
-    locked_model = workspace.chat_models[-1]
-    await _lock("create_podcast_episode", {"model": locked_model})
-
-    schema = await _agent_schema("create_podcast_episode")
-    supplied = await _dispatch(
-        workspace, "create_podcast_episode", {**_PODCAST_ARGUMENTS, "model": workspace.chat_models[0]}
-    )
-    locked = await _dispatch(workspace, "create_podcast_episode", _PODCAST_ARGUMENTS)
-
-    assert "model" not in schema["properties"]
-    assert supplied.error()["error_message"] == (
-        "Tool 'create_podcast_episode' does not accept 'model': a workspace admin fixed this argument. "
-        "Call the tool again without it."
-    )
-    assert workspace.script_requests == [locked_model]
-    assert locked.live_input == locked.shown_input() == {**_PODCAST_ARGUMENTS, "model": locked_model}
-    assert locked.requested_input() == _PODCAST_ARGUMENTS
-
-
 async def _disable(workspace: _Workspace, model: str) -> None:
     service = get_tenant_llm_service()
     policy = await service.get_model_policy(workspace.tenant)
@@ -467,33 +345,6 @@ async def test_locked_image_model_that_became_unavailable_is_reported_to_the_adm
         f"image models: {_GEMINI_IMAGE}. A workspace admin needs to update this tool's lock on 'model'."
     )
     assert workspace.image_requests == []
-
-
-@pytest.mark.parametrize(
-    ("tool_name", "arguments", "purpose"),
-    [
-        ("create_podcast_episode", _PODCAST_ARGUMENTS, "write this podcast script"),
-    ],
-)
-async def test_locked_chat_model_that_became_unavailable_is_reported_to_the_admin(
-    workspace: _Workspace, tool_name: str, arguments: dict[str, Any], purpose: str
-) -> None:
-    """Fails when a locked chat model the workspace no longer enables reaches a provider, or the refusal tells the
-    agent to omit an argument it cannot send instead of telling it a workspace admin must update the lock."""
-    locked_model = workspace.chat_models[-1]
-    await _lock(tool_name, {"model": locked_model})
-    await _disable(workspace, locked_model)
-
-    refused = await _dispatch(workspace, tool_name, arguments)
-
-    message = refused.error()["error_message"]
-    assert message.startswith(
-        f"The model '{locked_model}' a workspace admin fixed for tool '{tool_name}' is unavailable and cannot "
-        f"{purpose}: "
-    )
-    assert message.endswith(" A workspace admin needs to update this tool's lock on 'model'.")
-    assert "Omit model" not in message
-    assert workspace.script_requests == []
 
 
 async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tools(

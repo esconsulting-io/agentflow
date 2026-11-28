@@ -167,13 +167,14 @@ class TestExplicitRoot:
             scan_skill_root(tmp_path)
 
 
-def test_podcast_skill_requires_podcast_tool():
+def test_podcast_skill_requires_only_the_authored_podcast_artifact():
     from framework.skills import defaults as skill_defaults_module
     from framework.skills.defaults import scan_skill_root
 
     skills = {skill.name: skill for skill in scan_skill_root(skill_defaults_module._default_skills_root())}
 
-    assert skills["podcast-production"].required_tools == ("create_podcast_episode",)
+    assert skills["podcast-production"].required_tools == ()
+    assert skills["podcast-production"].required_artifacts == ("podcast_episode",)
 
 
 class TestContentRoots:

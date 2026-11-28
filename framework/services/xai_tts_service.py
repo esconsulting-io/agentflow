@@ -39,7 +39,7 @@ XAI_TTS_URL = "https://api.x.ai/v1/tts"
 XAI_TTS_MODEL = "xai/tts"
 XAI_TTS_OPERATION = "tts"
 XAI_TTS_METER = "input_characters"
-_TOOL_NAME = "create_podcast_episode"
+_TOOL_NAME = "podcast_episode"
 
 
 @dataclass(frozen=True, slots=True)

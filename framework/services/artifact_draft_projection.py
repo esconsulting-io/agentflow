@@ -142,7 +142,7 @@ def withhold_drafts_from_parts(
                 for key, value in fields["extra_metadata"].items()
                 if key != ARTIFACT_PRIVATE_RESULT_METADATA_KEY
             }
-    # A call that produced a draft has the draft's content as its arguments (create/update/canvas/podcast
+    # A call that produced a draft has the draft's content as its arguments (create/update
     # inputs); its request and response rows share the call id.
     drafted_types_by_call: dict[str, Any] = dict(privacy.producer_types)
     for part, fields in zip(parts, projected_fields, strict=True):

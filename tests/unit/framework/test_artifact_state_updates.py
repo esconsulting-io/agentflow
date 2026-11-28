@@ -942,6 +942,12 @@ def _content_artifact(
     )
 
 
+_PODCAST_TRANSCRIPT = {
+    "hosts": ["Maya", "Noah"],
+    "script": [{"speaker": "A", "text": "Hello."}, {"speaker": "B", "text": "Hi."}],
+}
+
+
 async def test_user_content_update_rejects_server_managed_content_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -973,7 +979,7 @@ async def test_user_content_update_preserves_unspecified_server_managed_keys(
 
     await ArtifactService.update_artifact_content_for_user(
         artifact_id="art_1",
-        content={"title": "Ep 1 (edited)"},
+        content={"title": "Ep 1 (edited)", **_PODCAST_TRANSCRIPT},
         updated_by_part_id="user_1",
         user_id="user_1",
     )
@@ -995,7 +1001,7 @@ async def test_user_content_update_preserves_locked_server_managed_keys(
 
     await ArtifactService.update_artifact_content_for_user(
         artifact_id="art_1",
-        content={"title": "Ep 1 (edited)"},
+        content={"title": "Ep 1 (edited)", **_PODCAST_TRANSCRIPT},
         updated_by_part_id="user_1",
         user_id="user_1",
     )
@@ -2223,7 +2229,7 @@ async def test_non_plan_content_edit_writes_no_event(monkeypatch: pytest.MonkeyP
 
     await ArtifactService.update_artifact_content_for_user(
         artifact_id="art_1",
-        content={"title": "Ep 1 (edited)"},
+        content={"title": "Ep 1 (edited)", **_PODCAST_TRANSCRIPT},
         updated_by_part_id="user_1",
         user_id="user_1",
     )

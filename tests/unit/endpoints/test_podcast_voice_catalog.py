@@ -8,9 +8,9 @@ import pytest
 
 from app.endpoints import _podcast_voice_catalog as voice_catalog
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from artifacts.podcast_episode import audio as podcast_audio
 from framework.services import xai_tts_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tools.internal import podcast_episode as podcast_tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -45,9 +45,9 @@ def test_list_podcast_voices_returns_all_builtins():
 def test_voice_catalog_matches_tool_source_of_truth():
     response = voice_catalog.list_podcast_voices()
 
-    assert [voice.id for voice in response.voices] == list(podcast_tool._XAI_TTS_VOICE_IDS)
-    for voice in response.voices:
-        assert podcast_tool._XAI_TTS_VOICE_LABELS[voice.id] == f"{voice.label} - {voice.description}"
+    assert [(voice.id, voice.label, voice.description) for voice in response.voices] == [
+        (voice.id, voice.label, voice.description) for voice in podcast_audio.XAI_TTS_VOICES
+    ]
 
 
 @pytest.mark.asyncio
@@ -76,7 +76,7 @@ async def test_preview_returns_audio_and_caches(monkeypatch: pytest.MonkeyPatch)
 
     first = await voice_catalog.preview_podcast_voice(voice_id="ara", current_user=_test_user())
     assert isinstance(first, Response)
-    assert first.media_type == podcast_tool._MP3_CONTENT_TYPE
+    assert first.media_type == podcast_audio.MP3_CONTENT_TYPE
     assert first.body == b"preview-mp3"
 
     second = await voice_catalog.preview_podcast_voice(voice_id="ara", current_user=_test_user())
@@ -85,7 +85,7 @@ async def test_preview_returns_audio_and_caches(monkeypatch: pytest.MonkeyPatch)
     synthesize.assert_awaited_once()
     assert synthesize.await_args.kwargs["voice_id"] == "ara"
     assert synthesize.await_args.kwargs["text"] == "Hi, I'm Ara. This is how I'll sound on your podcast."
-    assert synthesize.await_args.kwargs["language"] == podcast_tool._DEFAULT_LANGUAGE
+    assert synthesize.await_args.kwargs["language"] == podcast_audio.DEFAULT_LANGUAGE
     assert synthesize.await_args.kwargs["execution_plan"] is execution_plan
 
 
@@ -101,7 +101,7 @@ async def test_preview_maps_xai_tool_error_to_status(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(
         xai_tts_service,
         "synthesize_xai_tts_segment",
-        AsyncMock(side_effect=ToolError("xAI TTS request failed with status 500.", tool_name="create_podcast_episode")),
+        AsyncMock(side_effect=ToolError("xAI TTS request failed with status 500.", tool_name="podcast_episode")),
     )
 
     with pytest.raises(HTTPException) as exc_info:
@@ -109,4 +109,4 @@ async def test_preview_maps_xai_tool_error_to_status(monkeypatch: pytest.MonkeyP
 
     assert exc_info.value.status_code == 502
     assert "xAI TTS request failed" in str(exc_info.value.detail)
-    assert ("eve", podcast_tool._DEFAULT_LANGUAGE) not in voice_catalog._preview_cache
+    assert ("eve", podcast_audio.DEFAULT_LANGUAGE) not in voice_catalog._preview_cache

@@ -330,8 +330,7 @@ selection for restoration. Explicit incomplete run scopes and missing active-goa
 The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body.
 
 A tool declares the skills that teach it with `@tool(required_skills=(...))`, and such a tool also depends on
-`load_skill`. Selecting `create_podcast_episode` or `planning` includes `podcast-production` or `planning`,
-respectively, plus
+`load_skill`. Selecting `planning` includes the `planning` playbook plus
 transitive skill companions. The skills API reports these as included by the owning tool rather than saving
 extra selections. Their `load_skill` capability and the playbooks’ declared tools converge with the
 owning tool. Selecting the skill instead supplies its declared tools through the existing assignment
@@ -435,7 +434,7 @@ independent attachment policies. New source tools need an explicit disposition b
 | Saved memory | `save_memory`, `forget_memory`, `recall_memory` | Optional, respecting saved-memory settings and ownership. |
 | Wiki | `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Optional; existence of wiki content does not grant write operations. |
 | Research/web | `search_web`, `get_url_context` | Optional; no automatic network capability from an input URL. |
-| Creation/models | `create_podcast_episode`, `generate_image`, `model_council` | Optional, retaining artifact and delegation contracts. |
+| Creation/models | `generate_image`, `model_council` | Optional, retaining artifact and delegation contracts. |
 | Data analysis | `python_analysis`, `python_stats`, `forecast_timeseries` | Optional; `python_analysis` and `python_stats` code runs on Pyodide in the Deno sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
 | General utilities | `calculator`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
 

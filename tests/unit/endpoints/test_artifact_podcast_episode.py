@@ -120,13 +120,13 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
     )
     execution_plan = object()
     monkeypatch.setattr(
-        podcast_actions.podcast_tool,
-        "_resolve_xai_tts_execution_plan",
+        podcast_actions.podcast_audio,
+        "resolve_xai_tts_execution_plan",
         AsyncMock(return_value=execution_plan),
     )
-    monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
-    monkeypatch.setattr(podcast_actions.podcast_tool, "_stitch_mp3_segments", lambda _chunks: (b"mp3", 18.5))
-    monkeypatch.setattr(podcast_actions, "ingest_bytes", ingest_bytes)
+    monkeypatch.setattr(podcast_actions.podcast_audio, "synthesize_segments", synthesize_segments)
+    monkeypatch.setattr(podcast_actions.podcast_audio, "stitch_mp3_segments", lambda _chunks: (b"mp3", 18.5))
+    monkeypatch.setattr(podcast_actions.podcast_audio, "ingest_bytes", ingest_bytes)
 
     response = await podcast_actions.regenerate_podcast_episode_audio(
         artifact_id=artifact.id,
@@ -223,7 +223,7 @@ async def test_regenerate_podcast_episode_audio_rejects_whitespace_padded_voice(
     artifact = _artifact()
     synthesize_segments = AsyncMock()
     monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
-    monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
+    monkeypatch.setattr(podcast_actions.podcast_audio, "synthesize_segments", synthesize_segments)
 
     with pytest.raises(HTTPException) as exc_info:
         await podcast_actions.regenerate_podcast_episode_audio(
@@ -243,7 +243,7 @@ async def test_regenerate_podcast_episode_audio_rejects_whitespace_padded_langua
     artifact = _artifact()
     synthesize_segments = AsyncMock()
     monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
-    monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
+    monkeypatch.setattr(podcast_actions.podcast_audio, "synthesize_segments", synthesize_segments)
 
     with pytest.raises(HTTPException) as exc_info:
         await podcast_actions.regenerate_podcast_episode_audio(
@@ -275,7 +275,7 @@ async def test_regenerate_podcast_episode_audio_rejects_non_exact_transcript_spe
     )
     synthesize_segments = AsyncMock()
     monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
-    monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
+    monkeypatch.setattr(podcast_actions.podcast_audio, "synthesize_segments", synthesize_segments)
 
     with pytest.raises(HTTPException) as exc_info:
         await podcast_actions.regenerate_podcast_episode_audio(

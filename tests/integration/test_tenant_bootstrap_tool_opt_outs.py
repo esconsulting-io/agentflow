@@ -1,7 +1,7 @@
 """Tenant bootstrap makes available a tool that a bundled capability requires.
 
 A tool can be unavailable in a workspace when a release adds a requirement on it
-(``create_podcast_episode`` under MainAgent's ``podcast-production`` skill). The
+(``load_skill`` under MainAgent's bundled ``podcast-production`` skill). The
 requirement sync would then fail every deploy's catalog sync for that tenant.
 Bootstrap makes the tool available because the capability requires it; targeted
 writes keep refusing to compose a selection on an unavailable tool.
@@ -27,7 +27,7 @@ pytestmark = [
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
-TOOL = "create_podcast_episode"
+TOOL = "load_skill"
 
 
 async def _tool_row(db) -> sa.Row:
@@ -79,4 +79,4 @@ async def test_bootstrap_makes_available_an_unavailable_tool_a_bundled_skill_req
             )
         ).one()
     assert grant.is_active is True
-    assert "Skill: podcast-production" in grant.config["_required_by"]
+    assert "Skills" in grant.config["_required_by"]

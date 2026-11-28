@@ -20,7 +20,7 @@ from framework.attachments import save_attachment_metadata
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -89,6 +89,73 @@ def _forbid_s3_download(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(s3_service_module, "get_s3_service", lambda tenant: _UnexpectedS3())  # noqa: ARG005
 
 
+async def _save_audio_attachment(conversation_id: str, file_id: str) -> None:
+    await save_attachment_metadata(
+        {
+            "file_id": file_id,
+            "original_name": "episode.mp3",
+            "file_type": "audio",
+            "file_size": 1024,
+            "conversation_id": conversation_id,
+            "agent_id": "universal",
+            "uploaded_by_user_id": UPLOADER_ID,
+            "estimated_tokens": 0,
+            "summary": "",
+            "s3_key": f"tenant/{TENANT}/{file_id}.mp3",
+            "file_path": f"tenant/{TENANT}/{file_id}.mp3",
+        },
+        tenant=TENANT,
+    )
+
+
+async def _stored_episode(conversation_id: str, file_id: str):
+    """A podcast row in the shape stored before episodes were authored: no hosts, script or language."""
+    return await ArtifactService.create_artifact(
+        conversation_id=conversation_id,
+        artifact_type="podcast_episode",
+        created_by_part_id="part_podcast",
+        content={"title": "Episode 1", "audio_file_id": file_id, "audio_filename": "episode.mp3"},
+        state={"stream_status": "complete"},
+        validate_content=False,
+    )
+
+
+async def test_stored_episode_from_before_authoring_still_loads_and_downloads(
+    viewer_client,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from framework.services import s3_service as s3_service_module
+
+    class _Storage:
+        async def download_file(self, s3_key: str, return_content: bool = True):  # noqa: ARG002
+            return b"stored-mp3"
+
+    monkeypatch.setattr(s3_service_module, "get_s3_service", lambda tenant: _Storage())  # noqa: ARG005
+    file_id = str(uuid.uuid4())
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=canonical_test_user_id(VIEWER_ID), title="stored podcast"
+    )
+    try:
+        await _save_audio_attachment(conversation.id, file_id)
+        artifact = await _stored_episode(conversation.id, file_id)
+
+        async with viewer_client as client:
+            loaded = await client.get(f"/api/v1/artifacts/{artifact.id}")
+            assert loaded.status_code == 200, loaded.text
+            assert loaded.json()["content"] == {
+                "title": "Episode 1",
+                "audio_file_id": file_id,
+                "audio_filename": "episode.mp3",
+            }
+            downloaded = await client.get(
+                f"/api/v1/attachments/{file_id}/download", params={"artifact_id": artifact.id}
+            )
+            assert downloaded.status_code == 200, downloaded.text
+            assert downloaded.content == b"stored-mp3"
+    finally:
+        await ConversationService.delete_conversation(conversation.id)
+
+
 async def test_orphaned_attachment_is_not_authorized_by_editable_artifact_reference(
     viewer_client,
     monkeypatch: pytest.MonkeyPatch,
@@ -105,33 +172,9 @@ async def test_orphaned_attachment_is_not_authorized_by_editable_artifact_refere
     conversation_id = conversation.id
 
     try:
-        await save_attachment_metadata(
-            {
-                "file_id": file_id,
-                "original_name": "episode.mp3",
-                "file_type": "audio",
-                "file_size": 1024,
-                "conversation_id": conversation_id,
-                "agent_id": "universal",
-                "uploaded_by_user_id": UPLOADER_ID,
-                "estimated_tokens": 0,
-                "summary": "",
-                "s3_key": f"tenant/{TENANT}/{file_id}.mp3",
-                "file_path": f"tenant/{TENANT}/{file_id}.mp3",
-            },
-            tenant=TENANT,
-        )
+        await _save_audio_attachment(conversation_id, file_id)
 
-        artifact = await ArtifactService.create_artifact(
-            conversation_id=conversation_id,
-            artifact_type="podcast_episode",
-            created_by_part_id="part_podcast",
-            content={
-                "title": "Episode 1",
-                "audio_file_id": file_id,
-                "audio_filename": "episode.mp3",
-            },
-        )
+        artifact = await _stored_episode(conversation_id, file_id)
 
         # Orphan the attachment — the row remains but loses its conversation link.
         await _null_attachment_conversation(file_id)

@@ -28,7 +28,7 @@ only when the source agent is entitled to them.
 | `draft_plan` | Planning skill, `planning`, `update_plan`. Included by Planning tool or skill. Tool-produced. |
 | `html_canvas` | HTML canvas skill, its template companion, creator, skill and spec loaders. Included by creator or skill. |
 | `motion_html_canvas` | Motion canvas skill, its template companion, creator, skill and spec loaders. Included by creator or skill. |
-| `podcast_episode` | Podcast production skill and creator. Included by creator or skill. Tool-produced. |
+| `podcast_episode` | Podcast production skill and spec loader. Included by the skill. Authored inline; the server records its audio after it is saved. |
 | `model_council` | Model Council tool; selecting the tool includes its output. Tool-produced. |
 | `draft_skill` | Skill authoring skill and loaders; included by its authoring skill. Admin-only. |
 | `draft_tool` | Tool authoring skill and loaders; included by its authoring skill. Admin-only. |
