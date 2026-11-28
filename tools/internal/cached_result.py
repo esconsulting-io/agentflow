@@ -25,6 +25,7 @@ from framework.citations.handles import citation_handle_ordinal
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.database.base import ConversationPartData
+from framework.database.connection import get_async_session, resolved_tenant_name
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -193,7 +194,6 @@ async def _require_execution_result_access(part: Any, runtime: ToolRuntimeContex
         async_job_id,
     )
     from framework.database._grants_mixin import _GrantsMixin
-    from framework.database.connection import get_async_session, resolved_tenant_name
     from framework.database.migration_models import BatchJob, Conversation, ConversationPart
     from framework.execution.runtime_partition import current_runtime_scope_partition
     from framework.services.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
@@ -349,7 +349,6 @@ async def read_cached_tool_result(conversation_id: str, cache_id: str) -> Cached
             "cache_id with cr_ prefix must match cr_<12 lowercase hex characters>.", tool_name="get_cached_result"
         )
     from framework.context.tool_context import get_tenant_id
-    from framework.database.connection import resolved_tenant_name
 
     if get_tenant_id() != resolved_tenant_name():
         return None

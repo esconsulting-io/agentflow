@@ -66,9 +66,10 @@ def install_root_checkpoint_boundary(
         store[kwargs["conversation_id"]] = checkpoint
         return "checkpoint_written"
 
-    monkeypatch.setattr("framework.database.connection.get_async_session", _session)
+    monkeypatch.setattr("framework.agents.conversation_memory.get_async_session", _session)
     monkeypatch.setattr("framework.services.response_write_fences.capture_current_writer_in_session", _capture)
     if mock_agent_writer_fence:
+        monkeypatch.setattr("framework.agents.agent.get_async_session", _session)
 
         async def _capture_fence(*_args, **_kwargs):  # noqa: ANN002, ANN003
             return None

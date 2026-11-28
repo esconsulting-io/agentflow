@@ -92,6 +92,13 @@ repos:
         pass_filenames: false
         types: [python]
 
+      - id: check-database-test-boundaries
+        name: Keep database test doubles in their consumers
+        entry: python scripts/check_database_test_boundaries.py
+        language: python
+        pass_filenames: false
+        files: ^(tests/.*\.py|scripts/check_database_test_boundaries\.py)$
+
       - id: check-migration-conflicts
         name: Check for database migration conflicts
         entry: bash

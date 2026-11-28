@@ -2579,8 +2579,8 @@ def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_t
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_responses_by_cache_id", _responses_by_cache_id
     )
-    monkeypatch.setattr("framework.database.connection.get_async_session", _session)
-    monkeypatch.setattr("framework.database.connection.resolved_tenant_name", lambda: "cache-tenant")
+    monkeypatch.setattr("tools.internal.cached_result.get_async_session", _session)
+    monkeypatch.setattr("tools.internal.cached_result.resolved_tenant_name", lambda: "cache-tenant")
 
 
 @pytest.mark.asyncio

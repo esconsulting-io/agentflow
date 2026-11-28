@@ -21,7 +21,7 @@ def nonpersistent_agent_admission() -> Iterator[None]:
             new=lambda **_kwargs: nullcontext(),
         ),
         patch(
-            "framework.database.connection.get_async_session",
+            "framework.agents.agent.get_async_session",
             new=lambda: nullcontext(_NoPersistenceSession()),
         ),
         patch(

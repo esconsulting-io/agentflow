@@ -31,6 +31,7 @@ from config.settings import (
 from framework.agents.message_seq import message_seq
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
+from framework.database.connection import get_async_session
 from framework.llm.litellm_service import _litellm_token_counter, _preserve_reasoning_content_for_dispatch
 from framework.llm.model_registry import get_model_context_window, model_max_output_tokens
 from framework.llm.reasoning import background_reasoning_for_model
@@ -1142,7 +1143,6 @@ class ConversationMemoryManager:
         if can_persist and checkpoint_scope_key is None and current_root_turn() is not None:
             from sqlalchemy import text
 
-            from framework.database.connection import get_async_session
             from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 
             async with get_async_session() as session:

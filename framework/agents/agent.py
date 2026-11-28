@@ -98,7 +98,7 @@ from framework.context.tool_context import (
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ArtifactData, ConversationPartData
-from framework.database.connection import get_database
+from framework.database.connection import get_async_session, get_database
 from framework.evals.reference import eval_environment_now
 from framework.execution.background_turn_priority import yield_to_foreground
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState
@@ -1155,7 +1155,6 @@ class Agent(PromptMixin, Executable):
                 terminal_events = []
                 observed_outcome = []
                 if conversation_id is not None:
-                    from framework.database.connection import get_async_session
                     from framework.services.response_write_fences import fence_generated_writer_in_session
 
                     with bound_to_response_root():
