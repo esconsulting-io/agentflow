@@ -25,7 +25,10 @@ from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+
+pytestmark = pytest.mark.usefixtures("no_prompt_block_sources")
 
 
 @pytest.fixture(autouse=True)

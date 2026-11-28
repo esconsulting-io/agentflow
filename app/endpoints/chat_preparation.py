@@ -37,8 +37,10 @@ from framework.context.entity_resolvers import (
     resolve_entities,
 )
 from framework.context.tool_context import (
+    bind_goal_mode_active,
     ensure_request_cache,
     get_knowledge_base_scope,
+    get_tools,
     resolve_interactive_client,
     set_agent_id,
     set_agent_name,
@@ -60,8 +62,13 @@ from framework.database.connection import get_database
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.evals.reference import eval_environment_now, eval_environment_timezone
 from framework.execution.attachments import attached_document, build_user_content
-from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.request_preparation import (
+    _build_request_context,
+    _fetch_user_profile,
+    _load_prompt_configs,
+    render_local_date_context,
+)
+from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
 from framework.goals.turn_context import (
@@ -82,7 +89,8 @@ from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
 from framework.models.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
-from framework.prompts.block_registry import prompt_block_registry
+from framework.personalization import response_preferences_override_block
+from framework.prompts.block_registry import CONTEXT_BLOCKS_TIMEOUT_SECONDS, prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
@@ -110,6 +118,11 @@ from framework.prompts.user_templates import (
 from framework.services import agent_chat_runtime
 from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
+from framework.services.conversation_system_prompts import (
+    load_conversation_system_prompt,
+    request_scope_digest,
+    system_prompt_scope,
+)
 from framework.services.failed_turn_retry import admit_failed_turn_retry
 from framework.services.goal_service import GoalService
 from framework.services.settings_service import get_settings_service
@@ -130,7 +143,7 @@ _GATHER_TIMEOUT_CONTEXT_REFS = 8.0
 _GATHER_TIMEOUT_KB_SEARCH = 10.0
 
 
-_GATHER_TIMEOUT_CONTEXT_BLOCKS = 8.0
+_GATHER_TIMEOUT_CONTEXT_BLOCKS = CONTEXT_BLOCKS_TIMEOUT_SECONDS
 _SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY = 5
 
 
@@ -374,9 +387,15 @@ async def _build_prompt_block_sources_for_agent(
     db_prompt_blocks: list[PromptBlockDefinition] | None = None,
     eval_environment: str | None = None,
     is_evaluation: bool = False,
-    exclude_names: tuple[str, ...] = (),
     user_timezone: str | None = None,
+    renders_system_prompt: bool = False,
 ) -> tuple[Any, list[PromptBlockDefinition]]:
+    """Build the agent's registered dynamic prompt blocks for one request.
+
+    A request that renders the conversation's system prompt (``renders_system_prompt``) builds every block and
+    fails on any block failure or timeout, because its system prompt is stored for the whole conversation. Any
+    other chat request builds only user-placed blocks, and their failures degrade with a model warning.
+    """
     if getattr(agent, "_db_agent_id", None):
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
@@ -391,18 +410,26 @@ async def _build_prompt_block_sources_for_agent(
         if db_prompt_blocks is not None
         else []
     )
+    build_kwargs: dict[str, Any] = {
+        "registry": prompt_block_registry,
+        "preload_only": preload_only,
+        "prompt_config": prompt_config if isinstance(prompt_config, dict) else None,
+        "role": agent.role,
+        "owner_agent_id": getattr(agent, "_db_agent_id", None),
+        "user_timezone": user_timezone,
+        "message": None if preload_only or renders_system_prompt else "user",
+        "raise_on_error": renders_system_prompt,
+    }
+    if db_prompt_blocks is not None:
+        build_kwargs["db_prompt_blocks"] = db_prompt_blocks
+    if renders_system_prompt:
+        with eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation):
+            return await _with_required_timeout(
+                build_registered_prompt_blocks(agent.name, **build_kwargs),
+                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+                label,
+            )
     try:
-        build_kwargs: dict[str, Any] = {
-            "registry": prompt_block_registry,
-            "preload_only": preload_only,
-            "prompt_config": prompt_config if isinstance(prompt_config, dict) else None,
-            "role": agent.role,
-            "owner_agent_id": getattr(agent, "_db_agent_id", None),
-            "exclude_names": exclude_names,
-            "user_timezone": user_timezone,
-        }
-        if db_prompt_blocks is not None:
-            build_kwargs["db_prompt_blocks"] = db_prompt_blocks
         with eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation):
             return await _with_timeout(
                 build_registered_prompt_blocks(agent.name, **build_kwargs),
@@ -412,7 +439,7 @@ async def _build_prompt_block_sources_for_agent(
             )
     except (PromptBlockRowsLoadError, PromptBlockContractError):
         raise
-    except Exception as exc:  # noqa: BLE001 - non-contract block build failures can degrade with a model warning
+    except Exception as exc:  # noqa: BLE001 - user-placed block failures degrade with a model warning
         logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {exc}")
         return None, fallback_db_prompt_blocks
 
@@ -1885,14 +1912,43 @@ async def _prepare_agent_chat_run(
         _load_prompt_configs(None if is_evaluation else current_user.user_id),
     )
 
+    async def _load_stored_system_prompt() -> tuple[str, StoredSystemPrompt | None]:
+        """The root scope's request digest and stored prompt; the digest needs this turn's goal state."""
+        goal_mode_active = (await active_goal_task).snapshot is not None
+        request_scope = request_scope_digest(
+            knowledge_bases=request.knowledge_bases,
+            skills=request.skills,
+            artifacts=request.artifacts,
+            bound_tools=get_tools(),
+            retrieval_mode=request.retrieval_mode,
+            goal_mode_active=goal_mode_active,
+            system_prompt_blocks=[
+                block.model_dump(mode="json") for block in request.prompt_blocks or [] if block.message == "system"
+            ],
+        )
+        stored = await load_conversation_system_prompt(
+            conversation_id,
+            system_prompt_scope(agent, delegated=False, user_id=current_user.user_id, request_scope=request_scope),
+        )
+        return request_scope, stored
+
+    stored_system_prompt_task = create_preparation_task("stored_system_prompt", _load_stored_system_prompt())
+
     async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[PromptBlockDefinition]]:
         loaded_prompt_configs, loaded_db_prompt_blocks = await asyncio.gather(
             prompt_configs_task, all_db_prompt_blocks_task
         )
-        # Artifact-gated blocks (available_skills, available_artifacts) read this run's
-        # artifact types from the context; bind them here, in the task that builds the blocks.
+        # Goal mode adds the goal skill and its dependencies to the catalog blocks, and artifact-gated blocks
+        # (available_skills, available_artifacts) read this run's resource composition; bind both here, in the
+        # task that builds the blocks, from the same goal read the system-prompt scope uses.
+        goal_mode_active = (await active_goal_task).snapshot is not None
+        bind_goal_mode_active(goal_mode_active)
         await agent.bind_runtime_artifact_types(
-            RuntimeContext(artifacts=request.artifacts, memory_enabled=user_settings["capabilities"]["memoryEnabled"])
+            RuntimeContext(
+                artifacts=request.artifacts,
+                goal_mode_active=goal_mode_active,
+                memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+            )
         )
         return await _build_prompt_block_sources_for_agent(
             agent,
@@ -1903,11 +1959,7 @@ async def _prepare_agent_chat_run(
             eval_environment=eval_environment,
             is_evaluation=is_evaluation,
             user_timezone=user_timezone,
-            # An explicit Bedrock chat can load memory once, at dispatch. Keep
-            # the initial snapshot for paths that can resume a provider chain.
-            exclude_names=("user_memory",)
-            if gather_label == "chat" and request.model and request.model.startswith("bedrock/")
-            else (),
+            renders_system_prompt=(await stored_system_prompt_task)[1] is None,
         )
 
     prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())
@@ -1918,7 +1970,7 @@ async def _prepare_agent_chat_run(
         prompt_blocks_task,
         seq_reservation_task,
     ]
-    gathered = await _gather_or_cancel([*fixed_tasks, *handle_read_tasks])
+    gathered = await _gather_or_cancel([*fixed_tasks, *handle_read_tasks, stored_system_prompt_task])
     (
         conv_history_result,
         file_contents,
@@ -2075,6 +2127,8 @@ async def _prepare_agent_chat_run(
     request_context.history_windowed = history_windowed
     request_context.eval_environment = eval_environment
     request_context.eval_tool_mocks = [] if eval_tool_mocks is None else eval_tool_mocks
+    if user_timezone and (local_date := render_local_date_context(user_timezone, eval_environment=eval_environment)):
+        request_context.add_runtime_prompt_block("local_date", local_date)
     if eval_environment is not None:
         from framework.evals.reference import eval_environment_guidance
 
@@ -2088,6 +2142,13 @@ async def _prepare_agent_chat_run(
     }
     if response_preference_overrides:
         request_context.set_agent_response_preferences(response_preference_overrides)
+        if override_block := response_preferences_override_block(
+            voice=agent.config.voice,
+            style=agent.config.style,
+            verbosity=agent.config.verbosity,
+            overrides=request_context.agent_response_preferences,
+        ):
+            request_context.add_runtime_prompt_block("response_preferences_override", override_block)
     request_context.set_memory_policy(memory_policy)
     if archival_recall_matches:
         request_context.set_archival_recall_items(build_archival_recall_items(archival_recall_matches))
@@ -2157,6 +2218,8 @@ async def _prepare_agent_chat_run(
     if prepared_active_goal.duration_ms is not None:
         preparation_timings_ms["active_goal"] = prepared_active_goal.duration_ms
     active_goal_snapshot = prepared_active_goal.snapshot
+    if active_goal_snapshot is not None:
+        add_goal_prompt_blocks(request_context, snapshot=active_goal_snapshot)
     request_context.goal_mode_active = active_goal_snapshot is not None
     persisted_turn_input = _build_persisted_turn_input(
         agent_input,
@@ -2168,6 +2231,10 @@ async def _prepare_agent_chat_run(
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
     request_context.set_db_prompt_block_rows(all_db_prompt_blocks)
     request_context.set_context_snapshots(build_context_snapshot_map(agent, request_agent_id, context_blocks_snapshot))
+    request_context.system_prompt_request_scope, request_context.stored_system_prompt = (
+        stored_system_prompt_task.result()
+    )
+    request_context.stores_system_prompt = True
 
     step_start = time.perf_counter()
     if admitted_input is None:

@@ -30,9 +30,10 @@ from framework.services.artifact_service import ArtifactPresentationContractErro
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
 from framework.streaming.event_collection import collect_events_to_json
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_prompt_block_sources")]
 
 
 @pytest.fixture(autouse=True)
@@ -807,55 +808,6 @@ async def test_mid_stream_checkpoints_honor_the_configured_interval(monkeypatch)
             last_checkpoint = delta_time
     assert expected, "the drip must span more than one interval or this test proves nothing"
     assert mid_stream_times == expected
-
-
-@pytest.mark.asyncio
-async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkeypatch):
-    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
-    context = ExecutionContext(
-        call_id="call_1",
-        root_call_id="call_1",
-        conversation_id="conv_1",
-        message_id="message_1",
-    )
-    request_context = RuntimeContext(
-        memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()
-    )
-    original_messages = [{"role": "system", "content": "old prompt"}]
-    refreshed_messages = [{"role": "system", "content": "current prompt"}]
-    refresh = AsyncMock(return_value=refreshed_messages)
-    captured: dict[str, object] = {}
-
-    async def fake_chat(**kwargs):
-        captured["system_messages"] = kwargs["system_messages"]
-        yield None, _terminal_payload(final_response="done")
-
-    monkeypatch.setattr(agent, "_refresh_user_memory_for_model_call", refresh)
-    monkeypatch.setattr(agent, "chat", fake_chat)
-
-    events = []
-    async for event, _result in agent._process_chat_turn(
-        context,
-        request_context=request_context,
-        system_messages=original_messages,
-        durable_stream=False,
-    ):
-        if event is not None:
-            events.append(event)
-
-    refresh_events = [
-        event
-        for event in events
-        if event.metadata is not None and event.metadata.additional_data.get("phase_name") == "refresh_user_memory"
-    ]
-    assert [event.type for event in refresh_events] == [EventType.START, EventType.END]
-
-    assert captured["system_messages"] is refreshed_messages
-    refresh.assert_awaited_once_with(
-        request_context=request_context,
-        system_messages=original_messages,
-        response_chain=None,
-    )
 
 
 @pytest.mark.asyncio

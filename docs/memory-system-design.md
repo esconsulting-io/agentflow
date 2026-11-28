@@ -273,13 +273,14 @@ to reuse that prompt indefinitely.
 - Conversation metadata is no longer consulted for memory rendering, and chat
   preparation persists only the unrelated task-count snapshot.
 - The `user_memory_delta` block and automatic memory re-pinning path are gone.
-- Immediately before each model call, including tool-loop follow-ups, the
-  runtime re-renders `user_memory`; changed content replaces the previous
-  block, while an empty result removes it.
-- A refresh failure fails closed for memory: it omits the memory block for that
-  model call, emits a warning, and lets the next call retry.
-- Focused tests cover replacement, deletion, refresh failure, current-row
-  rendering despite old conversation metadata, and task-only snapshot storage.
+- `user_memory` is read once per conversation agent scope, when that scope's
+  system prompt is first rendered; the rendered system prompt is stored
+  (`conversation_system_prompts`) and every later request in the conversation
+  sends it unchanged. Memory written during the conversation reaches the model
+  through its own memory tool calls and results; memory changed elsewhere is
+  read by the next conversation.
+- A memory read failure at that first render fails the request; a prompt
+  without its configured memory is never stored.
 
 The request-snapshot path now covers root and delegated calls and records the
 provider request before provider output can advance the conversation. The

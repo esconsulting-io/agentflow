@@ -13,6 +13,7 @@ from framework.database.base import PromptBlockDefinition
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
 from framework.models.memory_policy import MemoryPolicy
 from framework.vision.slide_context import AutomaticSlideContext
 
@@ -24,9 +25,46 @@ class AgentInvocationMode(StrEnum):
     DELEGATED = "delegated"
 
 
+@dataclass(frozen=True)
+class StoredSystemPrompt:
+    """The system message an agent scope of a conversation stored on its first request."""
+
+    content: str
+    cache_breakpoint_offsets: tuple[int, ...]
+    # Names of the runtime prompt blocks rendered into ``content``.
+    block_names: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.content, str):
+            raise ValueError("A stored system prompt must have string content")
+        offsets = tuple(self.cache_breakpoint_offsets)
+        if any(type(offset) is not int or not 0 < offset < len(self.content) for offset in offsets):
+            raise ValueError("A stored system prompt's cache breakpoint offsets must lie inside its content")
+        object.__setattr__(self, "cache_breakpoint_offsets", offsets)
+        object.__setattr__(
+            self, "block_names", tuple(_exact_string_list_or_empty(list(self.block_names), "block_names"))
+        )
+
+    @classmethod
+    def from_system_message(cls, message: Mapping[str, Any], *, block_names: list[str]) -> StoredSystemPrompt:
+        offsets = message.get(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY)
+        return cls(
+            content=message["content"],
+            cache_breakpoint_offsets=() if offsets is None else (offsets,) if isinstance(offsets, int) else offsets,
+            block_names=tuple(block_names),
+        )
+
+    def system_message(self) -> dict[str, Any]:
+        message: dict[str, Any] = {"role": MessageRole.SYSTEM, "content": self.content}
+        if self.cache_breakpoint_offsets:
+            offsets = self.cache_breakpoint_offsets
+            message[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] = offsets[0] if len(offsets) == 1 else offsets
+        return message
+
+
 # Fields of removed capabilities that async jobs queued before the removal may still carry; they are discarded so
 # those jobs stay runnable.
-RETIRED_RUNTIME_CONTEXT_FIELDS = frozenset({"approval_response_channel", "browser_location"})
+RETIRED_RUNTIME_CONTEXT_FIELDS = frozenset({"approval_response_channel", "browser_location", "stored_system_prompt"})
 
 
 @dataclass
@@ -95,6 +133,14 @@ class RuntimeContext:
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
     budget_context: BudgetContext | None = None
     slide_context: AutomaticSlideContext | None = None
+    # The conversation scope's stored system prompt, loaded before prompt blocks are built. ``None`` means this
+    # request renders the scope's system prompt, so its system-placed blocks are built and must not fail silently.
+    stored_system_prompt: StoredSystemPrompt | None = None
+    # True when this context carries the acting user's full identity and configuration (chat preparation). Only such
+    # a context may store a conversation scope's first rendered system prompt; any other run renders it for itself.
+    stores_system_prompt: bool = False
+    # ``request_scope_digest`` of the chat request this run serves; part of every stored-prompt scope key it uses.
+    system_prompt_request_scope: str | None = None
 
     def __post_init__(self) -> None:
         self.user_company = _optional_string(self.user_company, "user_company")
@@ -166,6 +212,12 @@ class RuntimeContext:
         self.budget_context = _optional_budget_context(self.budget_context)
         if self.slide_context is not None:
             self.slide_context = AutomaticSlideContext.model_validate(self.slide_context)
+        self.stores_system_prompt = _bool_or_default(self.stores_system_prompt, "stores_system_prompt", default=False)
+        self.system_prompt_request_scope = _optional_string(
+            self.system_prompt_request_scope, "system_prompt_request_scope"
+        )
+        if self.stored_system_prompt is not None and not isinstance(self.stored_system_prompt, StoredSystemPrompt):
+            raise ValueError("Runtime context field 'stored_system_prompt' must be a StoredSystemPrompt")
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any] | None) -> RuntimeContext:
@@ -189,7 +241,10 @@ class RuntimeContext:
         return cls(**raw_payload)
 
     def copy(self) -> RuntimeContext:
-        return RuntimeContext.from_payload(self.to_payload())
+        copied = RuntimeContext.from_payload(self.to_payload())
+        # The stored prompt is not part of the async-job payload: a queued run reads it again by its scope key.
+        copied.stored_system_prompt = self.stored_system_prompt
+        return copied
 
     def require_memory_policy(self) -> MemoryPolicy:
         if self.memory_policy is None:
@@ -250,6 +305,9 @@ class RuntimeContext:
             payload["goal_mode_active"] = True
         if context.slide_context is not None:
             payload["slide_context"] = context.slide_context.model_dump()
+        if context.stores_system_prompt:
+            payload["stores_system_prompt"] = True
+        _set_optional(payload, "system_prompt_request_scope", context.system_prompt_request_scope)
         if context.goal_unattended:
             payload["goal_unattended"] = True
         if context.goal_autonomy is not None:
@@ -353,10 +411,7 @@ class RuntimeContext:
 
     def strip_prepared_prompt_state(self) -> None:
         """Remove agent-prepared prompt state before reusing context for another agent."""
-        # ``user_memory`` can be added by a live refresh after initial prompt
-        # preparation, so it is not necessarily present in the prepared-name
-        # ledger. It is always parent-private and must not leak to a child.
-        prepared = set(self.prepared_runtime_prompt_block_names) | {"user_memory"}
+        prepared = set(self.prepared_runtime_prompt_block_names)
         if prepared:
             self.replace_runtime_prompt_blocks(
                 {name: content for name, content in self.runtime_prompt_blocks.items() if name not in prepared}
@@ -391,6 +446,15 @@ class RuntimeContext:
             }
         )
         child.background_task_id = None
+        child.stored_system_prompt = None
+        # The parent's turn-only blocks describe the parent's turn; a child renders its own override block.
+        child.replace_runtime_prompt_blocks(
+            {
+                name: content
+                for name, content in child.runtime_prompt_blocks.items()
+                if name not in {"local_date", "response_preferences_override"}
+            }
+        )
         # User profile context belongs to the directly invoked agent. A parent
         # must explicitly include any relevant user facts in its delegation
         # payload; delegated children must not inherit ambient personalization.

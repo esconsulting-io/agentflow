@@ -121,7 +121,7 @@ async def test_a_stored_scope_over_the_budget_still_loads_and_only_new_growth_is
             },
         )
     )
-    assert shrunk == f"Memory saved. id={ids[0]}"
+    assert shrunk == f"Memory saved. id={ids[0]}\nContent: Fact 0: short"
 
 
 async def test_deleting_removes_the_row_and_its_embedding(tenant: Tenant) -> None:

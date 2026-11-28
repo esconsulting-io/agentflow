@@ -21,9 +21,10 @@ from framework.llm.response_formats import strict_json_schema
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel, TenantModelPolicy
 from framework.tools.tool import Tool
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_prompt_block_sources")]
 
 
 class _RecordingLLMService(MockLLMService):

@@ -101,12 +101,8 @@ async def test_paused_goal_summary_does_not_prepare_agent_active_context(
 async def test_active_goal_turn_adds_no_state_block_and_reads_no_goal_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Goal mode contributes nothing to the request-scoped runtime blocks.
-
-    Durable goal state reaches the model as persisted ``<goal_transition>``
-    events, so a goal turn renders no live goal state at all: it reconciles the
-    events and attaches the static guidance.
-    """
+    """A goal turn renders no live goal state: it reconciles the ``<goal_transition>`` events and attaches the
+    static guidance to the turn's persisted user-turn context."""
     request_context = RuntimeContext(
         memory_enabled=True, runtime_prompt_blocks={"page": "<page_context>Account</page_context>"}
     )
@@ -132,12 +128,14 @@ async def test_active_goal_turn_adds_no_state_block_and_reads_no_goal_state(
     get_marker.assert_not_awaited()
     assert request_context.goal_mode_active is True
     assert "active_goal" not in request_context.runtime_prompt_blocks
-    assert extract_persisted_runtime_user_context_blocks(request_context) == ["<page_context>Account</page_context>"]
-    # The static guidance is a session-region system block, not a user-turn
-    # reminder: a reminder is dropped by the next rebuild of the same turn.
-    assert request_context.runtime_prompt_blocks[GOAL_MODE_PROMPT_BLOCK_NAME].startswith(
-        f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>"
-    )
+    # The static guidance rides the turn's persisted user-turn context, not a reminder: a reminder is dropped by
+    # the next rebuild of the same turn.
+    guidance = request_context.runtime_prompt_blocks[GOAL_MODE_PROMPT_BLOCK_NAME]
+    assert guidance.startswith(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>")
+    assert extract_persisted_runtime_user_context_blocks(request_context) == [
+        "<page_context>Account</page_context>",
+        guidance,
+    ]
     assert request_context.user_prompt_reminder_blocks == []
 
 

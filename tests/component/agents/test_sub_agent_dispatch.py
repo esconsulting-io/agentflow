@@ -1235,7 +1235,7 @@ async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_c
             request_context=RuntimeContext(
                 memory_enabled=True,
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
-                context_snapshots={delegator.name: None},
+                context_snapshots={delegator.name: {}},
             ),
         )
     ]

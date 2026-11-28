@@ -21,7 +21,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.outbound_actions import GOAL_AUTONOMY_METADATA_KEY
-from framework.goals.turn_context import add_goal_prompt_blocks
+from framework.goals.turn_context import add_goal_prompt_blocks, build_goal_mode_prompt
 from framework.llm._prompt_cache import (
     _HISTORY_ANTHROPIC_CACHE_TTL_ENV,
     _STATIC_ANTHROPIC_CACHE_TTL_ENV,
@@ -775,15 +775,10 @@ def test_build_system_messages_omits_sidecar_for_single_segment():
 
 
 # ---------------------------------------------------------------------------
-# Goal-mode guidance placement.
-#
-# The static goal-mode guidance used to be appended to the live user turn
-# inside ``<system_reminders>``. Reminders are not persisted into replay input,
-# so the next rebuild of that same turn dropped ~5 KB and the previous
-# request's own last block changed -- one turn of cached history lost per
-# goal-mode turn. It now renders in the per-conversation session region of the
-# system prefix, after both static breakpoints, where its bytes are a pure
-# function of the goal's autonomy and therefore fixed for the life of the goal.
+# The goal-mode guidance rides each goal turn's persisted user-turn context. A
+# conversation's system prompt is stored once and never changes, while goals
+# start and end inside a conversation, so the guidance cannot live there; on the
+# turn it is persisted into replay input, so a rebuild renders the same bytes.
 # ---------------------------------------------------------------------------
 
 
@@ -803,8 +798,8 @@ def _goal_snapshot(autonomy: str | None = None) -> GoalSnapshot:
     )
 
 
-def _goal_mode_system_message(snapshot: GoalSnapshot | None) -> dict:
-    """Build the system message for a conversation with (or without) a goal."""
+def _goal_mode_request_context(snapshot: GoalSnapshot | None) -> RuntimeContext:
+    """The request context of a conversation with (or without) a goal."""
     request_context = RuntimeContext(
         memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
@@ -817,70 +812,38 @@ def _goal_mode_system_message(snapshot: GoalSnapshot | None) -> dict:
     )
     if snapshot is not None:
         add_goal_prompt_blocks(request_context, snapshot=snapshot)
-    return _PromptHost()._build_system_messages(request_context=request_context)[0]
+    return request_context
 
 
-def test_goal_mode_guidance_renders_in_the_session_region_after_both_breakpoints():
-    msg = _goal_mode_system_message(_goal_snapshot())
-
-    agent_offset, tenant_offset = msg[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
-    content = msg["content"]
-    assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" in content
-    # Present, and strictly after both static breakpoints: neither cached
-    # segment may depend on whether a goal is running.
-    assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" not in content[:tenant_offset]
-    assert content.index(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>") > tenant_offset > agent_offset
-    # It shares the session region with the other per-conversation content.
-    session_region = content[tenant_offset:]
-    assert "<current_user>" in session_region
-    assert "<user_memory>Ada memory</user_memory>" in session_region
+def test_goal_mode_never_changes_the_system_message():
+    """Fails when starting a goal, or changing its autonomy, changes any byte of the system message."""
+    without_goal = _PromptHost()._build_system_messages(request_context=_goal_mode_request_context(None))[0]
+    for snapshot in (_goal_snapshot(), _goal_snapshot(autonomy="autonomous")):
+        with_goal = _PromptHost()._build_system_messages(request_context=_goal_mode_request_context(snapshot))[0]
+        assert with_goal == without_goal
+        assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" not in with_goal["content"]
 
 
-def test_conversation_without_an_active_goal_gets_no_goal_mode_guidance():
-    msg = _goal_mode_system_message(None)
+def test_goal_mode_guidance_rides_the_persisted_user_turn_and_follows_autonomy():
+    """Fails when an active goal's guidance is missing from the turn's persisted user-turn context, or when it does
+    not follow the goal's autonomy."""
+    host = _PromptHost()
+    supervised = host._build_persisted_runtime_user_context_blocks(_goal_mode_request_context(_goal_snapshot()))
+    autonomous = host._build_persisted_runtime_user_context_blocks(
+        _goal_mode_request_context(_goal_snapshot(autonomy="autonomous"))
+    )
 
-    assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" not in msg["content"]
-    assert "This conversation has an active user goal." not in msg["content"]
-
-
-def test_goal_state_never_moves_the_agent_static_or_tenant_static_segments():
-    with_goal = _goal_mode_system_message(_goal_snapshot())
-    without_goal = _goal_mode_system_message(None)
-
-    goal_agent_offset, goal_tenant_offset = with_goal[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
-    plain_agent_offset, plain_tenant_offset = without_goal[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
-
-    assert goal_agent_offset == plain_agent_offset
-    assert goal_tenant_offset == plain_tenant_offset
-    # Both cached prefixes are byte-identical whether or not a goal is running,
-    # so starting a goal re-caches only the session region.
-    assert with_goal["content"][:goal_tenant_offset] == without_goal["content"][:plain_tenant_offset]
-    assert with_goal["content"][goal_tenant_offset:] != without_goal["content"][plain_tenant_offset:]
+    assert supervised == [build_goal_mode_prompt("supervised")]
+    assert autonomous == [build_goal_mode_prompt("autonomous")]
+    assert "The user pre-approved direct outbound actions" in autonomous[0]
+    assert host._build_persisted_runtime_user_context_blocks(_goal_mode_request_context(None)) == []
 
 
-def test_unchanged_goal_rerenders_identical_system_bytes_and_autonomy_moves_only_the_session_region():
-    first = _goal_mode_system_message(_goal_snapshot())
-    again = _goal_mode_system_message(_goal_snapshot())
-    autonomous = _goal_mode_system_message(_goal_snapshot(autonomy="autonomous"))
-
-    # Byte-stable while the goal state is unchanged: this is the whole point.
-    assert first["content"] == again["content"]
-    assert first[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] == again[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
-
-    _, tenant_offset = first[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
-    _, autonomous_tenant_offset = autonomous[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
-    assert autonomous_tenant_offset == tenant_offset
-    assert autonomous["content"][:tenant_offset] == first["content"][:tenant_offset]
-    assert autonomous["content"][tenant_offset:] != first["content"][tenant_offset:]
-    assert "The user pre-approved direct outbound actions" in autonomous["content"]
-
-
-def test_delegated_sub_agent_keeps_the_goal_mode_guidance_in_its_system_prefix():
-    """A sub-agent holding goal tools must still be taught the goal contract.
+def test_delegated_sub_agent_gets_the_goal_mode_guidance_on_its_brief():
+    """A sub-agent holding goal tools must still be taught the goal contract, on its brief and not its system message.
 
     Chat preparation records its prepared-block ledger before the goal block is
-    written, so ``for_child_agent`` does not strip the guidance, and the session
-    region renders for a delegated invocation as well as a direct one.
+    written, so ``for_child_agent`` does not strip the guidance.
     """
     parent = RuntimeContext(
         memory_enabled=True,
@@ -896,7 +859,8 @@ def test_delegated_sub_agent_keeps_the_goal_mode_guidance_in_its_system_prefix()
     assert child.agent_invocation_mode is AgentInvocationMode.DELEGATED
     # The parent-owned block is stripped; the goal contract is not.
     assert list(child.runtime_prompt_blocks) == [GOAL_MODE_PROMPT_BLOCK_NAME]
-
-    msg = _PromptHost()._build_system_messages(request_context=child)[0]
-    assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" in msg["content"]
+    host = _PromptHost()
+    assert host._build_persisted_runtime_user_context_blocks(child) == [build_goal_mode_prompt("supervised")]
+    msg = host._build_system_messages(request_context=child)[0]
+    assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" not in msg["content"]
     assert "<current_user>" not in msg["content"]

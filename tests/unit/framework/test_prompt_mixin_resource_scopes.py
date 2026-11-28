@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
@@ -19,6 +21,7 @@ class _PromptHost(PromptMixin):
         self.name = "MainAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "MainAgent"
+        self.config = SimpleNamespace(id=None, voice=None, style=None, verbosity=None)
 
 
 @pytest.mark.asyncio

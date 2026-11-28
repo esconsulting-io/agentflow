@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from html import escape
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.evals.context import active_eval_environment
+from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
 from framework.extensions.request_profiles import (
@@ -139,6 +141,22 @@ def _build_request_context(
                 request_context.add_runtime_prompt_block(namespace, rendered)
 
     return request_context
+
+
+def render_local_date_context(timezone_name: str, *, eval_environment: str | None) -> str | None:
+    """The user's calendar date when this turn was sent, for the turn's own user message.
+
+    Turn anchors are UTC (``<sent_at utc>``), so late evening in the Americas already reads as tomorrow; relative
+    dates ("tomorrow", "Friday") must be worked out from this local date instead. The block is persisted with the
+    turn, so every later rebuild of that turn renders the same date.
+    """
+    try:
+        zone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning("Unknown client timezone; no local date on the turn", event="prompt.local_date.unknown_zone")
+        return None
+    today = eval_environment_now(eval_environment).astimezone(zone).date()
+    return f'<local_date timezone="{escape(timezone_name)}">{today.strftime("%A")}, {today.isoformat()}</local_date>'
 
 
 def _prompt_escape(value: Any) -> str:

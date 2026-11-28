@@ -191,23 +191,6 @@ def test_runtime_context_strips_prepared_prompt_state_for_child_reuse():
     assert context.user_prompt_reminder_blocks == ["<goal_mode>keep</goal_mode>"]
 
 
-def test_runtime_context_strips_memory_added_by_live_refresh_for_child_reuse():
-    context = RuntimeContext(
-        memory_enabled=True,
-        runtime_prompt_blocks={"user_memory": "<user_memory>parent-only</user_memory>"},
-        context_blocks_injected=["user_memory"],
-        user_prompt_prefix_blocks=["<user_memory>parent-only</user_memory>"],
-        user_prompt_reminder_blocks=["<user_memory>parent-only reminder</user_memory>"],
-    )
-
-    child = context.for_child_agent()
-
-    assert child.runtime_prompt_blocks == {}
-    assert child.context_blocks_injected == []
-    assert child.user_prompt_prefix_blocks == []
-    assert child.user_prompt_reminder_blocks == []
-
-
 def test_runtime_context_serializes_tool_approval_policies():
     context = RuntimeContext(memory_enabled=True, tool_approval_policies={"never": ["send_slack_dm"]})
 

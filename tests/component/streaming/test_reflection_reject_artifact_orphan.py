@@ -20,12 +20,16 @@ from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
 from framework.services.artifact_review_markers import _UNUSABLE_STREAM_STATUSES
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
+from tests.fixtures.nonpersistent_agent import (
+    no_prompt_block_sources,  # noqa: F401
+    nonpersistent_agent_admission,
+)
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [
+    pytest.mark.usefixtures("no_prompt_block_sources"),
     pytest.mark.core,
     pytest.mark.mock_only,
     pytest.mark.streaming,

@@ -112,14 +112,9 @@ def _continuation(status: str = "active") -> GoalContinuationData:
     )
 
 
-def test_goal_mode_adds_no_runtime_state_block_to_the_request() -> None:
-    """Replaces the old ``active_goal`` user-turn-context contract.
-
-    Durable goal state is persisted as ``<goal_transition>`` events, so goal
-    mode must contribute nothing to the request-scoped runtime blocks that ride
-    ahead of the conversation history and change the cached prefix. The static
-    guidance it does add is a session-region system block, which is excluded
-    from the user-turn context keys by construction.
+def test_goal_mode_adds_its_guidance_to_the_persisted_turn_and_no_state() -> None:
+    """Fails when goal mode adds live goal state to the request, or when its guidance stops riding the turn's
+    persisted user-turn context (the conversation's stored system prompt never changes when a goal starts or ends).
     """
     request_context = RuntimeContext(
         memory_enabled=True, runtime_prompt_blocks={"page": "<page_context>Account</page_context>"}
@@ -130,17 +125,16 @@ def test_goal_mode_adds_no_runtime_state_block_to_the_request() -> None:
     assert request_context.goal_mode_active is True
     assert "active_goal" not in request_context.runtime_prompt_blocks
     assert "active_goal" not in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS
-    assert GOAL_MODE_PROMPT_BLOCK_NAME not in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS
-    assert extract_persisted_runtime_user_context_blocks(request_context) == ["<page_context>Account</page_context>"]
+    assert extract_persisted_runtime_user_context_blocks(request_context) == [
+        "<page_context>Account</page_context>",
+        build_goal_mode_prompt("supervised"),
+    ]
 
 
-def test_add_goal_prompt_blocks_puts_guidance_in_the_system_prefix_and_nothing_on_the_user_turn() -> None:
-    """Goal mode contributes one session-region system block and no reminder.
+def test_add_goal_prompt_blocks_adds_one_guidance_block_and_no_reminder() -> None:
+    """Goal mode contributes one runtime guidance block and no reminder; repeating the call must not duplicate it.
 
-    Anything rendered from live goal state onto the user turn is absent from
-    that turn's persisted replay input, so the request and its own replay
-    disagree -- the periodic re-anchor is a persisted ``goal_transition`` event
-    for exactly that reason. Repeating the call must not duplicate the block.
+    A reminder is not persisted into the turn's replay input, so the next rebuild of that turn would drop it.
     """
     request_context = RuntimeContext(memory_enabled=True)
 
@@ -157,7 +151,7 @@ def test_add_goal_prompt_blocks_puts_guidance_in_the_system_prefix_and_nothing_o
 
 
 def test_goal_mode_guidance_interpolates_nothing_per_request() -> None:
-    """Byte-stability is the whole reason it can live in a cached prefix."""
+    """The guidance is persisted on every goal turn, so its bytes must not depend on the request."""
     assert build_goal_mode_prompt("supervised") != build_goal_mode_prompt("autonomous")
 
     # Goal identity, version, status and criteria are state, not guidance: none

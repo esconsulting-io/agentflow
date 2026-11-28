@@ -411,7 +411,7 @@ class TestRemovedFieldsRejected:
             prompt_block_row("static_agent", agents=["Agent"]),
             prompt_block_row("disabled_static_agent", agents=["Agent"], available=False),
         ]
-        agent = SimpleNamespace(name="Agent", _db_agent_id="agent-db-id")
+        agent = SimpleNamespace(name="Agent", _db_agent_id="agent-db-id", role="agent")
 
         async def _never_finishes(*_args, **_kwargs):
             await asyncio.Event().wait()

@@ -165,7 +165,7 @@ async def test_record_clears_stale_response_id_for_non_chainable_provider():
             new=AsyncMock(),
         ) as mock_clear,
     ):
-        await manager.invalidate("prompt_changed")
+        await manager.invalidate("history_evicted")
         mock_clear.assert_not_awaited()
         await manager.record({"response_id": "resp_abc"})
 
@@ -364,9 +364,9 @@ async def test_handle_stale_id_error_clears_metrics_and_persists_for_root():
 
 
 @pytest.mark.asyncio
-async def test_prompt_change_clears_native_continuation_before_next_model_call():
+async def test_invalidate_clears_native_continuation_before_next_model_call():
     ctx = _make_root_context()
-    ctx.add_custom_metric("last_response_id", "resp_old_prompt")
+    ctx.add_custom_metric("last_response_id", "resp_evicted_history")
     ctx.add_custom_metric("last_response_provider", "openai")
     manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
@@ -374,11 +374,11 @@ async def test_prompt_change_clears_native_continuation_before_next_model_call()
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
         new=AsyncMock(),
     ) as mock_clear:
-        await manager.invalidate("prompt_changed")
+        await manager.invalidate("history_evicted")
 
     mock_clear.assert_awaited_once_with("conv_1")
     assert manager.prepare_metadata() == {}
-    assert ctx.custom_metrics["response_chain_fallback_reason"] == "prompt_changed"
+    assert ctx.custom_metrics["response_chain_fallback_reason"] == "history_evicted"
 
 
 @pytest.mark.asyncio

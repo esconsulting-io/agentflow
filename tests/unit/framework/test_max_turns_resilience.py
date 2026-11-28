@@ -48,7 +48,9 @@ from framework.llm.response_formats import strict_json_schema
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
-from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("no_prompt_block_sources")
 
 
 def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:

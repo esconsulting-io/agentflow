@@ -55,11 +55,15 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_naive
-from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
+from tests.fixtures.nonpersistent_agent import (
+    no_prompt_block_sources,  # noqa: F401
+    nonpersistent_agent_admission,
+)
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [
+    pytest.mark.usefixtures("no_prompt_block_sources"),
     pytest.mark.core,
     pytest.mark.mock_only,
     pytest.mark.streaming,

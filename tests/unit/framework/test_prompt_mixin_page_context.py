@@ -30,12 +30,12 @@ from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import clear_context, get_memory_enabled, get_memory_policy, set_memory_policy
 from framework.execution.request_preparation import _build_request_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
-from framework.prompts.block_registry import PromptBlockEmpty, PromptBlockRegistration, PromptBlockRegistry
+from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.runtime_blocks import (
     PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     add_prompt_block_groups_to_request_context,
@@ -59,7 +59,7 @@ class _MixinHost(PromptMixin):
         self.name = "PromptAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
-        self.config = SimpleNamespace()
+        self.config = SimpleNamespace(id=None, voice=None, style=None, verbosity=None)
 
     def list_sub_agents(self) -> list[str]:
         return []
@@ -455,166 +455,6 @@ def test_user_memory_routes_to_session_system_prefix():
     assert host._build_persisted_runtime_user_context_blocks(request_context) == []
 
 
-@pytest.mark.asyncio
-async def test_live_user_memory_refresh_replaces_stale_memory_before_model_call(monkeypatch):
-    host = _MixinHost()
-    host.config = SimpleNamespace(
-        max_turns=None,
-        model_fields_set=set(),
-        style=None,
-        verbosity=None,
-        voice=None,
-    )
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        memory_policy=MemoryPolicy(),
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        system_prompt_override="<agent_prompt>Base</agent_prompt>",
-        runtime_prompt_blocks={"user_memory": "<user_memory>Old fact</user_memory>"},
-        context_blocks_injected=["page", "user_memory", "datetime"],
-    )
-    refreshed = "<user_memory>New fact</user_memory>"
-    refreshed_again = "<user_memory>Newest fact</user_memory>"
-    build_blocks = AsyncMock(
-        side_effect=[
-            {"user_memory": refreshed},
-            {"user_memory": refreshed_again},
-        ]
-    )
-    monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
-
-    original_messages = [{"role": "system", "content": "old prompt"}]
-    messages = await host._refresh_user_memory_for_model_call(
-        request_context,
-        original_messages,
-    )
-
-    assert messages is original_messages
-    assert "<agent_prompt>Base</agent_prompt>" in messages[0]["content"]
-    assert '<agent_invocation mode="direct">' in messages[0]["content"]
-    assert "<user_memory>New fact</user_memory>" in messages[0]["content"]
-    assert "Old fact" not in messages[0]["content"]
-    assert request_context.runtime_prompt_blocks == {"user_memory": refreshed}
-    assert request_context.context_blocks_injected == ["page", "user_memory", "datetime"]
-    messages = await host._refresh_user_memory_for_model_call(request_context, messages)
-
-    assert messages is original_messages
-    assert "<user_memory>Newest fact</user_memory>" in messages[0]["content"]
-    assert "<user_memory>New fact</user_memory>" not in messages[0]["content"]
-    assert request_context.runtime_prompt_blocks == {"user_memory": refreshed_again}
-    assert build_blocks.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_live_user_memory_refresh_ignores_non_targeted_disabled_override(monkeypatch):
-    host = _MixinHost()
-    host.config = SimpleNamespace(
-        max_turns=None,
-        model_fields_set=set(),
-        style=None,
-        verbosity=None,
-        voice=None,
-    )
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        memory_policy=MemoryPolicy(),
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        prompt_block_overrides={
-            "user_memory": prompt_block_row("user_memory", type="dynamic", agents=["OtherAgent"], available=False)
-        },
-    )
-    build_blocks = AsyncMock(return_value={"user_memory": "<user_memory>Current fact</user_memory>"})
-    monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
-
-    messages = await host._refresh_user_memory_for_model_call(
-        request_context,
-        [{"role": "system", "content": "old prompt"}],
-    )
-
-    build_blocks.assert_awaited_once()
-    assert "<user_memory>Current fact</user_memory>" in messages[0]["content"]
-
-
-@pytest.mark.asyncio
-async def test_live_user_memory_refresh_removes_deleted_memory_before_model_call(monkeypatch):
-    host = _MixinHost()
-    host.config = SimpleNamespace(
-        max_turns=None,
-        model_fields_set=set(),
-        style=None,
-        verbosity=None,
-        voice=None,
-    )
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        memory_policy=MemoryPolicy(),
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        system_prompt_override="<agent_prompt>Base</agent_prompt>",
-        runtime_prompt_blocks={"user_memory": "<user_memory>Deleted fact</user_memory>"},
-        context_blocks_injected=["user_memory"],
-    )
-    build_blocks = AsyncMock(return_value={})
-    monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
-
-    original_messages = [{"role": "system", "content": "old prompt"}]
-    messages = await host._refresh_user_memory_for_model_call(
-        request_context,
-        original_messages,
-    )
-
-    assert messages is original_messages
-    assert "<agent_prompt>Base</agent_prompt>" in messages[0]["content"]
-    assert "<user_memory>" not in messages[0]["content"]
-    assert "Deleted fact" not in messages[0]["content"]
-    assert request_context.runtime_prompt_blocks == {}
-    assert request_context.context_blocks_injected == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "refresh_error",
-    [RuntimeError("memory service unavailable"), PromptBlockEmpty(), None],
-    ids=["unexpected-error", "empty-block", "read-exceeds-deadline"],
-)
-async def test_live_user_memory_refresh_omits_memory_when_refresh_fails(monkeypatch, refresh_error):
-    host = _MixinHost()
-    host.config = SimpleNamespace(
-        max_turns=None,
-        model_fields_set=set(),
-        style=None,
-        system_prompt=None,
-        verbosity=None,
-        voice=None,
-    )
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        memory_policy=MemoryPolicy(),
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        system_prompt_override="<agent_prompt>Base</agent_prompt>",
-        runtime_prompt_blocks={"user_memory": "<user_memory>Known fact</user_memory>"},
-        context_blocks_injected=["user_memory"],
-    )
-    if refresh_error is None:
-
-        async def memory_after_deadline(*_args, **_kwargs):
-            await asyncio.sleep(0)
-            return {"user_memory": "<user_memory>Late fact</user_memory>"}
-
-        monkeypatch.setattr(prompt_mixin_module, "_LIVE_USER_MEMORY_TIMEOUT_SECONDS", 0)
-        build_blocks = memory_after_deadline
-    else:
-        build_blocks = AsyncMock(side_effect=refresh_error)
-    monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
-    original_messages = [{"role": "system", "content": "last known prompt"}]
-
-    messages = await host._refresh_user_memory_for_model_call(request_context, original_messages)
-
-    assert messages is original_messages
-    assert "<user_memory>" not in messages[0]["content"]
-    assert request_context.runtime_prompt_blocks == {}
-    assert request_context.context_blocks_injected == []
-
-
 def test_session_context_block_none_when_only_page_and_no_identity():
     host = _MixinHost()
     request_context = RuntimeContext(
@@ -774,6 +614,7 @@ async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatc
         memory_enabled=True,
         memory_policy=MemoryPolicy(),
         prompt_configs={"agent-db-id": {"block_ids": ["role", "available_skills"]}},
+        stored_system_prompt=StoredSystemPrompt("<agent_prompt>Stored</agent_prompt>", (), ()),
     )
 
     prepared = await host._prepare_request_context(request_context, execution_context)
@@ -783,6 +624,30 @@ async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatc
     assert request_context.context_snapshots["agent-db-id"] is None
     assert execution_context.get_custom_metrics()["root_agent_prompt_block_build_timeout"] is True
     assert execution_context.get_custom_metrics()["prompt_block_registry_failed"] is True
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_build_timeout_fails_the_request_that_renders_the_system_prompt(monkeypatch):
+    async def _slow_build_blocks(*_args, **_kwargs):
+        await asyncio.sleep(1)
+        return {"slow_context": "<slow_context>late</slow_context>"}
+
+    monkeypatch.setattr(prompt_mixin_module, "CONTEXT_BLOCKS_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
+    monkeypatch.setattr(prompt_mixin_module, "load_conversation_system_prompt", AsyncMock(return_value=None))
+    host = _MixinHost()
+    host.name = MAIN_AGENT_NAME
+    request_context = RuntimeContext(
+        memory_enabled=True,
+        memory_policy=MemoryPolicy(),
+        stores_system_prompt=True,
+        system_prompt_request_scope="request-scope",
+    )
+
+    with pytest.raises(TimeoutError, match="did not render within 0.0s"):
+        await host._prepare_request_context(
+            request_context, ExecutionContext(call_id="call-1", conversation_id="conv-1", user_id="user-1")
+        )
 
 
 @pytest.mark.asyncio

@@ -94,6 +94,8 @@ def _direct_run_authority(monkeypatch):
     monkeypatch.setattr(ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
     monkeypatch.setattr(shared_mod.ConversationService, "get_conversation_parts", AsyncMock(return_value=[]))
     monkeypatch.setattr(exec_mod, "prepare_prompt_guardrails", AsyncMock(return_value=GuardrailExecutionPlan()))
+    # No conversation here has a stored system prompt.
+    monkeypatch.setattr(prep_mod, "load_conversation_system_prompt", AsyncMock(return_value=None))
 
     @contextlib.asynccontextmanager
     async def _noop_execution_guard(**_kwargs):

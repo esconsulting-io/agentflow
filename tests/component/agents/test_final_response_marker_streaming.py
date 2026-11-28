@@ -6,10 +6,11 @@ from framework.agents._models import ChatTurnPayload
 from framework.agents.agent import Agent
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
-from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [
+    pytest.mark.usefixtures("no_prompt_block_sources"),
     pytest.mark.core,
     pytest.mark.mock_only,
     pytest.mark.streaming,

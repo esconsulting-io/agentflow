@@ -4,6 +4,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 
 class _NoPersistenceSession:
     def begin(self):
@@ -26,5 +28,23 @@ def nonpersistent_agent_admission() -> Iterator[None]:
             "framework.services.response_write_fences.fence_generated_writer_in_session",
             new=AsyncMock(return_value=None),
         ),
+        patch("framework.agents._prompt_mixin.load_conversation_system_prompt", new=AsyncMock(return_value=None)),
+        patch("framework.agents._prompt_mixin.load_latest_root_system_prompt", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.agents._prompt_mixin.store_conversation_system_prompt",
+            new=AsyncMock(side_effect=lambda _conversation_id, _scope_key, prompt: prompt),
+        ),
     ):
         yield
+
+
+@pytest.fixture
+def no_prompt_block_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Agent runs without a database: no dynamic prompt block renders and no conversation has a stored prompt."""
+    monkeypatch.setattr("framework.agents._prompt_mixin._build_prompt_blocks_for_request", AsyncMock(return_value={}))
+    monkeypatch.setattr("framework.agents._prompt_mixin.load_conversation_system_prompt", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.agents._prompt_mixin.load_latest_root_system_prompt", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.agents._prompt_mixin.store_conversation_system_prompt",
+        AsyncMock(side_effect=lambda _conversation_id, _scope_key, prompt: prompt),
+    )

@@ -116,7 +116,7 @@ async def _rows(tenant: Tenant) -> list[dict[str, Any]]:
 
 
 def _saved_id(result: str, prefix: str) -> str:
-    match = re.fullmatch(rf"{re.escape(prefix)} id=({UUID_PATTERN})", result)
+    match = re.fullmatch(rf"{re.escape(prefix)} id=({UUID_PATTERN})\nContent: .+", result, re.DOTALL)
     assert match is not None, result
     return match.group(1)
 
@@ -167,7 +167,7 @@ async def test_identical_core_text_twice_reports_already_saved(tenant: Tenant) -
     first = _saved_id(tool_result(await tenant.run(save_memory, arguments)), "Memory saved.")
     second = tool_result(await tenant.run(save_memory, arguments, conversation_id="conv-second"))
 
-    assert second == f"Memory already saved. id={first}"
+    assert second == f"Memory already saved. id={first}\nContent: User's name is Dana."
     [row] = await _rows(tenant)
     assert (row["id"], row["source_conversation_id"]) == (first, "conv-second")
 
@@ -236,7 +236,7 @@ async def test_archival_saves_coalesce_only_exact_active_repeats(tenant: Tenant)
         tool_result(await tenant.run(save_memory, {"content": original, "kind": "archival"})), "Memory saved."
     )
 
-    assert repeat == f"Memory already saved. id={first}"
+    assert repeat == f"Memory already saved. id={first}\nContent: {original}"
     assert len({first, second, other_lifetime}) == 3
     row = await _memory_row(tenant, first)
     assert (row["content"], row["source_conversation_id"], row["valid_until"]) == (
@@ -284,16 +284,16 @@ async def test_correction_keeps_changes_or_clears_the_expiry(tenant: Tenant) -> 
         listing = json.loads(tool_result(await tenant.run(recall_memory, {"query": ""})))
         return {memory["id"] for memory in listing["memories"]}
 
-    assert await correct() == f"Memory saved. id={target}"
+    assert await correct() == f"Memory saved. id={target}\nContent: {cancelled}"
     row = await _memory_row(tenant, target)
     assert (row["content"], row["kind"], row["valid_until"]) == (cancelled, "archival", datetime(2099, 11, 20, 18))
     assert await recalled_ids() == {target, other}
 
-    assert await correct(valid_until="2000-01-01T00:00:00+00:00") == f"Memory saved. id={target}"
+    assert await correct(valid_until="2000-01-01T00:00:00+00:00") == f"Memory saved. id={target}\nContent: {cancelled}"
     assert (await _memory_row(tenant, target))["valid_until"] == datetime(2000, 1, 1)
     assert await recalled_ids() == {other}
 
-    assert await correct(clear_expiry=True) == f"Memory saved. id={target}"
+    assert await correct(clear_expiry=True) == f"Memory saved. id={target}\nContent: {cancelled}"
     assert (await _memory_row(tenant, target))["valid_until"] is None
     assert await recalled_ids() == {target, other}
 

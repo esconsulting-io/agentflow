@@ -528,11 +528,16 @@ def is_goal_mode_active() -> bool:
     return cache is not None and cache.get(_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY) is True
 
 
+def bind_goal_mode_active(goal_mode_active: bool) -> None:
+    """Bind whether this run executes in goal mode."""
+    _set_request_cache_value(_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY, goal_mode_active)
+
+
 def bind_resource_scopes_from_request_context(request_context: RuntimeContext | None) -> None:
     """Bind the run's goal mode and resource allowlists, including those a background job carried."""
     if request_context is None:
         return
-    _set_request_cache_value(_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY, request_context.goal_mode_active)
+    bind_goal_mode_active(request_context.goal_mode_active)
     set_knowledge_bases(request_context.knowledge_bases)
     set_knowledge_base_scope(request_context.knowledge_base_scope)
     set_skills(request_context.skills)

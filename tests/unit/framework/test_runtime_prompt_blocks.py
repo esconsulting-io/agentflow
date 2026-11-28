@@ -7,7 +7,7 @@ import pytest
 from app.endpoints import chat_preparation
 from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
 from framework.models.executable import ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
@@ -641,6 +641,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
                 agents=["MainAgent"],
             )
         ],
+        stored_system_prompt=StoredSystemPrompt("<agent_prompt>Stored</agent_prompt>", (), ()),
     )
 
     prepared = await sub_agent._prepare_request_context(request_context, execution_context)

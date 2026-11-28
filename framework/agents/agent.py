@@ -3610,29 +3610,6 @@ class Agent(PromptMixin, Executable):
                 if terminal_checkpoint and raise_on_failure:
                     raise
 
-        should_refresh_user_memory = (
-            request_context is not None
-            and system_messages is not None
-            and self._should_refresh_user_memory(request_context)
-        )
-        if should_refresh_user_memory:
-            refresh_memory_phase = TracePhase.start(
-                context,
-                "refresh_user_memory",
-                "Refresh user memory",
-            )
-            yield refresh_memory_phase.start_event(), None
-            try:
-                system_messages = await self._refresh_user_memory_for_model_call(
-                    request_context=request_context,
-                    system_messages=system_messages,
-                    response_chain=response_chain,
-                )
-            except (Exception, asyncio.CancelledError) as exc:
-                yield await _complete_trace_phase(context, refresh_memory_phase, success=False, exc=exc), None
-                raise
-            yield await _complete_trace_phase(context, refresh_memory_phase), None
-
         try:
             async with contextlib.aclosing(
                 self.chat(
@@ -4925,15 +4902,16 @@ class Agent(PromptMixin, Executable):
 
         prompt_result: dict[str, Any] = {}
         with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
-            # Build the baseline system messages once. The live user-memory
-            # suffix is refreshed immediately before each model call.
+            # The conversation's stored system messages for this agent scope; its
+            # first request renders and stores them. Every model call of the run
+            # sends these exact bytes.
             system_messages_result: dict[str, Any] = {}
             with trace_recorder.capture(
                 "build_system_messages",
                 "Build system messages",
                 result=system_messages_result,
             ):
-                cached_system_messages = self._build_system_messages(request_context=request_context)
+                cached_system_messages = await self._conversation_system_messages(context, request_context)
                 system_messages_result["system_message_count"] = len(cached_system_messages)
 
             # Runtime context derives from request_context plus one datetime

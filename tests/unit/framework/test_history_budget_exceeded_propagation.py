@@ -21,8 +21,9 @@ from framework.models.executable import EventType, ExecutionContext
 from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_prompt_block_sources")]
 
 
 def _make_context() -> ExecutionContext:

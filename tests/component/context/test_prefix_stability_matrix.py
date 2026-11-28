@@ -103,6 +103,10 @@ from framework.models.enums import (
 )
 from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
+from framework.prompts.runtime_blocks import (
+    build_user_turn_input_with_runtime_context,
+    extract_persisted_runtime_user_context_blocks,
+)
 from framework.services.system_events import SystemEventKind, build_system_event
 from framework.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -992,16 +996,24 @@ def _goal_mode_requests() -> list[list[dict[str, Any]]]:
         zip(user_texts, agent_texts, transitions, strict=True)
     ):
         sent_at = _TURN_ZERO + timedelta(days=index)
+        request_context = _goal_mode_request_context()
         requests.append(
             _assemble(
                 host,
                 _rebuild(committed),
                 live=[_live_user_message(user_text, sent_at)],
-                request_context=_goal_mode_request_context(),
+                request_context=request_context,
             )
         )
+        # Chat preparation persists the turn's user-turn context -- the goal-mode guidance included -- as its replay
+        # input.
+        turn_input = build_user_turn_input_with_runtime_context(
+            user_text,
+            prefixes=[],
+            context_blocks=extract_persisted_runtime_user_context_blocks(request_context),
+        )
         seq += 1
-        committed.append(_user_part(seq=seq, started_at=sent_at, text=user_text))
+        committed.append(_user_part(seq=seq, started_at=sent_at, text=user_text, enriched_input=turn_input))
         seq += 1
         committed.append(_agent_part(seq=seq, text=agent_text, final=True))
         seq += 1
@@ -1019,31 +1031,19 @@ def _goal_mode_requests() -> list[list[dict[str, Any]]]:
 
 
 def test_scenario_5_goal_mode_requests_are_strictly_append_only() -> None:
-    """Goal state moved out of the per-turn block; it must now cache like text.
+    """Goal mode must cache like plain text: each request is a byte-identical prefix of the next.
 
-    While goal state rode the trailing request-scoped runtime message, LiteLLM
-    hoisted it into ``system[]`` and the first divergence landed there on every
-    single goal turn, throwing away the entire message-level prefix. And while
-    the ~5 KB ``goal_mode`` guidance rode the live turn inside
-    ``<system_reminders>``, the previous request's own last block moved on the
-    next rebuild, costing one turn of cached history per goal turn.
-
-    Both are gone, so the bound is the same one every other scenario holds: the
-    previous request is a byte-identical prefix of the next.
+    Goal state rides persisted ``<goal_transition>`` events, and the goal-mode guidance rides each goal turn's
+    persisted user-turn context, so the live turn and its later replay render the same bytes.
     """
     digests = [_digest(messages) for messages in _goal_mode_requests()]
     _assert_append_only("scenario_5_goal_mode", digests)
     _assert_prefix_never_breaks_in_tools_or_system("scenario_5_goal_mode", digests)
 
 
-def test_scenario_5_goal_mode_puts_nothing_on_the_live_turn_or_a_trailing_message() -> None:
-    """The two shapes that defeated the prefix must have no replacement.
-
-    Anything injected on the live turn that is not persisted into that turn's
-    replay input disappears when the turn is rebuilt on the next request, and
-    anything on a trailing system message is hoisted into the cached prefix. The
-    goal-mode guidance is ~5 KB of the first kind and goal state was the second.
-    """
+def test_scenario_5_goal_mode_guidance_rides_each_goal_turn_and_never_the_system_prompt() -> None:
+    """Fails when the goal-mode guidance reaches the stored system prompt or a trailing message, rides a reminder
+    (which the next rebuild drops), or is missing from a goal turn."""
     request_context = _goal_mode_request_context()
     assert request_context.user_prompt_reminder_blocks == []
     assert GOAL_MODE_PROMPT_BLOCK_NAME in request_context.runtime_prompt_blocks
@@ -1051,12 +1051,11 @@ def test_scenario_5_goal_mode_puts_nothing_on_the_live_turn_or_a_trailing_messag
     for messages in _goal_mode_requests():
         assert [message["role"] for message in messages].count(MessageRole.SYSTEM) == 1
         assert messages[0]["content"] == _STATIC_SYSTEM_PROMPT
+        assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" in str(messages[-1]["content"])
         for message in messages:
             content = str(message.get("content"))
             assert "<request_context>" not in content
             assert "<active_goal_context>" not in content
-            assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" not in content
-            assert "This conversation has an active user goal." not in content
             assert "<system_reminders>" not in content
 
 

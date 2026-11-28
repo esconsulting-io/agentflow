@@ -220,6 +220,7 @@ def test_registry(monkeypatch):
         chat_preparation_endpoints, "build_registered_prompt_blocks", _mock_build_registered_prompt_blocks
     )
     monkeypatch.setattr(chat_preparation_endpoints, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
+    monkeypatch.setattr(chat_preparation_endpoints, "load_conversation_system_prompt", AsyncMock(return_value=None))
     monkeypatch.setattr(execution_endpoints, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     monkeypatch.setattr(prompt_mixin_module, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     # Direct sub-agent runs bind the run's resource composition while preparing

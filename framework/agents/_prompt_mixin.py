@@ -8,8 +8,7 @@ from collections.abc import Mapping
 from html import escape
 import json
 import time
-from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from typing import Any
 
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.history_rebuilder import stamp_user_message
@@ -18,8 +17,7 @@ from framework.context.tool_context import (
     bind_resource_scopes_from_request_context,
 )
 from framework.database.base import PromptBlockDefinition
-from framework.evals.reference import eval_environment_now
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import build_archival_memory_block
 from framework.models.enums import (
@@ -36,6 +34,7 @@ from framework.personalization import (
     normalize_verbosity,
     normalize_voice,
     response_preference_lines,
+    response_preferences_override_block,
 )
 from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.agent_blocks import (
@@ -43,7 +42,11 @@ from framework.prompts.agent_blocks import (
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
 )
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry
+from framework.prompts.block_registry import (
+    CONTEXT_BLOCKS_TIMEOUT_SECONDS,
+    PromptMessage,
+    prompt_block_registry,
+)
 from framework.prompts.catalog import build_prompt_block_catalog, project_prompt_block_ids
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,
@@ -66,12 +69,16 @@ from framework.prompts.user_templates import (
     render_runtime_prompt_block_bodies,
 )
 from framework.services.artifact_view_service import get_viewer
+from framework.services.conversation_system_prompts import (
+    SystemPromptScope,
+    load_conversation_system_prompt,
+    load_latest_root_system_prompt,
+    store_conversation_system_prompt,
+    system_prompt_scope,
+)
 from framework.utils.local_ttl_cache import MISSING
 
 logger = get_logger()
-
-if TYPE_CHECKING:
-    from framework.agents.response_chain import ResponseChainManager
 
 _SNAPSHOT_MISSING = object()
 _TENANT_CACHEABLE_SYSTEM_BLOCK_ORDER = (
@@ -106,7 +113,6 @@ def _joined_offset(parts: list[str], count: int) -> int:
 
 _SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
 _ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
-_LIVE_USER_MEMORY_TIMEOUT_SECONDS = 0.5
 
 
 async def _build_prompt_blocks_for_request(
@@ -120,6 +126,7 @@ async def _build_prompt_blocks_for_request(
     memory_policy: MemoryPolicy,
     memory_enabled: bool,
     user_timezone: str | None = None,
+    message: PromptMessage | None = None,
 ) -> dict[str, str]:
     from framework.context.tool_context import memory_policy_scope
     from framework.evals.context import eval_environment_prompt_catalog_scope
@@ -134,6 +141,7 @@ async def _build_prompt_blocks_for_request(
             metadata_overrides=metadata_overrides,
             user_timezone=user_timezone,
             raise_on_error=raise_on_error,
+            message=message,
         )
 
 
@@ -446,7 +454,7 @@ class PromptMixin:
         tenant_static_parts, user_session_parts = self._build_session_context_parts(request_context)
         session_parts = [*invocation_parts, *tenant_static_parts, *user_session_parts]
 
-        agent_response_preferences = self._build_agent_response_preferences_block(request_context)
+        agent_response_preferences = self._build_agent_response_preferences_block()
         if agent_response_preferences:
             session_parts.append(agent_response_preferences)
 
@@ -471,114 +479,57 @@ class PromptMixin:
 
         return [message]
 
-    def _should_refresh_user_memory(self, request_context: RuntimeContext) -> bool:
-        """Return whether this invocation should include the live user-memory block."""
-        if not request_context.memory_enabled:
-            return False
-
-        prompt_config = self._get_runtime_prompt_configuration(request_context)
-        if not isinstance(prompt_config, dict):
-            return True
-
-        db_prompt_blocks = filter_db_prompt_blocks_for_agent(
-            request_context.db_prompt_block_rows,
-            self.name,
-            owner_agent_id=self._db_agent_id,
-            include_unavailable=True,
-            include_all_dynamic_overrides=False,
+    def _conversation_scope(self, context: ExecutionContext, request_context: RuntimeContext) -> SystemPromptScope:
+        return system_prompt_scope(
+            self,
+            delegated=bool(context.parent_call_id),
+            user_id=context.user_id,
+            request_scope=request_context.system_prompt_request_scope,
         )
-        selected_names = configured_dynamic_block_names(
-            self.name,
-            prompt_config,
-            role=self.role,
-            prompt_block_overrides=request_context.prompt_block_overrides,
-            db_prompt_blocks=db_prompt_blocks,
-        )
-        return selected_names is None or "user_memory" in selected_names
 
-    async def _refresh_user_memory_for_model_call(
-        self,
-        request_context: RuntimeContext | None,
-        system_messages: list[dict[str, Any]] | None,
-        response_chain: ResponseChainManager | None = None,
-    ) -> list[dict[str, Any]] | None:
-        """Refresh live core memory immediately before a model invocation.
+    async def _conversation_system_messages(
+        self, context: ExecutionContext, request_context: RuntimeContext
+    ) -> list[dict[str, Any]]:
+        """Return the system messages this agent scope sends for the whole conversation.
 
-        Read this live block at dispatch so the model sees committed memory
-        mutations. Rebuild the system message when its content changes.
+        The scope's first request renders and stores them; every later request in the
+        conversation, including mid-turn model calls and history rebuilds, sends the
+        stored bytes. Only a context prepared with the acting user's full identity and
+        configuration may store them (``stores_system_prompt``); any other run without a
+        stored prompt, and a run without a conversation, renders them for that run only.
         """
-        if request_context is None or system_messages is None or not self._should_refresh_user_memory(request_context):
-            return system_messages
-
-        rendered: dict[str, str] | None
-        try:
-            async with asyncio.timeout(_LIVE_USER_MEMORY_TIMEOUT_SECONDS):
-                rendered = await _build_prompt_blocks_for_request(
-                    self.name,
-                    names=["user_memory"],
-                    metadata_overrides=request_context.prompt_block_overrides,
-                    eval_environment=request_context.eval_environment,
-                    is_evaluation=request_context.origin_type == "experiment",
-                    raise_on_error=True,
-                    memory_policy=request_context.require_memory_policy(),
-                    memory_enabled=request_context.memory_enabled,
-                    user_timezone=request_context.user_timezone,
-                )
-        except PromptBlockEmpty:
-            rendered = {}
-        except Exception as exc:  # noqa: BLE001 - optional memory fails closed without breaking the model call
-            logger.warning(
-                f"Live user memory refresh failed for agent '{self.name}'; omitting memory for this model call: {exc}",
-                event="prompt.user_memory_refresh_failed",
+        stored = request_context.stored_system_prompt
+        if stored is None:
+            system_messages = self._build_system_messages(request_context=request_context)
+            if not context.conversation_id or not request_context.stores_system_prompt:
+                return system_messages
+            (rendered,) = system_messages
+            stored = await store_conversation_system_prompt(
+                context.conversation_id,
+                self._conversation_scope(context, request_context),
+                StoredSystemPrompt.from_system_message(
+                    rendered,
+                    block_names=[
+                        name
+                        for name in request_context.runtime_prompt_blocks
+                        if name not in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS
+                    ],
+                ),
             )
-            rendered = None
+        return [stored.system_message()]
 
-        refreshed = rendered.get("user_memory") if rendered is not None else None
-        current = request_context.runtime_prompt_blocks.get("user_memory")
-        if rendered is not None and refreshed == current:
-            return system_messages
+    def _build_agent_response_preferences_block(self) -> str | None:
+        """Render the agent's own configured response defaults for its system prompt.
 
-        if response_chain is not None:
-            await response_chain.invalidate("prompt_changed")
-
-        runtime_blocks = dict(request_context.runtime_prompt_blocks)
-        if refreshed:
-            runtime_blocks["user_memory"] = refreshed
-        else:
-            runtime_blocks.pop("user_memory", None)
-        request_context.replace_runtime_prompt_blocks(runtime_blocks)
-
-        if refreshed:
-            injected = list(request_context.context_blocks_injected)
-            if "user_memory" not in injected:
-                injected.append("user_memory")
-        else:
-            injected = [name for name in request_context.context_blocks_injected if name != "user_memory"]
-        request_context.set_context_blocks_injected(injected)
-        refreshed_system_messages = self._build_system_messages(request_context=request_context)
-        # ``system_messages`` is also held by the run state across tool-loop
-        # iterations. Update that list in place so a refresh cannot be lost on
-        # the next model call when the memory content is unchanged.
-        system_messages[:] = refreshed_system_messages
-        return system_messages
-
-    def _build_agent_response_preferences_block(self, request_context: RuntimeContext | None) -> str | None:
-        """Render the agent's own response defaults.
-
-        Response shaping (voice / style / verbosity) is agent-owned: the
-        agent's configuration is the single source, optionally overridden for
-        one call through private request context. User settings carry only
-        identity context in the direct-only ``current_user`` block.
+        Response shaping (voice / style / verbosity) is agent-owned: the agent's
+        configuration is the single source. A per-call override reaches the model
+        on that call's user turn instead (``_response_preferences_override_block``).
+        User settings carry only identity context in the direct-only ``current_user`` block.
         """
-        overrides = request_context.agent_response_preferences if request_context is not None else {}
-
-        voice = normalize_voice(overrides.get("voice", self.config.voice))
-        style = normalize_style(overrides.get("style", self.config.style))
-        verbosity = normalize_verbosity(overrides.get("verbosity", self.config.verbosity))
         preference_lines = response_preference_lines(
-            voice=voice,
-            style=style,
-            verbosity=verbosity,
+            voice=normalize_voice(self.config.voice),
+            style=normalize_style(self.config.style),
+            verbosity=normalize_verbosity(self.config.verbosity),
             include_default_verbosity="verbosity" in self.config.model_fields_set,
         )
         if not preference_lines:
@@ -660,8 +611,33 @@ class PromptMixin:
         # parent's prepared state before dispatching a sub-agent, which then
         # builds its own scoped composition below.
         if ctx.prepared_runtime_prompt_block_names:
-            ctx.set_context_blocks_injected(list(ctx.runtime_prompt_blocks.keys()))
+            ctx.set_context_blocks_injected(_sent_runtime_block_names(ctx))
             return ctx
+        if context.parent_call_id and (
+            override_block := response_preferences_override_block(
+                voice=self.config.voice,
+                style=self.config.style,
+                verbosity=self.config.verbosity,
+                overrides=ctx.agent_response_preferences,
+            )
+        ):
+            # A root turn's override block is rendered by chat preparation, which persists it with the turn.
+            ctx.add_runtime_prompt_block("response_preferences_override", override_block)
+            blocks["response_preferences_override"] = override_block
+        if ctx.stored_system_prompt is None and context.conversation_id and ctx.stores_system_prompt:
+            ctx.stored_system_prompt = await load_conversation_system_prompt(
+                context.conversation_id, self._conversation_scope(context, ctx)
+            )
+        elif ctx.stored_system_prompt is None and context.conversation_id and not context.parent_call_id:
+            # A root run without the chat request's scope (wake, follow-up, background completion) sends the
+            # conversation's newest root prompt for its user; with none stored it renders its own and stores nothing.
+            ctx.stored_system_prompt = await load_latest_root_system_prompt(
+                context.conversation_id, user_id=context.user_id, agent=self
+            )
+        # Only a request without a stored prompt builds system-placed blocks. When that request stores the prompt,
+        # a block that fails fails the request: a degraded system prompt would be stored for the whole conversation.
+        builds_system_blocks = ctx.stored_system_prompt is None
+        renders_system_prompt = builds_system_blocks and ctx.stores_system_prompt and bool(context.conversation_id)
         try:
             all_snapshots = ctx.context_snapshots
 
@@ -724,9 +700,10 @@ class PromptMixin:
                     if override.type == "dynamic" and override.body is not None:
                         registry_blocks[block_name] = override.body
                 cache_hit = True
-            elif snapshot is None:
-                # Sentinel: endpoint attempted build_blocks but got empty/timeout.
-                # Don't retry — the service is likely still slow.
+            elif snapshot is None and not renders_system_prompt:
+                # Sentinel: an earlier build in this request failed or timed out.
+                # Don't retry — the service is likely still slow. A request that
+                # renders the system prompt builds its blocks itself instead.
                 registry_blocks = {}
                 cache_hit = True
             else:
@@ -744,8 +721,23 @@ class PromptMixin:
                     memory_policy=ctx.require_memory_policy(),
                     memory_enabled=ctx.memory_enabled,
                     user_timezone=ctx.user_timezone,
+                    raise_on_error=renders_system_prompt,
+                    message=None if builds_system_blocks else "user",
                 )
-                if self.role == ExecutionType.SUB_AGENT:
+                if renders_system_prompt:
+                    try:
+                        registry_blocks = await asyncio.wait_for(
+                            build_blocks_coro, timeout=CONTEXT_BLOCKS_TIMEOUT_SECONDS
+                        )
+                    except asyncio.TimeoutError as exc:
+                        raise TimeoutError(
+                            f"Prompt blocks for agent {self.name!r} did not render within "
+                            f"{CONTEXT_BLOCKS_TIMEOUT_SECONDS:.1f}s"
+                        ) from exc
+                    all_snapshots[snapshot_key] = registry_blocks
+                    if request_context is not None:
+                        request_context.set_context_snapshots(all_snapshots)
+                elif self.role == ExecutionType.SUB_AGENT:
                     try:
                         registry_blocks = await asyncio.wait_for(
                             build_blocks_coro,
@@ -824,6 +816,8 @@ class PromptMixin:
         except (PromptBlockRowsLoadError, PromptBlockContractError):
             raise
         except (TypeError, RuntimeError, KeyError) as exc:
+            if renders_system_prompt:
+                raise
             logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
             # Surface degradation in execution metrics so dashboards catch
             # silent context loss instead of masking it behind warm-path latency.
@@ -834,7 +828,7 @@ class PromptMixin:
 
         # Surface which dynamic blocks were injected — useful for debugging
         # "why doesn't the agent know about X?" Persisted via execution metrics.
-        ctx.set_context_blocks_injected(list(blocks.keys()))
+        ctx.set_context_blocks_injected(_sent_runtime_block_names(ctx))
 
         total_ms = (time.perf_counter() - prepare_start) * 1000
         logger.debug(
@@ -901,10 +895,6 @@ class PromptMixin:
                 context_lines.append("Manages a team: Yes")
             if request_context.user_timezone:
                 context_lines.append(f"Timezone: {escape(request_context.user_timezone)}")
-                if local_date := _local_date_line(
-                    request_context.user_timezone, eval_environment=request_context.eval_environment
-                ):
-                    context_lines.append(local_date)
             if personalization_location:
                 context_lines.append(f"Location: {escape(personalization_location)}")
             if personalization_about_user:
@@ -1086,15 +1076,16 @@ class PromptMixin:
         )
 
 
-def _local_date_line(timezone_name: str, *, eval_environment: str | None = None) -> str | None:
-    """The user's calendar date. Turn anchors are UTC (``<sent_at utc>``), so late evening in the Americas already
-    reads as tomorrow; relative dates ("tomorrow", "Friday") must be worked out from this local date instead."""
-    try:
-        zone = ZoneInfo(timezone_name)
-    except (ZoneInfoNotFoundError, ValueError):
-        logger.warning(
-            "Unknown client timezone; no local date in <current_user>", event="prompt.local_date.unknown_zone"
-        )
-        return None
-    today = eval_environment_now(eval_environment).astimezone(zone).date()
-    return f"Local date: {today.strftime('%A')}, {today.isoformat()}"
+def _sent_runtime_block_names(request_context: RuntimeContext) -> list[str]:
+    """Names of the runtime prompt blocks this request sends to the model.
+
+    With a stored system prompt, the system region is that prompt's blocks and only the turn's own blocks
+    (``PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS``) come from this request; without one, every runtime block renders.
+    """
+    stored = request_context.stored_system_prompt
+    if stored is None:
+        return list(request_context.runtime_prompt_blocks)
+    turn_blocks = [
+        name for name in request_context.runtime_prompt_blocks if name in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS
+    ]
+    return [*stored.block_names, *turn_blocks]

@@ -245,3 +245,40 @@ def response_preference_lines(
             lines.append(f"Verbosity: {label} - {description}")
 
     return lines
+
+
+def response_preferences_override_block(
+    *, voice: Any, style: Any, verbosity: Any, overrides: dict[str, Any]
+) -> str | None:
+    """Render a call's response preference overrides that differ from the configured ``voice``/``style``/``verbosity``.
+
+    The block rides the call's own user turn, so it applies to that turn only and never changes the
+    conversation's stored system prompt. ``None`` when no override differs from the configured value.
+    """
+    configured = {
+        "voice": normalize_voice(voice),
+        "style": normalize_style(style),
+        "verbosity": normalize_verbosity(verbosity),
+    }
+    requested = {
+        "voice": normalize_voice(overrides.get("voice", voice)),
+        "style": normalize_style(overrides.get("style", style)),
+        "verbosity": normalize_verbosity(overrides.get("verbosity", verbosity)),
+    }
+    configured_lines = set(response_preference_lines(**configured, include_default_verbosity=True))
+    override_lines = [
+        line
+        for line in response_preference_lines(**requested, include_default_verbosity=True)
+        if line not in configured_lines
+    ]
+    if not override_lines:
+        return None
+    return "\n".join(
+        [
+            "<response_preferences_override>",
+            "For this turn only, use these response defaults in place of <response_preferences>. "
+            "Do not mention them explicitly.",
+            *override_lines,
+            "</response_preferences_override>",
+        ]
+    )

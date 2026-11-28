@@ -77,7 +77,7 @@ async def test_memory_id_rewrites_the_existing_row_in_place(memory_case: SaveMem
         expected_updated_at=format_memory_timestamp(existing.updated_at),
     )
 
-    assert result == f"Memory saved. id={existing.id}"
+    assert result == f"Memory saved. id={existing.id}\nContent: Shorthand: ABC, AB = Alpha Beta Chart (weekly)"
     assert await _active_core(memory_case.user_id) == [(existing.id, "Shorthand: ABC, AB = Alpha Beta Chart (weekly)")]
 
 

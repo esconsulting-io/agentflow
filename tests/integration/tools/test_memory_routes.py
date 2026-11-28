@@ -221,5 +221,5 @@ async def test_recall_memory_emits_the_route_format_and_save_memory_takes_it_bac
             },
         )
     )
-    assert corrected == f"Memory saved. id={memory_id}"
+    assert corrected == f"Memory saved. id={memory_id}\nContent: Project BLUEHERON launches in Antwerp."
     assert (await _stored(tenant, memory_id))["content"] == "Project BLUEHERON launches in Antwerp."

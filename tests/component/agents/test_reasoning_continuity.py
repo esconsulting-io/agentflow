@@ -21,9 +21,11 @@ from framework.services import ServiceRegistry
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.utils.async_tasks import drain_background_tasks
-from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
+
+pytestmark = pytest.mark.usefixtures("no_prompt_block_sources")
 
 
 @pytest.fixture(autouse=True)

@@ -146,7 +146,8 @@ def _checked_memory_id(memory_id: str, *, tool_name: str) -> str:
         "timezone (a date in the content does not expire it; core memories cannot expire). scope='user' (default) is "
         "visible to every agent; use scope='agent' only for how this agent should behave for this user. Returns "
         "'Memory saved. id=<uuid>' for a new memory, or 'Memory already saved. id=<uuid>' when an identical active "
-        "memory (same kind, scope, content and expiry) exists. Saving changed text without memory_id always adds a "
+        "memory (same kind, scope, content and expiry) exists, followed by a 'Content: <saved text>' line. "
+        "Saving changed text without memory_id always adds a "
         "new memory beside the old one, so check recall_memory first. Pass the id to forget_memory to undo. "
         "Store an internal shorthand definition (acronym, nickname, codename, jargon) as one core row in the form "
         "'Shorthand: <term>[, <alias>...] = <canonical meaning> (<brief context>)', listing only aliases the user "
@@ -261,9 +262,10 @@ async def save_memory(
         event="save_memory_stored",
         data={"memory_id": saved.id, "kind": saved.kind, "scope": saved.scope, "outcome": outcome},
     )
+    # The stored text rides the result so the conversation's own history keeps it, compaction summaries included.
     if outcome == "unchanged_duplicate":
-        return f"Memory already saved. id={saved.id}"
-    return f"Memory saved. id={saved.id}"
+        return f"Memory already saved. id={saved.id}\nContent: {saved.content}"
+    return f"Memory saved. id={saved.id}\nContent: {saved.content}"
 
 
 @tool(

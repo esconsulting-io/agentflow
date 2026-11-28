@@ -9,6 +9,7 @@ from app.endpoints import chat_preparation as prep_mod, detached_stream as det_m
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
+from framework.context.tool_context import set_auth_principal
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.memory.auto_recall import AutoRecallOutcome
@@ -29,6 +30,17 @@ from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _no_stored_system_prompts(monkeypatch):
+    monkeypatch.setattr(prep_mod, "load_conversation_system_prompt", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.agents._prompt_mixin.load_conversation_system_prompt", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.agents._prompt_mixin.load_latest_root_system_prompt", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.agents._prompt_mixin.store_conversation_system_prompt",
+        AsyncMock(side_effect=lambda _conversation_id, _scope_key, prompt: prompt),
+    )
 
 
 def _without_completion_instant(payloads: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
@@ -615,6 +627,8 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     ]
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
+        # The real initializer binds the acting user; the conversation's system-prompt scope is keyed by it.
+        set_auth_principal(current_user)
         return user_settings_fixture(), agent
 
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
@@ -654,14 +668,14 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         return prompt_rows
 
     async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
-        return []
+        return {}
 
-    excluded_prompt_blocks: list[tuple[str, ...]] = []
+    built_prompt_block_messages: list[str | None] = []
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **kwargs):  # noqa: ARG001
         from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent
 
-        excluded_prompt_blocks.append(kwargs.get("exclude_names", ()))
+        built_prompt_block_messages.append(kwargs["message"])
         return {}, filter_db_prompt_blocks_for_agent(
             prompt_rows,
             agent.name,
@@ -763,7 +777,8 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         response = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
 
     _assert_non_stream_response(response, conversation_id="conv_test", message_id="msg-rollout")
-    assert excluded_prompt_blocks == [("user_memory",)]
+    # The conversation has no stored system prompt, so this request builds every block.
+    assert built_prompt_block_messages == [None]
     system_prompt = agent._build_system_messages(request_context=prompt_context)[0]["content"]
     assert "Only this agent's role." in system_prompt
     assert "Only the sibling's role." not in system_prompt
@@ -853,7 +868,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         return []
 
     async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
-        return []
+        return {}
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []

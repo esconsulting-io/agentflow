@@ -1019,6 +1019,41 @@ class ConversationUserState(Base):
     )
 
 
+class ConversationSystemPrompt(Base):
+    """The exact system message one agent scope of a conversation sends to the model.
+
+    Rendered on the scope's first request and reused byte-for-byte for every later
+    request, so the provider prompt-cache prefix never changes mid-conversation.
+    ``scope_key`` identifies the root agent or a sub-agent scope.
+    """
+
+    __tablename__ = "conversation_system_prompts"
+
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    scope_key = Column(String(64), primary_key=True)
+    # The scope's acting user, agent (``system_prompt_agent_key``) and whether it is a sub-agent scope: a root run
+    # without the chat request's scope (wakes, follow-ups) sends the newest root prompt of its user and agent.
+    user_id = Column(String(255), nullable=False)
+    agent_key = Column(Text, nullable=False)
+    delegated = Column(Boolean, nullable=False)
+    content = Column(Text, nullable=False)
+    cache_breakpoint_offsets = Column(JSONB, nullable=False)
+    # Names of the runtime prompt blocks rendered into ``content``, reported as the blocks each request sends.
+    block_names = Column(JSONB, nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index(
+            "idx_conversation_system_prompts_latest_root",
+            "conversation_id",
+            "user_id",
+            "agent_key",
+            "created_at",
+            postgresql_where=sa.text("NOT delegated"),
+        ),
+    )
+
+
 class ConversationCitationHandle(Base):
     """A short citation handle (``c<ordinal>``) the server assigned to one source in a conversation.
 

@@ -365,12 +365,9 @@ class ResponseChainManager:
         """The id the next request would chain from, or ``None`` when it sends full history."""
         return self.prepare_metadata().get("previous_response_id")
 
-    async def invalidate(self, reason: Literal["prompt_changed", "history_evicted"]) -> None:
+    async def invalidate(self, reason: Literal["history_evicted"]) -> None:
         """Drop provider-side continuation state so the next call sends full history.
 
-        ``prompt_changed``: a ``previous_response_id`` continuation includes the
-        provider's prior system prompt; if live memory changes that prompt during a
-        tool loop, continuing the chain would silently send stale instructions.
         ``history_evicted``: eviction rewrote local history, but the provider still
         stores (and bills) the evicted payloads while the chain holds.
         """

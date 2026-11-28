@@ -4,10 +4,9 @@ Durable goal state is NOT built here. It reaches the model as persisted
 ``<goal_transition>`` conversation events written by the goal service where
 each transition happens, and re-anchored as another such event when the goal
 has been quiet; see ``framework/goals/transition_events.py``. What remains here
-is the static goal-mode behavior guidance, which renders in the session region
-of the system prefix. That is prompt material, not state -- its bytes depend
-only on the goal's autonomy, so it is identical on every request for the life
-of the goal.
+is the static goal-mode behavior guidance, which renders on every user turn made
+while a goal is active. That is prompt material, not state -- its bytes depend
+only on the goal's autonomy.
 """
 
 from __future__ import annotations
@@ -21,10 +20,9 @@ from tools.goals import GOAL_SKILL_NAME
 
 
 def build_goal_mode_prompt(autonomy: GoalAutonomy = "supervised") -> str:
-    """Render the goal-mode behavior guidance for the session system prefix.
+    """Render the goal-mode behavior guidance for a goal turn.
 
-    Every byte is a pure function of the goal's autonomy. Nothing per-request
-    is interpolated, which is what lets this sit inside a cached prefix.
+    Every byte is a pure function of the goal's autonomy; nothing per-request is interpolated.
     """
     return wrap_prompt_block(
         GOAL_MODE_PROMPT_BLOCK_NAME,
@@ -118,23 +116,15 @@ def goal_action_instruction_lines() -> list[str]:
 def add_goal_prompt_blocks(request_context: RuntimeContext, *, snapshot: GoalSnapshot) -> None:
     """Attach goal-mode prompt blocks for this turn.
 
-    The static guidance is a runtime prompt block, which places it in the
-    per-conversation session region of the system prefix -- after both static
-    cache breakpoints, alongside ``<current_user>`` and user memory. Its bytes
-    depend only on the goal's autonomy, so every request made while the goal is
-    active renders the identical prefix and the prefix changes exactly twice per
-    goal: once at goal start and once at goal end.
+    The guidance is a runtime block placed on the turn's own user message
+    (``PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS``) and persisted with a chat
+    turn's replay input, so a later rebuild renders the same bytes. It cannot
+    live in the conversation's stored system prompt, which never changes, while
+    goal mode starts and ends inside a conversation: every turn made while a goal
+    is active carries it, and turns after the goal ends do not.
 
-    It used to ride the live user turn inside ``<system_reminders>``. Reminders
-    are not persisted into replay input, so the next rebuild of that same turn
-    dropped the guidance and the request lost a turn of cached history.
-
-    Nothing state-shaped is attached, and there is no per-turn goal reminder
-    either. Both are the same mistake in different clothing: anything rendered
-    onto the live turn from current goal state is absent from that turn's
-    persisted replay input, so the request and its own replay disagree. Durable
-    state -- including the periodic re-anchor -- rides the conversation's
-    persisted ``<goal_transition>`` events instead.
+    Nothing state-shaped is attached. Durable state -- including the periodic
+    re-anchor -- rides the conversation's persisted ``<goal_transition>`` events.
     """
     autonomy = goal_autonomy(snapshot.goal.extra_metadata)
     request_context.goal_mode_active = True

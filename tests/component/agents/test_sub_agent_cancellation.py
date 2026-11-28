@@ -40,9 +40,11 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [
+    pytest.mark.usefixtures("no_prompt_block_sources"),
     pytest.mark.core,
     pytest.mark.sub_agents,
     pytest.mark.streaming,

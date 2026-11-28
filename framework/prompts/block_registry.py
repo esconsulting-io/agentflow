@@ -81,6 +81,9 @@ _DISTRIBUTED_USER_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:user:"
 _DISTRIBUTED_BLOCK_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:block:"
 _DISTRIBUTED_GLOBAL_BLOCK_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:block_global:"
 _PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS = 2.0
+# Budget for building one request's prompt blocks: the chat preparation budget, and the whole-build deadline for a
+# conversation scope's first, stored system prompt.
+CONTEXT_BLOCKS_TIMEOUT_SECONDS = 8.0
 _current_prompt_block_name: ContextVar[str | None] = ContextVar(
     "current_prompt_block_name",
     default=None,
@@ -888,12 +891,15 @@ class PromptBlockRegistry:
         metadata_overrides: Mapping[str, PromptBlockDefinition] | None = None,
         user_timezone: str | None = None,
         raise_on_error: bool = False,
+        message: PromptMessage | None = None,
     ) -> dict[str, str]:
         """Build the agent's dynamic prompt blocks, running builders in parallel.
 
         Results are cached with per-block TTL. By default, builder failures are
         logged and omitted so prompt rendering degrades gracefully; callers that
-        need per-block error reporting can set ``raise_on_error=True``.
+        need per-block error reporting can set ``raise_on_error=True``. A block
+        that raises ``PromptBlockEmpty`` renders nothing and is never an error.
+        ``message`` restricts the build to blocks placed in that message.
         """
         overrides = metadata_overrides or {}
         from framework.evals.context import evaluation_prompt_active
@@ -913,6 +919,12 @@ class PromptBlockRegistry:
         )
         if evaluation_prompt_active():
             candidate_overrides = [(reg, override) for reg, override in candidate_overrides if reg.supports_evaluation]
+        if message is not None:
+            candidate_overrides = [
+                (reg, override)
+                for reg, override in candidate_overrides
+                if registration_placement(reg, override).message == message
+            ]
         requested_order: dict[str, int] | None = None
         if names is not None:
             requested_order = {name: index for index, name in enumerate(names)}
@@ -999,7 +1011,17 @@ class PromptBlockRegistry:
             }
 
         built = await asyncio.gather(
-            *(self._run_builder_with_timeout(reg, agent_name, user_timezone) for reg, _override in to_build),
+            *(
+                self._run_builder_with_timeout(
+                    reg,
+                    agent_name,
+                    user_timezone,
+                    # A caller that raises on block errors bounds the whole build with its own deadline; a per-block
+                    # cap would fail that build before its deadline.
+                    timeout=None if raise_on_error else _PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS,
+                )
+                for reg, _override in to_build
+            ),
             return_exceptions=True,
         )
 
@@ -1067,10 +1089,12 @@ class PromptBlockRegistry:
         reg: PromptBlockRegistration,
         agent_name: str,
         user_timezone: str | None,
+        *,
+        timeout: float | None,
     ) -> tuple[str | None, float]:
         return await asyncio.wait_for(
             PromptBlockRegistry._run_builder_timed(reg, agent_name, user_timezone),
-            timeout=_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
 
     @staticmethod

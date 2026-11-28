@@ -20,6 +20,7 @@ from framework.prompts.metadata_overrides import (
     effective_prompt_block_override,
     prompt_block_available,
 )
+from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.prompts.system_context import wrap_system_reminders, wrap_turn_context
 
 if TYPE_CHECKING:
@@ -35,8 +36,17 @@ logger = get_logger()
 # does not belong here, because the next rebuild of that turn would drop it.
 # Catalog state (such as the wiki listing) renders in the cached system prefix,
 # and goal state reaches the model as persisted ``<goal_transition>``
-# conversation events (framework/goals/transition_events.py).
-PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
+# conversation events (framework/goals/transition_events.py). ``local_date`` is the
+# user's calendar date when the turn was sent; ``response_preferences_override`` is
+# the turn's own response preference override; ``goal_mode`` is the goal-mode
+# guidance on every turn made while a goal is active.
+PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = (
+    "page",
+    "selection",
+    "local_date",
+    "response_preferences_override",
+    GOAL_MODE_PROMPT_BLOCK_NAME,
+)
 
 # When a saved composition supplies the ordering, configured blocks sort by
 # their composition index (0..n). Blocks outside the composition — inline

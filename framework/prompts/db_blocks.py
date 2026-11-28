@@ -10,6 +10,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
     PromptBlockRegistry,
+    PromptMessage,
     prompt_block_is_preloadable,
     prompt_block_registry,
 )
@@ -171,8 +172,13 @@ async def build_registered_prompt_blocks(
     prompt_config: dict[str, Any] | None = None,
     db_prompt_blocks: list[PromptBlockDefinition] | None = None,
     user_timezone: str | None = None,
+    message: PromptMessage | None = None,
+    raise_on_error: bool = False,
 ) -> tuple[dict[str, str], list[PromptBlockDefinition]]:
-    """Build local dynamic blocks using DB metadata overrides plus DB static rows."""
+    """Build local dynamic blocks using DB metadata overrides plus DB static rows.
+
+    ``message`` and ``raise_on_error`` are passed to ``PromptBlockRegistry.build_blocks``.
+    """
     if db_prompt_blocks is None:
         agent_db_prompt_blocks = await load_db_prompt_blocks(
             agent_name,
@@ -221,6 +227,8 @@ async def build_registered_prompt_blocks(
         names=names,
         metadata_overrides=metadata_overrides,
         user_timezone=user_timezone,
+        raise_on_error=raise_on_error,
+        message=message,
     )
     return context_blocks, agent_db_prompt_blocks
 

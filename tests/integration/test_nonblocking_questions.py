@@ -182,7 +182,7 @@ async def _run_root_turn(chat: SimpleNamespace, agent: Agent, *, prompt: str) ->
                 memory_enabled=True,
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                 interactive_client=True,
-                context_snapshots={agent.name: None},
+                context_snapshots={agent.name: {}},
             ),
         )
     ]

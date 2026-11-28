@@ -8,6 +8,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.personalization import (
     extract_personalization,
     normalize_personalization_update,
+    response_preferences_override_block,
     validate_personalization_update,
 )
 
@@ -104,7 +105,22 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
         )
     )[0]["content"]
 
-    assert "Voice: Candid - Plainspoken, direct, and honest." in overridden
-    assert "Style: Step-by-Step - Break work into numbered sequential steps." in overridden
-    assert "Verbosity: High - Provide thorough detail, nuance, and examples when helpful." in overridden
-    assert "Voice: Friendly - Warm, approachable, and encouraging." not in overridden
+    assert overridden == content
+
+
+def test_response_preference_override_block_carries_only_values_that_differ_from_the_configuration():
+    assert response_preferences_override_block(
+        voice="friendly", style="balanced", verbosity="low", overrides={"voice": "candid", "style": "balanced"}
+    ) == (
+        "<response_preferences_override>\n"
+        "For this turn only, use these response defaults in place of <response_preferences>. "
+        "Do not mention them explicitly.\n"
+        "Voice: Candid - Plainspoken, direct, and honest.\n"
+        "</response_preferences_override>"
+    )
+    assert (
+        response_preferences_override_block(
+            voice="friendly", style="balanced", verbosity="low", overrides={"voice": "friendly"}
+        )
+        is None
+    )

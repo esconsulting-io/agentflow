@@ -327,6 +327,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(prep_mod, "automatic_knowledge_search", _stub_automatic_knowledge_search)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _stub_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
+    monkeypatch.setattr(prep_mod, "load_conversation_system_prompt", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", _stub_recall_archival)
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", _stub_recall_conversations)
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _stub_fetch_user_profile)
