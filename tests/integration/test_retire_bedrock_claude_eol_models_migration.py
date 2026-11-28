@@ -2,22 +2,45 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+import binascii
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 import json
 import os
+import struct
 from uuid import uuid4
 
+from aiohttp import web
 from alembic import command
 from alembic.config import Config
 import pytest
 import sqlalchemy as sa
+from starlette.requests import Request
 
+from app.endpoints.conversations import get_conversation_timeline
+from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
+from framework.agents.agent import Agent
+from framework.agents.history_rebuilder import rebuild
+from framework.agents.response_chain import ResponseChainManager, _resolve_provider
+from framework.agents.tool_executor import ToolExecutor
+from framework.context.tool_context import clear_context
+from framework.database.base import ConversationPartData
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.llm import litellm_service as litellm_service_module
+from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
 from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import get_model_spec
 from framework.models.agent_models import AgentConfig
-from framework.services.tenant_llm_service import TenantLLMService
+from framework.models.enums import MessageRole
+from framework.models.executable import EventType, ExecutionContext
+from framework.services.conversation_service import ConversationService
+from framework.services.tenant_llm_service import TenantLLMService, get_tenant_llm_service
+from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import record_provisioned_database
+from tests.fixtures.tenant_model_policy import clear_default_council_models
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -179,3 +202,234 @@ def test_upgrade_moves_saved_choices_to_bedrock_sonnet_5_5() -> None:
         LLMGenerationConfig.model_validate(AgentConfig(name=agent_id, llm_config=llm_config).llm_config)
     TenantLLMService._validate_enabled_model_ids(migrated["enabled"])
     TenantLLMService._validate_helper_models(migrated["helpers"])
+
+
+# --- A conversation stored on a retired route loads and continues on the replacement ---------------------------
+
+_RETIRED_BLOCKS = [{"type": "thinking", "thinking": "Compare the two records.", "signature": "sig-sonnet-4"}]
+_STUB_USER_ID = "auth0|retired-bedrock-continuation-test"
+_TEST_REDIS_URL = os.getenv("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+
+
+def _eventstream_message(event_type: str, payload: dict) -> bytes:
+    """One ``application/vnd.amazon.eventstream`` frame, as Bedrock ConverseStream sends it."""
+
+    def header(name: str, value: str) -> bytes:
+        name_bytes, value_bytes = name.encode(), value.encode()
+        return (
+            struct.pack("B", len(name_bytes)) + name_bytes + b"\x07" + struct.pack(">H", len(value_bytes)) + value_bytes
+        )
+
+    headers = (
+        header(":event-type", event_type)
+        + header(":content-type", "application/json")
+        + header(":message-type", "event")
+    )
+    body = json.dumps(payload).encode()
+    prelude = struct.pack(">II", 12 + len(headers) + len(body) + 4, len(headers))
+    message = prelude + struct.pack(">I", binascii.crc32(prelude)) + headers + body
+    return message + struct.pack(">I", binascii.crc32(message))
+
+
+@asynccontextmanager
+async def _bedrock_converse_stream_stub(monkeypatch: pytest.MonkeyPatch, reply: str) -> AsyncIterator[list[dict]]:
+    """Serve Bedrock ConverseStream locally; only the provider HTTP is replaced."""
+    requests: list[dict] = []
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        requests.append({"path": request.path, "body": await request.json()})
+        stream = web.StreamResponse(headers={"Content-Type": "application/vnd.amazon.eventstream"})
+        await stream.prepare(request)
+        for event_type, payload in (
+            ("messageStart", {"role": "assistant"}),
+            ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": reply}}),
+            ("contentBlockStop", {"contentBlockIndex": 0}),
+            ("messageStop", {"stopReason": "end_turn"}),
+            ("metadata", {"usage": {"inputTokens": 40, "outputTokens": 4, "totalTokens": 44}, "metrics": {}}),
+        ):
+            await stream.write(_eventstream_message(event_type, payload))
+        return stream
+
+    app = web.Application()
+    app.router.add_post("/{tail:.*}", handle)
+    runner = web.AppRunner(app, shutdown_timeout=0.1)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIATESTRETIREDBEDROCK")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "retired-bedrock-test-secret")
+    monkeypatch.setenv("AWS_REGION_NAME", "us-east-1")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    # The payer identity comes from AWS STS, which is not the provider under test.
+    monkeypatch.setattr(
+        "framework.services.tenant_llm_service._platform_bedrock_default_chain_components",
+        lambda region: {
+            "auth_mode": "aws_default_chain",
+            "aws_region": region,
+            "aws_account_id": "111111111111",
+            "aws_principal_arn": "arn:aws:sts::111111111111:assumed-role/agentflow/retired-bedrock-test",
+            "aws_principal_user_id": "role-id:retired-bedrock-test",
+            "aws_access_key_id": "AKIATESTRETIREDBEDROCK",
+            "aws_secret_access_key": "retired-bedrock-test-secret",
+        },
+    )
+    try:
+        yield requests
+    finally:
+        await runner.cleanup()
+
+
+def test_upgrade_leaves_stored_turns_and_moves_the_agent_off_the_retired_route() -> None:
+    with _database_before_revision() as (config, engine):
+        with engine.begin() as connection:
+            _insert_fixture(connection)
+            connection.execute(
+                sa.text(
+                    "INSERT INTO conversations (id, title, origin_type, extra_metadata, created_at, updated_at) "
+                    "VALUES ('conv-retired', 'Retired', 'user_chat', '{}'::jsonb, :at, :at)"
+                ),
+                {"at": _FIXED_TIME},
+            )
+            connection.execute(
+                sa.text(
+                    "INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content, call_id, "
+                    "root_call_id, started_at, extra_metadata) VALUES ('conv-retired-text', 'conv-retired', "
+                    "'agent_text', 2, 'Record 42.', 'root-1', 'root-1', :at, CAST(:extra AS jsonb))"
+                ),
+                {
+                    "at": _FIXED_TIME,
+                    "extra": json.dumps(
+                        {"thinking_blocks": _RETIRED_BLOCKS, "reasoning_provenance": {"model": SONNET_4}}
+                    ),
+                },
+            )
+        command.upgrade(config, _REVISION)
+        with engine.connect() as connection:
+            stored_extra = connection.execute(
+                sa.text("SELECT extra_metadata FROM conversation_parts WHERE id = 'conv-retired-text'")
+            ).scalar_one()
+            agent_config = connection.execute(
+                sa.text("SELECT llm_config FROM agents WHERE id = 'sonnet-4-effort'")
+            ).scalar_one()
+
+    # History keeps the model each stored turn ran on; the agent that runs the next turn moved.
+    assert stored_extra == {"thinking_blocks": _RETIRED_BLOCKS, "reasoning_provenance": {"model": SONNET_4}}
+    agent = AgentConfig(name="sonnet-4-effort", llm_config=agent_config)
+    assert agent.llm_config["model"] == SONNET_55
+
+
+@pytest.mark.asyncio
+async def test_conversation_stored_on_a_retired_bedrock_model_loads_and_continues_on_the_replacement(
+    processing_tenant, funded_processing_tenant, monkeypatch
+) -> None:
+    """Rows written on a retired route stay readable; the next turn runs on Sonnet 5.5 without the old reasoning."""
+    await clear_default_council_models(processing_tenant)
+    await get_tenant_llm_service().set_model_availability(
+        processing_tenant,
+        disabled_providers=[],
+        enabled_models=[SONNET_55],
+        updated_by=canonical_test_user_id(_STUB_USER_ID),
+    )
+    await close_llm_counter_redis()
+    monkeypatch.setenv("REDIS_URL", _TEST_REDIS_URL)
+    monkeypatch.setattr(litellm_service_module, "REDIS_URL", _TEST_REDIS_URL)
+    principal = authenticated_principal_fixture(
+        user_id=_STUB_USER_ID, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+    )
+    set_full_context_fixture(
+        bearer_token=None, tenant_id=processing_tenant, user_id=_STUB_USER_ID, auth_principal=principal
+    )
+    try:
+        conversation = await ConversationService.create_conversation(
+            owner_user_id=canonical_test_user_id(_STUB_USER_ID)
+        )
+        started_at = utc_now_naive()
+        await insert_historical_conversation_parts(
+            ConversationPartData(
+                id=f"{conversation.id}-user",
+                conversation_id=conversation.id,
+                part_type="user",
+                seq=1,
+                content="Which record is newer?",
+                started_at=started_at,
+            ),
+            ConversationPartData(
+                id=f"{conversation.id}-text",
+                conversation_id=conversation.id,
+                part_type="agent_text",
+                seq=2,
+                call_id="root-1",
+                root_call_id="root-1",
+                content="Record 42.",
+                started_at=started_at,
+                extra_metadata={
+                    "final_response": True,
+                    "thinking_blocks": _RETIRED_BLOCKS,
+                    "reasoning_provenance": {"model": SONNET_4},
+                },
+            ),
+        )
+
+        history = await rebuild(conversation.id)
+        assert [message["role"] for message in history if message["role"] != "system"] == ["user", "assistant"]
+        timeline = await get_conversation_timeline(
+            request=Request({"type": "http", "method": "GET", "path": f"/{conversation.id}/timeline", "headers": []}),
+            conversation_id=conversation.id,
+            current_user=principal,
+            scope="visible",
+        )
+        assert [message["content"] for message in timeline["messages"]] == ["Which record is newer?", "Record 42."]
+
+        agent = Agent(
+            name="RetiredBedrockContinuation",
+            llm_service=LiteLLMService(),
+            llm_config={"model": SONNET_55, "max_tokens": 4096},
+            max_turns=2,
+        )
+
+        async def _prepare_run(**kwargs):  # noqa: ANN003
+            context: ExecutionContext = kwargs["context"]
+            context.conversation_history[:0] = [message for message in history if message["role"] != "system"]
+            context.conversation_history.append({"role": MessageRole.USER, "content": kwargs["input"]})
+            return _RunState(
+                request_context=RuntimeContext(memory_enabled=False, agent_invocation_mode=AgentInvocationMode.DIRECT),
+                response_chain=ResponseChainManager(context, provider=_resolve_provider(SONNET_55), model=SONNET_55),
+                executor=ToolExecutor(
+                    tool_manager=agent.tool_manager,
+                    memory_manager=agent.memory_manager,
+                    agent_name=agent.name,
+                    allowed_tool_names=set(),
+                ),
+                params=LLMCallOverrides(),
+                system_messages=[],
+                tools=[],
+                injection_invariants=RuntimeContextInvariants(),
+                max_turns=2,
+                turn_state=TurnState(),
+                llmobs_handle=None,
+                execution_start=0.0,
+            )
+
+        monkeypatch.setattr(agent, "_prepare_run", _prepare_run)
+        async with _bedrock_converse_stream_stub(monkeypatch, "Record 43 is newer.") as requests:
+            events = [
+                event
+                async for event in agent.run("And the next one?", stream=True, verbose=True, call_id="retired_bedrock")
+            ]
+            await drain_background_tasks(timeout=5.0)
+    finally:
+        clear_context()
+        await close_llm_counter_redis()
+
+    assert [event.content for event in events if event.type == EventType.ERROR] == []
+    [request] = requests
+    assert "anthropic.claude-sonnet-5-5" in request["path"]
+    sent = json.dumps(request["body"])
+    # The retired model's signed thinking never reaches the replacement.
+    assert "sig-sonnet-4" not in sent and "reasoningContent" not in sent
+    assert "Record 42." in sent and "And the next one?" in sent
+    assert "Record 43 is newer." in "".join(
+        event.content for event in events if event.type == EventType.DELTA and isinstance(event.content, str)
+    )
