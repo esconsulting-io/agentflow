@@ -31,7 +31,7 @@ _UNAVAILABLE_TARGET_ERROR_CODES = {"AccessDeniedException", "ResourceNotFoundExc
 def test_titan_discovery_preserves_other_models_when_foundation_access_is_denied(error_code):
     from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
 
-    chat = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
+    chat = "bedrock/anthropic.claude-sonnet-5-5"
     titan = "bedrock/amazon.titan-embed-text-v2:0"
     client = MagicMock()
 
@@ -206,8 +206,8 @@ async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat
 
     from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
 
-    available = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
-    unknown_in_region = "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0"
+    available = "bedrock/anthropic.claude-sonnet-5-5"
+    unknown_in_region = "bedrock/amazon.titan-embed-text-v2:0"
     client = boto3.client(
         "bedrock",
         region_name="us-west-2",

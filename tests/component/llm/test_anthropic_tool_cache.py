@@ -127,8 +127,8 @@ def test_tool_cache_marks_last_tool_for_bedrock_claude():
     tools = [_openai_tool("alpha"), _openai_tool("beta")]
     result = _apply_anthropic_tool_cache(
         tools,
-        "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0",
-        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0"),
+        "bedrock/anthropic.claude-sonnet-5-5",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-5-5"),
     )
 
     assert result is not tools
@@ -141,8 +141,8 @@ def test_tool_cache_noop_for_uncacheable_bedrock_claude_preserves_reference():
     tools = [_openai_tool("a")]
     result = _apply_anthropic_tool_cache(
         tools,
-        "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
-        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"),
+        "bedrock/anthropic.claude-unlisted-v1:0",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-unlisted-v1:0"),
     )
     assert result is tools
 

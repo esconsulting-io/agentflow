@@ -29,7 +29,7 @@ OPUS_41 = "anthropic/claude-opus-4-1-20250805"
 SONNET_4 = "anthropic/claude-sonnet-4-20250514"
 OPUS_48 = "anthropic/claude-opus-4-8"
 SONNET_55 = "anthropic/claude-sonnet-5-5"
-BEDROCK_SONNET_4 = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
+RETAINED_DEFAULT = "xai/grok-4.3"
 RETAINED = "openai/gpt-5.4"
 HAIKU_45 = "anthropic/claude-haiku-4-5-20251001"
 _FIXED_TIME = "2026-01-01T00:00:00"
@@ -50,7 +50,7 @@ _AGENTS = {
     "sonnet-effort": ({"model": SONNET_4, "reasoning": {"mode": "effort", "effort": "high"}}, SONNET_4),
     "opus-budget": ({"model": OPUS_4, "reasoning": {"mode": "budget", "reasoning_budget_tokens": 4096}}, None),
     "opus41-disabled": ({"model": OPUS_41, "reasoning": {"mode": "disabled"}, "temperature": 0.5}, OPUS_41),
-    "bedrock-sonnet-4": ({"model": BEDROCK_SONNET_4, "temperature": 0.5}, None),
+    "retained-default": ({"model": RETAINED_DEFAULT, "temperature": 0.5}, None),
     "unrelated": ({"model": RETAINED, "max_tokens": 4096}, None),
     "inherits": ({}, None),
 }
@@ -90,7 +90,7 @@ _EXPECTED_AGENTS = {
     "sonnet-effort": ({"model": SONNET_55, "reasoning": {"mode": "effort", "effort": "high"}}, SONNET_55),
     "opus-budget": ({"model": OPUS_48}, None),
     "opus41-disabled": ({"model": OPUS_48, "reasoning": {"mode": "disabled"}}, OPUS_48),
-    "bedrock-sonnet-4": _AGENTS["bedrock-sonnet-4"],
+    "retained-default": _AGENTS["retained-default"],
     "unrelated": _AGENTS["unrelated"],
     "inherits": _AGENTS["inherits"],
 }
@@ -112,7 +112,7 @@ def _insert_fixture(connection: sa.Connection) -> None:
             """
         ),
         {
-            "enabled": json.dumps([SONNET_4, OPUS_4, OPUS_41, BEDROCK_SONNET_4, RETAINED]),
+            "enabled": json.dumps([SONNET_4, OPUS_4, OPUS_41, RETAINED_DEFAULT, RETAINED]),
             "default_model": SONNET_4,
             "reflection_model": OPUS_41,
             "helpers": json.dumps({"conversation_title": SONNET_4, "autocomplete": RETAINED, "welcome_intro": None}),
@@ -288,7 +288,7 @@ def test_upgrade_moves_saved_choices_and_drops_retired_selections() -> None:
             AgentConfig(name="Saved Sonnet 4 agent", llm_config=_AGENTS["sonnet-effort"][0])
         migrated = _upgrade_twice(config, engine, _state)
 
-    assert migrated["enabled"] == [BEDROCK_SONNET_4, RETAINED, OPUS_48, SONNET_55]
+    assert migrated["enabled"] == [RETAINED_DEFAULT, RETAINED, OPUS_48, SONNET_55]
     assert migrated["default_model"] == SONNET_55
     assert migrated["default_reflection_model"] == OPUS_48
     assert migrated["helpers"] == {"conversation_title": SONNET_55, "autocomplete": RETAINED, "welcome_intro": None}
@@ -306,7 +306,7 @@ def test_upgrade_moves_saved_choices_and_drops_retired_selections() -> None:
     assert str(lab_updated_at) == "2026-01-01 00:00:00"
     for retired in (OPUS_4, OPUS_41, SONNET_4):
         assert retired not in migrated["enabled_default"]
-    assert BEDROCK_SONNET_4 in migrated["enabled_default"]
+    assert RETAINED_DEFAULT in migrated["enabled_default"]
 
     # Every moved choice hydrates and validates against its replacement's capabilities.
     for agent_id in moved:

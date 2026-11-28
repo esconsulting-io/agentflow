@@ -51,7 +51,6 @@
             "output": "0.025"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -68,7 +67,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -123,7 +127,6 @@
             "output": "0.025"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -140,7 +143,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -202,7 +210,6 @@
             "output": "0.02"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -218,7 +225,12 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": true
       },
       "upstream": {
         "kind": "first_party",
@@ -282,7 +294,6 @@
             "output": "0.0025"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -304,7 +315,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "c1cebf9355e50c01d0fd464e690bab54b15632aa65ec84f012c4cff92063a19a",
@@ -374,7 +390,6 @@
             "output": "0.00025"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -391,7 +406,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -452,7 +472,6 @@
             "output": "0.025"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -469,7 +488,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -527,7 +551,6 @@
             "output": "0.0125"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -549,7 +572,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "260355e74d3eb4b4b609034740a151fe0288f68bc7629b6d0fe06f892d7ea02d",
@@ -607,7 +635,6 @@
             "output": "0.0125"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -629,7 +656,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "b7778f3474f4d6d3f521c694f70ffca14f7c00489f2048f313d604fa98ac4398",
@@ -688,7 +720,6 @@
             "output": "0.0125"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -705,7 +736,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "551f6ed3de0d84905955e319bf36b992de60d49f365c0909faa89208dc766f99",
@@ -764,7 +800,6 @@
             "output": "0.0125"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -781,7 +816,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -836,7 +876,6 @@
             "output": "0.0125"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -853,7 +892,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -908,7 +952,6 @@
             "output": "0.01"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -925,7 +968,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -989,7 +1037,6 @@
             "output": "0.0075"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -1011,7 +1058,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "84a6d0e97c87bc4fef207ab0196d15ffd34af1ec493c3abe470cf9eaf4d4ff8c",
@@ -1069,7 +1121,6 @@
             "output": "0.0075"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -1091,7 +1142,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "d4615287ff26dac56661b0cd22120c8992c782881490b1350a46a20248718c19",
@@ -1148,7 +1204,6 @@
             "output": "0.005"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -1165,7 +1220,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -1220,7 +1280,6 @@
             "output": "0.005"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -1237,7 +1296,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "summary",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -1249,278 +1313,77 @@
         ]
       }
     },
-    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0": {
+    "bedrock/anthropic.claude-sonnet-5-5": {
       "default_enabled": true,
       "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
-        "context_window": 200000,
+        "context_window": 1000000,
         "cost_per_1k_tokens": {
-          "cache_write": "0.001",
-          "cached": "0.00008",
-          "input": "0.0008",
-          "output": "0.004"
+          "cache_write": "0.0025",
+          "cached": "0.0001",
+          "input": "0.002",
+          "output": "0.01"
         },
-        "default_temperature": 0.7,
-        "description": "Claude 3.5 Haiku served through Amazon Bedrock",
+        "default_temperature": 1.0,
+        "description": "Claude Sonnet 5.5 served through Amazon Bedrock",
         "long_context_cost_per_1k_tokens": null,
         "long_context_service_tier_cost_per_1k_tokens": null,
         "long_context_token_threshold": null,
         "max_temperature": 1.0,
-        "max_tokens": 8192,
-        "min_temperature": 0.0,
-        "name": "Bedrock Claude 3.5 Haiku",
-        "provider": "bedrock",
-        "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
-          "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
-          "supports_max_tokens": null
-        },
-        "released_at": "2024-10-22",
-        "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
-        "supported_prompt_cache_ttls": [
-          "5m"
-        ],
-        "supported_sampling_params": [
-          "frequency_penalty",
-          "presence_penalty",
-          "temperature",
-          "top_p"
-        ],
-        "supported_text_verbosity": null,
-        "supports_json_object_response_format": false,
-        "supports_json_schema_response_format": true,
-        "supports_prompt_caching": true,
-        "supports_tools": true,
-        "supports_vision": true,
-        "thinking_mechanism": null,
-        "top_p_max": null,
-        "top_p_max_inclusive": true,
-        "top_p_min": null,
-        "image_generation": null,
-        "decision_question_types": []
-      },
-      "upstream": {
-        "entry_sha256": "c4a9bd9a9ac2b3c991b020550cd0547adc83cfd31ea49b7fd95d9b3599a38d59",
-        "kind": "pi",
-        "model_id": "anthropic.claude-3-5-haiku-20241022-v1:0",
-        "provider": "amazon-bedrock"
-      }
-    },
-    "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0": {
-      "default_enabled": true,
-      "aliases": [],
-      "spec": {
-        "catalog_discovered_at": null,
-        "catalog_source": null,
-        "context_window": 200000,
-        "cost_per_1k_tokens": {
-          "cache_write": "0.00375",
-          "cached": "0.0003",
-          "input": "0.003",
-          "output": "0.015"
-        },
-        "default_temperature": 0.7,
-        "description": "Claude 3.5 Sonnet v2 served through Amazon Bedrock",
-        "long_context_cost_per_1k_tokens": null,
-        "long_context_service_tier_cost_per_1k_tokens": null,
-        "long_context_token_threshold": null,
-        "max_temperature": 1.0,
-        "max_tokens": 8192,
-        "min_temperature": 0.0,
-        "name": "Bedrock Claude 3.5 Sonnet",
-        "provider": "bedrock",
-        "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
-          "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
-          "supports_max_tokens": null
-        },
-        "released_at": "2024-10-22",
-        "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
-        "supported_prompt_cache_ttls": [],
-        "supported_sampling_params": [
-          "frequency_penalty",
-          "presence_penalty",
-          "temperature",
-          "top_p"
-        ],
-        "supported_text_verbosity": null,
-        "supports_json_object_response_format": false,
-        "supports_json_schema_response_format": true,
-        "supports_prompt_caching": false,
-        "supports_tools": true,
-        "supports_vision": true,
-        "thinking_mechanism": null,
-        "top_p_max": null,
-        "top_p_max_inclusive": true,
-        "top_p_min": null,
-        "image_generation": null,
-        "decision_question_types": []
-      },
-      "upstream": {
-        "entry_sha256": "f5168824da1496e6b7aa6b93cbb8d74893c44ead53c45eb3b6b10e2d23fc15c2",
-        "kind": "pi",
-        "model_id": "anthropic.claude-3-5-sonnet-20241022-v2:0",
-        "provider": "amazon-bedrock"
-      }
-    },
-    "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0": {
-      "default_enabled": true,
-      "aliases": [],
-      "spec": {
-        "catalog_discovered_at": null,
-        "catalog_source": null,
-        "context_window": 200000,
-        "cost_per_1k_tokens": {
-          "cache_write": "0.00375",
-          "cached": "0.0003",
-          "input": "0.003",
-          "output": "0.015"
-        },
-        "default_temperature": 0.7,
-        "description": "Claude 3.7 Sonnet served through Amazon Bedrock",
-        "long_context_cost_per_1k_tokens": null,
-        "long_context_service_tier_cost_per_1k_tokens": null,
-        "long_context_token_threshold": null,
-        "max_temperature": 1.0,
-        "max_tokens": 8192,
-        "min_temperature": 0.0,
-        "name": "Bedrock Claude 3.7 Sonnet",
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "Bedrock Claude Sonnet 5.5",
         "provider": "bedrock",
         "reasoning": {
           "default_effort": "low",
           "effort_support": "allowlist",
-          "provider_default_effort": null,
-          "state": "supported",
+          "provider_default_effort": "high",
+          "state": "mandatory",
           "supported_efforts": [
-            "none",
-            "low",
-            "medium",
-            "high"
-          ],
-          "supports_disabled": true,
-          "supports_enabled": true,
-          "supports_max_tokens": true
-        },
-        "released_at": "2025-02-24",
-        "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
-        "supported_prompt_cache_ttls": [
-          "5m"
-        ],
-        "supported_sampling_params": [
-          "frequency_penalty",
-          "presence_penalty",
-          "temperature",
-          "top_p"
-        ],
-        "supported_text_verbosity": null,
-        "supports_json_object_response_format": false,
-        "supports_json_schema_response_format": true,
-        "supports_prompt_caching": true,
-        "supports_tools": true,
-        "supports_vision": true,
-        "thinking_mechanism": "budget",
-        "top_p_max": null,
-        "top_p_max_inclusive": true,
-        "top_p_min": null,
-        "image_generation": null,
-        "decision_question_types": []
-      },
-      "upstream": {
-        "entry_sha256": "83ed8b2e8e4874c3871254cd7010110743080f580c14ced4bf3407cff919a9d3",
-        "kind": "pi",
-        "model_id": "anthropic.claude-3-7-sonnet-20250219-v1:0",
-        "provider": "amazon-bedrock"
-      }
-    },
-    "bedrock/anthropic.claude-sonnet-4-20250514-v1:0": {
-      "default_enabled": true,
-      "aliases": [],
-      "spec": {
-        "catalog_discovered_at": null,
-        "catalog_source": null,
-        "context_window": 200000,
-        "cost_per_1k_tokens": {
-          "cache_write": "0.00375",
-          "cached": "0.0003",
-          "input": "0.003",
-          "output": "0.015"
-        },
-        "default_temperature": 0.7,
-        "description": "Claude Sonnet 4 served through Amazon Bedrock",
-        "long_context_cost_per_1k_tokens": null,
-        "long_context_service_tier_cost_per_1k_tokens": null,
-        "long_context_token_threshold": null,
-        "max_temperature": 1.0,
-        "max_tokens": 64000,
-        "min_temperature": 0.0,
-        "name": "Bedrock Claude Sonnet 4",
-        "provider": "bedrock",
-        "reasoning": {
-          "default_effort": "low",
-          "effort_support": "allowlist",
-          "provider_default_effort": null,
-          "state": "supported",
-          "supported_efforts": [
-            "none",
             "low",
             "medium",
             "high",
             "xhigh",
             "max"
           ],
-          "supports_disabled": true,
+          "supports_disabled": false,
           "supports_enabled": true,
-          "supports_max_tokens": true
+          "supports_max_tokens": false
         },
-        "released_at": "2025-05-22",
+        "released_at": "2026-09-28",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m"
         ],
-        "supported_sampling_params": [
-          "frequency_penalty",
-          "presence_penalty",
-          "temperature",
-          "top_p"
-        ],
+        "supported_sampling_params": [],
         "supported_text_verbosity": null,
         "supports_json_object_response_format": false,
         "supports_json_schema_response_format": true,
         "supports_prompt_caching": true,
         "supports_tools": true,
         "supports_vision": true,
-        "thinking_mechanism": "budget",
+        "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "signed_block",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
-        "entry_sha256": "a9473a1aa1327c9ffbeebafb13c499bb80b431924d5eb9e916a91c0f5c70ad7d",
-        "kind": "pi",
-        "model_id": "anthropic.claude-sonnet-4-20250514-v1:0",
-        "provider": "amazon-bedrock"
+        "kind": "litellm",
+        "package": "litellm==1.111.0",
+        "model_id": "anthropic.claude-sonnet-5-5",
+        "provider": "bedrock_converse",
+        "reviewed_at": "2026-11-28",
+        "notes": "Rates and limits from the pinned LiteLLM model map entry (in-region rates; geo inference profiles such as us. are priced by their own rate-card route). Invocation, adaptive-only thinking and tool-loop thinking replay verified on the us.anthropic.claude-sonnet-5-5 inference profile in us-east-1 on 2026-11-28. The previous Bedrock Claude 3.5 Haiku, 3.5 Sonnet v2, 3.7 Sonnet and Sonnet 4 routes return ResourceNotFoundException (end of life)."
       }
     },
     "gemini/gemini-2.5-flash-lite": {
@@ -1571,7 +1434,6 @@
             "output": "0.0002"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1590,7 +1452,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "thought_signature",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "4102a52dc36359d5df9a3f4faa292c0b9e1ddcb378dd2b81f1996ecfa59334da",
@@ -1651,7 +1518,6 @@
             "output": "0.0015"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1670,7 +1536,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "thought_signature",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "9c8336f434291fb47fbc92ff80c938176e0dd5de41bbc5fc6efd9453d34a6ac9",
@@ -1749,7 +1620,6 @@
         "supports_json_schema_response_format": false,
         "supported_text_verbosity": null,
         "supports_prompt_caching": false,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "thinking_mechanism": null,
         "supported_sampling_params": [],
@@ -1760,7 +1630,12 @@
         "requires_responses_api": false,
         "catalog_source": null,
         "catalog_discovered_at": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "source_url": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-image",
@@ -1815,7 +1690,6 @@
             "output": "0.00075"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1834,7 +1708,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "thought_signature",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow",
@@ -1904,7 +1783,6 @@
             "output": "0.006"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1923,7 +1801,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "thought_signature",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "d632a418ae7b3c6ed8a9bf5b4c9b73d7b7ea42712ed15d65d99649322030352f",
@@ -1977,7 +1860,6 @@
         "released_at": "2026-05-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1996,7 +1878,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "thought_signature",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -2062,7 +1949,6 @@
             "output": "0.0045"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": null,
@@ -2076,7 +1962,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "thought_signature",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -2150,7 +2041,6 @@
             "output": "0.006750"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": null,
@@ -2164,7 +2054,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "thought_signature",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -2263,7 +2158,6 @@
             "output": "0.0075"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2285,7 +2179,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "b2fe9ff5e5857826c6861ac8a0183ec3512778126123461d660be8892b4193e3",
@@ -2352,7 +2251,6 @@
             "output": "0.00225"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2374,7 +2272,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "8fc3787df8fdeab3fe5b7102b611abf46c257c2ebb68c06b03a05ecd73bcdc1a",
@@ -2441,7 +2344,6 @@
             "output": "0.000625"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2464,7 +2366,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "b2223400c07b2b38557cc9db0ba657dcc4590b9ae4fe6a4a386556aa65d08f75",
@@ -2549,7 +2456,6 @@
             "output": "0.015"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2571,7 +2477,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "ac242060769765ae93f6754b119da78755f8d05cab4a8193d4f2d4e2973c5bac",
@@ -2641,7 +2552,6 @@
             "output": "0.09"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2663,7 +2573,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "34e3d9856a405381539d868e0aeb390377bd7cd830cc14c734fef748255da134",
@@ -2749,7 +2664,6 @@
             "output": "0.0006"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2771,7 +2685,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -2854,7 +2773,6 @@
             "output": "0.01"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2876,7 +2794,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -2959,7 +2882,6 @@
             "output": "0.006"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2981,7 +2903,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -3063,7 +2990,6 @@
             "output": "0.025"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3081,7 +3007,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -3170,7 +3101,6 @@
             "output": "0.00025"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3188,7 +3118,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -3276,7 +3211,6 @@
             "output": "0.005"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3294,7 +3228,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -3384,7 +3323,6 @@
             "output": "0.0025"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3401,7 +3339,12 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -3480,7 +3423,6 @@
             "output": "0.02"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3497,7 +3439,12 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -3576,7 +3523,6 @@
             "output": "0.005"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3593,7 +3539,12 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "summary",
+        "native_compaction": "openai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -3682,7 +3633,6 @@
         "supports_json_schema_response_format": false,
         "supported_text_verbosity": null,
         "supports_prompt_caching": false,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "thinking_mechanism": null,
         "supported_sampling_params": [],
@@ -3693,7 +3643,12 @@
         "requires_responses_api": false,
         "catalog_source": null,
         "catalog_discovered_at": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "source_url": "https://developers.openai.com/api/docs/pricing#image-generation",
@@ -3736,7 +3691,6 @@
         "released_at": "2025-10-15",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3755,7 +3709,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "921e44dee2017a7038d6b67c42844a010e2b72a0b5bef2f01f37afb9387dd4c3",
@@ -3806,7 +3765,6 @@
         "released_at": "2026-05-28",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": null,
@@ -3820,7 +3778,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -3867,7 +3830,6 @@
         "released_at": "2026-02-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3886,7 +3848,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "da649ee1487d9980fc37dc4a12665ba79ab31ccbc19eb0849f329c7605f5e4cf",
@@ -3931,7 +3898,6 @@
         "released_at": "2026-06-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3950,7 +3916,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -3995,7 +3966,6 @@
         "released_at": "2026-04-24",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": true,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4014,7 +3984,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "plaintext",
+        "reasoning_display": "full",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "8fb54ea438a862c4d2b92358c6008de5075e4805bc0c4985516f5d3f799b2f7d",
@@ -4062,7 +4037,6 @@
         "released_at": "2026-04-24",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": true,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4081,7 +4055,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "plaintext",
+        "reasoning_display": "full",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "3689258acb25773b0ab67adb7d5cbaaca25df3d47b65860df05708ccc48c55e0",
@@ -4135,7 +4114,6 @@
         "released_at": "2026-02-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4154,7 +4132,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "763864977420f08d501d67b9eaa4415d4b8271fdf389d1acbfc73f597008edc7",
@@ -4204,7 +4187,6 @@
         "released_at": "2026-05-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4223,7 +4205,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -4265,7 +4252,6 @@
         "released_at": "2025-03-12",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4284,7 +4270,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "6fdc42b9d99760aa3654f8456f3eed0b6417e5447bf0ddad1da2e939081aa8ff",
@@ -4329,7 +4320,6 @@
         "released_at": "2024-12-06",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4348,7 +4338,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "e522eee8ad4d2f1e691f67b6d2893a84bc88e8bbe171a333aa4eafa91dc37271",
@@ -4399,7 +4394,6 @@
         "released_at": "2026-07-16",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4418,7 +4412,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -4460,7 +4459,6 @@
         "released_at": "2026-05-31",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4479,7 +4477,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -4521,7 +4524,6 @@
         "released_at": "2025-08-01",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4540,7 +4542,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "78daba65098780e8c08549db24e150bb330ee4c8a2ac3405e47b62694f32ce52",
@@ -4585,7 +4592,6 @@
         "released_at": "2025-12-01",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4604,7 +4610,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "468899e98ee3a78af2e5fa954a9626da6037dba14a198ca8dbcadb1a48d65b92",
@@ -4653,7 +4664,6 @@
         "released_at": "2026-07-16",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4672,7 +4682,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -4725,7 +4740,6 @@
         "released_at": "2026-03-05",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4744,7 +4758,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "4cc88f62ae7bd748d4a8894e678db7baf0ea86858e6f2a6f6bfc9a086f7080af",
@@ -4795,7 +4814,6 @@
         "released_at": "2026-03-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4814,7 +4832,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "f125d124d89fbda212ed54efff6ea27731b028942f52b09e753ea2dad8f974ec",
@@ -4865,7 +4888,6 @@
         "released_at": "2026-03-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4884,7 +4906,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "2041ce00b9c4247a57fcb14898c834239ad5957fc68c35510069cba365b25eb4",
@@ -4929,7 +4956,6 @@
         "released_at": "2025-10-29",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4948,7 +4974,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "42db2ceb9333261db15c41d1b4b1e3d6556ad00c48f8c93619146d7cebf61a74",
@@ -4993,7 +5024,6 @@
         "released_at": "2026-07-21",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5012,7 +5042,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -5054,7 +5089,6 @@
         "released_at": "2025-07-25",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5073,7 +5107,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "727de74b7a96ca14e43fb3a3e8dbcb2ea1c03d75595971cb46e55ccbf7bd73c9",
@@ -5118,7 +5157,6 @@
         "released_at": "2026-05-21",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5137,7 +5175,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -5186,7 +5229,6 @@
         "released_at": "2026-07-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5205,7 +5247,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -5257,7 +5304,6 @@
         "released_at": "2026-05-15",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5276,7 +5322,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "d5d9503f4e345216b23d63ae4773d0d3a481a002d333eeb29bfacf3d5bb79b36",
@@ -5324,7 +5375,6 @@
         "released_at": "2026-06-16",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5343,7 +5393,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -5385,7 +5440,6 @@
         "released_at": "2025-04-03",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5404,7 +5458,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "5d2136875f657188ee7cf09278acc6624b44dc76af4540203f9f9da2413f1ddb",
@@ -5452,7 +5511,6 @@
         "released_at": "2025-04-03",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5471,7 +5529,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "49c6de178023798ca0e22d0a194ed0de6a56ce17259e926698eeada3813dce06",
@@ -5516,7 +5579,6 @@
         "released_at": "2025-07-09",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5535,7 +5597,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "6337e7fbe5a0e89d8df11010181632be4aa191896a1198236f7c7c595916ffe6",
@@ -5580,7 +5647,6 @@
         "released_at": "2025-11-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5599,7 +5665,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "97d12bc0135c357510b819dacc4abf25a1c6bc9234744ed47dfc7655b4ae3529",
@@ -5644,7 +5715,6 @@
         "released_at": "2025-11-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5663,7 +5733,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -5705,7 +5780,6 @@
         "released_at": "2026-03-10",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5724,7 +5798,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -5766,7 +5845,6 @@
         "released_at": "2026-03-09",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5785,7 +5863,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "ceb5e1b15993f92d2ffee267918677b212843d25b997947199c656b58b178d9b",
@@ -5830,7 +5913,6 @@
         "released_at": "2026-03-09",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5849,7 +5931,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "a02985b6e15e36bb129d507b9226b1bb3e255ba2efa85dc1c5dd12ec66d758bb",
@@ -5899,7 +5986,6 @@
         "released_at": "2026-03-10",
         "requires_responses_api": true,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5918,7 +6004,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -5965,7 +6056,6 @@
         "released_at": "2026-03-09",
         "requires_responses_api": true,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5984,7 +6074,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -6026,7 +6121,6 @@
         "released_at": "2026-03-10",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -6045,7 +6139,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "agentflow"
@@ -6092,7 +6191,6 @@
         "released_at": "2026-05-15",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -6111,7 +6209,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "entry_sha256": "2430c71d874388a20a71757d891800ab07b2a67b32456ad472e89695449d9110",
@@ -6180,7 +6283,6 @@
             "output": "0.0048"
           }
         },
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "temperature",
@@ -6197,7 +6299,12 @@
         "top_p_max_inclusive": true,
         "top_p_min": null,
         "image_generation": null,
-        "decision_question_types": []
+        "decision_question_types": [],
+        "transport": "responses",
+        "reasoning_artifact": "encrypted_item",
+        "reasoning_display": "none",
+        "native_compaction": "xai_compact",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -6248,7 +6355,6 @@
         "released_at": "2026-10-14",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": null,
@@ -6266,7 +6372,12 @@
           "noul",
           "choice",
           "score"
-        ]
+        ],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",
@@ -6313,7 +6424,6 @@
         "released_at": "2026-10-16",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
-        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": null,
@@ -6331,7 +6441,12 @@
           "noul",
           "choice",
           "score"
-        ]
+        ],
+        "transport": "chat_completions",
+        "reasoning_artifact": "none",
+        "reasoning_display": "none",
+        "native_compaction": "none",
+        "rejects_prefix_change": false
       },
       "upstream": {
         "kind": "first_party",

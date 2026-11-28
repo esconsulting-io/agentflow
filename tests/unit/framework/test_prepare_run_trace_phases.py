@@ -107,7 +107,7 @@ async def _prepare_run_trace_events(agent: Agent, *, model: str | None = None):
         ),
         (
             "openai/gpt-5.4-mini",
-            "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+            "bedrock/anthropic.claude-sonnet-5-5",
             {"type": "json_object"},
             "JSON object",
         ),

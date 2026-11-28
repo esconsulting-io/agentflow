@@ -251,10 +251,7 @@ async def test_non_bedrock_models_do_not_split_literal_thinking_tags() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model",
-    [
-        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
-        "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0",
-    ],
+    ["bedrock/anthropic.claude-sonnet-5-5"],
 )
 async def test_thinking_capable_bedrock_models_do_not_split_literal_thinking_tags(model: str) -> None:
     visible_text, reasoning_text = await _collect_wrapped_chunks(
@@ -269,10 +266,7 @@ async def test_thinking_capable_bedrock_models_do_not_split_literal_thinking_tag
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model",
-    [
-        "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
-        "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-    ],
+    ["bedrock/us.amazon.nova-pro-v1:0"],
 )
 async def test_non_thinking_bedrock_models_split_literal_thinking_tags(model: str) -> None:
     visible_text, reasoning_text = await _collect_wrapped_chunks(

@@ -281,8 +281,8 @@ def test_bedrock_static_cache_defaults_to_its_model_specific_5m_ttl(_clear_ttl_e
 
     result = _apply_anthropic_prompt_cache(
         messages,
-        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
-        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-4-20250514-v1:0"),
+        "bedrock/anthropic.claude-sonnet-5-5",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-5-5"),
     )
 
     assert result[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
@@ -294,7 +294,7 @@ def test_bedrock_rejects_explicit_1h_when_model_supports_only_5m(_clear_ttl_env,
     # The rejection now lands at the dispatch boundary, before any marker is
     # built, which is the point of resolving once per request.
     with pytest.raises(ValueError, match="does not support configured ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL='1h'"):
-        resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-4-20250514-v1:0")
+        resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-5-5")
 
 
 def test_apply_tool_cache_default_ttl(_clear_ttl_env):

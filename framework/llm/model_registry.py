@@ -90,6 +90,21 @@ ReasoningEffortValue: TypeAlias = Literal["none", "minimal", "low", "medium", "h
 ReasoningCapabilityState: TypeAlias = Literal["unsupported", "unknown", "supported", "mandatory"]
 ReasoningEffortSupport: TypeAlias = Literal["unknown", "none", "allowlist", "all"]
 ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank", "image_generation", "decision"]
+# Which provider API a model's agent turns use.
+ModelTransport: TypeAlias = Literal["responses", "chat_completions"]
+# The opaque or verbatim form in which a model returns reasoning that must be
+# sent back unchanged for the model to keep it: an encrypted Responses item
+# (OpenAI, xAI), a signed thinking block (Anthropic Claude, direct or Bedrock),
+# a thought signature on tool calls (Gemini), or plaintext reasoning text the
+# provider requires on assistant tool-call turns (DeepSeek).
+ReasoningArtifact: TypeAlias = Literal["none", "encrypted_item", "signed_block", "thought_signature", "plaintext"]
+# Readable reasoning AgentFlow asks the route for: ``summary`` requests the
+# provider's reasoning summary (Responses ``reasoning.summary``, Anthropic
+# ``thinking.display``); ``full`` routes return raw reasoning text without a
+# request control; ``none`` requests nothing.
+ReasoningDisplay: TypeAlias = Literal["none", "summary", "full"]
+# The provider-native compaction the model offers.
+NativeCompaction: TypeAlias = Literal["none", "openai_compact", "xai_compact", "anthropic_compact"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
 DEFAULT_REASONING_EFFORT = "low"
 REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)
@@ -286,9 +301,6 @@ class ModelSpec:
     # blocks; unsupported models reject them). Direct Anthropic models all
     # honour ``cache_control``; this flag is not consulted for them.
     supports_prompt_caching: bool = False
-    # The provider requires an assistant tool-call turn's ``reasoning_content``
-    # to be sent back on the next request (DeepSeek V4 thinking mode).
-    replays_reasoning_on_tool_turns: bool = False
     # Exact provider-published TTLs. Bedrock models must declare these per
     # model; an empty set means AgentFlow must not emit a TTL-specific marker.
     supported_prompt_cache_ttls: frozenset[str] = field(default_factory=frozenset)
@@ -304,6 +316,14 @@ class ModelSpec:
     # Some models, such as xAI multi-agent, are not valid Chat Completions
     # targets. Callers must use ``create_response`` for those models.
     requires_responses_api: bool = field(default=False, kw_only=True)
+    transport: ModelTransport = field(default="chat_completions", kw_only=True)
+    reasoning_artifact: ReasoningArtifact = field(default="none", kw_only=True)
+    reasoning_display: ReasoningDisplay = field(default="none", kw_only=True)
+    native_compaction: NativeCompaction = field(default="none", kw_only=True)
+    # The provider rejects a request whose earlier reasoning was produced under
+    # a different system prompt or tool set (Claude Fable 5.2 returns 400
+    # "block is bound to a different conversation").
+    rejects_prefix_change: bool = field(default=False, kw_only=True)
     # Explicit provider support for each configurable sampling parameter. An
     # empty set is fail-closed: missing or malformed catalog metadata cannot
     # turn an unproven provider parameter into an allowed request.
@@ -483,7 +503,7 @@ _STATIC_BOOLEAN_FIELDS = frozenset(
         "supports_prompt_caching",
         "top_p_max_inclusive",
         "requires_responses_api",
-        "replays_reasoning_on_tool_turns",
+        "rejects_prefix_change",
     }
 )
 _STATIC_NUMBER_FIELDS = frozenset({"default_temperature", "min_temperature", "max_temperature"})
@@ -650,6 +670,18 @@ def _validate_static_spec_payload(model_id: str, spec_payload: Mapping[str, Any]
         raise RuntimeError(
             f"Static model catalog entry {model_id!r} field 'supported_text_verbosity' contains unsupported values"
         )
+    for field_name, allowed in (
+        ("transport", get_args(ModelTransport)),
+        ("reasoning_artifact", get_args(ReasoningArtifact)),
+        ("reasoning_display", get_args(ReasoningDisplay)),
+        ("native_compaction", get_args(NativeCompaction)),
+    ):
+        if spec_payload[field_name] not in allowed:
+            raise RuntimeError(
+                f"Static model catalog entry {model_id!r} field {field_name!r} must be one of {', '.join(allowed)}"
+            )
+    if spec_payload["requires_responses_api"] and spec_payload["transport"] != "responses":
+        raise RuntimeError(f"Static model catalog entry {model_id!r} requires the Responses API transport")
     if spec_payload["thinking_mechanism"] not in {None, "budget", "adaptive"}:
         raise RuntimeError(
             f"Static model catalog entry {model_id!r} field 'thinking_mechanism' must be budget, adaptive, or null"

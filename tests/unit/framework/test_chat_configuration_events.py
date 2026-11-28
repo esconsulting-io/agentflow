@@ -161,8 +161,8 @@ async def test_model_only_change_persists_omitted_reasoning_config(monkeypatch):
     await chat_configuration_events.write_model_chat_configuration_change_event(
         conversation_id="conv-1",
         message_id="msg-1",
-        from_model_id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-        to_model_id="bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+        from_model_id="openrouter/meta-llama/llama-3.3-70b-instruct",
+        to_model_id="openrouter/mistralai/mistral-large-2512",
         from_model_display="Claude Haiku",
         to_model_display="Claude Sonnet",
         from_reasoning=ReasoningConfig(mode="omitted"),

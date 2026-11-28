@@ -271,14 +271,16 @@ def _assert_stream_processing_is_a_stream_sibling(response_metadata: dict) -> No
     assert processing_span["success"] is True
 
 
-def _assert_provider_request_setup(response_metadata: dict, *, chat_completions: bool = False) -> None:
+def _assert_provider_request_setup(
+    response_metadata: dict, *, chat_completions: bool = False, effective_model: str = "openai/gpt-5.4"
+) -> None:
     [setup_span] = [
         span
         for span in _section_spans(response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC)
         if span["name"] == "provider_request_setup"
     ]
     assert setup_span["label"] == "Prepare provider request"
-    assert setup_span["result"] == {"effective_model": "openai/gpt-5.4", "chat_completions": chat_completions}
+    assert setup_span["result"] == {"effective_model": effective_model, "chat_completions": chat_completions}
     assert setup_span["success"] is True
 
 
@@ -320,22 +322,45 @@ async def test_chat_fallback_closes_provider_request_setup_with_chat_route():
     expected_stream = object()
     create_chat_completion = AsyncMock(return_value=expected_stream)
 
-    with (
-        patch.object(service, "_supports_previous_response_id", return_value=False),
-        patch.object(service, "create_chat_completion", create_chat_completion),
-    ):
+    with patch.object(service, "create_chat_completion", create_chat_completion):
         stream = await service.create_response(
             messages=[{"role": "user", "content": "hi"}],
-            model="openai/gpt-5.4",
+            model="anthropic/claude-sonnet-4-6",
             temperature=0.7,
             stream=True,
             response_metadata=response_metadata,
-            _resolved_model=SimpleNamespace(model="openai/gpt-5.4"),
+            _resolved_model=SimpleNamespace(model="anthropic/claude-sonnet-4-6"),
         )
 
     assert stream is expected_stream
-    _assert_provider_request_setup(response_metadata, chat_completions=True)
+    _assert_provider_request_setup(
+        response_metadata, chat_completions=True, effective_model="anthropic/claude-sonnet-4-6"
+    )
     create_chat_completion.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_chat_transport_ignores_a_stored_previous_response_id_and_sends_full_history():
+    service = LiteLLMService(enable_cost_tracking=False)
+    create_chat_completion = AsyncMock(return_value=object())
+    history = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "second"},
+    ]
+
+    with patch.object(service, "create_chat_completion", create_chat_completion):
+        await service.create_response(
+            messages=history,
+            model="anthropic/claude-sonnet-4-6",
+            temperature=0.7,
+            stream=True,
+            response_metadata={"previous_response_id": "resp_stale"},
+            _resolved_model=SimpleNamespace(model="anthropic/claude-sonnet-4-6"),
+        )
+
+    create_chat_completion.assert_awaited_once()
+    assert create_chat_completion.await_args.kwargs["messages"] == history
 
 
 @pytest.mark.asyncio

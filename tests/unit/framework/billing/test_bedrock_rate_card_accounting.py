@@ -13,7 +13,7 @@ from framework.billing.provider_rate_cards import (
     price_provider_rate_card,
 )
 
-_MODEL = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
+_MODEL = "bedrock/anthropic.claude-sonnet-5-5"
 _AWS_BEDROCK_RATE_CARD_SOURCE = (
     "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
     " + https://aws.amazon.com/bedrock/pricing/"
@@ -101,16 +101,14 @@ def test_bedrock_rate_selection_isolated_by_source_region_and_routing_type():
     with pytest.raises(ProviderRateCardMissingEntryError):
         price_provider_rate_card(
             rate_card=card,
-            model="bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
+            model="bedrock/us.anthropic.claude-sonnet-5-5",
             operation="chat_completion",
             request_dimensions=_dimensions("us-east-1", "geo"),
             meter_quantities={"input_tokens": Decimal(1)},
         )
 
 
-@pytest.mark.parametrize(
-    "model", ["us.anthropic.claude-sonnet-4-20250514-v1:0", "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0"]
-)
+@pytest.mark.parametrize("model", ["us.anthropic.claude-sonnet-5-5", "bedrock/us.anthropic.claude-sonnet-5-5"])
 def test_bedrock_served_profile_resolves_using_captured_provider(model):
     from framework.llm.litellm_service import _rate_card_accounting_model_name
 

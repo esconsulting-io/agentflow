@@ -33,7 +33,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.database.connection import get_async_session
 from framework.llm.litellm_service import _litellm_token_counter, _preserve_reasoning_content_for_dispatch
-from framework.llm.model_registry import get_model_context_window, model_max_output_tokens
+from framework.llm.model_registry import get_model_context_window, get_model_spec, model_max_output_tokens
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
@@ -199,18 +199,21 @@ def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, A
                 reasoning_blocks.append(block)
             elif block.get("type") == "redacted_thinking":
                 reasoning_blocks.append({"type": "thinking", "thinking": str(block.get("data") or "")})
-    elif provider == "openai":
+    elif _replays_encrypted_items(model):
         payload = message.get("reasoning_items")
-        if isinstance(payload, dict) and payload.get("model") == model:
+        if isinstance(payload, dict) and payload.get("model") == model and "reasoning_tokens" not in payload:
             for item in payload.get("items") or []:
                 if isinstance(item, dict) and isinstance(item.get("encrypted_content"), str):
                     reasoning_blocks.append({"type": "text", "text": item["encrypted_content"]})
     elif _preserve_reasoning_content_for_dispatch(message, model):
         reasoning_blocks.append({"type": "text", "text": message["reasoning_content"]})
     if not reasoning_blocks:
-        if isinstance(message.get("reasoning_content"), str):
+        # Encrypted items with a recorded billed size are priced by
+        # ``_encrypted_reasoning_billed_tokens``; the counted copy never carries them.
+        if isinstance(message.get("reasoning_content"), str) or "reasoning_items" in message:
             stripped = dict(message)
             stripped.pop("reasoning_content", None)
+            stripped.pop("reasoning_items", None)
             return stripped
         return message
 
@@ -229,6 +232,33 @@ def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, A
     return counted
 
 
+def _replays_encrypted_items(model: str) -> bool:
+    spec = get_model_spec(model)
+    return spec is not None and spec.reasoning_artifact == "encrypted_item"
+
+
+def _encrypted_reasoning_billed_tokens(message: dict[str, Any], model: str) -> int:
+    """Billed size of the encrypted reasoning a message replays to ``model``.
+
+    A replayed encrypted item is billed at the reasoning tokens that produced
+    it, which is far below its ciphertext length, so the recorded count prices
+    it. Items stored without a recorded count are priced by their ciphertext in
+    ``_message_for_token_count``.
+    """
+    payload = message.get("reasoning_items")
+    if (
+        not isinstance(payload, dict)
+        or payload.get("model") != model
+        or "reasoning_tokens" not in payload
+        or not _replays_encrypted_items(model)
+    ):
+        return 0
+    tokens = payload["reasoning_tokens"]
+    if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
+        raise ValueError(f"Stored encrypted reasoning has an invalid reasoning_tokens value: {tokens!r}")
+    return tokens
+
+
 def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
     """Estimate token count for ``messages`` using LiteLLM's token counter.
 
@@ -237,10 +267,14 @@ def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
     ``fit_recent_tail_to_budget``.
     """
     # An image reference has no pixels until dispatch; charge each one a fixed provider-independent upper bound.
-    return _litellm_token_counter(
-        model=model,
-        messages=[without_attachment_images(_message_for_token_count(message, model)) for message in messages],
-    ) + IMAGE_TOKEN_ESTIMATE * count_attachment_images(messages)
+    return (
+        _litellm_token_counter(
+            model=model,
+            messages=[without_attachment_images(_message_for_token_count(message, model)) for message in messages],
+        )
+        + IMAGE_TOKEN_ESTIMATE * count_attachment_images(messages)
+        + sum(_encrypted_reasoning_billed_tokens(message, model) for message in messages)
+    )
 
 
 async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
@@ -276,7 +310,13 @@ def _token_count_memo_key(message: dict[str, Any], model: str) -> TokenCountMemo
     counted dict and therefore already inside the digest, and when absent
     (fresh user turns, synthesized summaries) content alone still memoizes.
     """
-    return (model, canonical_json_hash(_message_for_token_count(message, model), coerce_unserializable=True))
+    return (
+        model,
+        canonical_json_hash(
+            [_message_for_token_count(message, model), _encrypted_reasoning_billed_tokens(message, model)],
+            coerce_unserializable=True,
+        ),
+    )
 
 
 def _per_message_token_counts(

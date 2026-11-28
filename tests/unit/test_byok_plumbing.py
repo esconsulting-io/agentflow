@@ -242,7 +242,7 @@ class TestResolveLiteLLMCredentials:
 
         resolved = await service.resolve_litellm_credentials(
             "tenant-a",
-            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            "bedrock/anthropic.claude-sonnet-5-5",
         )
 
         assert resolved.params == {"aws_region_name": "us-east-1", "api_key": "bedrock-api-key"}
@@ -273,7 +273,7 @@ class TestResolveLiteLLMCredentials:
 
         resolved = await service.resolve_litellm_credentials(
             "tenant-a",
-            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            "bedrock/anthropic.claude-sonnet-5-5",
         )
 
         assert resolved.params == {
@@ -325,11 +325,11 @@ class TestResolveLiteLLMCredentials:
 
         original = await service.resolve_litellm_credentials(
             "tenant-a",
-            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            "bedrock/anthropic.claude-sonnet-5-5",
         )
         rotated = await service.resolve_litellm_credentials(
             "tenant-a",
-            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            "bedrock/anthropic.claude-sonnet-5-5",
         )
 
         assert original.billing_scope_id == rotated.billing_scope_id
@@ -507,8 +507,8 @@ class TestResolveLiteLLMCredentials:
                 return {
                     "modelSummaries": [
                         {
-                            "modelId": "anthropic.claude-3-5-haiku-20241022-v1:0",
-                            "modelName": "Claude 3.5 Haiku",
+                            "modelId": "anthropic.claude-sonnet-5-5",
+                            "modelName": "Claude Sonnet 5.5",
                             "providerName": "Anthropic",
                             "inputModalities": ["TEXT", "IMAGE"],
                             "outputModalities": ["TEXT"],
@@ -592,7 +592,7 @@ class TestResolveLiteLLMCredentials:
             "aws_secret_access_key": "secret-test",
             "aws_session_token": "session-test",
         }
-        assert [model.id for model in models] == ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"]
+        assert [model.id for model in models] == ["bedrock/anthropic.claude-sonnet-5-5"]
 
     def test_bedrock_foundation_model_discovery_rejects_malformed_modalities(self, service, monkeypatch):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
@@ -602,8 +602,8 @@ class TestResolveLiteLLMCredentials:
                 return {
                     "modelSummaries": [
                         {
-                            "modelId": "anthropic.claude-3-5-haiku-20241022-v1:0",
-                            "modelName": "Claude 3.5 Haiku",
+                            "modelId": "anthropic.claude-sonnet-5-5",
+                            "modelName": "Claude Sonnet 5.5",
                             "providerName": "Anthropic",
                             "inputModalities": ["TEXT"],
                             "outputModalities": "TEXT",
@@ -748,7 +748,7 @@ class TestResolveLiteLLMCredentials:
         target_ids = [
             "bedrock/us.anthropic.claude-sonnet-4-6",
             "bedrock/us.anthropic.not-visible",
-            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            "bedrock/anthropic.claude-sonnet-5-5",
         ]
         monkeypatch.setattr(
             "framework.services.bedrock_llm._is_supported_bedrock_model",
@@ -767,11 +767,11 @@ class TestResolveLiteLLMCredentials:
 
         assert {model.id for model in models} == {
             "bedrock/us.anthropic.claude-sonnet-4-6",
-            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            "bedrock/anthropic.claude-sonnet-5-5",
         }
         assert calls == [
             ("profiles", "1000"),
-            ("foundation", "anthropic.claude-3-5-haiku-20241022-v1:0"),
+            ("foundation", "anthropic.claude-sonnet-5-5"),
         ]
 
     def test_bedrock_foundation_target_verification_bounds_remote_concurrency(
@@ -847,7 +847,7 @@ class TestResolveLiteLLMCredentials:
                 aws_access_key_id="AKIATEST",
                 aws_secret_access_key="secret-test",
                 user_id="auth0|user",
-                allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+                allowed_models=["bedrock/anthropic.claude-sonnet-5-5"],
             )
 
     async def test_save_bedrock_credentials_rejects_whitespace_structured_fields(self, service):
@@ -1078,7 +1078,7 @@ class TestKeyCaching:
             )
         )
         service.discover_bedrock_models_from_payload = AsyncMock(
-            return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")]
+            return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-sonnet-5-5")]
         )
         service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
         service._validate_active_byo_policy_in_session = AsyncMock()

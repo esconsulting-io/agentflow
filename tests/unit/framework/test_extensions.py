@@ -859,7 +859,7 @@ def test_extension_client_override_rejects_invalid_or_duplicate_ownership() -> N
 
 
 def test_extension_platform_model_policy_replaces_platform_ids_without_removing_byo_support() -> None:
-    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    direct_model_id = "bedrock/anthropic.claude-sonnet-5-5"
     profile_model_id = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
     profile_spec = ModelSpec(
         name="Bedrock Claude Haiku 4.5",
@@ -1135,7 +1135,7 @@ async def test_extension_embedding_model_registration_updates_runtime_eligibilit
 
 
 def test_extension_platform_model_policy_rejects_duplicate_ownership_after_composition() -> None:
-    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    direct_model_id = "bedrock/anthropic.claude-sonnet-5-5"
     profile_model_id = "bedrock/us.customer-profile"
     profile_spec = ModelSpec(
         name="Customer profile",
@@ -1177,7 +1177,7 @@ def test_extension_platform_model_policy_rejects_duplicate_spec_ownership_after_
 
 
 def test_extension_platform_model_policy_rejects_invalid_targets_after_composition() -> None:
-    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    direct_model_id = "bedrock/anthropic.claude-sonnet-5-5"
     profile_model_id = "bedrock/us.customer-profile"
     register_platform_model_policy(
         "customer-bedrock",
@@ -1207,7 +1207,7 @@ def test_extension_platform_model_policy_rejects_invalid_targets_after_compositi
     ],
 )
 def test_extension_model_policy_validation_uses_the_completed_union_in_any_load_order(module_names) -> None:
-    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    direct_model_id = "bedrock/anthropic.claude-sonnet-5-5"
     profile_model_id = "bedrock/us.customer-profile"
     profile_spec = ModelSpec(
         name="Customer profile",
@@ -1256,7 +1256,7 @@ def test_extension_model_policy_validation_uses_the_completed_union_in_any_load_
 
 def test_extension_model_policy_validation_rejects_targets_missing_from_the_completed_union() -> None:
     registry = ExtensionRegistry()
-    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    direct_model_id = "bedrock/anthropic.claude-sonnet-5-5"
     profile_model_id = "bedrock/us.customer-profile"
     module = ModuleType("missing_model_target_extension")
     module.extension = AgentFlowExtension(

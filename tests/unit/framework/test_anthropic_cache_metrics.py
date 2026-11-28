@@ -171,8 +171,8 @@ def test_non_anthropic_provider_is_not_anthropic_model():
     # Anthropic-prefixed models DO classify, as do cache-supporting
     # Bedrock Claude models (registry-gated).
     assert _supports_anthropic_prompt_cache("anthropic/claude-sonnet-4-5-20250929") is True
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0") is True
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0") is False
+    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-5-5") is True
+    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-unlisted-v1:0") is False
 
 
 def test_metrics_client_outage_is_swallowed():

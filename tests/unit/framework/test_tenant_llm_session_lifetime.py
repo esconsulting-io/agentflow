@@ -27,7 +27,7 @@ from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_
 
 pytestmark = pytest.mark.unit
 
-_BEDROCK_MODEL_ID = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+_BEDROCK_MODEL_ID = "bedrock/anthropic.claude-sonnet-5-5"
 _BEDROCK_PROFILE_ID = "bedrock/us.anthropic.claude-sonnet-4-6"
 
 

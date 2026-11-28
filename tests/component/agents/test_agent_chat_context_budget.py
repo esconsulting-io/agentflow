@@ -672,3 +672,27 @@ async def test_xai_chained_request_does_not_locally_compact_provider_owned_histo
 
     recovery.assert_not_awaited()
     request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("payload_model", "billed"), [("openai/gpt-5.4", 258), ("openai/gpt-5.5", 0)])
+async def test_recorded_encrypted_reasoning_is_counted_once_at_its_billed_size(payload_model, billed) -> None:
+    """Ciphertext is never priced next to the recorded reasoning tokens; another model's items are not priced."""
+    manager = ConversationMemoryManager()
+    plain = [{"role": "assistant", "content": "answer"}]
+    recorded = [
+        {
+            "role": "assistant",
+            "content": "answer",
+            "reasoning_items": {
+                "model": payload_model,
+                "items": [{"id": "rs_1", "encrypted_content": "x" * 23_144}],
+                "reasoning_tokens": 258,
+            },
+        }
+    ]
+
+    plain_tokens = await manager.count_outbound_context_tokens(plain, tools=None, model="openai/gpt-5.4")
+    recorded_tokens = await manager.count_outbound_context_tokens(recorded, tools=None, model="openai/gpt-5.4")
+
+    assert recorded_tokens - plain_tokens == billed

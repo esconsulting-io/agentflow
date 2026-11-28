@@ -165,7 +165,7 @@ def test_reasoning_enable_and_disable_follow_provider_capabilities() -> None:
     enabled = resolve_reasoning(ReasoningConfig(mode="enabled"), direct_model)
     assert enabled.effective_effort == "low"
 
-    unsupported_model = get_model_spec("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0")
+    unsupported_model = get_model_spec("openrouter/meta-llama/llama-3.3-70b-instruct")
     assert unsupported_model is not None
     disabled = resolve_reasoning(ReasoningConfig(mode="disabled"), unsupported_model)
     assert disabled.reason == "disabled_unsupported"
@@ -248,6 +248,7 @@ def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
         "anthropic/claude-fable-5-2",
         "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5-5",
+        "bedrock/anthropic.claude-sonnet-5-5",
         "anthropic/claude-haiku-5-5",
         "gemini/gemini-3.8-flash",
         "gemini/gemini-3.5-flash-lite",
@@ -1028,7 +1029,7 @@ def test_current_anthropic_sonnet_is_registered_with_exact_id() -> None:
 
 def test_anthropic_and_gemini_resolve_their_declared_reasoning_efforts() -> None:
     assert _flat_effort(get_model_spec("anthropic/claude-sonnet-4-5-20250929"), "medium") == "medium"
-    assert _flat_effort(get_model_spec("bedrock/anthropic.claude-sonnet-4-20250514-v1:0"), "high") == "high"
+    assert _flat_effort(get_model_spec("bedrock/anthropic.claude-sonnet-5-5"), "high") == "high"
     assert _flat_effort(get_model_spec("anthropic/claude-opus-4-8"), "medium") == "medium"
     assert _flat_effort(get_model_spec("anthropic/claude-opus-4-8"), "xhigh") == "xhigh"
     assert _flat_effort(get_model_spec("gemini/gemini-3.5-flash"), "none") is None
@@ -1200,7 +1201,7 @@ def test_build_llm_config_validates_generation_knobs() -> None:
     "model",
     [
         "anthropic/claude-sonnet-4-6",
-        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        "bedrock/anthropic.claude-sonnet-5-5",
         "gemini/gemini-3.5-flash-lite",
         "openrouter/meta-llama/llama-3.3-70b-instruct",
         "openrouter/deepseek/deepseek-v4-flash",

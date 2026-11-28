@@ -767,7 +767,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
 
     request = exec_mod.BaseAgentRequest(
         message="Need earlier context",
-        model="bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        model="bedrock/anthropic.claude-sonnet-5-5",
         conversation_id="conv-rollout",
         message_id="msg-rollout",
         stream=False,

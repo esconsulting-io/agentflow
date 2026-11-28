@@ -50,7 +50,7 @@ def _make_sub_agent_context(conversation_id: str = "conv_1") -> ExecutionContext
         # Non-chainable providers return None so callers skip response_id
         # bookkeeping entirely for those models.
         ("anthropic/claude-3-5-sonnet-20241022", None),
-        ("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0", None),
+        ("bedrock/anthropic.claude-sonnet-5-5", None),
     ],
 )
 def test_resolve_provider_known_models(model, expected):

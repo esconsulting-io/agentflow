@@ -90,7 +90,7 @@ def test_every_llm_dispatch_call_site_pins_reasoning_explicitly() -> None:
         # than rejected, which is what the deleted global default did.
         ("openai/gpt-5.5-pro", ReasoningConfig(mode="effort", effort="medium")),
         # No reasoning controls at all: send nothing, never a hard rejection.
-        ("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0", ReasoningConfig()),
+        ("openrouter/mistralai/codestral-2508", ReasoningConfig()),
         ("xai/grok-3", ReasoningConfig()),
     ],
 )

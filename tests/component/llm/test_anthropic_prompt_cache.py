@@ -111,12 +111,7 @@ def test_openrouter_claude_cache_defaults_to_five_minute_ttl(monkeypatch):
 
 
 def test_supports_anthropic_prompt_cache_gates_bedrock_on_registry_data():
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0") is True
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0") is True
-    # AWS never took 3.5 Sonnet v2 prompt caching to GA; its registry spec
-    # leaves supports_prompt_caching off.
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0") is False
+    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-5-5") is True
     # Unregistered Bedrock models carry no AWS-side support evidence.
     assert _supports_anthropic_prompt_cache("bedrock/amazon.nova-pro-v1:0") is False
 
@@ -128,7 +123,7 @@ def test_supports_anthropic_prompt_cache_surfaces_registry_errors(monkeypatch):
     monkeypatch.setattr("framework.llm._prompt_cache.get_model_spec", fail_lookup)
 
     with pytest.raises(RuntimeError, match="registry lookup failed"):
-        _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-4-20250514-v1:0")
+        _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-5-5")
 
 
 def test_mark_content_parts_wraps_bare_string():
@@ -200,8 +195,8 @@ def test_apply_prompt_cache_tags_system_message_for_bedrock_claude():
     ]
     result = _apply_anthropic_prompt_cache(
         messages,
-        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
-        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-4-20250514-v1:0"),
+        "bedrock/anthropic.claude-sonnet-5-5",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-5-5"),
     )
     assert result is not messages
     assert result[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
@@ -211,8 +206,8 @@ def test_apply_prompt_cache_is_noop_for_uncacheable_bedrock_claude():
     messages = [{"role": "system", "content": "prompt"}]
     result = _apply_anthropic_prompt_cache(
         messages,
-        "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
-        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"),
+        "bedrock/anthropic.claude-unlisted-v1:0",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-unlisted-v1:0"),
     )
     assert result is messages
 

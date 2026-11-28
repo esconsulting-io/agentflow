@@ -72,7 +72,7 @@ async def test_provider_mutations_require_explicit_source_activation(processing_
         monkeypatch.setattr(
             service._bedrock_discovery,
             "discover_from_payload",
-            AsyncMock(return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-sonnet-4-20250514-v1:0")]),
+            AsyncMock(return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-sonnet-5-5")]),
         )
         bedrock_test_key = RealTestDataFactory.create_unique_id("bedrock-fixture")
         await service.save_bedrock_credentials(

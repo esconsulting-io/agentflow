@@ -205,7 +205,7 @@ from framework.llm.usage_helpers import (
     usage_field,
     usage_int,
 )
-from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider, responses_store_setting
+from framework.llm.utils import extract_provider, responses_store_setting
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import render_child_notice_message
 from framework.models.enums import (
@@ -402,7 +402,8 @@ class ResponseMetadata(TypedDict, total=False):
       ``include=["reasoning.encrypted_content"]``, or from a model that returns
       it unasked (xAI ``grok-4.7``). Shape:
       ``{"model": <target_model>, "items": [{"id", "encrypted_content",
-      "summary", "next_call_id"}]}``. The agent persists this alongside the
+      "summary", "next_call_id"}], "reasoning_tokens": <billed reasoning
+      tokens of the response>}``. The agent persists this alongside the
       turn so a later non-chained rebuild can replay reasoning items next to
       their function_call items (see ``_messages_to_responses_input``).
     - ``reasoning_blocks_replay_suppressed`` (output): count of messages whose
@@ -1229,7 +1230,7 @@ class _ThinkingTagSplitter:
 
 
 def _should_split_thinking_tags_from_public_text(model: str) -> bool:
-    # Bedrock models with native thinking (thinking_mechanism="budget") emit
+    # Bedrock models with native thinking (a ``thinking_mechanism``) emit
     # reasoning as dedicated reasoning blocks, so literal <thinking> tags in
     # their public text are genuine answer content — never split those. Models
     # without a thinking mechanism instead narrate reasoning inline as literal
@@ -4854,6 +4855,7 @@ _OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT: frozenset[str] = frozenset(
         "stop",
         "response_format",
         "tool_choice",
+        "store",
     }
 )
 _LOGGED_UNSUPPORTED_PARAMS: set[tuple[str, str, str]] = set()
@@ -4867,7 +4869,7 @@ def _preserve_reasoning_content_for_dispatch(message: dict[str, Any], model: str
     spec = get_model_spec(model)
     return (
         spec is not None
-        and spec.replays_reasoning_on_tool_turns
+        and spec.reasoning_artifact == "plaintext"
         and message.get("role") == MessageRole.ASSISTANT
         and bool(message.get("tool_calls"))
         and isinstance(message.get("reasoning_content"), str)
@@ -7176,12 +7178,16 @@ class LiteLLMService:
             )
 
         # ``thinking.display`` is visibility only: the persisted showReasoning
-        # preference picks summarized or omitted thinking text on direct
-        # Anthropic models without changing whether or how hard the model
-        # reasons. It rides on a thinking object the decision already sends.
+        # preference picks summarized or omitted thinking text on Claude routes
+        # that take the summary control, without changing whether or how hard
+        # the model reasons. It rides on a thinking object the decision already
+        # sends.
         anthropic_thinking_display: dict[str, str] = (
             {"display": "summarized" if show_reasoning else "omitted"}
-            if show_reasoning is not None and target_spec is not None and target_spec.provider == "anthropic"
+            if show_reasoning is not None
+            and target_spec is not None
+            and target_spec.reasoning_artifact == "signed_block"
+            and target_spec.reasoning_display == "summary"
             else {}
         )
 
@@ -7267,6 +7273,13 @@ class LiteLLMService:
             # The reviewed capability owns reasoning support; LiteLLM's
             # downloaded model map can lag or be unavailable at startup.
             litellm_params["allowed_openai_params"] = ["reasoning_effort"]
+
+        if target_spec is not None and target_spec.transport == "responses":
+            # LiteLLM bridges some Chat Completions requests for Responses
+            # models (function tools with reasoning) to the Responses API,
+            # whose default stores the response; no chat request is continued
+            # from a stored response.
+            litellm_params["store"] = False
 
         sampling_params_omission_reason = ",".join(sampling_omission_reasons) if sampling_omission_reasons else None
 
@@ -8206,10 +8219,14 @@ class LiteLLMService:
     # ========================================================================
 
     @staticmethod
-    def _supports_previous_response_id(model: str) -> bool:
-        """Check if provider manages conversation state server-side via previous_response_id."""
-        provider = extract_provider(model)
-        return provider in RESPONSE_CHAINING_PROVIDERS
+    def _uses_responses_transport(model: str) -> bool:
+        """Whether the catalog routes ``model``'s agent turns through the Responses API.
+
+        A model the catalog does not describe (a tenant's own BYO route) uses
+        Chat Completions, the transport every LiteLLM provider adapter serves.
+        """
+        spec = get_model_spec(model)
+        return spec is not None and spec.transport == "responses"
 
     @staticmethod
     def _is_missing_previous_response_error(
@@ -8594,8 +8611,17 @@ class LiteLLMService:
         }
         self._extract_reasoning_from_output(output, response_metadata)
         reasoning_items = self._encrypted_reasoning_items(output)
+        usage = usage_field(response, "usage")
         if reasoning_items:
-            response_metadata["reasoning_items"] = {"model": model, "items": reasoning_items}
+            if not usage:
+                raise LLMProtocolError("Responses API returned encrypted reasoning without usage")
+            # A replayed item is billed at the reasoning tokens that produced
+            # it, not at its ciphertext length; the context counter prices it so.
+            response_metadata["reasoning_items"] = {
+                "model": model,
+                "items": reasoning_items,
+                "reasoning_tokens": _extract_reasoning_tokens(usage),
+            }
         if response_metadata["_responses_terminal"]["compaction_item_count"]:
             from framework.observability.metrics import safe_increment
 
@@ -8609,7 +8635,6 @@ class LiteLLMService:
         # same payload: Anthropic exposes flat cache_{read,creation}_input_tokens
         # fields, and OpenAI nests cached_tokens under a details sub-object. See
         # _extract_cache_tokens for the normalised reader.
-        usage = usage_field(response, "usage")
         if usage:
             receipt = _provider_cost_receipt_or_none(
                 requested_model_name=model,
@@ -9108,7 +9133,7 @@ class LiteLLMService:
                 reasoning_decision=reasoning_decision.reason,
             )
 
-            use_chat_completions = not self._supports_previous_response_id(target_model)
+            use_chat_completions = not self._uses_responses_transport(target_model)
             if use_chat_completions:
                 self._assert_pending_tool_history_carries_tools(messages, tools, target_model)
             else:
@@ -9222,7 +9247,7 @@ class LiteLLMService:
                     "previous_response_id cannot be sent while LLM_RESPONSES_STORE disables response storage"
                 )
             # Build input: minimal continuation for server-side state, full history otherwise
-            use_previous = previous_response_id and self._supports_previous_response_id(target_model)
+            use_previous = bool(previous_response_id)
             if use_previous:
                 pending_messages = self._messages_after_last_assistant(normalized_messages)
                 self._assert_pending_tool_history_carries_tools(pending_messages, tools, target_model)
@@ -9276,7 +9301,7 @@ class LiteLLMService:
                 "stream": stream,
                 "timeout": effective_request_timeout,
             }
-            if extract_provider(target_model) == "openai":
+            if target_spec.native_compaction == "openai_compact":
                 context_window = get_model_context_window(target_model)
                 if context_window is None:
                     raise LLMProtocolError(
@@ -9376,25 +9401,6 @@ class LiteLLMService:
             if store_setting is not None:
                 params["store"] = store_setting
 
-            # Encrypted reasoning items let a full-history request carry the
-            # model's earlier reasoning: the agent persists them per tool turn
-            # and ``_messages_to_responses_input`` replays them. Chained
-            # continuations never replay; the provider holds that state.
-            # OpenAI keeps reasoning in its stored chain while returning the
-            # ciphertext, so every OpenAI request asks for it. On xAI an explicit
-            # ``include`` stops the provider keeping the thinking trace for
-            # ``previous_response_id`` rehydration, so xAI asks only when the
-            # response is not stored (and so never chained), and only for
-            # reasoning models.
-            provider = extract_provider(target_model)
-            if provider == "openai" or (
-                provider == "xai"
-                and store_setting is False
-                and spec is not None
-                and spec.reasoning.state in {"supported", "mandatory"}
-            ):
-                params["include"] = ["reasoning.encrypted_content"]
-
             prompt_cache_key = _openai_prompt_cache_key(
                 model=target_model,
                 tenant_id=tenant_id,
@@ -9436,10 +9442,15 @@ class LiteLLMService:
                     effective_effort = "none"
                     reasoning_disabled_reason = "low_reasoning_tight_output_budget"
                 reasoning_params = {"effort": effective_effort}
-                # xAI's Responses API uses reasoning summaries as output data, not a request control.
-                if extract_provider(target_model) != "xai":
+                if target_spec.reasoning_display == "summary":
                     reasoning_params["summary"] = effective_summary
                 params["reasoning"] = reasoning_params
+            # A reasoning model returns its reasoning as encrypted items the
+            # agent stores and replays verbatim on later full-history requests
+            # (``_messages_to_responses_input``). No reasoning is requested from
+            # a model that does not reason or whose reasoning is turned off.
+            if target_spec.reasoning_artifact == "encrypted_item" and _sent_reasoning_effort(params) != "none":
+                params["include"] = ["reasoning.encrypted_content"]
             if conversion_span is not None:
                 conversion_span["result"] = {
                     "message_count": len(normalized_messages),
@@ -9474,7 +9485,7 @@ class LiteLLMService:
         params = _preflight_litellm_params(
             params,
             model_name=target_model,
-            candidate_params=_OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT - {"response_format"},
+            candidate_params=_OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT - {"response_format", "store"},
         )
         provider_credential_version_reference = credential_params.credential_version_id
         if provider_credential_version_reference is not None:

@@ -439,8 +439,8 @@ def test_provider_boundary_applies_to_bedrock_claude_without_prompt_caching():
     enabled prompt caching for the model, so the ordering guard cannot be gated
     on ``_supports_anthropic_prompt_cache``.
     """
-    uncached_bedrock_model = "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"
-    assert get_model_spec(uncached_bedrock_model).supports_prompt_caching is False
+    uncached_bedrock_model = "bedrock/anthropic.claude-unlisted-v1:0"
+    assert get_model_spec(uncached_bedrock_model) is None
     messages = [
         {"role": "system", "content": "stable instructions"},
         {"role": "user", "content": "first"},
@@ -675,8 +675,8 @@ def test_prior_turn_marks_for_bedrock_claude(_enable_prior_turn):
     ]
     result = _apply_anthropic_history_cache(
         messages,
-        "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"),
+        "bedrock/anthropic.claude-sonnet-5-5",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-5-5"),
     )
     assert result is not messages
     assert result[2]["content"][0]["cache_control"] == {"type": "ephemeral"}

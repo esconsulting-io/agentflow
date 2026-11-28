@@ -677,7 +677,7 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
             return False
 
     svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "openai/gpt-4o"
+    svc.default_model = "openai/gpt-5.4"
     svc.request_timeout = 60
     svc.enable_cost_tracking = False
     svc.enable_token_counting = False
@@ -689,7 +689,7 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -716,7 +716,7 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
         stream = await svc.create_response(
             max_tokens=16384,
             messages=[{"role": "user", "content": "hello"}],
-            model="openai/gpt-4o",
+            model="openai/gpt-5.4",
             temperature=0.7,
             stream=True,
             tenant_id="tenant-a",
@@ -930,7 +930,7 @@ async def test_create_chat_completion_rejects_missing_bedrock_region_before_netw
     from framework.llm.litellm_service import LiteLLMService, LLMUsageAccountingError
     from framework.services.tenant_llm_service import TenantModelPolicy
 
-    model = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
+    model = "bedrock/anthropic.claude-sonnet-5-5"
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = model
     svc.request_timeout = 60

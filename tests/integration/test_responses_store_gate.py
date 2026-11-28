@@ -348,7 +348,7 @@ async def test_unstored_responses_send_full_history_with_encrypted_reasoning(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model", "include"),
-    [(OPENAI_MODEL, ENCRYPTED_REASONING), (XAI_MODEL, None)],
+    [(OPENAI_MODEL, ENCRYPTED_REASONING), (XAI_MODEL, ENCRYPTED_REASONING)],
 )
 async def test_stored_responses_chain_the_tool_loop(
     model, include, processing_tenant, funded_processing_tenant, monkeypatch

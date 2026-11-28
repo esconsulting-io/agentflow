@@ -116,22 +116,23 @@ def mocked_non_stream_responses(
 # ---------------------------------------------------------------------------
 
 
-class TestPreviousResponseIdSupport:
-    def test_openai_supports(self):
-        assert LiteLLMService._supports_previous_response_id("openai/gpt-5.4") is True
+class TestCatalogTransport:
+    @pytest.mark.parametrize(
+        ("model", "uses_responses"),
+        [
+            ("openai/gpt-5.4", True),
+            ("xai/grok-4", True),
+            ("anthropic/claude-sonnet-4-6", False),
+            ("gemini/gemini-3.5-flash-lite", False),
+            ("bedrock/anthropic.claude-sonnet-5-5", False),
+            ("openrouter/openai/gpt-5.4", False),
+        ],
+    )
+    def test_transport_comes_from_the_catalog(self, model, uses_responses):
+        assert LiteLLMService._uses_responses_transport(model) is uses_responses
 
-    def test_xai_supports(self):
-        assert LiteLLMService._supports_previous_response_id("xai/grok-4") is True
-
-    def test_anthropic_does_not_support(self):
-        assert LiteLLMService._supports_previous_response_id("anthropic/claude-sonnet-4-6") is False
-
-    def test_gemini_does_not_support(self):
-        assert LiteLLMService._supports_previous_response_id("gemini/gemini-3.5-flash-lite") is False
-
-    def test_bare_model_id_is_rejected(self):
-        with pytest.raises(ValueError, match="'gpt-5.4': it has no provider prefix"):
-            LiteLLMService._supports_previous_response_id("gpt-5.4")
+    def test_model_without_catalog_spec_uses_chat_completions(self):
+        assert LiteLLMService._uses_responses_transport("custom/byo-model") is False
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +236,7 @@ class TestMessagesToResponsesInput:
 
     def test_assistant_reasoning_content_not_round_tripped_on_responses_path(self):
         # Only OpenAI/xAI reach _messages_to_responses_input (see the
-        # _supports_previous_response_id dispatch in create_response).
+        # catalog transport dispatch in create_response).
         # Those providers manage reasoning state server-side via
         # ``previous_response_id``; passing reasoning back here would
         # double-count tokens and invalidate the Responses cache.
@@ -3348,7 +3349,6 @@ class TestCreateResponse:
     @pytest.mark.parametrize(
         ("model", "supported_sampling_params", "expected_top_p"),
         [
-            ("openai/unknown-model", None, None),
             ("openai/discovered-empty", frozenset(), None),
             ("openai/discovered-malformed", frozenset(), None),
             ("openai/discovered-top-p", frozenset({"top_p"}), 0.8),
@@ -3362,14 +3362,14 @@ class TestCreateResponse:
     ):
         """Only explicit discovered capability metadata may enable Top P."""
         service = LiteLLMService(enable_cost_tracking=False)
-        spec = (
-            None
-            if supported_sampling_params is None
-            else SimpleNamespace(
-                supported_sampling_params=supported_sampling_params,
-                min_temperature=0.0,
-                max_temperature=2.0,
-            )
+        spec = SimpleNamespace(
+            supported_sampling_params=supported_sampling_params,
+            min_temperature=0.0,
+            max_temperature=2.0,
+            transport="responses",
+            reasoning_artifact="none",
+            reasoning_display="none",
+            native_compaction="openai_compact",
         )
 
         async def fake_stream():
@@ -4261,13 +4261,18 @@ class TestEncryptedReasoningCapture:
         ]
         metadata: dict = {}
         service._capture_responses_terminal_metadata(
-            SimpleNamespace(id="resp_1", output=output, usage=None),
+            SimpleNamespace(
+                id="resp_1",
+                output=output,
+                usage={"input_tokens": 10, "output_tokens": 30, "output_tokens_details": {"reasoning_tokens": 21}},
+            ),
             metadata,
             model="openai/gpt-5.4",
         )
         assert metadata["response_id"] == "resp_1"
         assert metadata["reasoning_items"] == {
             "model": "openai/gpt-5.4",
+            "reasoning_tokens": 21,
             "items": [
                 {
                     "id": "rs_msg",
@@ -4510,24 +4515,34 @@ class TestEncryptedReasoningReplay:
             ]
 
     @pytest.mark.asyncio
-    async def test_include_not_requested_for_xai(self):
+    @pytest.mark.parametrize(
+        ("model", "reasoning", "include"),
+        [
+            ("xai/grok-4", None, ["reasoning.encrypted_content"]),
+            ("xai/grok-4-1-fast-reasoning", None, ["reasoning.encrypted_content"]),
+            ("xai/grok-4-1-fast-non-reasoning", None, None),
+            ("openai/gpt-5.4", ReasoningConfig(mode="disabled"), None),
+        ],
+    )
+    async def test_include_follows_the_catalog_reasoning_artifact(self, model, reasoning, include):
         service = LiteLLMService(enable_cost_tracking=False)
         fake_result = SimpleNamespace(
-            id="resp_xai",
+            id="resp_1",
             output=[],
             usage=SimpleNamespace(input_tokens=10, output_tokens=5),
         )
 
-        with mocked_non_stream_responses(fake_result) as mock_litellm:
+        with mocked_non_stream_responses(fake_result, model=model) as mock_litellm:
             await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
-                model="xai/grok-4",
+                model=model,
                 temperature=0.7,
                 stream=False,
+                reasoning=reasoning,
                 response_metadata={},
             )
 
-        assert "include" not in mock_litellm.aresponses.call_args.kwargs
+        assert mock_litellm.aresponses.call_args.kwargs.get("include") == include
 
 
 # ---------------------------------------------------------------------------

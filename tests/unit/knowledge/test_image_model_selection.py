@@ -72,7 +72,7 @@ def test_persisted_image_policy_requires_pinned_model():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("accessible", [False, True])
 async def test_bedrock_only_tenant_uses_exact_verified_inference_target(monkeypatch, accessible):
-    target = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
+    target = "bedrock/anthropic.claude-sonnet-5-5"
     policy = TenantModelPolicy(
         mode="byo",
         configured_providers=frozenset({"bedrock"}),

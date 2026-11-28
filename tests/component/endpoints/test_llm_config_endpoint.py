@@ -803,9 +803,9 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         model_preferences={
             llm.BEDROCK_AUTH_MODE_KEY: "api_key",
             llm.BEDROCK_REGION_KEY: "us-east-1",
-            BEDROCK_DISCOVERED_MODEL_IDS_KEY: ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+            BEDROCK_DISCOVERED_MODEL_IDS_KEY: ["bedrock/anthropic.claude-sonnet-5-5"],
         },
-        allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        allowed_models=["bedrock/anthropic.claude-sonnet-5-5"],
         key_last_four="test",
         pricing_authorization="standard_list",
         is_active=True,
@@ -820,7 +820,7 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
             "auth_mode": "api_key",
             "aws_region": "us-east-1",
             "api_key": "bedrock-test",
-            "allowed_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+            "allowed_models": ["bedrock/anthropic.claude-sonnet-5-5"],
             "pricing_authorization": "standard_list",
         },
     )
@@ -834,9 +834,9 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         "model_preferences": {
             llm.BEDROCK_AUTH_MODE_KEY: "api_key",
             llm.BEDROCK_REGION_KEY: "us-east-1",
-            BEDROCK_DISCOVERED_MODEL_IDS_KEY: ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+            BEDROCK_DISCOVERED_MODEL_IDS_KEY: ["bedrock/anthropic.claude-sonnet-5-5"],
         },
-        "allowed_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        "allowed_models": ["bedrock/anthropic.claude-sonnet-5-5"],
         "key_last_four": "test",
         "billing_scope_id": llm.byo_billing_scope_id(
             tenant_id="tenant-a",
@@ -858,7 +858,7 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         aws_session_token=None,
         user_id=canonical_test_user_id("auth0|user_123"),
         model_preferences=None,
-        allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        allowed_models=["bedrock/anthropic.claude-sonnet-5-5"],
     )
 
 
@@ -875,7 +875,7 @@ def test_save_llm_configuration_rejects_bedrock_region_update_without_credential
                 provider="bedrock",
                 key_source="tenant",
                 encrypted_api_key="encrypted-bedrock",
-                allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+                allowed_models=["bedrock/anthropic.claude-sonnet-5-5"],
                 model_preferences={
                     llm.BEDROCK_AUTH_MODE_KEY: "api_key",
                     llm.BEDROCK_REGION_KEY: "us-east-1",
@@ -894,7 +894,7 @@ def test_save_llm_configuration_rejects_bedrock_region_update_without_credential
         json={
             "provider": "bedrock",
             "aws_region": "us-west-2",
-            "allowed_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+            "allowed_models": ["bedrock/anthropic.claude-sonnet-5-5"],
         },
     )
 
@@ -1666,8 +1666,8 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert bedrock_model["pricing_mode"] == "rate_card"
     # Bedrock keeps its published code rate table, so the exact projection is
     # populated alongside the captured provider rate card.
-    assert bedrock_model["cost_per_1k_tokens_exact"]["input"] == "0.003"
-    assert bedrock_model["cost_per_1k_tokens_exact"]["cache_write"] == "0.00375"
+    assert bedrock_model["cost_per_1k_tokens_exact"]["input"] == "0.002"
+    assert bedrock_model["cost_per_1k_tokens_exact"]["cache_write"] == "0.0025"
     embedding_models = [model for model in body["byo_credential_models"] if model["category"] == "embedding"]
     assert {model["id"] for model in embedding_models} == set(llm.get_supported_embedding_model_ids())
     assert {model["provider"] for model in embedding_models} == {"openai", "bedrock", "openrouter"}
@@ -1847,7 +1847,7 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(
         return_value=frozenset(
             {
-                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/anthropic.claude-sonnet-5-5",
                 "bedrock/amazon.nova-pro-v1:0",
             }
         )
@@ -1855,7 +1855,7 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     tenant_service.get_bedrock_accessible_model_ids = AsyncMock(
         return_value=frozenset(
             {
-                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/anthropic.claude-sonnet-5-5",
                 "bedrock/amazon.nova-pro-v1:0",
             }
         )
@@ -1868,18 +1868,14 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     assert response.status_code == 200
     body = response.json()
     bedrock_model = next(
-        model
-        for model in body["byo_credential_models"]
-        if model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+        model for model in body["byo_credential_models"] if model["id"] == "bedrock/anthropic.claude-sonnet-5-5"
     )
     assert bedrock_model["provider"] == "bedrock"
-    assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
+    assert bedrock_model["name"] == "Bedrock Claude Sonnet 5.5"
     assert bedrock_model["supports_vision"] is True
     assert bedrock_model["provider_accessible"] is True
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
-    assert any(
-        model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0" for model in body["agentflow_catalog_models"]
-    )
+    assert any(model["id"] == "bedrock/anthropic.claude-sonnet-5-5" for model in body["agentflow_catalog_models"])
     tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a", provider_snapshot=ANY)
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
 
@@ -1893,14 +1889,14 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
     _allow_all_scoped_pricing(tenant_service)
     tenant_service.discover_tenant_bedrock_models = AsyncMock(
         return_value=[
-            BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"),
+            BedrockDiscoveredModel(id="bedrock/anthropic.claude-sonnet-5-5"),
             BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0"),
         ]
     )
     tenant_service.get_bedrock_accessible_model_ids = AsyncMock(
         return_value=frozenset(
             {
-                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/anthropic.claude-sonnet-5-5",
                 "bedrock/amazon.nova-pro-v1:0",
             }
         )
@@ -1911,16 +1907,12 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
 
     assert response.status_code == 200
     body = response.json()
-    assert any(
-        model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0" for model in body["agentflow_catalog_models"]
-    )
+    assert any(model["id"] == "bedrock/anthropic.claude-sonnet-5-5" for model in body["agentflow_catalog_models"])
     bedrock_model = next(
-        model
-        for model in body["byo_credential_models"]
-        if model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+        model for model in body["byo_credential_models"] if model["id"] == "bedrock/anthropic.claude-sonnet-5-5"
     )
     assert bedrock_model["provider"] == "bedrock"
-    assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
+    assert bedrock_model["name"] == "Bedrock Claude Sonnet 5.5"
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
     tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with(
         "tenant-a", refresh=True, provider_snapshot=ANY
@@ -1955,7 +1947,7 @@ def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
     tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[
-            BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"),
+            BedrockDiscoveredModel(id="bedrock/anthropic.claude-sonnet-5-5"),
             BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0"),
         ]
     )
@@ -1976,12 +1968,10 @@ def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
     body = response.json()
     assert body["agentflow_catalog_models"] == []
     bedrock_model = next(
-        model
-        for model in body["byo_credential_models"]
-        if model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+        model for model in body["byo_credential_models"] if model["id"] == "bedrock/anthropic.claude-sonnet-5-5"
     )
     assert bedrock_model["provider"] == "bedrock"
-    assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
+    assert bedrock_model["name"] == "Bedrock Claude Sonnet 5.5"
     assert bedrock_model["provider_accessible"] is True
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
     payload = tenant_service.discover_bedrock_models_from_payload.await_args.args[0]
@@ -2084,7 +2074,7 @@ def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
     tenant_service = MagicMock()
     tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
-        return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")]
+        return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-sonnet-5-5")]
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
@@ -2097,7 +2087,7 @@ def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
             "aws_access_key_id": "AKIATEST",
             "aws_secret_access_key": "secret-test",
             "aws_session_token": "session-test",
-            "models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+            "models": ["bedrock/anthropic.claude-sonnet-5-5"],
         },
     )
 
@@ -2105,7 +2095,7 @@ def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
     assert response.json() == {
         "valid": True,
         "error": None,
-        "tested_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        "tested_models": ["bedrock/anthropic.claude-sonnet-5-5"],
     }
     payload = tenant_service.discover_bedrock_models_from_payload.await_args.args[0]
     assert payload.aws_region == "us-west-2"
@@ -2133,14 +2123,14 @@ def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatc
             "aws_region": "us-west-2",
             "aws_access_key_id": "AKIATEST",
             "aws_secret_access_key": "secret-test",
-            "models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+            "models": ["bedrock/anthropic.claude-sonnet-5-5"],
         },
     )
 
     assert response.status_code == 200
     assert response.json() == {
         "valid": False,
-        "error": "Model 'bedrock/anthropic.claude-3-5-haiku-20241022-v1:0' is not supported for provider 'bedrock'.",
+        "error": "Model 'bedrock/anthropic.claude-sonnet-5-5' is not supported for provider 'bedrock'.",
     }
 
 

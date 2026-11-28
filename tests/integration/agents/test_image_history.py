@@ -92,7 +92,7 @@ _CLAUDE = "anthropic/claude-sonnet-4-5-20250929"
 _VISION_MODEL = "openai/gpt-5.4"
 _TEXT_ONLY_MODEL = "openai/gpt-4"
 _TEXT_ONLY_CHAT_MODEL = "xai/grok-4.20"
-_BEDROCK_CLAUDE = "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0"
+_BEDROCK_CLAUDE = "bedrock/anthropic.claude-sonnet-5-5"
 _ADMIN_SUBJECT = "dev|local-dev-user"
 _USER_ID = canonical_test_user_id(_ADMIN_SUBJECT)
 

@@ -45,7 +45,7 @@ def isolate_provider_dispatch_intent(monkeypatch):
         "openai/gpt-5.4",
         "openai/gpt-5.4-mini",
         "gemini/gemini-3.5-flash-lite",
-        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        "bedrock/anthropic.claude-sonnet-5-5",
     ],
 )
 async def test_standard_list_chat_captures_code_prices_without_rate_card_store(monkeypatch, model):
@@ -410,7 +410,7 @@ def test_bedrock_request_dimensions_defer_long_context_tier_until_usage_is_known
     from framework.llm.litellm_service import _provider_request_rate_dimensions
 
     dimensions = _provider_request_rate_dimensions(
-        model="bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        model="bedrock/anthropic.claude-sonnet-5-5",
         params={"aws_region_name": "us-east-1", "reasoning_effort": "high"},
         service_tier="default",
     )

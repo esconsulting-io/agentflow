@@ -19,8 +19,8 @@ from framework.llm.reasoning import ReasoningConfig
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-NO_REASONING_FROM = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
-NO_REASONING_TO = "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"
+NO_REASONING_FROM = "openrouter/meta-llama/llama-3.3-70b-instruct"
+NO_REASONING_TO = "openrouter/mistralai/mistral-large-2512"
 
 
 def _validate(request: execution_module.BaseAgentRequest) -> None:

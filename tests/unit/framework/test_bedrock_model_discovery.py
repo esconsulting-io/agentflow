@@ -16,7 +16,7 @@ pytestmark = pytest.mark.unit
     ("model_id", "expected"),
     [
         ("bedrock/amazon.titan-embed-text-v2:0", True),
-        ("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0", True),
+        ("bedrock/anthropic.claude-sonnet-5-5", True),
         ("openai/text-embedding-3-small", False),
     ],
 )

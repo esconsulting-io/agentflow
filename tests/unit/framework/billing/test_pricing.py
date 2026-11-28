@@ -619,7 +619,7 @@ def test_openai_unknown_service_tier_fails_closed():
         ("xai/grok-3", "batch"),
         ("gemini/gemini-3.5-flash", "batch"),
         ("gemini/gemini-3.1-flash-image", "batch"),
-        ("bedrock/anthropic.claude-sonnet-4-20250514-v1:0", "batch"),
+        ("bedrock/anthropic.claude-sonnet-5-5", "batch"),
         ("openai/gpt-5.4-mini", "priority"),
         ("gemini/gemini-3.1-pro-preview", "priority"),
         ("xai/grok-4.3", "priority"),

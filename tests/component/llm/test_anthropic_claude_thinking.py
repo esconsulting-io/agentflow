@@ -477,10 +477,7 @@ async def test_omitted_reasoning_effort_stays_omitted(service):
     assert params["temperature"] == 0.7
 
 
-BEDROCK_THINKING_MODELS = [
-    "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
-    "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0",
-]
+BEDROCK_ADAPTIVE_MODELS = ["bedrock/anthropic.claude-sonnet-5-5"]
 
 
 def _anthropic_family_specs_with_mechanism(mechanism: str) -> list[str]:
@@ -502,7 +499,7 @@ def test_anthropic_family_thinking_spec_coverage():
         and spec.provider in ("anthropic", "bedrock")
         and spec.reasoning.state in {"supported", "mandatory"}
     ]
-    assert sorted(declaring) == sorted(ANTHROPIC_THINKING_MODELS + ANTHROPIC_ADAPTIVE_MODELS + BEDROCK_THINKING_MODELS)
+    assert sorted(declaring) == sorted(ANTHROPIC_THINKING_MODELS + ANTHROPIC_ADAPTIVE_MODELS + BEDROCK_ADAPTIVE_MODELS)
 
 
 def test_default_output_limit_fits_every_budget_thinking_effort():
@@ -532,10 +529,10 @@ def test_thinking_mechanism_matches_declared_efforts():
     declared efforts without a mechanism would forward sampling params
     alongside thinking and get rejected by Anthropic.
     """
-    assert sorted(_anthropic_family_specs_with_mechanism("budget")) == sorted(
-        ANTHROPIC_THINKING_MODELS + BEDROCK_THINKING_MODELS
+    assert sorted(_anthropic_family_specs_with_mechanism("budget")) == sorted(ANTHROPIC_THINKING_MODELS)
+    assert sorted(_anthropic_family_specs_with_mechanism("adaptive")) == sorted(
+        ANTHROPIC_ADAPTIVE_MODELS + BEDROCK_ADAPTIVE_MODELS
     )
-    assert sorted(_anthropic_family_specs_with_mechanism("adaptive")) == sorted(ANTHROPIC_ADAPTIVE_MODELS)
 
     mechanism_less_declaring = [
         model_id
@@ -590,7 +587,7 @@ def test_every_supported_effort_budget_fits_under_spec_max_tokens(model):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", _anthropic_family_specs_with_mechanism("adaptive"))
+@pytest.mark.parametrize("model", ANTHROPIC_ADAPTIVE_MODELS)
 async def test_every_adaptive_effort_builds_native_request(service, model):
     """Every reviewed adaptive effort reaches the native provider contract."""
     spec = get_model_spec(model)

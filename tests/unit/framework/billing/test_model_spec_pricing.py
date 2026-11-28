@@ -205,8 +205,22 @@ def test_anthropic_schedule_distinguishes_five_minute_and_one_hour_cache_writes(
 
 def test_bedrock_schedule_keeps_published_cache_write_without_dispatch_marker() -> None:
     """Fails when a published Bedrock rate is dropped because TTL markers are unsupported."""
-    model = "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"
-    card = _card(model=model)
+    model = "bedrock/test-uncached"
+    spec = replace(
+        _spec("bedrock/anthropic.claude-sonnet-5-5"),
+        supports_prompt_caching=False,
+        supported_prompt_cache_ttls=frozenset(),
+    )
+    card = ProviderRateCard(
+        rate_card_id=f"test:{model}",
+        billing_scope_id=None,
+        provider=spec.provider,
+        source="test",
+        source_version="test",
+        currency="USD",
+        effective_from=_EFFECTIVE_AT,
+        entries=model_spec_rate_card_entries(model=model, spec=spec),
+    )
     cache_entries = [
         entry
         for entry in card.entries
@@ -215,7 +229,7 @@ def test_bedrock_schedule_keeps_published_cache_write_without_dispatch_marker() 
     ]
 
     assert len(cache_entries) == 1
-    assert cache_entries[0].unit_price == Decimal("0.00375")
+    assert cache_entries[0].unit_price == Decimal("0.0025")
     charge = price_provider_rate_card(
         rate_card=card,
         model=model,
@@ -223,7 +237,7 @@ def test_bedrock_schedule_keeps_published_cache_write_without_dispatch_marker() 
         request_dimensions={"long_context_tier": "standard", "service_tier": "default"},
         meter_quantities={"cache_write_input_tokens": Decimal(1000)},
     )
-    assert charge.total == Decimal("0.00375")
+    assert charge.total == Decimal("0.0025")
 
 
 def test_bedrock_schedule_emits_only_supported_cache_ttl_markers() -> None:

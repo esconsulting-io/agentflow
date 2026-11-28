@@ -69,7 +69,7 @@ def test_runtime_overrides_allow_json_object_for_model_without_json_schema_suppo
 
 @pytest.mark.parametrize(
     "model",
-    ["anthropic/claude-sonnet-4-6", "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"],
+    ["anthropic/claude-sonnet-4-6", "bedrock/anthropic.claude-sonnet-5-5"],
 )
 def test_runtime_overrides_reject_json_object_for_unsupported_model(model: str) -> None:
     with pytest.raises(ValidationError, match="does not support JSON object"):

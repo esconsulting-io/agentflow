@@ -484,7 +484,7 @@ async def test_direct_provider_fallback_fails_when_only_openrouter_is_allowed() 
 @pytest.mark.asyncio
 async def test_resolve_model_uses_request_scoped_effective_policy() -> None:
     service = TenantLLMService()
-    bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    bedrock_model = "bedrock/anthropic.claude-sonnet-5-5"
     effective_policy = _byo_policy(allowed={bedrock_model})
     service.get_model_policy = AsyncMock(side_effect=AssertionError("persisted policy should not be reloaded"))
 
@@ -526,7 +526,7 @@ async def test_resolve_model_rejects_policy_without_tool_capable_fallback(regist
 @pytest.mark.asyncio
 async def test_resolve_model_fallback_requires_json_schema_capability(register_model_specs) -> None:
     non_json_model = _install_non_json_openai_model(register_model_specs)
-    bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    bedrock_model = "bedrock/anthropic.claude-sonnet-5-5"
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={non_json_model, bedrock_model}))
 
@@ -1580,7 +1580,7 @@ def test_xai_byo_model_options_include_current_grok_models() -> None:
 def test_bedrock_byo_model_options_include_supported_catalog() -> None:
     models = get_supported_byo_model_ids("bedrock")
 
-    assert "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0" in models
+    assert "bedrock/anthropic.claude-sonnet-5-5" in models
     assert "bedrock/amazon.titan-embed-text-v2:0" in models
     assert "bedrock/amazon.nova-pro-v1:0" not in models
 
@@ -1593,7 +1593,7 @@ def test_validate_byo_policy_ready_accepts_bedrock_chat_with_openai_embedding() 
         configured_providers=frozenset({"bedrock", "openai"}),
         allowed_models=frozenset(
             {
-                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/anthropic.claude-sonnet-5-5",
             }
         ),
     )
@@ -1604,7 +1604,7 @@ def test_validate_byo_policy_ready_accepts_bedrock_chat_with_openai_embedding() 
 def test_validate_model_list_accepts_supported_discovered_bedrock_model_ids_only_for_bedrock() -> None:
     service = TenantLLMService()
     unsupported_discovered_model = "bedrock/amazon.nova-pro-v1:0"
-    static_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    static_model = "bedrock/anthropic.claude-sonnet-5-5"
 
     with pytest.raises(ValueError, match="Unsupported model"):
         service._validate_model_list(
@@ -1635,7 +1635,7 @@ def test_validate_model_list_accepts_supported_discovered_bedrock_model_ids_only
 
 async def test_build_model_policy_accepts_persisted_bedrock_discovered_model_ids() -> None:
     service = TenantLLMService()
-    discovered_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    discovered_model = "bedrock/anthropic.claude-sonnet-5-5"
 
     policy = await service._build_model_policy_from_configs(
         "byo",
@@ -1677,7 +1677,7 @@ async def test_build_model_policy_preserves_retired_bedrock_discovered_model_ids
 @pytest.mark.asyncio
 async def test_resolve_model_accepts_supported_bedrock_vision_model_for_vision_request() -> None:
     service = TenantLLMService()
-    discovered_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    discovered_model = "bedrock/anthropic.claude-sonnet-5-5"
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(
             mode="byo",

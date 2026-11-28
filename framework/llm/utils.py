@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import os
 
-# Providers whose Responses API manages conversation state server-side:
-# requests may send ``previous_response_id`` instead of replaying the full
-# message history, and response IDs are persisted for cross-turn chaining.
+# Providers whose stored responses may be continued with
+# ``previous_response_id`` instead of replaying the full message history.
 # Chaining additionally requires stored responses; see ``responses_store_setting``.
+# The transport a model uses is the catalog's ``ModelSpec.transport``.
 RESPONSE_CHAINING_PROVIDERS: frozenset[str] = frozenset({"openai", "xai"})
 
 

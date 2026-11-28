@@ -919,13 +919,13 @@ def test_root_notice_failure_does_not_discard_model_notice(regenerate_client, mo
             "conversation_id": "conv-regen-1",
             "message_id": "msg-both",
             "stream": False,
-            "model": "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+            "model": "openrouter/mistralai/mistral-large-2512",
             "chat_configuration_changes": [
                 {"kind": "root_agent", "from_id": "previous-agent", "to_id": _AGENT_ID},
                 {
                     "kind": "model",
-                    "from_id": "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-                    "to_id": "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+                    "from_id": "openrouter/meta-llama/llama-3.3-70b-instruct",
+                    "to_id": "openrouter/mistralai/mistral-large-2512",
                     "from_reasoning": {"mode": "omitted"},
                     "to_reasoning": {"mode": "omitted"},
                 },

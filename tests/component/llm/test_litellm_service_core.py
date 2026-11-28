@@ -1316,7 +1316,6 @@ async def test_invalid_responses_message_does_not_reserve_budget(service, messag
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
         ),
-        patch.object(service, "_supports_previous_response_id", return_value=True),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),
@@ -1343,7 +1342,6 @@ async def test_responses_rejects_arbitrary_enum_role_before_reserving_budget(ser
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
         ),
-        patch.object(service, "_supports_previous_response_id", return_value=True),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),

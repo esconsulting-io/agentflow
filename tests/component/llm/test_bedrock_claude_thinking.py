@@ -1,12 +1,9 @@
-"""Native extended thinking for Bedrock Claude 3.7+/4.x models.
+"""Adaptive thinking for Bedrock Claude Sonnet 5.5.
 
-The model registry declares ``reasoning`` for the
-extended-thinking-capable Bedrock Claude specs, so an explicit
-``reasoning_effort`` is translated by LiteLLM into Anthropic's native
-``thinking`` parameter. Omitted reasoning remains omitted, unsupported
-efforts are rejected, sampling overrides are dropped while thinking is on,
-and a budget that cannot fit under ``max_tokens`` is rejected rather than
-silently changed.
+The registry declares mandatory adaptive reasoning for the Bedrock Claude
+route, so an explicit ``reasoning_effort`` is sent for LiteLLM to map to
+adaptive thinking, unsupported efforts and disabling are rejected, and
+sampling overrides are dropped while thinking is on.
 
 Only ``litellm.acompletion`` is mocked; param assembly, the registry mapping,
 and the stream wrapper are exercised for real.
@@ -18,7 +15,6 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 import pytest
 
 from framework.llm.litellm_service import fold_thinking_delta
@@ -30,13 +26,7 @@ pytestmark = [
     pytest.mark.unit,
 ]
 
-BEDROCK_CLAUDE_4 = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
-BEDROCK_CLAUDE_3_7 = "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0"
-BEDROCK_CLAUDE_3_5_SONNET = "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"
-BEDROCK_CLAUDE_3_5_HAIKU = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
-
-THINKING_MODELS = [BEDROCK_CLAUDE_4, BEDROCK_CLAUDE_3_7]
-NON_THINKING_MODELS = [BEDROCK_CLAUDE_3_5_SONNET, BEDROCK_CLAUDE_3_5_HAIKU]
+BEDROCK_SONNET_5_5 = "bedrock/anthropic.claude-sonnet-5-5"
 
 
 @pytest.fixture()
@@ -84,141 +74,47 @@ async def _complete_and_capture_params(service, *, model: str, **kwargs) -> dict
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", THINKING_MODELS)
-@pytest.mark.parametrize("effort", ["low", "medium", "high"])
-async def test_thinking_effort_sent_and_sampling_params_dropped(service, model, effort):
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+async def test_thinking_effort_sent_and_sampling_params_dropped(service, effort):
     params = await _complete_and_capture_params(
         service,
-        model=model,
+        model=BEDROCK_SONNET_5_5,
         temperature=0.7,
         top_p=0.9,
         max_tokens=8192,
         reasoning=ReasoningConfig.from_effort(effort),
     )
+    # LiteLLM maps the effort to adaptive thinking plus ``output_config.effort``.
     assert params["reasoning_effort"] == effort
+    assert "thinking" not in params
     # Anthropic rejects sampling overrides alongside extended thinking.
     assert "temperature" not in params
     assert "top_p" not in params
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", THINKING_MODELS)
-async def test_none_effort_disables_thinking_and_keeps_temperature(service, model):
-    params = await _complete_and_capture_params(
-        service,
-        model=model,
-        temperature=0.7,
-        reasoning=ReasoningConfig.from_effort("none"),
-    )
-    # "none" maps to no Anthropic thinking config, so sampling params survive.
-    assert params["reasoning_effort"] == "none"
-    assert params["temperature"] == 0.7
-
-
-@pytest.mark.asyncio
-async def test_omitted_reasoning_effort_leaves_thinking_disabled(service):
-    params = await _complete_and_capture_params(
-        service,
-        model=BEDROCK_CLAUDE_4,
-        temperature=0.7,
-        max_tokens=8192,
-        reasoning=ReasoningConfig.from_effort(None),
-    )
-    assert "reasoning_effort" not in params
-    assert params["temperature"] == 0.7
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("model", NON_THINKING_MODELS)
-async def test_claude_3_5_bedrock_specs_unchanged(service, model):
-    spec = get_model_spec(model)
+async def test_mandatory_thinking_rejects_disabling(service):
+    spec = get_model_spec(BEDROCK_SONNET_5_5)
     assert spec is not None
-    assert spec.reasoning.state == "unsupported"
-
-    params = await _complete_and_capture_params(
-        service,
-        model=model,
-        temperature=0.7,
-        reasoning=ReasoningConfig.from_effort("none"),
-    )
-    # No extended-thinking support: disabling reasoning is a safe no-op.
-    assert "reasoning_effort" not in params
-    assert params["temperature"] == 0.7
+    assert spec.reasoning.state == "mandatory"
+    assert spec.thinking_mechanism == "adaptive"
+    with pytest.raises(ValueError):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model=BEDROCK_SONNET_5_5,
+            stream=False,
+            reasoning=ReasoningConfig.from_effort("none"),
+        )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", THINKING_MODELS)
-async def test_unsupported_effort_raises_value_error(service, model):
+async def test_unsupported_effort_raises_value_error(service):
     with pytest.raises(ValueError, match="reasoning effort must be one of"):
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
-            model=model,
-            temperature=0.7,
+            model=BEDROCK_SONNET_5_5,
             stream=False,
             reasoning=ReasoningConfig.from_effort("bogus"),
-        )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("effort", ["xhigh", "max"])
-async def test_claude_3_7_rejects_efforts_over_its_output_cap(service, effort):
-    # LiteLLM caps the Bedrock 3.7 Sonnet route at 8192 output tokens, so
-    # the "xhigh" (8192) and "max" (16384) budgets cannot fit and the spec
-    # does not declare them.
-    with pytest.raises(ValueError, match="not supported by model"):
-        await service.create_chat_completion(
-            messages=[{"role": "user", "content": "hi"}],
-            model=BEDROCK_CLAUDE_3_7,
-            temperature=0.7,
-            stream=False,
-            reasoning=ReasoningConfig.from_effort(effort),
-        )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("effort", "budget"), [("xhigh", 8192), ("max", 16384)])
-async def test_xhigh_and_max_efforts_send_thinking(service, effort, budget):
-    thinking = AnthropicConfig._map_reasoning_effort(
-        reasoning_effort=effort, model=BEDROCK_CLAUDE_4, custom_llm_provider="bedrock"
-    )
-    assert thinking == {"type": "enabled", "budget_tokens": budget}
-
-    spec = get_model_spec(BEDROCK_CLAUDE_4)
-    assert spec is not None and spec.max_tokens is not None
-    params = await _complete_and_capture_params(
-        service,
-        model=BEDROCK_CLAUDE_4,
-        temperature=0.7,
-        top_p=0.9,
-        max_tokens=spec.max_tokens,
-        reasoning=ReasoningConfig.from_effort(effort),
-    )
-    assert params["reasoning_effort"] == effort
-    assert "temperature" not in params
-    assert "top_p" not in params
-
-
-@pytest.mark.asyncio
-async def test_unfit_effort_is_rejected_instead_of_clamped(service):
-    with pytest.raises(ValueError, match="must exceed reasoning budget 16384"):
-        await service.create_chat_completion(
-            messages=[{"role": "user", "content": "hi"}],
-            model=BEDROCK_CLAUDE_4,
-            temperature=0.7,
-            max_tokens=8192,
-            reasoning=ReasoningConfig.from_effort("max"),
-        )
-
-
-@pytest.mark.asyncio
-async def test_small_max_tokens_rejects_reasoning_budget(service):
-    with pytest.raises(ValueError, match="must exceed reasoning budget 1024"):
-        await service.create_chat_completion(
-            messages=[{"role": "user", "content": "hi"}],
-            model=BEDROCK_CLAUDE_4,
-            temperature=0.7,
-            max_tokens=100,
-            reasoning=ReasoningConfig.from_effort("low"),
         )
 
 
@@ -287,7 +183,7 @@ async def test_streaming_thinking_deltas_fold_into_signed_blocks(service):
         mock_litellm.acompletion = AsyncMock(return_value=_fake_stream())
         stream = await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
-            model=BEDROCK_CLAUDE_4,
+            model=BEDROCK_SONNET_5_5,
             temperature=0.7,
             max_tokens=8192,
             stream=True,
