@@ -118,6 +118,31 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
     ),
     Mutation(
+        "M154-processing-heartbeat-requires-own-generation",
+        "framework/batch/job_store.py",
+        "                          AND claim_generation = :claim_generation\n"
+        "                          AND status IN ('completed', 'failed', 'submission_unknown')\n",
+        "                          AND status IN ('completed', 'failed', 'submission_unknown')\n",
+        "A stale worker keeps running, and spending, after a replacement attempt completed the same job.",
+        (
+            "tests/integration/test_processing_ownership.py::"
+            "test_heartbeat_only_allows_its_own_finished_attempt[replacement_completion]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M155-processing-heartbeat-fails-closed",
+        "framework/batch/processor.py",
+        "                    finished = False\n                if not stop_event.is_set() and not finished:",
+        "                    finished = True\n                if not stop_event.is_set() and not finished:",
+        "A worker whose claim was lost keeps running when its completion cannot be confirmed.",
+        (
+            "tests/integration/test_processing_ownership.py::"
+            "test_heartbeat_only_allows_its_own_finished_attempt[status_unavailable]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M127-parent-watchdog-ignores-capacity-wait",
         "framework/agents/tool_executor.py",
         "                    + TOOL_CONCURRENCY_WAIT_SECONDS\n",

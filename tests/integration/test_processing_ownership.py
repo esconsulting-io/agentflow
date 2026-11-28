@@ -89,6 +89,49 @@ async def _create_job(job_id: str, *, execution_mode: str = "local") -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("settlement", ["own_completion", "replacement_completion", "status_unavailable"])
+async def test_heartbeat_only_allows_its_own_finished_attempt(
+    batch_job_id: str, monkeypatch: pytest.MonkeyPatch, settlement: str
+) -> None:
+    from framework.batch import processor
+
+    await _create_job(batch_job_id)
+    original = await mark_processing(batch_job_id)
+    assert original is not None
+    winner = original
+    if settlement != "own_completion":
+        await _expire(batch_job_id)
+        await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"])
+        winner = await mark_processing(batch_job_id)
+        assert winner is not None
+    assert await mark_completed(winner)
+
+    async def unavailable(*_args):
+        raise ConnectionError("terminal status lookup unavailable")
+
+    if settlement == "status_unavailable":
+        monkeypatch.setattr(processor, "processing_attempt_finished", unavailable)
+    work = asyncio.create_task(asyncio.Event().wait())
+    try:
+        await asyncio.gather(
+            processor._heartbeat_processing_lease(
+                ownership=original,
+                role="ownership-proof",
+                stop_event=asyncio.Event(),
+                protected_task=work,
+                interval_seconds=0.001,
+            ),
+            return_exceptions=True,
+        )
+        await asyncio.sleep(0)
+        assert work.cancelled() is (settlement != "own_completion")
+        assert (await _job_row(batch_job_id))["status"] == "completed"
+    finally:
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_claimed_creation_translates_idempotency_race_to_domain_error(
     batch_job_id: str,
     monkeypatch: pytest.MonkeyPatch,

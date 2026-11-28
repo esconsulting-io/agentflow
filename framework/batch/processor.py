@@ -51,7 +51,6 @@ from framework.batch.job_store import (
     fail_provider_batch_poll,
     get_pending_items,
     get_status,
-    is_terminal_async_job_status,
     job_claim_scope,
     lock_processing_claim_in_session,
     mark_async_job_terminal_in_session,
@@ -60,6 +59,7 @@ from framework.batch.job_store import (
     mark_failed,
     mark_processing,
     mark_provider_batch_submitted,
+    processing_attempt_finished,
     refresh_processing_lease,
     release_provider_poll_lease,
     retry_processing_job,
@@ -3527,17 +3527,17 @@ async def _heartbeat_processing_lease(
                     f"Background {role} job processing lease was not refreshed",
                     data={"job_id": job_id},
                 )
-                # A completed or failed row is this run's own finished work. A
-                # cancelled row is a stop request (a stop that could not reach
-                # the run's cancellation token cancels the row instead), so the
-                # run halts here unless it is already finishing on its own.
-                current = await get_status(job_id)
-                current_status = str(current["status"]) if current else None
-                if not stop_event.is_set() and (
-                    current_status is None
-                    or current_status == "cancelled"
-                    or not is_terminal_async_job_status(current_status)
-                ):
+                # Only this attempt's own settlement may finish unwatched. A replacement attempt's result, a
+                # cancelled row (a stop request), a missing row, or an unreadable status stops the work.
+                try:
+                    finished = await processing_attempt_finished(ownership)
+                except Exception as exc:  # noqa: BLE001 - an unconfirmed finish must stop the stale work
+                    logger.warning(
+                        "Cannot confirm completion after processing lease loss",
+                        data={"job_id": job_id, "error_type": type(exc).__name__},
+                    )
+                    finished = False
+                if not stop_event.is_set() and not finished:
                     protected_task.cancel()
                 return
             ownership = refreshed

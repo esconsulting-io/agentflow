@@ -1239,6 +1239,27 @@ async def refresh_processing_lease(ownership: BatchJobOwnership) -> BatchJobOwne
         return replace(ownership, lease_expires_at=lease_expires_at) if lease_expires_at is not None else None
 
 
+async def processing_attempt_finished(ownership: BatchJobOwnership) -> bool:
+    """Whether the processing attempt identified by ``ownership`` itself settled the job."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        return bool(
+            await session.scalar(
+                sa.text(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM batch_jobs
+                        WHERE id = :job_id
+                          AND claim_generation = :claim_generation
+                          AND status IN ('completed', 'failed', 'submission_unknown')
+                    )
+                    """
+                ),
+                {"job_id": ownership.job_id, "claim_generation": ownership.generation},
+            )
+        )
+
+
 async def increment_child_message_wake_count_in_session(session: Any, job_id: str) -> int:
     """Reserve one child-to-parent wake inside the caller's publication transaction."""
     result = await session.execute(
