@@ -48,6 +48,7 @@ from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.async_tasks import cancel_and_drain
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
@@ -329,10 +330,7 @@ async def run_with_processing_lease(
         await heartbeat_task
         return await work_task
     finally:
-        for task in (work_task, heartbeat_task):
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(work_task, heartbeat_task, return_exceptions=True)
+        await cancel_and_drain((work_task, heartbeat_task))
 
 
 async def run_with_provider_poll_lease(
@@ -375,10 +373,7 @@ async def run_with_provider_poll_lease(
         await heartbeat_task
         return await work_task
     finally:
-        for task in (work_task, heartbeat_task):
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(work_task, heartbeat_task, return_exceptions=True)
+        await cancel_and_drain((work_task, heartbeat_task))
 
 
 def _ownership_params(ownership: BatchJobOwnership) -> dict[str, Any]:

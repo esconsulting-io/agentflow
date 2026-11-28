@@ -230,6 +230,36 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
     ),
     Mutation(
+        "M150-shared-read-preserves-sibling",
+        "framework/utils/shared_read.py",
+        "            yield await asyncio.shield(self.task)\n",
+        "            yield await self.task\n",
+        "Cancelling one request aborts the provider read that another request is still waiting on.",
+        (
+            "tests/unit/utils/test_single_flight_cache.py::"
+            "test_cancelling_one_waiter_preserves_the_shared_read_for_the_other",
+        ),
+    ),
+    Mutation(
+        "M151-owned-task-drain-survives-repeated-cancellation",
+        "framework/utils/async_tasks.py",
+        "    await await_cancellation_safe(drain())\n",
+        "    await drain()\n",
+        "A second cancellation interrupts a cancelled read's or child task's cleanup, so its database write or "
+        "connection release never finishes while the caller has already returned.",
+        ("tests/component/test_shared_read_lifecycle.py",),
+    ),
+    Mutation(
+        "M152-agent-tree-drains-its-builds",
+        "framework/agents/agent_factory.py",
+        "                await cancel_and_drain(_build_cache.values())\n",
+        "                for task in _build_cache.values():\n                    task.cancel()\n",
+        "A cancelled agent build returns while its child builds still hold database sessions and run cleanup "
+        "nobody owns.",
+        ("tests/integration/test_owned_task_cleanup.py::test_repeated_cancellation_finishes_owned_database_cleanup",),
+        requires_database=True,
+    ),
+    Mutation(
         "M156-remote-approval-decision-requires-live-owner",
         "framework/services/approval_redis_coordination.py",
         "if not current or current == ARGV[1] then\n    return 0\nend\nlocal ttl",

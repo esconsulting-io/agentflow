@@ -239,7 +239,7 @@ from framework.tools.tool import (
     Tool,
 )
 from framework.tools.tool_manager import ToolManager
-from framework.utils.async_tasks import fire_and_forget
+from framework.utils.async_tasks import cancel_and_drain, fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.local_ttl_cache import TtlLruCache
 from framework.vision.attachment_images import count_attachment_images
@@ -4761,10 +4761,7 @@ class Agent(PromptMixin, Executable):
                 if not is_sub_agent_call:
                     record_input_receipts(context.conversation_id, context.conversation_history)
             except BaseException:
-                for task in (load_task, memory_task):
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(load_task, memory_task, return_exceptions=True)
+                await cancel_and_drain((load_task, memory_task))
                 raise
 
         if context.conversation_history is not history_before_memory:

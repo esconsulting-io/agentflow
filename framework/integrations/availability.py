@@ -34,6 +34,7 @@ from framework.tools.integration_dependencies import (
     catalog_visible_integration_dependencies,
     normalize_tool_integration_dependencies,
 )
+from framework.utils.shared_read import SharedRead
 
 if TYPE_CHECKING:
     from framework.integrations.custom_api_service import CustomApiIntegrationRecord
@@ -57,12 +58,6 @@ class IntegrationAvailability:
     source: str
     status: str
     reason: str | None = None
-
-
-@dataclass
-class _RequestCachedResolution:
-    task: asyncio.Future[object]
-    waiters: int = 0
 
 
 @dataclass(frozen=True)
@@ -121,26 +116,20 @@ async def resolve_request_cached_integration_availability(
         )
     request_cache = ensure_request_cache()
     tasks = cast(
-        dict[tuple[str, ...], _RequestCachedResolution],
+        dict[tuple[str, ...], SharedRead[object]],
         request_cache.setdefault(_REQUEST_CACHE_AVAILABILITY_TASKS_KEY, {}),
     )
     resolution = tasks.get(key)
-    if resolution is None:
-        resolution = _RequestCachedResolution(task=asyncio.ensure_future(resolver()))
+    if resolution is None or resolution.closing:
+        resolution = SharedRead(asyncio.ensure_future(resolver()))
         tasks[key] = resolution
-    resolution.waiters += 1
     try:
-        return cast(_AvailabilityT, await asyncio.shield(resolution.task))
+        async with resolution.join() as availability:
+            return cast(_AvailabilityT, availability)
     except BaseException:
         if resolution.task.done() and tasks.get(key) is resolution:
             tasks.pop(key, None)
         raise
-    finally:
-        resolution.waiters -= 1
-        if resolution.waiters == 0 and not resolution.task.done():
-            resolution.task.cancel()
-            if tasks.get(key) is resolution:
-                tasks.pop(key, None)
 
 
 def register_integration_availability_resolver(

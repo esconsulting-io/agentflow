@@ -24,6 +24,7 @@ from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_age
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import active_tool_authority
 from framework.tools.tool import Tool
+from framework.utils.async_tasks import cancel_and_drain
 
 logger = logging.getLogger(__name__)
 
@@ -180,10 +181,7 @@ class AgentFactory:
             if owns_tree:
                 # A root with no remaining owner must not leave shielded DB or
                 # child-build work running after cancellation or a graph error.
-                tasks = list(_build_cache.values())
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+                await cancel_and_drain(_build_cache.values())
             raise
 
     @staticmethod

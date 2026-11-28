@@ -15,6 +15,7 @@ from typing import Generic, TypeVar
 
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
+from framework.utils.shared_read import SharedRead
 
 logger = get_logger()
 
@@ -35,8 +36,7 @@ class SingleFlightTtlCache(Generic[K, V]):
     ) -> None:
         self._name = name
         self._cache: TtlLruCache[K, V] = TtlLruCache(max_entries=max_entries, ttl_seconds=ttl_seconds)
-        self._inflight: dict[K, asyncio.Task[V]] = {}
-        self._waiters: dict[asyncio.Task[V], int] = {}
+        self._inflight: dict[K, SharedRead[V]] = {}
         self._should_cache = should_cache
 
     async def get_or_load(self, key: K, load: Callable[[], Awaitable[V]]) -> V:
@@ -45,28 +45,16 @@ class SingleFlightTtlCache(Generic[K, V]):
             logger.debug(f"{self._name} served from cache", event=f"{self._name}.cache_hit")
             return cached
 
-        task = self._inflight.get(key)
-        if task is None:
+        pending = self._inflight.get(key)
+        if pending is None or pending.closing:
             task = asyncio.create_task(self._load_and_store(key, load))
-            self._inflight[key] = task
-            task.add_done_callback(lambda done, key=key: self._finish(key, done))
+            pending = SharedRead(task)
+            self._inflight[key] = pending
+            task.add_done_callback(lambda done, key=key, pending=pending: self._finish(key, pending, done))
         else:
             logger.debug(f"{self._name} joined an in-flight load", event=f"{self._name}.inflight_join")
-        self._waiters[task] = self._waiters.get(task, 0) + 1
-        try:
-            return await asyncio.shield(task)
-        finally:
-            remaining = self._waiters[task] - 1
-            if remaining:
-                self._waiters[task] = remaining
-            else:
-                del self._waiters[task]
-                if not task.done():
-                    # Keep a shared read alive for other callers, but own and drain work nobody needs.
-                    if self._inflight.get(key) is task:
-                        del self._inflight[key]
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
+        async with pending.join() as value:
+            return value
 
     async def _load_and_store(self, key: K, load: Callable[[], Awaitable[V]]) -> V:
         value = await load()
@@ -74,8 +62,8 @@ class SingleFlightTtlCache(Generic[K, V]):
             self._cache.set(key, value)
         return value
 
-    def _finish(self, key: K, task: asyncio.Task[V]) -> None:
-        if self._inflight.get(key) is task:
+    def _finish(self, key: K, pending: SharedRead[V], task: asyncio.Task[V]) -> None:
+        if self._inflight.get(key) is pending:
             del self._inflight[key]
         if not task.cancelled():
             # Every waiter re-raises the shared outcome itself; retrieving it here keeps an outcome whose waiters were

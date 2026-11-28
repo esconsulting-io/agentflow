@@ -6,7 +6,7 @@ drains outstanding tasks at shutdown.
 """
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterable
 import time
 from typing import Any
 
@@ -36,6 +36,21 @@ async def await_cancellation_safe(coroutine: Coroutine[Any, Any, Any]) -> Any:
     if cancellation_received:
         raise asyncio.CancelledError
     return result
+
+
+async def cancel_and_drain(tasks: Iterable[asyncio.Future[Any]]) -> None:
+    """Cancel owned tasks and wait until each has finished its cleanup, even through repeated cancellation.
+
+    A cancellation received while draining is re-raised once every task is done.
+    """
+    owned = tuple(tasks)
+    for task in owned:
+        task.cancel()
+
+    async def drain() -> None:
+        await asyncio.gather(*owned, return_exceptions=True)
+
+    await await_cancellation_safe(drain())
 
 
 def fire_and_forget(

@@ -23,6 +23,7 @@ from framework.services.agent_tool_assignment_service import (
     agent_tool_catalog_from_rows,
 )
 from framework.services.tool_service import ToolData
+from framework.utils.shared_read import SharedRead
 
 _REACHABLE_AGENT_IDS = (
     text("""
@@ -73,13 +74,7 @@ class AgentBuildSnapshot:
     errors: dict[str, str] = field(default_factory=dict)
 
 
-@dataclass
-class _PendingSnapshot:
-    task: asyncio.Task[AgentBuildSnapshot]
-    waiters: int = 0
-
-
-_inflight: dict[tuple[asyncio.AbstractEventLoop, int, str | None, str], _PendingSnapshot] = {}
+_inflight: dict[tuple[asyncio.AbstractEventLoop, int, str | None, str], SharedRead[AgentBuildSnapshot]] = {}
 
 
 async def load_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot:
@@ -91,23 +86,16 @@ async def load_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot
     """
     key = (asyncio.get_running_loop(), id(db), get_current_tenant(), root_id)
     pending = _inflight.get(key)
-    if pending is None or pending.task.done():
-        pending = _PendingSnapshot(asyncio.create_task(_read_agent_build_snapshot(db, root_id)))
+    if pending is None or pending.closing or pending.task.done():
+        pending = SharedRead(asyncio.create_task(_read_agent_build_snapshot(db, root_id)))
         _inflight[key] = pending
-    pending.waiters += 1
     try:
-        snapshot = await asyncio.shield(pending.task)
-        # Earlier waiters receive copies; the final waiter owns the original.
-        # No await separates ownership selection from decrement/removal below.
-        return snapshot if pending.waiters == 1 else deepcopy(snapshot)
+        async with pending.join() as snapshot:
+            # Earlier waiters receive copies; the final waiter owns the original.
+            return snapshot if pending.waiters == 1 else deepcopy(snapshot)
     finally:
-        pending.waiters -= 1
-        if pending.waiters == 0:
-            if _inflight.get(key) is pending:
-                del _inflight[key]
-            if not pending.task.done():
-                pending.task.cancel()
-            await asyncio.gather(pending.task, return_exceptions=True)
+        if pending.waiters == 0 and _inflight.get(key) is pending:
+            del _inflight[key]
 
 
 async def _read_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot:
