@@ -31,6 +31,7 @@ from framework.budget.funder_rebuild import rebuild_funder
 from framework.budget.funder_reconciliation import reconcile_funder
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.llm import litellm_service as llm
+from framework.llm.http_client import close_shared_http_client
 from framework.workers import funder_recovery_worker as worker
 from tests.fixtures.budget_expiry import paused_expiry_snapshot
 from tests.integration.test_durable_attempt_evidence import record
@@ -186,22 +187,31 @@ async def provider_server():
 
 
 async def provider_error(base_url: str, model: str, *, stream: bool) -> BaseException:
-    """Drive real LiteLLM the way chat dispatch does: open, then read the stream."""
-    with pytest.raises(Exception) as caught:  # noqa: PT011 - the exception is the evidence under test
-        response = await litellm.acompletion(
+    """Drive real LiteLLM the way chat dispatch does: through its HTTP client, open, then read the stream."""
+    try:
+        request_client = llm._install_shared_http_client_for_request(
+            path="chat_completion",
             model=model,
-            messages=[{"role": "user", "content": "hi"}],
-            stream=stream,
-            api_base=base_url,
-            api_key="sk-test",
-            num_retries=0,
-            timeout=1,
-            max_tokens=8,
         )
-        if stream:
-            async for _chunk in response:
-                pass
-    return caught.value
+        client_kwargs = {"client": request_client} if request_client is not None else {}
+        with pytest.raises(Exception) as caught:  # noqa: PT011 - the exception is the evidence under test
+            response = await litellm.acompletion(
+                model=model,
+                messages=[{"role": "user", "content": "hi"}],
+                stream=stream,
+                api_base=base_url,
+                api_key="sk-test",
+                num_retries=0,
+                timeout=1,
+                max_tokens=8,
+                **client_kwargs,
+            )
+            if stream:
+                async for _chunk in response:
+                    pass
+        return caught.value
+    finally:
+        await close_shared_http_client()
 
 
 # Every row names the provider response and whether it proves nothing was charged.

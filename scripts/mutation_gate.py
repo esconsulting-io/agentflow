@@ -85,6 +85,20 @@ class Mutation:
 
 
 MUTATIONS: tuple[Mutation, ...] = (
+    *(
+        Mutation(
+            f"M{number}-{provider}-uses-owned-transport",
+            "framework/llm/litellm_service.py",
+            'frozenset({"anthropic", "gemini", "vertex_ai", "xai", OPENROUTER_PROVIDER_ID})',
+            replacement,
+            f"{provider} bypasses the shared HTTP pool, losing timing, connection limits and shutdown ownership.",
+            ("tests/integration/test_provider_transport_ownership.py",),
+        )
+        for number, provider, replacement in (
+            (100, "openrouter", 'frozenset({"anthropic", "gemini", "vertex_ai", "xai"})'),
+            (101, "xai", 'frozenset({"anthropic", "gemini", "vertex_ai", OPENROUTER_PROVIDER_ID})'),
+        )
+    ),
     Mutation(
         "M71-refresh-completion-and-projection-commit-together",
         "framework/knowledge/refresh.py",
