@@ -635,7 +635,10 @@ async def _published_website(api, monkeypatch, name: str) -> str:
     return payload["knowledge_base_id"]
 
 
-async def test_refresh_started_before_an_edit_keeps_the_edit_and_its_refresh_requirement(cleanup, monkeypatch):
+@pytest.mark.parametrize("legacy_force", [False, True])
+async def test_refresh_started_before_an_edit_keeps_the_edit_and_its_refresh_requirement(
+    cleanup, monkeypatch, legacy_force
+):
     """A PATCH that lands while the refresh crawls survives the refresh's status writes.
 
     The crawl ran with the old crawl limit, so the refresh still reports the edited setting as needing a refresh.
@@ -644,6 +647,15 @@ async def test_refresh_started_before_an_edit_keeps_the_edit_and_its_refresh_req
     response = await _post(f"/api/v1/knowledge-bases/{kb_id}/refresh")
     assert response.status_code == 202, response.text
     refresh_job = response.json()["job_id"]
+    if legacy_force:
+        async with get_async_session() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE batch_jobs SET metadata = jsonb_set(metadata, '{config,force}', '\"true\"') WHERE id = :id"
+                ),
+                {"id": refresh_job},
+            )
+            await session.commit()
 
     edits: list[int] = []
     crawl = website.fetch_text_with_safe_redirects

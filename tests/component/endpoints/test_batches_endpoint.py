@@ -150,33 +150,6 @@ async def test_kb_upload_status_exposes_extraction_outcomes_only_to_owner(owner)
 
 
 @pytest.mark.asyncio
-async def test_get_batch_status_reconciles_completed_kb_refresh_marker():
-    job = _job(canonical_test_user_id("auth0|owner"))
-    job["metadata"] = {
-        "operation": "kb_refresh",
-        "tenant_id": "tenant-a",
-        "config": {"kb_id": "kb-1", "force": False},
-    }
-    refreshed = dict(job)
-    refreshed["metadata"] = job["metadata"]
-    get_status = AsyncMock(side_effect=[job, refreshed])
-    reconcile = AsyncMock(return_value=True)
-    kb = object()
-    with (
-        patch.object(batches, "get_status", new=get_status),
-        patch.object(batches, "set_current_tenant") as set_current_tenant,
-        patch.object(batches.KnowledgeBase, "load_from_database", new=AsyncMock(return_value=kb)),
-        patch.object(batches, "reconcile_refresh_finalization", new=reconcile),
-    ):
-        response = await batches.get_batch_status("batch-1", current_user=_user())
-
-    reconcile.assert_awaited_once_with(kb, job_id="batch-1", job_status="completed")
-    set_current_tenant.assert_called_once_with("tenant-a")
-    assert response.id == "batch-1"
-    assert get_status.await_count == 2
-
-
-@pytest.mark.asyncio
 async def test_stream_batch_status_emits_initial_and_terminal_statuses():
     processing = _job(canonical_test_user_id("auth0|owner"))
     processing["status"] = "processing"

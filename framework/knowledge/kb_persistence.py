@@ -14,6 +14,7 @@ import json
 from typing import TYPE_CHECKING, Any, Final, cast
 
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.knowledge.chunking import (
     ChunkingOverrides,
@@ -123,54 +124,69 @@ async def update_knowledge_base_row(
     scope accepts writes (``KnowledgeBaseOwnerError`` otherwise).
     """
     from framework.database.connection import get_async_session
+
+    async with get_async_session() as session:
+        written = await update_knowledge_base_row_in_session(
+            session, kb_id, changes, expected_updated_at=expected_updated_at, description=description
+        )
+        await session.commit()
+    return written
+
+
+async def update_knowledge_base_row_in_session(
+    session: AsyncSession,
+    kb_id: str,
+    changes: Callable[[Mapping[str, Any]], ConfigChanges],
+    *,
+    expected_updated_at: datetime | None,
+    description: str | None = None,
+) -> KnowledgeBaseRowWrite | None:
     from framework.database.migration_models import KnowledgeBaseModel
     from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 
-    async with get_async_session() as session:
-        row = (
-            await session.execute(
-                sa.select(
-                    KnowledgeBaseModel.config,
-                    KnowledgeBaseModel.updated_at,
-                    KnowledgeBaseModel.owner_provider,
-                    KnowledgeBaseModel.owner_scope_type,
-                    KnowledgeBaseModel.owner_scope_id,
-                )
-                .where(KnowledgeBaseModel.id == kb_id)
-                .with_for_update()
+    row = (
+        await session.execute(
+            sa.select(
+                KnowledgeBaseModel.config,
+                KnowledgeBaseModel.updated_at,
+                KnowledgeBaseModel.owner_provider,
+                KnowledgeBaseModel.owner_scope_type,
+                KnowledgeBaseModel.owner_scope_id,
             )
-        ).one_or_none()
-        if row is None:
-            return None
-        current_config = cast(dict[str, Any], row.config)
-        current_updated_at = cast(datetime, row.updated_at)
-        if expected_updated_at is not None and current_updated_at != expected_updated_at:
-            raise KnowledgeBaseChanged(f"Knowledge base '{kb_id}' changed after it was read")
-        await validate_knowledge_base_owner_in_session(
-            session,
-            owner_scope_from_columns(
-                cast(str | None, row.owner_provider),
-                cast(str | None, row.owner_scope_type),
-                cast(str | None, row.owner_scope_id),
-            ),
+            .where(KnowledgeBaseModel.id == kb_id)
+            .with_for_update()
         )
-        config_writes = changes(copy.deepcopy(current_config))
-        values: dict[str, Any] = {}
-        if config_writes:
-            values["config"] = apply_config_changes(current_config, config_writes)
-        if description is not None:
-            values["description"] = description
-        if not values:
-            return KnowledgeBaseRowWrite(config=current_config, updated_at=current_updated_at)
-        updated_at = (
-            await session.execute(
-                sa.update(KnowledgeBaseModel)
-                .where(KnowledgeBaseModel.id == kb_id)
-                .values(**values, updated_at=sa.func.now())
-                .returning(KnowledgeBaseModel.updated_at)
-            )
-        ).scalar_one()
-        await session.commit()
+    ).one_or_none()
+    if row is None:
+        return None
+    current_config = cast(dict[str, Any], row.config)
+    current_updated_at = cast(datetime, row.updated_at)
+    if expected_updated_at is not None and current_updated_at != expected_updated_at:
+        raise KnowledgeBaseChanged(f"Knowledge base '{kb_id}' changed after it was read")
+    await validate_knowledge_base_owner_in_session(
+        session,
+        owner_scope_from_columns(
+            cast(str | None, row.owner_provider),
+            cast(str | None, row.owner_scope_type),
+            cast(str | None, row.owner_scope_id),
+        ),
+    )
+    config_writes = changes(copy.deepcopy(current_config))
+    values: dict[str, Any] = {}
+    if config_writes:
+        values["config"] = apply_config_changes(current_config, config_writes)
+    if description is not None:
+        values["description"] = description
+    if not values:
+        return KnowledgeBaseRowWrite(config=current_config, updated_at=current_updated_at)
+    updated_at = (
+        await session.execute(
+            sa.update(KnowledgeBaseModel)
+            .where(KnowledgeBaseModel.id == kb_id)
+            .values(**values, updated_at=sa.func.now())
+            .returning(KnowledgeBaseModel.updated_at)
+        )
+    ).scalar_one()
     return KnowledgeBaseRowWrite(config=values.get("config", current_config), updated_at=cast(datetime, updated_at))
 
 

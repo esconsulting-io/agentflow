@@ -13,6 +13,7 @@ import uuid
 from uuid import UUID
 
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.job_store import (
     BatchJobAlreadyExists,
@@ -40,7 +41,7 @@ from framework.knowledge.kb_persistence import (
     ConfigPath,
     apply_config_changes,
     build_kb_cache_fingerprint,
-    update_knowledge_base_row,
+    update_knowledge_base_row_in_session,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
@@ -115,7 +116,8 @@ def _website_status_changes(
     return changes
 
 
-async def _persist_website_status(
+async def _write_website_status(
+    session: AsyncSession,
     kb: KnowledgeBase,
     *,
     status: str,
@@ -124,8 +126,8 @@ async def _persist_website_status(
     require_refresh_on_failure: bool = False,
     finalization: dict[str, Any] | None = None,
     searchable_index: dict[str, Any] | None = None,
-) -> None:
-    """Write the refresh's own status keys onto the current row.
+) -> dict[ConfigPath, object]:
+    """Write the refresh's own status keys onto the current row in ``session`` and return the written changes.
 
     A refresh clears the refresh-required flags only while the row still carries the processing fingerprint it was
     loaded with. An edit to indexing or crawl settings during the crawl changes that fingerprint, so the flags it set
@@ -147,8 +149,33 @@ async def _persist_website_status(
         )
         return {("source_config", *path): value for path, value in written_changes.items()}
 
-    if await update_knowledge_base_row(kb.id, changes, expected_updated_at=None) is None:
+    if await update_knowledge_base_row_in_session(session, kb.id, changes, expected_updated_at=None) is None:
         raise ValueError(f"Knowledge base '{kb.id}' was deleted during its refresh")
+    return written_changes
+
+
+async def _persist_website_status(
+    kb: KnowledgeBase,
+    *,
+    status: str,
+    error: str | None = None,
+    clear_refresh_flags: bool = False,
+    require_refresh_on_failure: bool = False,
+    finalization: dict[str, Any] | None = None,
+    searchable_index: dict[str, Any] | None = None,
+) -> None:
+    async with get_async_session() as session:
+        written_changes = await _write_website_status(
+            session,
+            kb,
+            status=status,
+            error=error,
+            clear_refresh_flags=clear_refresh_flags,
+            require_refresh_on_failure=require_refresh_on_failure,
+            finalization=finalization,
+            searchable_index=searchable_index,
+        )
+        await session.commit()
     kb.source_config = apply_config_changes(kb.source_config, written_changes)
 
 
@@ -416,36 +443,25 @@ async def _complete_index_job(ownership: BatchJobOwnership, result: dict[str, An
         raise RuntimeError("Knowledge-base index job could not be marked completed")
 
 
-async def _persist_completed_refresh_projection(kb: KnowledgeBase, marker: dict[str, Any]) -> None:
-    await _persist_website_status(
-        kb,
-        status="ready",
-        clear_refresh_flags=True,
-        searchable_index={
-            SEARCHABLE_FINGERPRINT_KEY: marker[SEARCHABLE_FINGERPRINT_KEY],
-            SEARCHABLE_VERSION_KEY: marker[SEARCHABLE_VERSION_KEY],
-        },
-    )
-
-
 async def _finalize_refresh_marker(
     kb: KnowledgeBase,
     *,
     ownership: BatchJobOwnership,
     marker: dict[str, Any],
 ) -> None:
-    job_id = ownership.job_id
-    validated = _validated_finalization_marker(marker, job_id=job_id)
-    # Record only the refresh counters; the marker's fingerprint/version keys
-    # are index-projection state, not job results.
-    await _complete_index_job(
-        ownership,
-        {
-            "documents_indexed": validated["documents_indexed"],
-            "chunks_indexed": validated["chunks_indexed"],
-        },
-    )
-    await _persist_completed_refresh_projection(kb, validated)
+    validated = _validated_finalization_marker(marker, job_id=ownership.job_id)
+    result = {"documents_indexed": validated["documents_indexed"], "chunks_indexed": validated["chunks_indexed"]}
+    async with get_async_session() as session:
+        await save_results_in_session(
+            session, ownership, [{"index": 0, "success": True, "result": result, "error": None}]
+        )
+        if not await mark_completed_in_session(session, ownership):
+            raise BatchJobClaimLost(f"Batch job {ownership.job_id!r} lost its claim before refresh could finish")
+        written_changes = await _write_website_status(
+            session, kb, status="ready", clear_refresh_flags=True, searchable_index=validated
+        )
+        await session.commit()
+    kb.source_config = apply_config_changes(kb.source_config, written_changes)
 
 
 async def _publish_created_website(
@@ -478,21 +494,6 @@ async def _publish_created_website(
             raise BatchJobClaimLost(f"Batch job {ownership.job_id!r} lost its claim before creation could finish")
         await session.commit()
     kb.source_config = source_config
-
-
-async def reconcile_refresh_finalization(
-    kb: KnowledgeBase,
-    *,
-    job_id: str,
-    job_status: str,
-) -> bool:
-    """Finish a published refresh when a worker died during finalization."""
-    marker = _refresh_finalization_marker(kb)
-    if marker is None or marker.get("job_id") != job_id or job_status != "completed":
-        return False
-    validated = _validated_finalization_marker(marker, job_id=job_id)
-    await _persist_completed_refresh_projection(kb, validated)
-    return True
 
 
 async def process_kb_refresh_job(

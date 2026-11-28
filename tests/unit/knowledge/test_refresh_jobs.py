@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 from fastapi import Request
@@ -99,12 +101,17 @@ def row_writes(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     """Record the refresh's targeted row writes against a row whose settings did not change."""
     writes: list[dict] = []
 
-    async def write_row(_kb_id: str, changes, *, expected_updated_at) -> object:  # noqa: ANN001
+    async def write_row(_session, _kb_id: str, changes, *, expected_updated_at) -> object:  # noqa: ANN001
         assert expected_updated_at is None
         writes.append(dict(changes({"cache_fingerprint": None})))
         return object()
 
-    monkeypatch.setattr(refresh, "update_knowledge_base_row", write_row)
+    @asynccontextmanager
+    async def session() -> AsyncIterator[AsyncMock]:
+        yield AsyncMock()
+
+    monkeypatch.setattr(refresh, "update_knowledge_base_row_in_session", write_row)
+    monkeypatch.setattr(refresh, "get_async_session", session)
     return writes
 
 
@@ -162,49 +169,6 @@ def test_refresh_response_rejects_uuid_constructor_type_error(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_refresh_job_transitions_queued_processing_completed(monkeypatch: pytest.MonkeyPatch) -> None:
-    kb = _FakeWebsiteKB()
-    kb.vector_db.cache_fingerprint = refresh.build_kb_cache_fingerprint(kb)
-    persisted: list[dict[str, object]] = []
-
-    async def persist_status(_kb: object, **kwargs: object) -> None:
-        persisted.append(kwargs)
-
-    monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
-    set_tenant_context = Mock()
-    monkeypatch.setattr(refresh, "set_tenant_context", set_tenant_context)
-    monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
-    monkeypatch.setattr(refresh, "_persist_website_status", persist_status)
-    save_results = AsyncMock()
-    mark_completed = AsyncMock()
-    monkeypatch.setattr(refresh, "save_results", save_results)
-    monkeypatch.setattr(refresh, "mark_completed", mark_completed)
-
-    await refresh.process_kb_refresh_job(
-        ownership=make_batch_job_ownership("job-1"),
-        request_payload={"kb_id": kb.id},
-        tenant_id="tenant-a",
-    )
-
-    set_tenant_context.assert_called_once_with("tenant-a")
-
-    assert kb.last_force_rebuild is True
-    assert [entry["status"] for entry in persisted] == ["processing", "processing", "ready"]
-    save_results.assert_awaited_once_with(
-        make_batch_job_ownership("job-1"),
-        [
-            {
-                "index": 0,
-                "success": True,
-                "result": {"documents_indexed": 2, "chunks_indexed": 2},
-                "error": None,
-            }
-        ],
-    )
-    mark_completed.assert_awaited_once_with(make_batch_job_ownership("job-1"))
-
-
-@pytest.mark.asyncio
 async def test_failed_refresh_redacts_error_and_keeps_existing_index(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeWebsiteKB(build_error=RuntimeError("crawl failed api_key=fixture-secret-value-123456789"))
     failed: list[str] = []
@@ -251,83 +215,6 @@ async def test_successful_rebuild_does_not_recount_published_index() -> None:
     result = await refresh._refresh_website(kb, force_rebuild=True)
 
     assert result == {"documents_indexed": 2, "chunks_indexed": 2}
-
-
-@pytest.mark.asyncio
-async def test_legacy_job_payload_with_force_key_still_refreshes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Queued rows written before the internal force flag was removed must keep working."""
-    kb = _FakeWebsiteKB()
-    kb.vector_db.cache_fingerprint = refresh.build_kb_cache_fingerprint(kb)
-    persisted: list[dict[str, object]] = []
-
-    async def persist_status(_kb: object, **kwargs: object) -> None:
-        persisted.append(kwargs)
-
-    monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
-    monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
-    monkeypatch.setattr(refresh, "_persist_website_status", persist_status)
-    monkeypatch.setattr(refresh, "save_results", AsyncMock())
-    mark_completed = AsyncMock(return_value=True)
-    mark_failed = AsyncMock()
-    monkeypatch.setattr(refresh, "mark_completed", mark_completed)
-    monkeypatch.setattr(refresh, "mark_failed", mark_failed)
-
-    await refresh.process_kb_refresh_job(
-        ownership=make_batch_job_ownership("job-legacy-force"),
-        request_payload={"kb_id": kb.id, "force": "true"},
-        tenant_id="tenant-a",
-    )
-
-    assert kb.last_force_rebuild is True
-    assert [entry["status"] for entry in persisted] == ["processing", "processing", "ready"]
-    mark_completed.assert_awaited_once_with(make_batch_job_ownership("job-legacy-force"))
-    mark_failed.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_post_publish_finalization_failure_leaves_marker_for_reload_recovery(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    kb = _FakeWebsiteKB()
-    kb.vector_db.cache_fingerprint = refresh.build_kb_cache_fingerprint(kb)
-    monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
-    monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
-    save_results = AsyncMock(side_effect=RuntimeError("database unavailable"))
-    mark_completed = AsyncMock()
-    mark_failed = AsyncMock()
-    monkeypatch.setattr(refresh, "save_results", save_results)
-    monkeypatch.setattr(refresh, "mark_completed", mark_completed)
-    monkeypatch.setattr(refresh, "mark_failed", mark_failed)
-
-    await refresh.process_kb_refresh_job(
-        ownership=make_batch_job_ownership("job-post-publish"),
-        request_payload={"kb_id": kb.id},
-        tenant_id="tenant-a",
-    )
-
-    website_config = kb.source_config["website"]
-    assert kb.source_config["processing_status"] == "processing"
-    assert "processing_status" not in website_config
-    assert website_config[refresh.REFRESH_FINALIZATION_KEY]["job_id"] == "job-post-publish"
-    assert kb.last_force_rebuild is True
-    assert mark_completed.await_count == 0
-    mark_failed.assert_not_awaited()
-
-    save_results.side_effect = None
-    mark_completed.return_value = True
-
-    await refresh.process_kb_refresh_job(
-        ownership=make_batch_job_ownership("job-post-publish"),
-        request_payload={"kb_id": kb.id},
-        tenant_id="tenant-a",
-    )
-
-    assert kb.source_config["processing_status"] == "ready"
-    assert "processing_status" not in kb.source_config["website"]
-    assert refresh.REFRESH_FINALIZATION_KEY not in kb.source_config["website"]
-    assert kb.vector_db.document_count_value == 2
-    assert kb.build_error is None
-    assert save_results.await_count == 2
 
 
 @pytest.mark.asyncio

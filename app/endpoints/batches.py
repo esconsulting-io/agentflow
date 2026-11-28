@@ -46,9 +46,6 @@ from framework.batch.provider_batches import (
     captured_provider_batch_credentials,
 )
 from framework.cancellation import cancel_call
-from framework.database.connection import set_current_tenant
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.refresh import KB_REFRESH_OPERATION, reconcile_refresh_finalization
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.streaming.capacity import acquire_sse_slot_or_503
@@ -484,28 +481,6 @@ async def get_batch_status(
     _require_batch_owner(job, current_user)
 
     metadata = parse_metadata_dict(job.get("metadata")) or {}
-    if metadata.get("operation") == KB_REFRESH_OPERATION:
-        config = metadata.get("config")
-        kb_id = config.get("kb_id") if isinstance(config, dict) else None
-        if isinstance(kb_id, str):
-            try:
-                set_current_tenant(current_user.tenant_name)
-                kb = await KnowledgeBase.load_from_database(kb_id)
-                if kb is not None and await reconcile_refresh_finalization(
-                    kb,
-                    job_id=batch_id,
-                    job_status=str(job.get("status") or ""),
-                ):
-                    refreshed_job = await get_status(batch_id)
-                    if refreshed_job is not None:
-                        job = refreshed_job
-            except Exception as exc:  # noqa: BLE001 - status polling must remain available during recovery.
-                logger.warning(
-                    "KB refresh batch reconciliation deferred",
-                    event="knowledge_base_refresh_batch_reconciliation_deferred",
-                    data={"job_id": batch_id, "error_type": type(exc).__name__},
-                )
-
     response = _to_status_response(job)
     if metadata.get("operation") in {"kb_ingest", "kb_reindex"}:
         count_outcomes = count_kb_ingest_outcomes if metadata["operation"] == "kb_ingest" else count_kb_reindex_outcomes
@@ -539,29 +514,6 @@ async def _batch_status_events(batch_id: str, *, current_user: AuthenticatedPrin
                 "message": "Job not found",
             }
             return
-
-        metadata = parse_metadata_dict(job.get("metadata")) or {}
-        if metadata.get("operation") == KB_REFRESH_OPERATION:
-            config = metadata.get("config")
-            kb_id = config.get("kb_id") if isinstance(config, dict) else None
-            if isinstance(kb_id, str):
-                try:
-                    set_current_tenant(current_user.tenant_name)
-                    kb = await KnowledgeBase.load_from_database(kb_id)
-                    if kb is not None and await reconcile_refresh_finalization(
-                        kb,
-                        job_id=batch_id,
-                        job_status=str(job.get("status") or ""),
-                    ):
-                        refreshed_job = await get_status(batch_id)
-                        if refreshed_job is not None:
-                            job = refreshed_job
-                except Exception as exc:  # noqa: BLE001 - stream remains available during recovery.
-                    logger.warning(
-                        "KB refresh batch reconciliation deferred",
-                        event="knowledge_base_refresh_batch_reconciliation_deferred",
-                        data={"job_id": batch_id, "error_type": type(exc).__name__},
-                    )
 
         signature = (
             str(job.get("status") or ""),
