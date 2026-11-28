@@ -19,10 +19,11 @@ bad idea:
 - Compressing each ~50-200 byte SSE event yields near-zero savings but
   forces a compressor flush per event, which is CPU overhead for no win.
 
-SSE and other non-compressible content types pass straight through without
-buffering. Compressible responses are buffered only while they remain a
-single-body response; any response that emits ``more_body=True`` is treated
-as streaming passthrough so the middleware never buffers an unbounded body.
+SSE and other non-compressible content types pass straight through. For a
+compressible response only the ``http.response.start`` message is held until
+the first body message shows whether the response is a single body; a
+response that emits ``more_body=True`` streams through uncompressed, chunk by
+chunk, so a client receives each chunk as soon as the producer sends it.
 
 This middleware compresses only when *all* of the following hold:
 
@@ -87,8 +88,8 @@ class _GZipResponder:
     (content-type / content-encoding). Non-compressible responses —
     including ``text/event-stream`` — are forwarded chunk-for-chunk with
     zero buffering so SSE keeps streaming. Compressible single-body
-    responses are buffered and emitted as a single gzip-encoded body; any
-    multi-chunk response is passed through unchanged.
+    responses are emitted as a single gzip-encoded body; any multi-chunk
+    response is passed through unchanged.
     """
 
     def __init__(
@@ -104,7 +105,6 @@ class _GZipResponder:
         self._send: Send | None = None
         self._initial_message: Message | None = None
         self._compressible: bool = False
-        self._buffer: bytearray = bytearray()
         self._streaming_passthrough: bool = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -115,9 +115,9 @@ class _GZipResponder:
         assert self._send is not None
 
         if message["type"] == "http.response.start":
-            # Decide up front from the declared headers. Streaming responses
-            # are all SSE here, so a content-type check is sufficient to keep
-            # them out of the buffer.
+            # Decide up front from the declared headers; the first body
+            # message then shows whether a compressible response is a
+            # single body or a stream.
             self._initial_message = message
             self._compressible = _content_type_is_compressible(message)
             if not self._compressible:
@@ -144,12 +144,10 @@ class _GZipResponder:
             await self._send(message)
             return
 
-        self._buffer.extend(message.get("body", b""))
-
-        body = bytes(self._buffer)
+        body = message.get("body", b"")
         if len(body) < self.minimum_size:
             # Too small to be worth compressing — forward the original
-            # start headers and the buffered body verbatim.
+            # start headers and the body verbatim.
             await self._send(self._initial_message)
             await self._send({"type": "http.response.body", "body": body, "more_body": False})
             return
@@ -167,7 +165,7 @@ class _GZipResponder:
 
 def _content_type_is_compressible(start_message: Message) -> bool:
     """Return True when the response declared in ``start_message`` is worth
-    buffering and gzipping.
+    gzipping.
 
     Skipped when ``Content-Encoding`` is already set (e.g. brotli from a
     downstream service, or gzip applied manually) or when the content type

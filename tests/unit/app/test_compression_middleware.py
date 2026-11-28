@@ -7,6 +7,7 @@ large, pre-encoded).
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 
 import pytest
@@ -14,6 +15,7 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 from app.middleware.compression_middleware import SelectiveGZipMiddleware, _is_compressible
 
@@ -37,14 +39,6 @@ def _build_app() -> Starlette:
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
 
-    async def json_stream(_request):
-        async def _gen():
-            yield b'{"items":['
-            yield b'{"id":1}'
-            yield b"]}"
-
-        return StreamingResponse(_gen(), media_type="application/json")
-
     async def preencoded(_request):
         body = gzip.compress(b"already compressed body " * 200)
         return Response(
@@ -64,7 +58,6 @@ def _build_app() -> Starlette:
             Route("/large", large_json),
             Route("/tiny", tiny_json),
             Route("/sse", sse_stream),
-            Route("/json-stream", json_stream),
             Route("/preencoded", preencoded),
             Route("/binary", binary_large),
         ]
@@ -110,11 +103,38 @@ def test_sse_is_never_compressed(client: TestClient):
     assert b"event: ping" in response.content
 
 
-def test_multi_chunk_compressible_response_passes_through(client: TestClient):
-    response = client.get("/json-stream", headers={"Accept-Encoding": "gzip"})
-    assert response.status_code == 200
-    assert "content-encoding" not in {k.lower(): v for k, v in response.headers.items()}
-    assert response.content == b'{"items":[{"id":1}]}'
+@pytest.mark.parametrize("content_type", ["application/json", "text/csv", "text/event-stream"])
+async def test_streamed_chunk_is_forwarded_before_the_producer_finishes(content_type: str):
+    producer_waiting, release_tail = asyncio.Event(), asyncio.Event()
+    sent: list[Message] = []
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await send(
+            {"type": "http.response.start", "status": 200, "headers": [(b"content-type", content_type.encode())]}
+        )
+        await send({"type": "http.response.body", "body": b"first-chunk\n", "more_body": True})
+        producer_waiting.set()
+        await release_tail.wait()
+        await send({"type": "http.response.body", "body": b"final-chunk\n", "more_body": False})
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/", "headers": [(b"accept-encoding", b"gzip")]}
+    serving = asyncio.create_task(SelectiveGZipMiddleware(app, minimum_size=1)(scope, receive, send))
+    try:
+        await producer_waiting.wait()
+        assert [message["type"] for message in sent] == ["http.response.start", "http.response.body"]
+        assert sent[0]["headers"] == [(b"content-type", content_type.encode())]
+        assert sent[1]["body"] == b"first-chunk\n"
+    finally:
+        release_tail.set()
+        await serving
+
+    assert [message.get("body") for message in sent[1:]] == [b"first-chunk\n", b"final-chunk\n"]
 
 
 def test_already_encoded_response_is_not_recompressed(client: TestClient):
