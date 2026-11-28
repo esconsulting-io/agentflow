@@ -404,6 +404,27 @@ class ToolManager:
         """Resolve a model-facing function name back to the registered tool name."""
         return self._build_llm_tool_name_map().get(tool_name, tool_name)
 
+    def with_advertised_tool_names(self, message: dict[str, Any]) -> dict[str, Any]:
+        """``message`` with each tool call named as its registered tool is advertised to the model.
+
+        Stored calls keep the runtime name. A runtime name that is not a valid provider function name is
+        advertised under an alias, and a replayed call must use that alias to pair with the tool definition.
+        """
+        calls = message.get("tool_calls")
+        if not isinstance(calls, list):
+            return message
+        self._build_llm_tool_name_map()
+        assert self._llm_tool_name_aliases is not None
+        projected: list[Any] = []
+        for call in calls:
+            function = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(function, dict) or not isinstance(function.get("name"), str):
+                projected.append(call)
+                continue
+            alias = self._llm_tool_name_aliases.get(function["name"], function["name"])
+            projected.append(call if alias == function["name"] else {**call, "function": {**function, "name": alias}})
+        return {**message, "tool_calls": projected} if projected != calls else message
+
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Return the cached OpenAI-format tool definitions (by reference).
 

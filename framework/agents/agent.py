@@ -1945,6 +1945,9 @@ class Agent(PromptMixin, Executable):
             finalized = list(history)
             artifact_history_facts: list[dict[str, str]] = []
             for index, message in enumerate(finalized):
+                if message.get("role") == MessageRole.ASSISTANT:
+                    message = self.tool_manager.with_advertised_tool_names(message)
+                    finalized[index] = message
                 content = message.get("content")
                 if message.get("role") == MessageRole.ASSISTANT and isinstance(content, str):
                     projected, facts = project_artifact_history(content)

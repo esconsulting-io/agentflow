@@ -209,6 +209,7 @@ async def _run_turn(
     processing_tenant: str,
     funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
+    tool_name: str = "lookup_record",
 ) -> tuple[list, ExecutionContext]:
     agent = Agent(
         name="ResponsesStoreGateAgent",
@@ -216,7 +217,7 @@ async def _run_turn(
         llm_config={"model": model, "max_tokens": 4096},
         max_turns=4,
     )
-    agent.register_tool(Tool(name="lookup_record", description="Look up a record", func=lookup_record))
+    agent.register_tool(Tool(name=tool_name, description="Look up a record", func=lookup_record))
     run_context: dict[str, ExecutionContext] = {}
 
     async def _prepare_run(**kwargs):  # noqa: ANN003
@@ -232,7 +233,7 @@ async def _run_turn(
                 tool_manager=agent.tool_manager,
                 memory_manager=agent.memory_manager,
                 agent_name=agent.name,
-                allowed_tool_names={"lookup_record"},
+                allowed_tool_names={tool_name},
             ),
             params=LLMCallOverrides(),
             system_messages=[],
@@ -513,3 +514,84 @@ async def test_replayed_artifact_revision_sends_its_elided_arguments_as_valid_re
         "content": "[elided from history: saved in artifact art_replayed; read_artifact returns the current content]",
     }
     assert "Quarterly body" not in json.dumps(request)
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_call_uses_the_alias_its_tool_is_advertised_under(
+    processing_tenant, funded_processing_tenant, monkeypatch
+):
+    """Fails when a stored call to a tool whose runtime name is not a provider function name replays under that
+    runtime name instead of the alias the same request advertises for the tool."""
+    monkeypatch.setenv("LLM_RESPONSES_STORE", "false")
+    await _prepare_tenant(processing_tenant, OPENAI_MODEL, monkeypatch)
+    conversation = await ConversationService.create_conversation(owner_user_id=canonical_test_user_id(USER_ID))
+    started_at = utc_now_naive()
+    tool_name = "Record Lookup"
+    common = {
+        "conversation_id": conversation.id,
+        "call_id": "call_lookup",
+        "parent_call_id": "root_1",
+        "root_call_id": "root_1",
+        "tool_name": tool_name,
+        "started_at": started_at,
+    }
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id=f"{conversation.id}-user",
+            conversation_id=conversation.id,
+            part_type="user",
+            seq=1,
+            content="Find the record.",
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id=f"{conversation.id}-request",
+            part_type="tool_request",
+            seq=2,
+            input_data={},
+            status="running",
+            **common,
+        ),
+        ConversationPartData(
+            id=f"{conversation.id}-response",
+            part_type="tool_response",
+            seq=3,
+            output_data={"record": 42},
+            status="completed",
+            completed_at=started_at,
+            **common,
+        ),
+        ConversationPartData(
+            id=f"{conversation.id}-agent",
+            conversation_id=conversation.id,
+            part_type="agent_text",
+            seq=4,
+            call_id="root_1",
+            content="Record 42.",
+            started_at=started_at,
+        ),
+    )
+    history = await rebuild(conversation.id)
+
+    async with _scripted_provider([_ScriptedResponse("resp_1", [_message_item("Still 42.")])], monkeypatch) as requests:
+        events, _context = await _run_turn(
+            model=OPENAI_MODEL,
+            user_input="Which record?",
+            prior_history=[message for message in history if message["role"] != "system"],
+            custom_metrics={},
+            processing_tenant=processing_tenant,
+            funded_processing_tenant=funded_processing_tenant,
+            monkeypatch=monkeypatch,
+            tool_name=tool_name,
+        )
+
+    assert _errors(events) == []
+    [request] = requests
+    [advertised] = [tool["name"] for tool in request["tools"] if tool["type"] == "function"]
+    assert advertised != tool_name
+    [call] = [item for item in request["input"] if item.get("type") == "function_call"]
+    assert (call["call_id"], call["name"]) == ("call_lookup", advertised)
+    [output] = [item for item in request["input"] if item.get("type") == "function_call_output"]
+    assert (output["call_id"], json.loads(output["output"])) == ("call_lookup", {"record": 42})
+    [stored] = [call for message in history for call in message.get("tool_calls") or []]
+    assert stored["function"]["name"] == tool_name
