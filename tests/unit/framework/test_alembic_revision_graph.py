@@ -87,7 +87,13 @@ def test_core_pending_revisions_carry_each_declaration() -> None:
     assert [item for item in pending if item.revision == "0374_shared_alpha"] == [
         PendingRevision(revision="0374_shared_alpha", backward_compatible=False)
     ]
-    assert pending[-1] == PendingRevision(revision=core.head, backward_compatible=True)
+    assert [item for item in pending if item.revision == "0378_grant_canvas_artifacts_from_retired_tools"] == [
+        PendingRevision(revision="0378_grant_canvas_artifacts_from_retired_tools", backward_compatible=True)
+    ]
+    assert [item for item in pending if item.revision == "0382_migrate_retired_canvas_skill_requirements"] == [
+        PendingRevision(revision="0382_migrate_retired_canvas_skill_requirements", backward_compatible=False)
+    ]
+    assert pending[-1].revision == core.head
     assert pending_revisions(core, [core.head]) == ()
 
 

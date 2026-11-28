@@ -6,12 +6,14 @@ Covers what used to live in `_validate_skill_name` (skills.py) and
 
 from __future__ import annotations
 
+import json
+
 from pydantic import ValidationError
 import pytest
 
 from app.endpoints.artifact_types import ArtifactTypeCreateRequest
-from app.endpoints.skills import SkillUpdateRequest
-from framework.skills.draft import SkillDraftContent
+from app.endpoints.skills import SkillCreateRequest, SkillUpdateRequest
+from framework.skills.draft import SkillDraftContent, parse_skill_import
 from framework.skills.validation import (
     MAX_SKILL_BODY_LENGTH,
     MAX_SKILL_FILE_CONTENT_LENGTH,
@@ -20,6 +22,28 @@ from framework.skills.validation import (
 )
 
 pytestmark = [pytest.mark.unit]
+
+
+def test_converted_canvas_requirements_fit_skill_editors_import_and_public_schemas() -> None:
+    """A valid old full list plus both converted canvas requirements stays editable/importable;
+    schemas advertise the same bound and a 23rd requirement is refused."""
+    artifacts = [f"existing_{index}" for index in range(20)] + ["html_canvas", "motion_html_canvas"]
+    for model, fields in (
+        (SkillDraftContent, {"name": "canvas-upgrade", "description": "Saved skill"}),
+        (SkillCreateRequest, {"name": "canvas-upgrade", "description": "Saved skill"}),
+        (SkillUpdateRequest, {}),
+    ):
+        assert model(**fields, required_artifacts=artifacts).required_artifacts == artifacts
+        with pytest.raises(ValueError, match="At most 22 required artifacts allowed"):
+            model(**fields, required_artifacts=[*artifacts, "one_more"])
+        field = model.model_json_schema()["properties"]["required_artifacts"]
+        branches = field.get("anyOf", [field])
+        assert [branch.get("maxItems") for branch in branches if branch.get("type") == "array"] == [22]
+    markdown = "---\nname: canvas-upgrade\ndescription: Saved skill\nrequired_artifacts: "
+    files = {"SKILL.md": markdown + json.dumps(artifacts) + "\n---\nAuthored body."}
+    assert parse_skill_import(files).required_artifacts == artifacts
+    with pytest.raises(ValueError, match="At most 22 required artifacts allowed"):
+        parse_skill_import({"SKILL.md": markdown + json.dumps([*artifacts, "one_more"]) + "\n---\nAuthored body."})
 
 
 # ---- Skill name (kebab-case: ^[a-z0-9]+(-[a-z0-9]+)*$) -----------------------

@@ -23,7 +23,8 @@ MAX_SKILL_TAG_LENGTH = 64
 MAX_TAGS_PER_SKILL = 10
 MAX_SKILL_REQUIRED_TOOL_NAME_LENGTH = 128
 MAX_REQUIRED_TOOLS_PER_SKILL = 20
-MAX_REQUIRED_ARTIFACTS_PER_SKILL = 20
+# Preserve a previously valid full list when both retired canvas tool requirements become artifacts.
+MAX_REQUIRED_ARTIFACTS_PER_SKILL = 22
 MAX_REQUIRED_SKILLS_PER_SKILL = 20
 MAX_SKILL_BODY_LENGTH = 200_000
 MAX_SKILL_FILE_CONTENT_LENGTH = 200_000
@@ -288,7 +289,11 @@ SkillDescription = Annotated[
 ]
 SkillTags = Annotated[list[str], AfterValidator(validate_skill_tags)]
 SkillRequiredTools = Annotated[list[str], AfterValidator(validate_skill_required_tools)]
-SkillRequiredArtifacts = Annotated[list[str], AfterValidator(validate_skill_required_artifacts)]
+SkillRequiredArtifacts = Annotated[
+    list[str],
+    AfterValidator(validate_skill_required_artifacts),
+    Field(json_schema_extra={"maxItems": MAX_REQUIRED_ARTIFACTS_PER_SKILL}),
+]
 SkillRequiredSkills = Annotated[list[str], AfterValidator(validate_skill_required_skills)]
 SkillUploadPath = Annotated[str, AfterValidator(validate_skill_upload_path)]
 SkillFiles = Annotated[dict[str, StrictStr], AfterValidator(validate_skill_files)]

@@ -13,13 +13,14 @@ from sqlalchemy import text
 from framework.artifacts.runtime import list_runtime_artifacts
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent
+from framework.database.migration_models import Agent, ArtifactModel, SkillFile, SkillModel
 from framework.skills.runtime import list_runtime_skills
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _MIGRATION = importlib.import_module("migrations.versions.0378_grant_canvas_artifacts_from_retired_tools")
+_SKILL_MIGRATION = importlib.import_module("migrations.versions.0382_migrate_retired_canvas_skill_requirements")
 
 
 async def _tool_id(session, name: str) -> str:
@@ -42,6 +43,109 @@ async def _grants(session, agent_id: str) -> dict[str, tuple[bool, str]]:
         {"agent_id": agent_id},
     )
     return {row.name: (row.is_active, row.assignment_source) for row in rows}
+
+
+async def test_saved_skill_canvas_requirements_migrate_without_losing_content_or_bootstrap(
+    processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saved canvas skills must bootstrap and compose both artifact playbooks after retirement, preserving
+    authored data, unrelated dependencies, inactive state and optimistic revisions across repeat upgrades."""
+    db = await get_database()
+    await bootstrap_tenant(db)
+    suffix = uuid4().hex[:12]
+    agent_id = f"canvas-skill-{suffix}"
+    ids = {name: uuid4() for name in ("active", "inactive", "unaffected")}
+    # This was the valid pre-retirement maximum; migration must not make the saved skill unreadable.
+    full_artifacts = [f"retained_{suffix}_{index}" for index in range(20)]
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
+        session.add_all(
+            ArtifactModel(id=uuid4(), name=name, label=name, description="Existing artifact type")
+            for name in full_artifacts
+        )
+        for name, tools, artifacts, active in (
+            ("active", ["create_html_canvas", "search_web", "create_motion_html_canvas"], ["html_canvas"], True),
+            ("inactive", ["create_motion_html_canvas", "create_html_canvas"], full_artifacts, False),
+            ("unaffected", ["search_web"], [], True),
+        ):
+            session.add(
+                SkillModel(
+                    id=ids[name],
+                    name=f"canvas-{name}-{suffix}",
+                    description="Saved tenant workflow",
+                    body="Preserve this authored text mentioning create_html_canvas.",
+                    tags=["canvas"],
+                    frontmatter={"audience": "tenant authored", "requires_any_tools": ["historical text"]},
+                    required_tools=tools,
+                    required_artifacts=artifacts,
+                    is_active=active,
+                    available=active,
+                    created_by_user_id=str(uuid4()) if name == "inactive" else None,
+                    revision=7,
+                )
+            )
+        await session.flush()
+        session.add(SkillFile(skill_id=ids["active"], path="template.md", content="Saved template"))
+        await session.execute(
+            text("INSERT INTO agent_skills (agent_id, skill_id, is_active) VALUES (:agent, :skill, true)"),
+            {"agent": agent_id, "skill": ids["active"]},
+        )
+        await session.commit()
+
+    async def snapshots():
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                text("SELECT * FROM skills WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                {"ids": list(ids.values())},
+            )
+            return {row["id"]: dict(row) for row in rows.mappings()}
+
+    before = await snapshots()
+
+    async def upgrade():
+        async with db.async_session_factory() as session:
+            connection = await session.connection()
+
+            def apply(sync_connection):
+                monkeypatch.setattr(_SKILL_MIGRATION, "op", Operations(MigrationContext.configure(sync_connection)))
+                _SKILL_MIGRATION.upgrade()
+
+            await connection.run_sync(apply)
+            await session.commit()
+
+    await upgrade()
+    after = await snapshots()
+    expected = {
+        "active": (["search_web"], ["html_canvas", "motion_html_canvas"]),
+        "inactive": ([], [*full_artifacts, "html_canvas", "motion_html_canvas"]),
+    }
+    for name, (tools, artifacts) in expected.items():
+        skill_id = ids[name]
+        changed = {"required_tools", "required_artifacts", "revision", "updated_at"}
+        assert {k: v for k, v in after[skill_id].items() if k not in changed} == {
+            k: v for k, v in before[skill_id].items() if k not in changed
+        }
+        assert after[skill_id]["required_tools"] == tools
+        assert after[skill_id]["required_artifacts"] == artifacts
+        assert after[skill_id]["revision"] == 8
+    assert after[ids["unaffected"]] == before[ids["unaffected"]]
+    assert await db.update_db_skill(str(ids["active"]), body="Stale editor content", expected_revision=7) is None
+    assert await snapshots() == after
+    await upgrade()
+    assert await snapshots() == after
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                text("SELECT content FROM skill_files WHERE skill_id = :id AND path = 'template.md'"),
+                {"id": ids["active"]},
+            )
+            == "Saved template"
+        )
+    await bootstrap_tenant(db)
+    artifacts = {artifact.name for artifact in await list_runtime_artifacts(db=db, agent_id=agent_id)}
+    skills = {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent_id)}
+    assert {"html_canvas", "motion_html_canvas"} <= artifacts
+    assert {f"canvas-active-{suffix}", "html-canvas", "motion-html-canvas"} <= skills
 
 
 async def test_retired_canvas_tool_assignments_become_artifact_grants_with_their_source(
