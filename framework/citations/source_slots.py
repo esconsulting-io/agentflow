@@ -108,6 +108,34 @@ def citation_source_slots(
     return slots
 
 
+def search_source_kind(tool_name: str | None, result: Any) -> SourceKind | None:
+    """The producer layout of a natural search result, or ``None`` when ``result`` is not one."""
+    if not isinstance(result, Mapping):
+        return None
+    if tool_name == "retrieval":
+        return "retrieval"
+    if tool_name == "search_web" and result.get("type") == "search_web_result":
+        return "search_web"
+    return None
+
+
+def without_source_handles(tool_name: str | None, result: Any) -> Any:
+    """A stored search result without its conversation-local handles; each source keeps its canonical citation.
+
+    A handle names a source only inside the conversation that allocated it, so copies read elsewhere omit it.
+    """
+    source_kind = search_source_kind(tool_name, result)
+    if source_kind is None:
+        return result
+    slots = citation_source_slots(result, source_kind=source_kind, slot_layout="natural")
+    if not slots:
+        return result
+    copied = deepcopy(result)
+    for path, _handle in slots:
+        del _at(copied, path[:-1])[path[-1]]
+    return copied
+
+
 def expand_source_slots(
     value: Any,
     *,

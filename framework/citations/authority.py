@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from framework.citations.handles import MAX_CITATION_ORDINAL, citation_handle_ordinal, referenced_ordinals
 from framework.citations.keys import CITATION_AUTHORITY_METADATA_KEY, CITATION_SOURCE_HINT_KEY
-from framework.citations.source_slots import citation_source_slots
+from framework.citations.source_slots import citation_source_slots, search_source_kind
 
 
 def validate_exact_id(value: Any) -> str:
@@ -83,10 +83,8 @@ def search_source_hint(
     slot_layout: Literal["natural", "model"] = "model",
 ) -> dict[str, Any] | None:
     """Only named canonical producer slots create evidence, never nested metadata."""
-    if tool_name not in {"retrieval", "search_web"} or not isinstance(result, dict):
-        return None
-    source_kind = "retrieval" if tool_name == "retrieval" else "search_web"
-    if source_kind == "search_web" and result.get("type") != "search_web_result":
+    source_kind = search_source_kind(tool_name, result)
+    if source_kind is None:
         return None
     ordinals = {
         citation_handle_ordinal(handle)

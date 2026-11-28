@@ -27,6 +27,7 @@ from typing import Any
 
 from framework.agents.message_seq import message_seq
 from framework.citations.egress import expand_owned_citation_messages, expand_visible_citation_parts
+from framework.citations.source_slots import without_source_handles
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationData,
@@ -286,7 +287,7 @@ def part_record(part: Any) -> ConversationRecord | None:
         return ConversationRecord(seq, f"Tool:{_tool_name(part.tool_name)}", f"args={args}", True)
 
     if part_type in EXECUTION_RESPONSE_PART_TYPES:
-        text = content or stringify(part.output_data).strip()
+        text = content or stringify(without_source_handles(part.tool_name, part.output_data)).strip()
         return ConversationRecord(seq, _tool_result_label(part.tool_name, part.output_data or content), text)
 
     # system_event, refinement_event, etc. — skip in user-facing output.

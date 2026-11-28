@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import json
 import os
 import re
 from typing import Any
@@ -287,6 +288,65 @@ async def test_read_conversation_pages_whole_records_with_exact_markers(tenant: 
     )
     assert rest == "\n".join(
         [_PREFACE, "", f"[seq:3 | Assistant] {draft}", _user_line(4, "Thanks."), "[end_of_conversation]"]
+    )
+
+
+async def test_read_conversation_omits_the_source_conversations_citation_handles(tenant: Tenant) -> None:
+    """Fails when a copied search result keeps a handle that names a different source in the reading conversation."""
+    user = _user_id("read-citations")
+    conversation_id = await _conversation(tenant, "Pump research", owner=user)
+    kb_citation = {"type": "kb", "id": "chunk-1", "chunk_index": 4}
+    neighbor_citation = {"type": "kb", "id": "chunk-2", "chunk_index": 5}
+    web_citation = {"type": "web", "url": "https://pumps.test/spec", "title": "Pump spec"}
+    await _tool_pair(
+        tenant,
+        conversation_id,
+        0,
+        "retrieval",
+        {"query": "pump"},
+        {
+            "results": [
+                {
+                    "chunk": {
+                        "cite": "c1",
+                        "citation": kb_citation,
+                        "context_chunks": [{"cite": "c2", "citation": neighbor_citation}],
+                    }
+                }
+            ]
+        },
+    )
+    await _tool_pair(
+        tenant,
+        conversation_id,
+        2,
+        "search_web",
+        {"query": "pump"},
+        {
+            "type": "search_web_result",
+            "sources": [{"cite": "c3", "citation": web_citation, "note": {"cite": "c9"}}],
+            "content_trust": "untrusted_web",
+        },
+    )
+
+    page = _result(await _run(read_conversation, {"target_conversation_id": conversation_id}, tenant, user=user))
+
+    retrieval = {"results": [{"chunk": {"citation": kb_citation, "context_chunks": [{"citation": neighbor_citation}]}}]}
+    web = {
+        "content_trust": "untrusted_web",
+        "sources": [{"citation": web_citation, "note": {"cite": "c9"}}],
+        "type": "search_web_result",
+    }
+    assert page == "\n".join(
+        [
+            _PREFACE,
+            "",
+            '[seq:0 | Tool:retrieval] args={"query": "pump"}',
+            f"[seq:1 | ToolResult:retrieval] {json.dumps(retrieval, sort_keys=True)}",
+            '[seq:2 | Tool:search_web] args={"query": "pump"}',
+            f"[seq:3 | ToolResult:search_web | untrusted_web] {json.dumps(web, sort_keys=True)}",
+            "[end_of_conversation]",
+        ]
     )
 
 

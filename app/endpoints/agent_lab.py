@@ -974,6 +974,7 @@ async def _load_agent_lab_seed(
         if source_agent is not None:
             source_runtime_defaults = _runtime_defaults_from_agent_config(source_agent)
 
+    [assistant_part] = await expand_visible_citation_parts([assistant_part], surface="agent_lab_seed")
     source_attachment_ids = (
         [item["file_id"] for item in user_part.enrichment_data.get("attachments", [])]
         if user_part.enrichment_data is not None
