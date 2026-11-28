@@ -6,10 +6,10 @@ Every parser implements ``FileParser``: ``parse`` returns a preview bounded by
 """
 
 import asyncio
+import csv
 import io
 import json
 from pathlib import Path
-import re
 from typing import Any, Protocol, runtime_checkable
 
 from bs4 import BeautifulSoup
@@ -96,23 +96,31 @@ def _drop_partial_utf8_tail(chunk: bytes) -> bytes:
 
 
 _CSV_QUOTE = b'"'
-_CSV_QUOTE_OR_NEWLINE = re.compile(rb'["\n]')
+_CSV_RECORD_PROBE = "\rx"
 
 
 def _last_csv_record_end(chunk: bytes) -> tuple[int | None, bool]:
-    """Return the offset of the last newline outside quotes, and whether ``chunk`` ends inside quotes.
+    """Return the offset just past the last complete record in ``chunk``, and whether ``chunk`` ends inside quotes.
 
-    An escaped quote (``""``) toggles the quote state twice, so counting every
-    quote byte tracks RFC 4180 quoting exactly.
+    The standard reader follows the same quoting rules pandas does: a quote opens a quoted field only at the start of
+    a field, and a record ends at an LF, CRLF or CR outside quotes. Latin-1 maps every byte to one character, so
+    reader offsets are byte offsets; UTF-8 continuation bytes never equal a quote, delimiter or line break.
+
+    ``chunk`` is a cut prefix, so a record ending at its last byte is ambiguous. Reading ``chunk`` followed by a CR
+    and a probe value resolves it: a record ends inside ``chunk`` exactly when the reader finishes a row there, and
+    ``chunk`` ends inside quotes exactly when the probe is absorbed into the field the cut landed in.
     """
-    inside_quotes = False
+    size = len(chunk)
+    stream = io.StringIO(chunk.decode("latin1") + _CSV_RECORD_PROBE, newline="")
     record_end: int | None = None
-    for match in _CSV_QUOTE_OR_NEWLINE.finditer(chunk):
-        if match.group() == _CSV_QUOTE:
-            inside_quotes = not inside_quotes
-        elif not inside_quotes:
-            record_end = match.start()
-    return record_end, inside_quotes
+    ends_outside_quotes = False
+    for _row in csv.reader(stream):
+        offset = stream.tell()
+        if offset <= size:
+            record_end = offset
+        elif offset == size + 1:
+            ends_outside_quotes = True
+    return record_end, not ends_outside_quotes
 
 
 def _read_bounded_preview_chunk(file_path: str) -> tuple[bytes, bool]:

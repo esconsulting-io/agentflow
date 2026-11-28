@@ -7,9 +7,13 @@ exercise tag stripping, title extraction, and the script/style scrub.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+import csv
 import io
+import itertools
 from pathlib import Path
 
+import pandas as pd
 from pypdf import PdfWriter
 import pytest
 from reportlab.pdfgen import canvas
@@ -28,6 +32,7 @@ from framework.attachments.parsers import (
     JSONParser,
     PDFParser,
     TextParser,
+    _last_csv_record_end,
     get_parser,
 )
 from framework.models.enums import FileType
@@ -445,6 +450,57 @@ async def test_csv_preview_cuts_at_a_record_boundary_not_a_quoted_newline(tmp_pa
     assert result["structured"]["row_count"] == complete_records
     assert result["text"].count("closed-won") == complete_records
     assert result["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+async def test_csv_preview_keeps_literal_quotes_before_a_truncated_quoted_record(tmp_path, newline) -> None:
+    """A quote inside an unquoted value is literal; it must not flip the quoting of every later record."""
+    csv_path = tmp_path / "quoted-values.csv"
+    csv_path.write_bytes(
+        (f'id,note{newline}1,three"inch{newline}2,"' + (f"long{newline}" * MAX_PREVIEW_BYTES) + f'"{newline}').encode()
+    )
+    complete = pd.read_csv(csv_path)
+    assert list(complete["id"]) == [1, 2]
+    assert complete["note"].iloc[0] == 'three"inch'
+
+    result = await CSVParser().parse(str(csv_path))
+
+    assert result["structured"]["row_count"] == 1
+    assert result["structured"]["column_count"] == 2
+    assert 'three"inch' in result["text"]
+    assert result["content_preview_truncated"] is True
+
+
+def _bounded_csv_documents() -> Iterator[tuple[bytes, tuple[int, ...]]]:
+    """Every two-record, one-column document over a small alphabet, with the offset just past each record."""
+    alphabet = ("a", '"', ",", "\n", "\r", "é")
+    values = ["".join(chars) for size in range(3) for chars in itertools.product(alphabet, repeat=size)]
+    for newline in ("\n", "\r\n", "\r"):
+        header = f"value{newline}".encode()
+        rows: set[bytes] = set()
+        for value in values:
+            for quoting in (csv.QUOTE_MINIMAL, csv.QUOTE_ALL):
+                output = io.StringIO(newline="")
+                csv.writer(output, lineterminator=newline, quoting=quoting).writerow([value])
+                rows.add(output.getvalue().encode())
+            if value and not value.startswith('"') and not any(character in value for character in ",\r\n"):
+                rows.add(f"{value}{newline}".encode())
+        for first, second in itertools.product(sorted(rows), repeat=2):
+            ends = (len(header), len(header + first), len(header + first + second))
+            if newline == "\r\n":
+                ends = tuple(sorted((*ends, *(end - 1 for end in ends))))
+            yield header + first + second, ends
+
+
+def test_every_byte_cut_keeps_exactly_the_complete_csv_records_before_it() -> None:
+    """Whatever byte the bound lands on, the preview keeps every record that ends before it and nothing after."""
+    for document, ends in _bounded_csv_documents():
+        for cut in range(ends[0], len(document) + 1):
+            record_end, _ = _last_csv_record_end(document[:cut])
+            expected = max(end for end in ends if end <= cut)
+            assert record_end is not None
+            assert document[:record_end].rstrip(b"\r\n") == document[:expected].rstrip(b"\r\n"), (document, cut)
 
 
 @pytest.mark.asyncio

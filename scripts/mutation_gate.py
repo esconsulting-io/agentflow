@@ -175,6 +175,17 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
     ),
     Mutation(
+        "M99-csv-prefix-accepts-unfinished-quoted-records",
+        "framework/attachments/parsers.py",
+        'stream = io.StringIO(chunk.decode("latin1") + _CSV_RECORD_PROBE, newline="")',
+        'stream = io.StringIO(chunk.decode("latin1"), newline="")',
+        "A byte cut inside a quoted multiline cell is accepted as a complete record boundary.",
+        (
+            "tests/unit/framework/test_attachment_parsers.py::"
+            "test_every_byte_cut_keeps_exactly_the_complete_csv_records_before_it",
+        ),
+    ),
+    Mutation(
         "M71-refresh-completion-and-projection-commit-together",
         "framework/knowledge/refresh.py",
         "        written_changes = await _write_website_status(\n"
