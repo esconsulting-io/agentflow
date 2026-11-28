@@ -72,6 +72,15 @@ class CoreRecall:
     stored: bool
 
 
+@dataclass(frozen=True, kw_only=True)
+class MemoryListingPage:
+    """One bounded page of active memories visible to the current agent, across both kinds."""
+
+    matches: list[MemoryRecallMatch]
+    next_offset: int | None
+    stored: bool
+
+
 def build_archival_recall_items(matches: list[MemoryRecallMatch]) -> list[dict[str, Any]]:
     """Project ranked matches into the runtime archival-recall contract."""
     return [

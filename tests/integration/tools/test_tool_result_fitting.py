@@ -13,19 +13,24 @@ that skip or repeat list items or object keys.
 """
 
 from contextlib import asynccontextmanager
+from datetime import timedelta
 import json
 import os
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import event, text
 
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
+from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database, resolved_tenant_name, set_current_tenant
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType, ExecutionContext
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
@@ -40,8 +45,10 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal.cached_result import get_cached_result
+from tools.memory.memory_tools import recall_memory
 
 pytestmark = [
     pytest.mark.integration,
@@ -99,7 +106,15 @@ class _Executed:
 
 
 @asynccontextmanager
-async def _executed(payload: Any, *, call_id: str | None = None, execution_model: str = EXECUTION_MODEL):
+async def _executed(
+    payload: Any = None,
+    *,
+    call_id: str | None = None,
+    execution_model: str = EXECUTION_MODEL,
+    tool: Tool | None = None,
+    request_context: RuntimeContext | None = None,
+    arguments: dict[str, Any] | None = None,
+):
     """Run a native tool returning ``payload`` and expose its live, persisted, and paged forms."""
     set_current_tenant(TENANT)
     tenant = resolved_tenant_name()
@@ -114,14 +129,19 @@ async def _executed(payload: Any, *, call_id: str | None = None, execution_model
         owner_user_id=principal.user_id, agent_id=agent.id, title="Tool result fitting"
     )
     call_id = call_id or f"call_{uuid4().hex}"
-    name = f"payload_{uuid4().hex[:12]}"
 
     async def produce() -> Any:
         return payload
 
+    selected_tool = (
+        tool
+        if tool is not None
+        else Tool(name=f"payload_{uuid4().hex[:12]}", description="Return a fixed payload", func=produce)
+    )
+    name = selected_tool.name
     try:
         manager = ToolManager("MainAgent")
-        manager.register_tool(Tool(name=name, description="Return a fixed payload", func=produce))
+        manager.register_tool(selected_tool)
         context = ExecutionContext(
             call_id=f"root_{uuid4().hex}",
             conversation_id=conversation.id,
@@ -133,7 +153,10 @@ async def _executed(payload: Any, *, call_id: str | None = None, execution_model
         context.root_call_id = context.call_id
         context.active_model = execution_model
         executor = ToolExecutor(
-            tool_manager=manager, memory_manager=ConversationMemoryManager(), agent_name="MainAgent"
+            tool_manager=manager,
+            memory_manager=ConversationMemoryManager(),
+            agent_name="MainAgent",
+            agent_id=agent.id if tool is not None else None,
         )
         async with standalone_conversation_writer(
             conversation_id=conversation.id,
@@ -147,7 +170,17 @@ async def _executed(payload: Any, *, call_id: str | None = None, execution_model
             with bind_response_root(context.call_id):
                 async for _ in executor.execute(
                     context=context,
-                    tool_calls=[{"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}}],
+                    request_context=request_context,
+                    tool_calls=[
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": json.dumps(arguments if arguments is not None else {}),
+                            },
+                        }
+                    ],
                 ):
                     pass
                 await drain_background_tasks()
@@ -202,6 +235,83 @@ async def _page_items(executed: _Executed, path: str, offset: int = 0) -> list[A
         assert following is None or following > cursor
         cursor = following
     return recovered
+
+
+@pytest.mark.asyncio
+async def test_bounded_memory_listing_pages_back_every_authorized_fact():
+    """Every policy-one DB page remains bounded, preserves scope, and survives model fitting without lost facts."""
+    set_current_tenant(TENANT)
+    database = await get_database()
+    agent = await database.get_agent_by_name("MainAgent")
+    assert agent is not None
+    owner = canonical_test_user_id("result-fitting-reader")
+    contents = [f"Project Heronfield fact {index}: " + "reference " * 80 for index in range(12)]
+    contents[0] = "Project Heronfield escaped fact: " + '\\"\n\t' * 780
+    rows = (
+        await database.apply_memory_operations(
+            owner, [MemoryMutationData(action="add", kind="archival", content=content) for content in contents]
+        )
+    ).rows
+    agent_row = (await database.create_memory(owner, "agent", agent.id, "core", "This agent's instruction")).memory
+    await database.create_memory(
+        owner, "user", None, "archival", "Expired project fact", valid_until=utc_now_naive() - timedelta(days=1)
+    )
+    await database.create_memory(owner, "agent", str(uuid4()), "core", "Other agent's private instruction")
+    await database.create_memory(
+        owner, "user", None, "core", "Other partition's fact", scope_partition_key="external:other"
+    )
+    await database.create_memory(
+        canonical_test_user_id("foreign-memory-reader"), "user", None, "core", "Other user fact"
+    )
+    fetched_rows = []
+
+    def capture_rows(_conn, cursor, statement, _parameters, _context, _executemany):
+        if "FROM memories" in statement:
+            fetched_rows.append(cursor.rowcount)
+
+    assert database.engine is not None
+    event.listen(database.engine.sync_engine, "after_cursor_execute", capture_rows)
+    try:
+        memories = []
+        offset = 0
+        fitted_pages = 0
+        while True:
+            async with _executed(
+                tool=recall_memory.get(),
+                arguments={"offset": offset},
+                request_context=RuntimeContext(memory_enabled=True, memory_policy=MemoryPolicy(archival_limit=1)),
+            ) as executed:
+                fitted = json.loads(executed.fitted())
+                if isinstance(fitted, dict):
+                    assert fitted["tool_result_type"] == "tool_result_truncated_preview"
+                    assert fitted["retrieval"]["cache_id"] == executed.call_id
+                    recovered = json.loads(await _page_text(executed, ""))
+                    fitted_pages += 1
+                else:
+                    recovered = json.loads(fitted)
+            assert recovered["search"] == "list" and recovered["stored"] is True
+            assert len(recovered["memories"]) == 1
+            memories.extend(recovered["memories"])
+            following = recovered["next_offset"]
+            assert recovered["truncated"] is (following is not None)
+            if following is None:
+                break
+            assert following == offset + 1
+            offset = following
+        assert fitted_pages == 1
+        assert {memory["id"] for memory in memories} == {row.id for row in [*rows, agent_row]}
+        assert len(memories) == 13
+        assert {memory["content"] for memory in memories} == {*contents, agent_row.content}
+        assert fetched_rows == [2] * 12 + [1], "The DB must fetch at most the policy page plus one continuation row"
+    finally:
+        event.remove(database.engine.sync_engine, "after_cursor_execute", capture_rows)
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM memories WHERE owner_user_id = :owner"), {"owner": owner})
+            await session.execute(
+                text("DELETE FROM memories WHERE owner_user_id = :owner"),
+                {"owner": canonical_test_user_id("foreign-memory-reader")},
+            )
+            await session.commit()
 
 
 @pytest.mark.asyncio

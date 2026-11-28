@@ -153,6 +153,42 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
     ),
     Mutation(
+        "M131-memory-listing-fetch-cap",
+        "framework/database/_memory_mixin.py",
+        "LIMIT :limit OFFSET :offset",
+        "OFFSET :offset",
+        "A bounded memory page silently loads the full corpus before slicing, exhausting worker memory.",
+        (
+            "tests/integration/tools/test_tool_result_fitting.py::test_bounded_memory_listing_pages_back_every_authorized_fact",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M134-memory-listing-continuation",
+        "framework/database/_memory_mixin.py",
+        "next_offset=offset + limit if len(matches) > limit else None,",
+        "next_offset=None,",
+        "Listing silently stops at the first page and makes remaining authorized memories unreachable.",
+        (
+            "tests/integration/tools/test_tool_result_fitting.py::test_bounded_memory_listing_pages_back_every_authorized_fact",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M132-memory-character-cap",
+        "tools/memory/memory_tools.py",
+        "memories = [_recall_item(match) for match in ranked]",
+        "memories = []\n    used = 0\n    for match in ranked:\n"
+        "        used += len(match.content)\n        if memories and used > 8_000:\n"
+        "            break\n        memories.append(_recall_item(match))",
+        "Selected saved facts are discarded locally before framework paging can retain them.",
+        (
+            "tests/integration/tools/test_recall_memory.py::"
+            "test_search_keeps_complete_selected_rows_beyond_the_old_character_cap",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M120-empty-kb-search-hides-partial-failures",
         "framework/knowledge/automatic_search.py",
         '    return result if result["results"] or result["search_metadata"].get("errors") else None\n',

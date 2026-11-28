@@ -41,7 +41,13 @@ from framework.database.base import (
 from framework.database.migration_models import Memory
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.core_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_outgrows_budget
-from framework.memory.recall import ArchivalRecall, CoreRecall, MemoryRecallMatch, fuse_archival_matches
+from framework.memory.recall import (
+    ArchivalRecall,
+    CoreRecall,
+    MemoryListingPage,
+    MemoryRecallMatch,
+    fuse_archival_matches,
+)
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -58,15 +64,15 @@ ShorthandTerms = tuple[frozenset[str], str]
 ARCHIVAL_REEMBED_PAGE_SIZE = 32
 
 
-# Shared WHERE predicate for the recall queries: the unexpired, undeleted rows of one memory kind in the
+# Shared WHERE predicate for the recall queries: unexpired rows, optionally restricted to one memory kind, in the
 # user-or-matching-agent scope union. The agent-scope arm is guarded by ``CAST(:agent_id AS TEXT) IS NOT NULL`` so
 # callers without an agent bind ``None`` and the OR collapses to the user-scope arm only. Every recall query
 # f-string-embeds this so their scope semantics stay character-identical.
-def _recall_scope_filter(kind: Literal["core", "archival"]) -> str:
+def _recall_scope_filter(kind: Literal["core", "archival"] | None = None) -> str:
     return f"""\
 owner_user_id = :user_id
   AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
-  AND kind = '{kind}'
+  {f"AND kind = '{kind}'" if kind is not None else ""}
   AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
   AND (
       scope = 'user'
@@ -1308,6 +1314,51 @@ class _MemoryMixin:
         except SQLAlchemyError as e:
             _log_memory_db_error("recall", e)
             raise
+
+    async def list_recallable_memories(
+        self,
+        user_id: str,
+        *,
+        agent_id: str | None,
+        limit: int,
+        offset: int,
+        scope_partition_key: str | None = None,
+    ) -> MemoryListingPage:
+        """Page active user/agent memories by updated_at DESC, id DESC; offsets reflect the current live store."""
+        if limit <= 0 or offset < 0:
+            raise ValueError("memory listing requires a positive limit and nonnegative offset")
+        parameters = {
+            "user_id": user_id,
+            "agent_id": agent_id,
+            "scope_partition_key": scope_partition_key,
+            "limit": limit + 1,
+            "offset": offset,
+        }
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                text(f"""
+                    SELECT id::text AS id, scope, agent_id, kind, content, source_conversation_id,
+                           valid_until, updated_at, 1.0 AS score
+                    FROM memories
+                    WHERE {_recall_scope_filter()}
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT :limit OFFSET :offset
+                """),
+                parameters,
+            )
+            matches = [_recall_match(row) for row in result.mappings().all()]
+            stored = bool(matches)
+            if not matches and offset:
+                stored = (
+                    await session.execute(
+                        text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_recall_scope_filter()})"), parameters
+                    )
+                ).scalar_one()
+        return MemoryListingPage(
+            matches=matches[:limit],
+            next_offset=offset + limit if len(matches) > limit else None,
+            stored=stored,
+        )
 
     async def recall_core_memories(
         self,

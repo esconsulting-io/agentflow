@@ -22,7 +22,7 @@ from framework.execution.runtime_partition import current_personal_scope_partiti
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
 from framework.memory.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
-from framework.memory.recall import ArchivalRecall, CoreRecall, MemorySearchUnavailable
+from framework.memory.recall import ArchivalRecall, CoreRecall, MemoryListingPage, MemorySearchUnavailable
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_naive
@@ -636,3 +636,18 @@ async def recall_core_matches(
     """Core memories (user scope plus optional agent scope) that keyword-match ``query``; all of them when empty."""
     db = await get_database()
     return await db.recall_core_memories(user_id, query, agent_id=agent_id, **_resolved_partition_kwargs(partition))
+
+
+async def list_recallable_memories(
+    user_id: str,
+    *,
+    agent_id: str | None,
+    limit: int,
+    offset: int,
+    partition: MemoryScopePartition | None = None,
+) -> MemoryListingPage:
+    """One bounded, live page across all active memories this agent can recall for its user."""
+    db = await get_database()
+    return await db.list_recallable_memories(
+        user_id, agent_id=agent_id, limit=limit, offset=offset, **_resolved_partition_kwargs(partition)
+    )

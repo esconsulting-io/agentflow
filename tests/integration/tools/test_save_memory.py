@@ -399,7 +399,13 @@ async def test_rows_written_before_the_result_change_are_recalled(tenant: Tenant
     recalled = json.loads(tool_result(await tenant.run(recall_memory, {"query": ""})))
 
     [memory] = recalled.pop("memories")
-    assert recalled == {"search": "list", "truncated": False, "stored": True, "content_trust": "stored_user_data"}
+    assert recalled == {
+        "search": "list",
+        "truncated": False,
+        "stored": True,
+        "content_trust": "stored_user_data",
+        "next_offset": None,
+    }
     assert {key: memory[key] for key in ("id", "content", "kind", "scope")} == {
         "id": memory_id,
         "content": "User works in Lisbon.",
