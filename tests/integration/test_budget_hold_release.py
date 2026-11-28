@@ -32,6 +32,7 @@ from framework.budget.funder_reconciliation import reconcile_funder
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.llm import litellm_service as llm
 from framework.workers import funder_recovery_worker as worker
+from tests.fixtures.budget_expiry import paused_expiry_snapshot
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_recovery import expire_operator_lease, recovery_stack
 
@@ -275,7 +276,7 @@ async def test_only_a_provider_refusal_status_releases_a_dispatched_hold_at_zero
 async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_second_release(monkeypatch):
     """Defect: an unknown charge held budget for the rest of the month. Expiry must release
     the hold exactly once, keep the call reported as unknown, and still accept its receipt."""
-    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+    async with recovery_stack(monkeypatch) as (sessions, database, context, fence, authority):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         old = await admitted(sessions, authority, fence, context, age=timedelta(hours=25))
         recent = await admitted(sessions, authority, fence, context)
@@ -283,12 +284,23 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
             await record_provider_dispatch_unknown(attempt, reason="APIConnectionError")
         assert await exposure(authority, fence) == (0, 2, 2, 0, 2)
 
-        # Competing recovery-lane runs with the configured 24 h window expire it once.
         worker._authority.set(authority)
-        runs = await asyncio.gather(
-            *(worker.handle_funder_reservation_recovery("budget-disposable", {}) for _ in range(3))
-        )
-        assert sum(run["unknown_holds_expired"] for run in runs) == 1
+        async with paused_expiry_snapshot(sessions, database) as gate:
+            stale = asyncio.create_task(
+                expire_unknown_holds(
+                    gate.sessions, tenant_id="budget-disposable", hold_seconds=DAY, provider_batch_hold_seconds=3 * DAY
+                )
+            )
+            try:
+                await gate.wait_until_blocked()
+                runs = await asyncio.gather(
+                    *(worker.handle_funder_reservation_recovery("budget-disposable", {}) for _ in range(3))
+                )
+                await gate.release()
+                assert sum(run["unknown_holds_expired"] for run in runs) + await stale == 1
+            finally:
+                await gate.release()
+                await asyncio.gather(stale, return_exceptions=True)
         assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
         assert (
             await expire_unknown_holds(
@@ -308,13 +320,10 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
             ).all()
         assert audit == [(old.attempt_id, 0)]
         assert await reconcile_funder(sessions, authority, fence) == "matched"
-        # A rebuild from durable evidence reproduces the expired exposure.
         await expire_operator_lease(sessions)
         fence = await rebuild_funder(sessions, authority, fence, actor="qa", reason="replay an expired hold")
         assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
 
-        # The provider's receipt arrives after expiry: the ledger settles the call
-        # and only the charge moves; the already-released hold is not subtracted again.
         await record(old)
         assert await exposure(authority, fence) == (Decimal("0.25"), 1, 1, Decimal("0.25"), 1)
         assert await phases(sessions) == ["settled", "unknown"]

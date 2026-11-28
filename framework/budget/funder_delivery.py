@@ -496,15 +496,6 @@ async def expire_unknown_holds(
     provider_batch_hold_seconds: int,
     limit: int = MAX_BATCH,
 ) -> int:
-    """Release, exactly once, the hold of an enrolled call whose charge is still unknown.
-
-    The attempt stays ``unknown`` and is still reported as unresolved. The
-    ``expire`` event is the audit record that cap protection for this call ended
-    without a known charge; a later provider outcome corrects it. A transition
-    writer holds the same attempt row lock, so expiry never races a settlement.
-    A native provider batch can still be billed until its completion window
-    closes, so it keeps its hold for ``provider_batch_hold_seconds`` instead.
-    """
     require_tenant(tenant_id)
     require_batch(limit)
     for name, value in (("hold_seconds", hold_seconds), ("provider_batch_hold_seconds", provider_batch_hold_seconds)):
@@ -538,11 +529,14 @@ async def expire_unknown_holds(
             .mappings()
             .all()
         )
+        expired = []
         for row in rows:
-            await session.execute(
+            inserted = await session.execute(
                 sa.text("""
                 INSERT INTO funder_delivery_events(event_id, attempt_id, kind, outcome_digest, budget_charge_usd)
                 VALUES (:id, :attempt, 'expire', :digest, 0)
+                ON CONFLICT (attempt_id) WHERE kind = 'expire' DO NOTHING
+                RETURNING attempt_id
             """),
                 {
                     "id": uuid.uuid4(),
@@ -557,8 +551,10 @@ async def expire_unknown_holds(
                     ),
                 },
             )
+            if inserted.scalar_one_or_none() is not None:
+                expired.append(row)
         await session.commit()
-    for row in rows:
+    for row in expired:
         logger.warning(
             "Budget hold expired while the provider charge is still unknown; cap protection for this call ended",
             event="budget_hold_expired_charge_unresolved",
@@ -569,4 +565,4 @@ async def expire_unknown_holds(
                 "hold_seconds": row["hold_seconds"],
             },
         )
-    return len(rows)
+    return len(expired)
