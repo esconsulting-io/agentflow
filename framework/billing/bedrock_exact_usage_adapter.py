@@ -13,7 +13,7 @@ from litellm.litellm_core_utils.streaming_chunk_builder_utils import ChunkProces
 from litellm.llms.bedrock.chat.converse_transformation import AmazonConverseConfig
 from litellm.llms.bedrock.chat.invoke_handler import AWSEventStreamDecoder
 
-_PINNED_LITELLM_VERSION = "1.103.10"
+_PINNED_LITELLM_VERSION = "1.111.0"
 _TRANSFORM_USAGE_PARAMETERS = ("self", "usage", "reasoning_content", "thinking_ran", "provider_reasoning_tokens")
 _CONVERSE_CHUNK_PARAMETERS = ("self", "chunk_data")
 _CALCULATE_USAGE_PARAMETERS = (
@@ -26,8 +26,8 @@ _CALCULATE_USAGE_PARAMETERS = (
     "count_prompt_tokens",
 )
 _TRANSFORM_USAGE_SOURCE_SHA256 = "21f0289c27ef65fb6c4ebe8caf910e9cea55d8b7899a07f4287e3fa34a09079b"
-_CONVERSE_CHUNK_SOURCE_SHA256 = "3d32e34b21139a36cbb7af1d5fe08a6e35abfc965497f47a59b01ea9177ce21f"
-_CALCULATE_USAGE_SOURCE_SHA256 = "f97f0ad7d3d43043e879b607fb7e148ba662d507ea80652704c0c6497d292fd6"
+_CONVERSE_CHUNK_SOURCE_SHA256 = "52a5153d7d80c69e14f706b2fc9de1ce6e8daabd8d7a4b406f58e63248495919"
+_CALCULATE_USAGE_SOURCE_SHA256 = "cdad620c932d16c28965d49f8c2368bc542da124c6bdf3f21c52b229d1b57238"
 _ADAPTER_MARKER = "__agentflow_bedrock_exact_usage_adapter__"
 
 

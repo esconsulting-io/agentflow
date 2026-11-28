@@ -11,6 +11,7 @@ import pytest
 from app.endpoints import llm, meta
 from config import settings as config_settings
 from framework.llm.model_registry import (
+    get_decision_model_ids,
     get_image_generation_model_ids,
     get_model_catalog_ids,
     get_supported_embedding_model_ids,
@@ -40,7 +41,11 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     embedding_ids = set(get_supported_embedding_model_ids())
     image_ids = set(get_image_generation_model_ids())
     expected_visible_ids = (
-        set(get_model_catalog_ids(agent_invocable=False)) | embedding_ids | image_ids | set(SUPPORTED_RERANK_MODEL_IDS)
+        set(get_model_catalog_ids(agent_invocable=False))
+        | embedding_ids
+        | image_ids
+        | set(get_decision_model_ids())
+        | set(SUPPORTED_RERANK_MODEL_IDS)
     )
     assert expected_invocable_ids
     assert expected_invocable_ids <= expected_visible_ids

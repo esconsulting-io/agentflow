@@ -1,0 +1,374 @@
+"""Durable native decisions use the existing batch claims, items and cancellation registry."""
+
+import asyncio
+import hashlib
+from uuid import NAMESPACE_URL, uuid5
+
+import sqlalchemy as sa
+
+from framework.batch import job_store as store
+from framework.budget import budget_context_scope
+from framework.budget.run_budget import RunBudget
+from framework.cancellation import deregister_call, register_call
+from framework.context.tool_context import current_auth_principal
+from framework.database.connection import get_database, tenant_context
+from framework.decisions.models import (
+    DecisionItem,
+    DecisionRequest,
+    DecisionResponse,
+    DecisionResult,
+    DecisionRetry,
+    DecisionSubmission,
+)
+from framework.decisions.service import DecisionNotDispatched, evaluate_decision_item, prepare_decision
+from framework.execution.model_policy_snapshot import (
+    require_runtime_model_policy_overlay,
+    runtime_model_policy_overlay_scope,
+)
+from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.observability.usage_context import LLMUsageContext
+from framework.security.redaction import redact_text
+
+
+class DecisionConflict(ValueError):
+    """A logical operation identity cannot be reused for different input or funding."""
+
+
+async def _owned_job(job_id: str, principal: AuthenticatedPrincipal):
+    job = await store.get_status(job_id)
+    if job is None or job["created_by_user_id"] != principal.user_id:
+        raise LookupError("Decision operation not found")
+    metadata = store.parse_metadata_dict(job["metadata"])
+    if metadata is None:
+        raise ValueError("Decision job metadata is malformed")
+    saved_scope = require_runtime_scope_snapshot(metadata, owner="decision operation")
+    active_scope = RuntimeScopeSnapshot.capture(principal)
+    if (
+        metadata.get("operation") != "decision"
+        or metadata.get("tenant_id") != principal.tenant_name
+        or saved_scope is None
+        or active_scope is None
+        or (
+            saved_scope.runtime_provider != active_scope.runtime_provider
+            or saved_scope.runtime_scope_path != active_scope.runtime_scope_path
+        )
+    ):
+        raise LookupError("Decision operation not found in this runtime scope")
+    return job, metadata
+
+
+async def decision_status(job_id: str, principal: AuthenticatedPrincipal) -> DecisionResponse:
+    job, metadata = await _owned_job(job_id, principal)
+    config = metadata["config"]["request"]
+    records = await store.get_results(job_id, offset=0, limit=1000)
+    results = []
+    for record in records:
+        if record["result"] is not None:
+            results.append(DecisionResult.model_validate(record["result"]))
+        elif record["status"] in {"failed", "cancelled"}:
+            results.append(DecisionResult(id=record["input"]["id"], status=record["status"], error=record["error"]))
+    return DecisionResponse(
+        id=job_id,
+        status=job["status"],
+        model=config["model"],
+        questions=config["questions"],
+        results=results,
+        error=job.get("error"),
+    )
+
+
+def decision_job_id(request_id: str, principal: AuthenticatedPrincipal) -> str:
+    return str(uuid5(NAMESPACE_URL, f"decision:{principal.tenant_name}:{principal.user_id}:{request_id}"))
+
+
+async def cancel_decision_request(request_id: str, principal: AuthenticatedPrincipal) -> DecisionResponse:
+    """Atomically retain Stop even when it wins the race with the original submission."""
+    from framework.cancellation import cancel_call
+
+    job_id = decision_job_id(request_id, principal)
+    existing = await store.get_status(job_id)
+    if existing is not None:
+        await _owned_job(job_id, principal)
+        if existing["status"] not in {"queued", "processing"}:
+            return await decision_status(job_id, principal)
+        await store.mark_cancelled(job_id, "Decision operation cancelled by its owner")
+    else:
+        metadata = store.JobMetadata(
+            operation="decision",
+            config={"input_digest": None, "request": {"model": None, "questions": {}}},
+            tenant_id=principal.tenant_name,
+            budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True)
+            if principal.runtime_budget_context is not None
+            else None,
+            model_policy_overlay=capture_runtime_model_policy_overlay(principal),
+            runtime_scope_snapshot=RuntimeScopeSnapshot.capture(principal),
+        )
+        database = await get_database()
+        async with database.async_session_factory() as session, session.begin():
+            await store.create_job_in_session(
+                session, job_id=job_id, user_id=principal.user_id, items=[], metadata=metadata
+            )
+            await store.mark_cancelled_in_session(session, job_id, "Decision request suppressed before submission")
+    await cancel_call(f"batch_{job_id}", tenant=principal.tenant_name, user_id=principal.user_id)
+    return await decision_status(job_id, principal)
+
+
+async def submit_decisions(
+    submission: DecisionSubmission,
+    principal: AuthenticatedPrincipal,
+    *,
+    usage_context: LLMUsageContext | None = None,
+    cancellation_token: asyncio.Event | None = None,
+) -> DecisionResponse:
+    """Both blocking and queued calls address the same immutable, owner-bound operation."""
+    if principal.runtime_budget_context is None:
+        raise ValueError("A trusted budget context is required for decisions")
+    job_id = decision_job_id(submission.request_id, principal)
+    digest = hashlib.sha256(submission.model_dump_json(exclude={"blocking", "request_id"}).encode()).hexdigest()
+    existing = await store.get_status(job_id)
+    if existing is not None:
+        _, metadata = await _owned_job(job_id, principal)
+        if metadata["config"]["input_digest"] is None and existing["status"] == "cancelled":
+            return await decision_status(job_id, principal)
+        if metadata["config"]["input_digest"] != digest or metadata[
+            "budget_context"
+        ] != principal.runtime_budget_context.model_dump(mode="json", by_alias=True):
+            raise DecisionConflict("request_id already identifies different decision input or funding")
+    else:
+        prepared = await prepare_decision(submission, principal.tenant_name)
+        request = DecisionRequest.model_validate(submission.model_dump(exclude={"blocking", "request_id"})).model_copy(
+            update={"model": prepared.model}
+        )
+        context = (
+            usage_context
+            if usage_context is not None
+            else LLMUsageContext(budget_context=principal.runtime_budget_context)
+        )
+        config = {
+            "input_digest": digest,
+            "conversation_id": context.conversation_id,
+            "tool_call_id": f"batch_{job_id}",
+            "parent_call_id": context.call_id,
+            "root_call_id": context.root_call_id,
+            "agent_id": context.agent_id,
+            "request": request.model_dump(mode="json", exclude={"items"}),
+            "usage_context": {
+                name: getattr(context, name)
+                for name in ("agent_id", "agent_name", "conversation_id", "call_id", "parent_call_id", "root_call_id")
+            },
+            "run_budget": principal.runtime_run_budget.model_dump(mode="json")
+            if principal.runtime_run_budget is not None
+            else None,
+            "identity": principal.identity.model_dump(mode="json", exclude={"user_id"}),
+        }
+        metadata = store.JobMetadata(
+            operation="decision",
+            config=config,
+            tenant_id=principal.tenant_name,
+            budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
+            model_policy_overlay=capture_runtime_model_policy_overlay(principal),
+            runtime_scope_snapshot=RuntimeScopeSnapshot.capture(principal),
+        )
+        await store.create_job(
+            job_id=job_id,
+            user_id=principal.user_id,
+            items=[item.model_dump(mode="json") for item in submission.items],
+            metadata=metadata,
+        )
+        _, saved = await _owned_job(job_id, principal)
+        if saved["config"]["input_digest"] is None:
+            return await decision_status(job_id, principal)
+        if saved["config"]["input_digest"] != digest or saved[
+            "budget_context"
+        ] != principal.runtime_budget_context.model_dump(mode="json", by_alias=True):
+            raise DecisionConflict("request_id already identifies different decision input or funding")
+    if submission.blocking:
+        job, metadata = await _owned_job(job_id, principal)
+        await process_decision_job(
+            job_id,
+            metadata["config"]
+            | {key: metadata[key] for key in ("budget_context", "model_policy_overlay", "runtime_scope_snapshot")},
+            principal.tenant_name,
+            principal.user_id,
+            cancellation_token=cancellation_token,
+        )
+        # Another worker may have won the same claim. Wait for its outcome, never start another operation.
+        async with asyncio.timeout(300):
+            while True:
+                response = await decision_status(job_id, principal)
+                if response.status not in {"queued", "processing"}:
+                    return response
+                if cancellation_token is not None and cancellation_token.is_set():
+                    await store.mark_cancelled(job_id)
+                await asyncio.sleep(0.2)
+    return await decision_status(job_id, principal)
+
+
+async def _claim_items(ownership: store.BatchJobOwnership, indexes: list[int]) -> set[int]:
+    database = await get_database()
+    async with database.async_session_factory() as session, session.begin():
+        await store.lock_processing_claim_in_session(session, ownership)
+        rows = await session.execute(
+            sa.text(
+                "UPDATE batch_job_items SET status='processing' WHERE job_id=:job AND item_index=ANY(:indexes) "
+                "AND status='pending' RETURNING item_index"
+            ),
+            {"job": ownership.job_id, "indexes": indexes},
+        )
+        return set(rows.scalars().all())
+
+
+async def process_decision_job(
+    job_id: str,
+    request_payload: dict,
+    tenant_id: str,
+    user_id: str,
+    *,
+    cancellation_token: asyncio.Event | None = None,
+) -> None:
+    """A reclaimed processing item is uncertain and is never sent to the provider twice."""
+    async with tenant_context(tenant_id):
+        ownership = await store.mark_processing(job_id)
+        if ownership is None:
+            return
+        call_id = f"batch_{job_id}"
+        token = None
+        registered = False
+        try:
+            budget = require_runtime_budget_context(request_payload, owner="decision job")
+            scope = require_runtime_scope_snapshot(request_payload, owner="decision job")
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="decision job")
+            identity = PrincipalRef.model_validate(request_payload["identity"])
+            if identity.user_id != user_id:
+                raise ValueError("Queued decision owner differs from its captured identity")
+            principal = AuthenticatedPrincipal(
+                identity=identity,
+                tenant_name=tenant_id,
+                token_use="internal_proxy",
+                token_scopes=("agentflow:background_async",),
+                runtime_budget_context=budget,
+                **(scope.principal_updates() if scope is not None else {}),
+            )
+            if request_payload["run_budget"] is not None:
+                principal = principal.model_copy(
+                    update={"runtime_run_budget": RunBudget.model_validate(request_payload["run_budget"])}
+                )
+            token = current_auth_principal.set(principal)
+            registered_token = await register_call(call_id, tenant=tenant_id, user_id=user_id, require_distributed=True)
+            registered = True
+
+            async def run():
+                with budget_context_scope(budget), runtime_model_policy_overlay_scope(overlay, principal=principal):
+                    while True:
+                        pending = await store.get_pending_items(job_id, limit=40)
+                        if not pending:
+                            break
+                        if registered_token.is_set() or (
+                            cancellation_token is not None and cancellation_token.is_set()
+                        ):
+                            await store.mark_cancelled(job_id)
+                            return
+                        request = DecisionRequest.model_validate(
+                            request_payload["request"] | {"items": [item.data for item in pending]}
+                        )
+                        prepared = await prepare_decision(request, tenant_id)
+                        semaphore = asyncio.Semaphore(request.max_concurrent)
+                        context = LLMUsageContext(**request_payload["usage_context"], budget_context=budget)
+
+                        async def evaluate(
+                            pending_item, request=request, prepared=prepared, semaphore=semaphore, context=context
+                        ):
+                            item = DecisionItem.model_validate(pending_item.data)
+                            async with semaphore:
+                                if registered_token.is_set() or (
+                                    cancellation_token is not None and cancellation_token.is_set()
+                                ):
+                                    return
+                                claimed = await _claim_items(ownership, [pending_item.index])
+                                result = DecisionResult(
+                                    id=item.id,
+                                    status="submission_unknown",
+                                    model=prepared.model,
+                                    error="Previous dispatch may have occurred; automatic resubmission is refused",
+                                )
+                                if pending_item.index in claimed:
+                                    try:
+                                        result = await evaluate_decision_item(
+                                            item=item,
+                                            request=request,
+                                            prepared=prepared,
+                                            tenant_id=tenant_id,
+                                            usage_context=context,
+                                            usage_event_key=f"decision:{job_id}:{pending_item.index}",
+                                        )
+                                    except Exception as exc:  # noqa: BLE001 - Per-item execution boundary preserves failures.
+                                        result = DecisionResult(
+                                            id=item.id,
+                                            status="failed",
+                                            model=prepared.model,
+                                            error=redact_text(str(exc), max_chars=400),
+                                            retryable=isinstance(exc, DecisionNotDispatched),
+                                        )
+                                await store.save_results(
+                                    ownership,
+                                    [
+                                        {
+                                            "index": pending_item.index,
+                                            "success": True,
+                                            "result": result.model_dump(mode="json"),
+                                            "error": None,
+                                        }
+                                    ],
+                                )
+
+                        await asyncio.gather(*(evaluate(item) for item in pending))
+                    if registered_token.is_set() or (cancellation_token is not None and cancellation_token.is_set()):
+                        await store.mark_cancelled(job_id)
+                    else:
+                        await store.mark_completed(ownership)
+
+            await store.run_with_processing_lease(run(), ownership)
+        except store.BatchJobClaimLost:
+            return
+        except Exception as exc:
+            await store.mark_failed(ownership, redact_text(str(exc), max_chars=400))
+            raise
+        finally:
+            if token is not None:
+                current_auth_principal.reset(token)
+            if registered:
+                await deregister_call(call_id)
+
+
+async def retry_decisions(job_id: str, retry: DecisionRetry, principal: AuthenticatedPrincipal) -> DecisionResponse:
+    """Only a provider-declined, explicitly retryable item can be submitted as a new operation."""
+    _, metadata = await _owned_job(job_id, principal)
+    records = await store.get_results(job_id, offset=0, limit=1000)
+    selected = set(retry.item_ids)
+    if len(selected) != len(retry.item_ids):
+        raise ValueError("Retry item IDs must be unique")
+    items = []
+    for record in records:
+        if record["input"]["id"] in selected:
+            result = DecisionResult.model_validate(record["result"]) if record["result"] is not None else None
+            if result is None or not result.retryable or result.status != "failed":
+                raise DecisionConflict(
+                    "Only explicitly retryable failed items may be retried; uncertain or charged items cannot be resent"
+                )
+            items.append(record["input"])
+    if len(items) != len(selected):
+        raise ValueError("Retry contains unknown item IDs")
+    return await submit_decisions(
+        DecisionSubmission.model_validate(
+            metadata["config"]["request"]
+            | {
+                "request_id": retry.request_id,
+                "items": items,
+                "blocking": retry.blocking,
+            }
+        ),
+        principal,
+    )

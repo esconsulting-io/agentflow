@@ -554,9 +554,9 @@ async def test_provider_model_access_isolates_tenants_and_credential_rotations()
 
     assert fetch.await_count == 3
     assert set(_provider_model_access_cache) == {
-        ("tenant-a", "openai", "credential-a-v1", "active"),
-        ("tenant-a", "openai", "credential-a-v2", "active"),
-        ("tenant-b", "openai", "credential-b-v1", "active"),
+        ("tenant-a", "openai", "credential-a-v1", "active", False),
+        ("tenant-a", "openai", "credential-a-v2", "active", False),
+        ("tenant-b", "openai", "credential-b-v1", "active", False),
     }
     assert "test-provider-key" not in repr(_provider_model_access_cache.keys())
 
@@ -802,3 +802,32 @@ async def test_hung_provider_does_not_exhaust_another_providers_inventory_transp
         hung_server.close()
         healthy_server.close()
         await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_openrouter_decision_inventory_is_cached_separately_from_chat(monkeypatch):
+    """The settings picker must not exclude native models because they are absent from /models' chat default."""
+    from framework.llm import provider_model_access as access
+
+    calls = []
+
+    def respond(request):
+        calls.append(request.url)
+        if request.url.path.endswith("/key"):
+            return httpx.Response(200, json={"data": {}})
+        native = request.url.params.get("endpoints") == "/api/alpha/decisions"
+        return httpx.Response(200, json={"data": [{"id": "typesafe/jev-1.14" if native else "openai/gpt-5.4-mini"}]})
+
+    monkeypatch.setattr(
+        access, "resolve_tenant_litellm_credentials", AsyncMock(return_value=_credentials("inventory-version"))
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(access, "get_provider_metadata_client", lambda _: client)
+        models = ["openrouter/typesafe/jev-1.14", "openrouter/openai/gpt-5.4-mini"]
+        result = await access.resolve_provider_model_access(tenant_id="tenant", model_ids=models)
+        assert {model: value.accessible for model, value in result.items()} == dict.fromkeys(models, True)
+        assert len(calls) == 4  # One key check + one inventory per category; no call per model.
+        assert (
+            await access.resolve_provider_model_access(tenant_id="tenant", model_ids=models, cached_only=True)
+        ) == result
+        assert len(calls) == 4

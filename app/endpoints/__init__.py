@@ -34,6 +34,7 @@ from app.endpoints.guardrails import router as guardrails_router
 from app.endpoints.integrations import router as integrations_router
 from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
 from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
+from app.endpoints.llm_decisions import router as decisions_router
 from app.endpoints.manifests import router as manifests_router
 from app.endpoints.mcp_servers import oauth_callback_router as mcp_oauth_callback_router, router as mcp_servers_router
 from app.endpoints.memory import router as memory_router
@@ -58,6 +59,7 @@ from app.endpoints.wiki import router as wiki_router
 
 # Export all routers
 __all__ = [
+    "decisions_router",
     "budget_router",
     "admin_router",
     "admin_scopes_router",

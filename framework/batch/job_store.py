@@ -630,7 +630,9 @@ async def create_job_in_session(
         if not isinstance(config, dict) or not isinstance(config.get("run_id"), str) or not config["run_id"]:
             raise ValueError("An evaluation_run job requires config.run_id")
 
-    if metadata.operation in {"sub_agent_async", "tool_async"}:
+    if metadata.operation in {"sub_agent_async", "tool_async"} or (
+        metadata.operation == "decision" and metadata_payload["config"].get("conversation_id") is not None
+    ):
         from framework.services.conversation_root_turn_service import check_current_root_turn, current_root_turn
         from framework.services.response_write_fences import fence_generated_writer_in_session
 

@@ -21,6 +21,30 @@ def price_request_reservation(
     request_params: Mapping[str, Any],
     input_tokens: int | None = None,
 ) -> AttemptPriceSnapshot:
+    if snapshot.operation == "decision":
+        # The proprietary tokenizer is not certified locally. Reserve the full input
+        # window per question, including providers that reprocess state for each head.
+        if type(context_window) is not int or context_window <= 0 or not snapshot.rates:
+            raise AuthorityUnavailable("Decision admission requires a reviewed context bound")
+        questions = request_params.get("questions")
+        if not isinstance(questions, Mapping) or not 1 <= len(questions) <= 64:
+            raise AuthorityUnavailable("Decision admission requires bounded questions")
+        if {rate.meter for rate in snapshot.rates} != {"input_tokens", "output_tokens"}:
+            raise AuthorityUnavailable("Decision admission requires captured input and output prices")
+        if any(
+            rate.unit != "token"
+            or rate.dimensions
+            or rate.meter not in {"input_tokens", "output_tokens"}
+            or (rate.meter == "output_tokens" and rate.unit_price != 0)
+            for rate in snapshot.rates
+        ):
+            raise AuthorityUnavailable("Decision model has unsupported billable dimensions")
+        rate = max(
+            (rate.unit_price / rate.unit_size for rate in snapshot.rates if rate.meter == "input_tokens"),
+        )
+        ceiling = (rate * context_window * len(questions)).quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
+        usd_units(ceiling)
+        return replace(snapshot, conservative=True, ceiling_usd=ceiling)
     if snapshot.operation == "chat_completion":
         return estimate_chat_reservation(snapshot, input_tokens=input_tokens, request_params=request_params)
     if snapshot.operation == "image_generation":

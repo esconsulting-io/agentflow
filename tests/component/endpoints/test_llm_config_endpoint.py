@@ -31,6 +31,7 @@ from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     ModelAccessReferenced,
     ResolvedModelPricing,
+    TenantModelPolicy,
     TenantProviderConfigurationSnapshot,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -412,6 +413,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_decision_model=None,
                 default_council_models=(),
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
@@ -454,6 +456,8 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "default_image_generation_model": None,
         "resolved_image_generation_model": None,
         "available_image_generation_models": [],
+        "default_decision_model": None,
+        "available_decision_models": [],
         "default_council_models": [],
         "disabled_providers": [],
         "provider_options": expected_provider_options,
@@ -484,6 +488,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_decision_model=None,
                 default_council_models=(),
                 enabled_models=frozenset({model_id}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
@@ -545,6 +550,7 @@ def test_rotated_byo_scope_keeps_accessible_model_selectable_without_a_card(monk
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_decision_model=None,
                 default_council_models=(),
                 enabled_models=frozenset({model_id}),
                 enabled_embedding_models=frozenset(),
@@ -596,6 +602,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
                 default_reflection_model=static_model,
                 default_model=None,
                 default_image_generation_model=None,
+                default_decision_model=None,
                 default_council_models=(),
                 enabled_models=frozenset({current_model, static_model, removed_model, image_model}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
@@ -1079,6 +1086,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_decision_model=None,
                 default_council_models=(),
                 enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
@@ -1130,6 +1138,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_decision_model=None,
                 default_council_models=(),
                 enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
@@ -1180,6 +1189,7 @@ def test_set_llm_embedding_model_availability_for_admin_user(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_decision_model=None,
                 default_council_models=(),
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 enabled_embedding_models=frozenset(enabled_embedding_models),
@@ -1356,6 +1366,7 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
                 default_reflection_model=None,
                 default_model=None,
                 default_image_generation_model=None,
+                default_decision_model=None,
                 default_council_models=(),
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
@@ -1450,6 +1461,42 @@ def registered_embedding_model():
         yield model_id
     finally:
         extension_contribution_registry.restore(snapshot)
+
+
+def test_decision_picker_exposes_workspace_model_to_users_without_exposing_admin_configuration(monkeypatch):
+    model = "openrouter/typesafe/jev-1.14"
+    service = MagicMock()
+    service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="platform",
+            configured_providers=frozenset({"openrouter"}),
+            allowed_models=frozenset(),
+            enabled_models=frozenset({model}),
+            default_decision_model=model,
+        )
+    )
+    service.get_tenant_configurations = AsyncMock()
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: service)
+    app = _build_test_app()
+
+    async def reader():
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|workflow-author"),
+            tenant_name="tenant-a",
+            token_scopes=[MACHINE_AGENT_CHAT_SCOPE],
+        )
+
+    app.dependency_overrides[llm.get_current_principal] = reader
+    client = TestClient(app)
+    response = client.get("/llm/config/model-options?category=decision")
+    assert response.status_code == 200
+    assert response.json()["workspace_model"] == model
+    assert {item["id"] for item in response.json()["agentflow_catalog_models"]} == set(llm.get_decision_model_ids())
+    assert response.json()["byo_credential_models"] == []
+    service.get_model_policy.assert_awaited_once_with("tenant-a")
+    service.get_tenant_configurations.assert_not_awaited()
+    assert client.get("/llm/config").status_code == 403
+    assert client.get("/llm/config/model-options").status_code == 403
 
 
 def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metadata(
@@ -1597,6 +1644,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
         | set(llm.get_supported_embedding_model_ids())
         | set(llm.SUPPORTED_RERANK_MODEL_IDS)
         | set(llm.get_image_generation_model_ids())
+        | set(llm.get_decision_model_ids())
     )
     assert actual_agentflow_ids == list(
         dict.fromkeys(
@@ -1605,6 +1653,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
                 *llm.get_supported_embedding_model_ids(),
                 *sorted(llm.SUPPORTED_RERANK_MODEL_IDS),
                 *llm.get_image_generation_model_ids(),
+                *llm.get_decision_model_ids(),
             ]
         )
     )
@@ -1776,6 +1825,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(
         | set(llm.get_supported_embedding_model_ids())
         | set(llm.SUPPORTED_RERANK_MODEL_IDS)
         | set(llm.get_image_generation_model_ids())
+        | set(llm.get_decision_model_ids())
     )
     assert set(platform) == expected_platform_ids
     assert set(byo) == set(model_ids) | {titan}

@@ -89,7 +89,7 @@ class ResponsesAPIRequiredError(ValueError):
 ReasoningEffortValue: TypeAlias = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 ReasoningCapabilityState: TypeAlias = Literal["unsupported", "unknown", "supported", "mandatory"]
 ReasoningEffortSupport: TypeAlias = Literal["unknown", "none", "allowlist", "all"]
-ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank", "image_generation"]
+ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank", "image_generation", "decision"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
 DEFAULT_REASONING_EFFORT = "low"
 REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)
@@ -319,7 +319,14 @@ class ModelSpec:
     catalog_source: str | None = None
     catalog_discovered_at: str | None = None
 
+    decision_question_types: tuple[str, ...] = ()
+
     def __post_init__(self) -> None:
+        self.decision_question_types = tuple(self.decision_question_types)
+        if len(set(self.decision_question_types)) != len(self.decision_question_types) or set(
+            self.decision_question_types
+        ) - {"noul", "choice", "score"}:
+            raise ValueError("Unsupported decision question types")
         try:
             release_date = date.fromisoformat(self.released_at) if isinstance(self.released_at, str) else None
         except ValueError:
@@ -626,7 +633,7 @@ def _validate_static_spec_payload(model_id: str, spec_payload: Mapping[str, Any]
                 f"Static model catalog entry {model_id!r} field {field_name!r} must be a positive integer or null"
             )
 
-    for field_name in ("supported_sampling_params", "supported_prompt_cache_ttls"):
+    for field_name in ("supported_sampling_params", "supported_prompt_cache_ttls", "decision_question_types"):
         value = spec_payload[field_name]
         if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
             raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a string list")
@@ -920,7 +927,7 @@ def get_supported_model_ids() -> list[str]:
     return [
         model
         for model in [*_SUPPORTED_MODEL_ID_VALUES, *sorted(_extension_model_specs())]
-        if get_model_category(model) != "image_generation"
+        if get_model_category(model) not in {"image_generation", "decision"}
     ]
 
 
@@ -932,12 +939,14 @@ def get_supported_embedding_model_ids() -> tuple[str, ...]:
 
 def get_known_model_ids() -> list[str]:
     """Return every exact model id the process can price and describe."""
-    return [*get_supported_model_ids(), *get_image_generation_model_ids()]
+    return [*get_supported_model_ids(), *get_image_generation_model_ids(), *get_decision_model_ids()]
 
 
 def get_model_category(model: str) -> ModelCategory:
     """Return the runtime and display category for an exact model ID."""
     spec = get_model_spec(model)
+    if spec is not None and spec.decision_question_types:
+        return "decision"
     if spec is not None and spec.image_generation is not None:
         return "image_generation"
     normalized = model.split("/", 1)[-1].lower()
@@ -1308,3 +1317,14 @@ def map_text_verbosity_for_model(verbosity: str | None, model: str) -> str | Non
     # Unknown/unsupported model — prompt fallback still applies, but don't send
     # a provider-native parameter that may fail strict APIs.
     return None
+
+
+def get_decision_model_ids() -> list[str]:
+    """Reviewed models callable through the native decision operation."""
+    return sort_model_ids_for_display(model for model in _code_model_specs() if get_model_category(model) == "decision")
+
+
+def validate_decision_model_id(model: str) -> str:
+    if model not in get_decision_model_ids():
+        raise ValueError(f"Unsupported decision model {model!r}")
+    return model

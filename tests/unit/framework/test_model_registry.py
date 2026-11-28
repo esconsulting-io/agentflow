@@ -704,7 +704,7 @@ def _assert_json_field_survives_model_spec(field_name: str, raw_value: object, a
     if field_name in {"supported_sampling_params", "supported_prompt_cache_ttls"}:
         assert frozenset(raw_value) == actual_value
         return
-    if field_name == "supported_text_verbosity" and raw_value is not None:
+    if field_name in {"supported_text_verbosity", "decision_question_types"} and raw_value is not None:
         assert tuple(raw_value) == actual_value
         return
     if is_dataclass(actual_value):

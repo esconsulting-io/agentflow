@@ -54,7 +54,7 @@ class HeldChild:
                 return [ToolUse("ResearchAgent", {"message": "Research the color question.", "blocking": False})]
             return ["noted"]
         text = call.all_text()
-        if call.follows_own_reply:
+        if call.follows_own_reply or "done: red" in text:
             await asyncio.wait_for(self.continuation.wait(), SETTLE_TIMEOUT_SECONDS)
             return ["finished"]
         if "use red" in text and "done: red" not in text:

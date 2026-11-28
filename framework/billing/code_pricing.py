@@ -41,7 +41,24 @@ def code_catalog_rate_card(*, model: str, provider: str, operation: str = "chat_
             return card
     except (ExtensionModelPricingNotEffectiveError, ExtensionModelPricingProvenanceMismatchError) as exc:
         raise ProviderRateCardMissingEntryError(f"No effective reviewed extension price for {model!r}") from exc
-    if operation in {"chat_completion", "image_generation"}:
+    if operation == "decision":
+        spec = get_code_model_spec(canonical)
+        if not spec.decision_question_types or spec.cost_per_1k_tokens is None:
+            raise ProviderRateCardMissingEntryError(f"No reviewed decision price for {model!r}")
+        entries = tuple(
+            ProviderRateEntry(
+                model=canonical,
+                operation=operation,
+                meter=meter,
+                unit="token",
+                unit_size=Decimal(1000),
+                unit_price=spec.cost_per_1k_tokens[bucket],
+            )
+            for meter, bucket in (("input_tokens", "input"), ("output_tokens", "output"))
+        )
+        version = get_code_catalog_digest()
+        effective_from = datetime.fromisoformat(get_code_catalog_metadata()["captured_at"]).replace(tzinfo=timezone.utc)
+    elif operation in {"chat_completion", "image_generation"}:
         try:
             spec = get_code_model_spec(canonical)
         except KeyError as exc:

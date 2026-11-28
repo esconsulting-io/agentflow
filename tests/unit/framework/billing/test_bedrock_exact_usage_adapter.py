@@ -143,12 +143,15 @@ def test_stream_chunk_builder_usage_retains_bedrock_evidence() -> None:
     assert combined.service_tier == "priority"
 
 
-def test_stream_usage_adapter_forwards_prompt_counter_when_provider_omits_prompt_tokens() -> None:
+@pytest.mark.parametrize("reported_zero", [True, False], ids=["provider-zero", "missing-usage"])
+def test_stream_usage_adapter_estimates_only_missing_usage(reported_zero: bool) -> None:
     install_bedrock_exact_usage_adapter()
     usage = AmazonConverseConfig().transform_usage(
         _usage(inputTokens=0, cacheReadInputTokens=0, cacheWriteInputTokens=0, cacheDetails=[])
     )
-    chunk = ModelResponseStream(model="anthropic.claude-test-v1:0", choices=[], usage=usage)
+    chunk = ModelResponseStream(
+        model="anthropic.claude-test-v1:0", choices=[], **({"usage": usage} if reported_zero else {})
+    )
     counter = MagicMock(return_value=11)
 
     combined = ChunkProcessor([chunk], messages=[]).calculate_usage(
@@ -159,10 +162,16 @@ def test_stream_usage_adapter_forwards_prompt_counter_when_provider_omits_prompt
         count_prompt_tokens=counter,
     )
 
-    counter.assert_called_once_with()
-    assert combined.prompt_tokens == 11
-    assert combined.completion_tokens == 3
-    assert combined.total_tokens == 14
+    if reported_zero:
+        counter.assert_not_called()
+        assert combined.prompt_tokens == 0
+        assert combined.completion_tokens == 3
+        assert combined.total_tokens == 3
+    else:
+        counter.assert_called_once_with()
+        assert combined.prompt_tokens == 11
+        assert combined.completion_tokens == 0
+        assert combined.total_tokens == 11
 
 
 @pytest.mark.parametrize(

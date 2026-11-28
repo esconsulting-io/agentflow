@@ -67,7 +67,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -138,7 +139,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -215,7 +217,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -300,7 +303,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "c1cebf9355e50c01d0fd464e690bab54b15632aa65ec84f012c4cff92063a19a",
@@ -386,7 +390,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -463,7 +468,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -542,7 +548,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "260355e74d3eb4b4b609034740a151fe0288f68bc7629b6d0fe06f892d7ea02d",
@@ -621,7 +628,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "b7778f3474f4d6d3f521c694f70ffca14f7c00489f2048f313d604fa98ac4398",
@@ -696,7 +704,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "551f6ed3de0d84905955e319bf36b992de60d49f365c0909faa89208dc766f99",
@@ -771,7 +780,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -842,7 +852,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -913,7 +924,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -998,7 +1010,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "84a6d0e97c87bc4fef207ab0196d15ffd34af1ec493c3abe470cf9eaf4d4ff8c",
@@ -1077,7 +1090,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "d4615287ff26dac56661b0cd22120c8992c782881490b1350a46a20248718c19",
@@ -1150,7 +1164,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -1221,7 +1236,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -1289,7 +1305,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "c4a9bd9a9ac2b3c991b020550cd0547adc83cfd31ea49b7fd95d9b3599a38d59",
@@ -1352,7 +1369,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "f5168824da1496e6b7aa6b93cbb8d74893c44ead53c45eb3b6b10e2d23fc15c2",
@@ -1422,7 +1440,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "83ed8b2e8e4874c3871254cd7010110743080f580c14ced4bf3407cff919a9d3",
@@ -1494,7 +1513,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "a9473a1aa1327c9ffbeebafb13c499bb80b431924d5eb9e916a91c0f5c70ad7d",
@@ -1569,7 +1589,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "4102a52dc36359d5df9a3f4faa292c0b9e1ddcb378dd2b81f1996ecfa59334da",
@@ -1648,7 +1669,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "9c8336f434291fb47fbc92ff80c938176e0dd5de41bbc5fc6efd9453d34a6ac9",
@@ -1737,7 +1759,8 @@
         "released_at": "2026-02-26",
         "requires_responses_api": false,
         "catalog_source": null,
-        "catalog_discovered_at": null
+        "catalog_discovered_at": null,
+        "decision_question_types": []
       },
       "upstream": {
         "source_url": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-image",
@@ -1810,7 +1833,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow",
@@ -1898,7 +1922,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "d632a418ae7b3c6ed8a9bf5b4c9b73d7b7ea42712ed15d65d99649322030352f",
@@ -1970,7 +1995,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -2049,7 +2075,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -2136,7 +2163,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -2256,7 +2284,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "b2fe9ff5e5857826c6861ac8a0183ec3512778126123461d660be8892b4193e3",
@@ -2344,7 +2373,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "8fc3787df8fdeab3fe5b7102b611abf46c257c2ebb68c06b03a05ecd73bcdc1a",
@@ -2433,7 +2463,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "b2223400c07b2b38557cc9db0ba657dcc4590b9ae4fe6a4a386556aa65d08f75",
@@ -2539,7 +2570,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "ac242060769765ae93f6754b119da78755f8d05cab4a8193d4f2d4e2973c5bac",
@@ -2630,7 +2662,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "34e3d9856a405381539d868e0aeb390377bd7cd830cc14c734fef748255da134",
@@ -2737,7 +2770,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -2841,7 +2875,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -2945,7 +2980,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -3044,7 +3080,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -3150,7 +3187,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -3255,7 +3293,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -3361,7 +3400,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -3456,7 +3496,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -3551,7 +3592,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -3650,7 +3692,8 @@
         "released_at": "2025-12-16",
         "requires_responses_api": false,
         "catalog_source": null,
-        "catalog_discovered_at": null
+        "catalog_discovered_at": null,
+        "decision_question_types": []
       },
       "upstream": {
         "source_url": "https://developers.openai.com/api/docs/pricing#image-generation",
@@ -3711,7 +3754,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "921e44dee2017a7038d6b67c42844a010e2b72a0b5bef2f01f37afb9387dd4c3",
@@ -3775,7 +3819,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -3840,7 +3885,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "da649ee1487d9980fc37dc4a12665ba79ab31ccbc19eb0849f329c7605f5e4cf",
@@ -3903,7 +3949,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -3966,7 +4013,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "8fb54ea438a862c4d2b92358c6008de5075e4805bc0c4985516f5d3f799b2f7d",
@@ -4032,7 +4080,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "3689258acb25773b0ab67adb7d5cbaaca25df3d47b65860df05708ccc48c55e0",
@@ -4104,7 +4153,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "763864977420f08d501d67b9eaa4415d4b8271fdf389d1acbfc73f597008edc7",
@@ -4172,7 +4222,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -4232,7 +4283,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "6fdc42b9d99760aa3654f8456f3eed0b6417e5447bf0ddad1da2e939081aa8ff",
@@ -4295,7 +4347,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "e522eee8ad4d2f1e691f67b6d2893a84bc88e8bbe171a333aa4eafa91dc37271",
@@ -4364,7 +4417,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -4424,7 +4478,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -4484,7 +4539,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "78daba65098780e8c08549db24e150bb330ee4c8a2ac3405e47b62694f32ce52",
@@ -4547,7 +4603,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "468899e98ee3a78af2e5fa954a9626da6037dba14a198ca8dbcadb1a48d65b92",
@@ -4614,7 +4671,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -4685,7 +4743,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "4cc88f62ae7bd748d4a8894e678db7baf0ea86858e6f2a6f6bfc9a086f7080af",
@@ -4754,7 +4813,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "f125d124d89fbda212ed54efff6ea27731b028942f52b09e753ea2dad8f974ec",
@@ -4823,7 +4883,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "2041ce00b9c4247a57fcb14898c834239ad5957fc68c35510069cba365b25eb4",
@@ -4886,7 +4947,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "42db2ceb9333261db15c41d1b4b1e3d6556ad00c48f8c93619146d7cebf61a74",
@@ -4949,7 +5011,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -5009,7 +5072,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "727de74b7a96ca14e43fb3a3e8dbcb2ea1c03d75595971cb46e55ccbf7bd73c9",
@@ -5072,7 +5136,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -5139,7 +5204,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -5209,7 +5275,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "d5d9503f4e345216b23d63ae4773d0d3a481a002d333eeb29bfacf3d5bb79b36",
@@ -5275,7 +5342,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -5335,7 +5403,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "5d2136875f657188ee7cf09278acc6624b44dc76af4540203f9f9da2413f1ddb",
@@ -5401,7 +5470,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "49c6de178023798ca0e22d0a194ed0de6a56ce17259e926698eeada3813dce06",
@@ -5464,7 +5534,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "6337e7fbe5a0e89d8df11010181632be4aa191896a1198236f7c7c595916ffe6",
@@ -5527,7 +5598,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "97d12bc0135c357510b819dacc4abf25a1c6bc9234744ed47dfc7655b4ae3529",
@@ -5590,7 +5662,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -5650,7 +5723,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -5710,7 +5784,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "ceb5e1b15993f92d2ffee267918677b212843d25b997947199c656b58b178d9b",
@@ -5773,7 +5848,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "a02985b6e15e36bb129d507b9226b1bb3e255ba2efa85dc1c5dd12ec66d758bb",
@@ -5841,7 +5917,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -5906,7 +5983,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -5966,7 +6044,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "agentflow"
@@ -6031,7 +6110,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "entry_sha256": "2430c71d874388a20a71757d891800ab07b2a67b32456ad472e89695449d9110",
@@ -6116,7 +6196,8 @@
         "top_p_max": null,
         "top_p_max_inclusive": true,
         "top_p_min": null,
-        "image_generation": null
+        "image_generation": null,
+        "decision_question_types": []
       },
       "upstream": {
         "kind": "first_party",
@@ -6128,6 +6209,136 @@
           "https://x.ai/news/grok-4-7",
           "https://docs.x.ai/developers/release-notes",
           "https://docs.x.ai/developers/models/grok-4.7.md"
+        ]
+      }
+    },
+    "openrouter/typesafe/jev-1.14": {
+      "default_enabled": false,
+      "aliases": [],
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 262144,
+        "cost_per_1k_tokens": {
+          "input": "0.000042",
+          "output": "0",
+          "cached": null,
+          "cache_write": null
+        },
+        "default_temperature": 0,
+        "description": "Native typed decisions through OpenRouter",
+        "long_context_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": null,
+        "max_temperature": 0,
+        "max_tokens": null,
+        "min_temperature": 0,
+        "name": "Jev 1.14",
+        "provider": "openrouter",
+        "reasoning": {
+          "default_effort": null,
+          "effort_support": "unknown",
+          "provider_default_effort": null,
+          "state": "unsupported",
+          "supported_efforts": [],
+          "supports_disabled": false,
+          "supports_enabled": false,
+          "supports_max_tokens": null
+        },
+        "released_at": "2026-10-14",
+        "requires_responses_api": false,
+        "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": false,
+        "supports_prompt_caching": false,
+        "supports_tools": false,
+        "supports_vision": false,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null,
+        "image_generation": null,
+        "decision_question_types": [
+          "noul",
+          "choice",
+          "score"
+        ]
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-11-27",
+        "source_urls": [
+          "https://openrouter.ai/api/v1/models?output_modalities=decisions",
+          "https://openrouter.ai/docs/guides/features/decisions"
+        ]
+      }
+    },
+    "openrouter/perplexity/pplx-decider-v1.2": {
+      "default_enabled": false,
+      "aliases": [],
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 262144,
+        "cost_per_1k_tokens": {
+          "input": "0.000020",
+          "output": "0",
+          "cached": null,
+          "cache_write": null
+        },
+        "default_temperature": 0,
+        "description": "Native typed decisions through OpenRouter",
+        "long_context_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": null,
+        "max_temperature": 0,
+        "max_tokens": null,
+        "min_temperature": 0,
+        "name": "Perplexity Decider v1.2",
+        "provider": "openrouter",
+        "reasoning": {
+          "default_effort": null,
+          "effort_support": "unknown",
+          "provider_default_effort": null,
+          "state": "unsupported",
+          "supported_efforts": [],
+          "supports_disabled": false,
+          "supports_enabled": false,
+          "supports_max_tokens": null
+        },
+        "released_at": "2026-10-16",
+        "requires_responses_api": false,
+        "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": false,
+        "supports_prompt_caching": false,
+        "supports_tools": false,
+        "supports_vision": false,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null,
+        "image_generation": null,
+        "decision_question_types": [
+          "noul",
+          "choice",
+          "score"
+        ]
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-11-27",
+        "source_urls": [
+          "https://openrouter.ai/api/v1/models?output_modalities=decisions",
+          "https://openrouter.ai/docs/guides/features/decisions"
         ]
       }
     }

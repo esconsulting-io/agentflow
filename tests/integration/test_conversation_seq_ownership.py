@@ -404,7 +404,7 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
     async def script(call: ProviderCall) -> list[str | ToolUse]:
         results = call.last_tool_results()
         if call.agent == "ResearchAgent":
-            if call.follows_own_reply:
+            if call.follows_own_reply or "done: red" in call.all_text():
                 return ["finished"]
             if "use red" in call.last_user_text():
                 return ["done: red"]

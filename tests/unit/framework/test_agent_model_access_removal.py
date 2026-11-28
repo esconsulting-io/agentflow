@@ -63,7 +63,7 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
             async def execute(statement, *args):
                 if isinstance(statement, sa.sql.Select) and TenantConfigModel.__table__ in statement.get_final_froms():
                     # No workspace default council model or default image model is removed by these writes.
-                    return MagicMock(one=MagicMock(return_value=([], None)))
+                    return MagicMock(one=MagicMock(return_value=([], None, None)))
                 if isinstance(statement, sa.sql.Select):
                     return connection.execute(statement, *args)
                 return MagicMock()
@@ -137,7 +137,7 @@ async def test_byo_access_removal_keeps_referenced_configuration_intact(operatio
     agent_result.all.return_value = [("agent-a", "Support", {"model": model})]
     session = MagicMock()
     # No workspace default council model or default image model is removed by these writes.
-    workspace_defaults_result = MagicMock(one=MagicMock(return_value=([], None)))
+    workspace_defaults_result = MagicMock(one=MagicMock(return_value=([], None, None)))
     session.execute = AsyncMock(side_effect=[config_result, agent_result, workspace_defaults_result])
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)

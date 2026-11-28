@@ -1,7 +1,11 @@
-"""Preserve exact OpenRouter chat charges across LiteLLM's float conversion."""
+"""Preserve exact OpenRouter charges across LiteLLM's float conversion."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from decimal import Decimal
 from functools import wraps
 from importlib.metadata import version
@@ -25,7 +29,7 @@ from framework.billing.provider_receipts import (
     attach_provider_cost_receipt,
 )
 
-_PINNED_LITELLM_VERSION = "1.103.10"
+_PINNED_LITELLM_VERSION = "1.111.0"
 _TRANSFORM_PARAMETERS = (
     "self",
     "model",
@@ -96,7 +100,7 @@ def _assert_pinned_litellm_surface() -> None:
     stream_handler = OpenRouterChatCompletionStreamingHandler._handle_string_chunk
     if tuple(inspect.signature(stream_handler).parameters) != _STREAM_PARAMETERS:
         raise RuntimeError("LiteLLM OpenRouter streaming handler signature changed")
-    if stream_handler is not BaseModelResponseIterator._handle_string_chunk:
+    if inspect.unwrap(stream_handler) is not inspect.unwrap(BaseModelResponseIterator._handle_string_chunk):
         raise RuntimeError("LiteLLM OpenRouter streaming handler inheritance changed")
 
     chunk_creator = litellm.CustomStreamWrapper.chunk_creator
@@ -186,3 +190,52 @@ def install_openrouter_exact_receipt_adapter() -> None:
     OpenrouterConfig.transform_response = transform_response
     OpenRouterChatCompletionStreamingHandler._handle_string_chunk = handle_string_chunk
     litellm.CustomStreamWrapper.chunk_creator = chunk_creator
+
+
+# The capture also survives a rejected answer transform, so charged malformed answers can be settled.
+
+
+@dataclass
+class OpenRouterDecisionCapture:
+    receipt: ProviderCostReceipt | None = None
+    content: bytes | None = None
+
+
+_decision_capture: ContextVar[OpenRouterDecisionCapture | None] = ContextVar(
+    "openrouter_decision_capture", default=None
+)
+
+
+@contextmanager
+def capture_openrouter_decision_response() -> Iterator[OpenRouterDecisionCapture]:
+    """Capture raw decision charge evidence before SDK parsing, scoped to one provider attempt."""
+    from litellm.llms.openrouter.decisions.transformation import OpenRouterDecisionsConfig
+
+    if not getattr(OpenRouterDecisionsConfig.transform_decisions_response, _ADAPTER_MARKER, False):
+        _assert_pinned_litellm_surface()
+        original = OpenRouterDecisionsConfig.transform_decisions_response
+        if tuple(inspect.signature(original).parameters) != (
+            "self",
+            "model",
+            "custom_llm_provider",
+            "raw_response",
+            "request",
+        ):
+            raise RuntimeError("LiteLLM decision response transform signature changed")
+
+        @wraps(original)
+        def transform(self, model, custom_llm_provider, raw_response, request):
+            capture = _decision_capture.get()
+            if capture is not None:
+                capture.content = raw_response.content
+                capture.receipt = _receipt_from_json(raw_response.content, source="decision_response.usage.cost")
+            return original(self, model, custom_llm_provider, raw_response, request)
+
+        setattr(transform, _ADAPTER_MARKER, True)
+        OpenRouterDecisionsConfig.transform_decisions_response = transform
+    capture = OpenRouterDecisionCapture()
+    token = _decision_capture.set(capture)
+    try:
+        yield capture
+    finally:
+        _decision_capture.reset(token)

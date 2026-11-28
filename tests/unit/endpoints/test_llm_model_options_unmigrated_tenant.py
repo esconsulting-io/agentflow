@@ -68,7 +68,8 @@ def _service_over_failing_database(monkeypatch, sqlstate: str):
 async def test_model_options_tolerate_a_missing_provider_configuration_table(monkeypatch) -> None:
     _service_over_failing_database(monkeypatch, "42P01")
 
-    catalog, byo = await llm_endpoint._model_options_for_tenant("tenant-unmigrated")
+    catalog, byo, workspace_model = await llm_endpoint._model_options_for_tenant("tenant-unmigrated")
+    assert workspace_model is None
 
     assert catalog and byo
     # Discovery still needs stored credentials; the route maps this to 400, not 500.

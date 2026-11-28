@@ -62,6 +62,7 @@ from weakref import WeakKeyDictionary
 
 import httpx
 import litellm
+from litellm.exceptions import APIConnectionError, MidStreamFallbackError
 from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 
@@ -3676,6 +3677,12 @@ async def record_llm_usage_event(
         qualified_model = canonical_model if "/" in canonical_model else f"bedrock/{canonical_model}"
         if bedrock_pricing_model_id(qualified_model) == bedrock_pricing_model_id(captured_snapshot.model_name):
             canonical_model = captured_snapshot.model_name
+    if captured_snapshot is not None and captured_snapshot.operation == "decision":
+        # Native decisions report a versioned served model outside the request catalog.
+        # The admitted request owns the billing model; served_model_name retains the response identity.
+        if resolved_model_name != captured_snapshot.model_name or billing_provider != captured_snapshot.provider:
+            raise LLMUsageAccountingError("Decision usage does not match its admitted provider and model")
+        canonical_model = captured_snapshot.model_name
     canonical_requested_model = (
         get_canonical_model_id(requested_model_name) or requested_model_name if requested_model_name else None
     )
@@ -8693,7 +8700,23 @@ class LiteLLMService:
                 responses_terminal_reasoning_item_count=terminal_reasoning_items,
             )
 
-        async for event in stream:
+        async def events():
+            try:
+                async for event in stream:
+                    yield event
+            except (APIConnectionError, MidStreamFallbackError) as exc:
+                original = exc.original_exception if isinstance(exc, MidStreamFallbackError) else exc
+                # LiteLLM 1.111 detects clean transport EOF itself. Core below owns
+                # the terminal-event contract and whether visible output forbids retry.
+                expected = (
+                    f"litellm.APIConnectionError: {getattr(original, 'llm_provider', None) or 'provider'} "
+                    "closed the responses stream before any terminal event "
+                    "(response.completed, response.incomplete or response.failed)"
+                )
+                if not isinstance(original, APIConnectionError) or original.message != expected:
+                    raise
+
+        async for event in events():
             raw_event_count += 1
             et = _event_type_value(event)
             last_event_type = et

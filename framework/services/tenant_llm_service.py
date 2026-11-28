@@ -47,6 +47,7 @@ from framework.llm.council_models import validate_council_models
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, storage_dimension_for_model
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
+    get_decision_model_ids,
     get_default_enabled_model_ids,
     get_image_generation_model_ids,
     get_known_model_ids,
@@ -122,10 +123,12 @@ _RATE_CARD_OPERATION_BY_MODEL_CATEGORY = {
     "embedding": "embedding",
     "rerank": "rerank",
     "image_generation": "image_generation",
+    "decision": "decision",
 }
 _REQUIRED_RATE_CARD_METERS_BY_OPERATION = {
     "chat_completion": frozenset({"input_tokens", "output_tokens"}),
     "embedding": frozenset({"input_tokens"}),
+    "decision": frozenset({"input_tokens", "output_tokens"}),
     "image_generation": frozenset({"input_tokens", "output_tokens", "output_image_tokens"}),
 }
 LLM_KEY_MODES = {"platform", "byo"}
@@ -162,6 +165,7 @@ def _get_platform_non_chat_model_ids() -> frozenset[str]:
         for model in [
             *get_supported_model_ids(),
             *get_image_generation_model_ids(),
+            *get_decision_model_ids(),
             *SUPPORTED_RERANK_MODEL_IDS,
             *get_supported_embedding_model_ids(),
         ]
@@ -225,11 +229,14 @@ class ModelAccessReferenced(ValueError):
         references: list[tuple[str, str, str]],
         council_model_ids: list[str],
         image_generation_model: str | None,
+        decision_model: str | None = None,
     ) -> None:
         self.agents = [{"id": agent_id, "name": name} for agent_id, name, _ in references]
         self.agent_ids = sorted({agent_id for agent_id, _, _ in references})
-        image_model_ids = {image_generation_model} if image_generation_model is not None else set()
-        self.model_ids = sorted({model for _, _, model in references} | set(council_model_ids) | image_model_ids)
+        dedicated_model_ids = {image_generation_model} if image_generation_model is not None else set()
+        if decision_model is not None:
+            dedicated_model_ids.add(decision_model)
+        self.model_ids = sorted({model for _, _, model in references} | set(council_model_ids) | dedicated_model_ids)
         reasons = []
         if references:
             agents = ", ".join(f"{name} ({agent_id})" for agent_id, name, _ in references)
@@ -246,6 +253,11 @@ class ModelAccessReferenced(ValueError):
             reasons.append(
                 "Cannot remove model access to the workspace default image model (default_image_generation_model): "
                 f"{image_generation_model}. Choose a different default image model first."
+            )
+        if decision_model is not None:
+            reasons.append(
+                f"Cannot remove access to workspace default decision model {decision_model!r}; "
+                "clear or replace it first."
             )
         super().__init__(" ".join(reasons))
 
@@ -269,6 +281,7 @@ class TenantModelPolicy:
     # default"; reflection then continues down the model waterfall.
     default_reflection_model: str | None = None
     default_image_generation_model: str | None = None
+    default_decision_model: str | None = None
     # Workspace default council models, in seat order: the members a council or election call without ``models``
     # seats. Policies built only to check model availability leave it empty.
     default_council_models: tuple[str, ...] = ()
@@ -294,7 +307,7 @@ class TenantModelPolicy:
             return False
         if category == "chat" and (model not in self.enabled_models or not is_agentflow_model_catalog_id(model)):
             return False
-        if category == "image_generation" and not self.uses_byo and model not in self.enabled_models:
+        if category in {"image_generation", "decision"} and not self.uses_byo and model not in self.enabled_models:
             return False
         return not self.uses_byo or model in self.allowed_models
 
@@ -850,6 +863,7 @@ class TenantLLMService:
             item_label="enabled model",
             supported_ids=set(get_model_catalog_ids(agent_invocable=True))
             | set(get_image_generation_model_ids())
+            | set(get_decision_model_ids())
             | set(retained_model_ids),
         )
 
@@ -1172,6 +1186,7 @@ class TenantLLMService:
         default_model: str | None = None,
         default_reflection_model: str | None = None,
         default_image_generation_model: str | None = None,
+        default_decision_model: str | None = None,
         default_council_models: tuple[str, ...] = (),
     ) -> TenantModelPolicy:
         return TenantModelPolicy(
@@ -1187,6 +1202,7 @@ class TenantLLMService:
             default_model=default_model,
             default_reflection_model=default_reflection_model,
             default_image_generation_model=default_image_generation_model,
+            default_decision_model=default_decision_model,
             default_council_models=default_council_models,
         )
 
@@ -1394,6 +1410,7 @@ class TenantLLMService:
         str | None,
         str | None,
         tuple[str, ...],
+        str | None,
     ]:
         """Load the complete persisted policy snapshot in one tenant query."""
         if session is not None and get_current_tenant() != tenant_id:
@@ -1411,6 +1428,7 @@ class TenantLLMService:
                     TenantConfigModel.default_reflection_model,
                     TenantConfigModel.default_image_generation_model,
                     TenantConfigModel.default_council_models,
+                    TenantConfigModel.default_decision_model,
                     LLMConfigurationModel,
                 )
                 .select_from(TenantConfigModel)
@@ -1429,7 +1447,7 @@ class TenantLLMService:
             raise ValueError("Tenant LLM policy row is missing.")
 
         state = self._model_policy_state_from_row(rows[0][:5])
-        configs = [row[10] for row in rows if row[10] is not None]
+        configs = [row[11] for row in rows if row[11] is not None]
         return (
             state,
             configs,
@@ -1438,6 +1456,7 @@ class TenantLLMService:
             rows[0][7],
             rows[0][8],
             self._validate_persisted_council_models(rows[0][9]),
+            rows[0][10],
         )
 
     async def _validate_model_access_references_in_session(
@@ -1469,10 +1488,12 @@ class TenantLLMService:
             model = llm_config.get("model")
             if model and removed(model):
                 references.append((agent_id, name, model))
-        council_models, image_generation_model = (
+        council_models, image_generation_model, decision_model = (
             await session.execute(
                 sa.select(
-                    TenantConfigModel.default_council_models, TenantConfigModel.default_image_generation_model
+                    TenantConfigModel.default_council_models,
+                    TenantConfigModel.default_image_generation_model,
+                    TenantConfigModel.default_decision_model,
                 ).where(TenantConfigModel.id == uuid.UUID(_TENANT_CONFIG_SINGLETON_ID))
             )
         ).one()
@@ -1480,8 +1501,9 @@ class TenantLLMService:
         removed_image_model = (
             image_generation_model if image_generation_model is not None and removed(image_generation_model) else None
         )
-        if references or listed or removed_image_model is not None:
-            raise ModelAccessReferenced(references, listed, removed_image_model)
+        removed_decision_model = decision_model if decision_model is not None and removed(decision_model) else None
+        if references or listed or removed_image_model is not None or removed_decision_model is not None:
+            raise ModelAccessReferenced(references, listed, removed_image_model, removed_decision_model)
 
     async def set_model_availability(
         self,
@@ -1756,6 +1778,7 @@ class TenantLLMService:
             default_reflection_model,
             default_image_generation_model,
             default_council_models,
+            default_decision_model,
         ) = await self._load_model_policy_inputs(tenant_id, session=session)
         policy = await self._build_model_policy_from_configs(state.mode, configs)
         policy = self._with_model_availability(
@@ -1767,6 +1790,7 @@ class TenantLLMService:
             default_model=default_model,
             default_reflection_model=default_reflection_model,
             default_image_generation_model=default_image_generation_model,
+            default_decision_model=default_decision_model,
             default_council_models=default_council_models,
         )
         return configs, policy, helper_models
@@ -2042,6 +2066,29 @@ class TenantLLMService:
             await session.commit()
         return normalized
 
+    async def set_default_decision_model(self, tenant_id: str, model: str | None, *, updated_by: str) -> str | None:
+        """Set or clear the enabled, credentialed native decision default atomically with model policy."""
+        from framework.llm.model_registry import validate_decision_model_id
+
+        if model is not None:
+            validate_decision_model_id(model)
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            state = await self._lock_model_policy_state_in_session(session)
+            policy = await self._get_model_policy_in_session(session, state)
+            if model is not None:
+                if not policy.is_model_enabled(model):
+                    raise ValueError("The default decision model must be enabled and allowed")
+                credentials = await self.resolve_litellm_credentials(tenant_id, model, credential_mode=policy.mode)
+                if not credentials.params.get("api_key"):
+                    raise ValueError("Configure OpenRouter credentials before selecting a decision default")
+            await session.execute(
+                sa.update(TenantConfigModel)
+                .where(TenantConfigModel.id == uuid.UUID(_TENANT_CONFIG_SINGLETON_ID))
+                .values(default_decision_model=model, updated_by_user_id=updated_by, updated_at=datetime.now(UTC))
+            )
+            await session.commit()
+        return model
+
     async def resolve_model(
         self,
         tenant_id: str | None,
@@ -2068,6 +2115,8 @@ class TenantLLMService:
         ``allow_fallback=False`` an explicit ``model`` that fails is an error.
         ``task`` names the call in errors and is required when ``model`` is ``None``.
         """
+        if model is not None and get_model_category(model) == "decision":
+            raise TenantModelPolicyError("Use the native decision operation for decision models")
         if model is None and not task:
             raise ValueError("A model request without an explicit model must name its task.")
         resolved = await self._resolve_policy_model(

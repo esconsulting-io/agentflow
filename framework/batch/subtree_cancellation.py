@@ -577,17 +577,18 @@ _SUBTREE_SQL = """
         FROM batch_jobs
         WHERE metadata->'config'->>'conversation_id' = :conversation_id
           AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
-          AND metadata->>'operation' IN ('sub_agent_async', 'tool_async')
+          AND metadata->>'operation' IN ('sub_agent_async', 'tool_async', 'decision')
     ), execution_descendants AS (
         SELECT call_id FROM edges WHERE parent_call_id = ANY(CAST(:scope_root_call_ids AS text[]))
         UNION
         SELECT edge.call_id FROM edges edge JOIN execution_descendants parent ON edge.parent_call_id = parent.call_id
     ), descendants AS (
-        SELECT id, id AS call_id, status, completed_at FROM batch_jobs
+        SELECT id, CASE WHEN metadata->>'operation' = 'decision' THEN 'batch_' || id ELSE id END AS call_id,
+               status, completed_at FROM batch_jobs
         WHERE metadata->'config'->>'conversation_id' = :conversation_id
           AND metadata->'config'->>'tool_call_id' IN (SELECT call_id FROM execution_descendants)
           AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
-          AND metadata->>'operation' IN ('sub_agent_async', 'tool_async')
+          AND metadata->>'operation' IN ('sub_agent_async', 'tool_async', 'decision')
     ), deliveries AS (
         SELECT id, 'batch_' || id AS call_id, status, completed_at FROM batch_jobs
         WHERE :root_scoped AND metadata->>'tenant_id' = :tenant_id

@@ -72,6 +72,7 @@ _BACKGROUND_OPERATIONS = (
             "slide_deck_prepare",
             "agent_lab_recommendation",
             "evaluation_run",
+            "decision",
             "slack_turn",
             "teams_turn",
         }
@@ -459,6 +460,10 @@ class BatchJobWorker:
                 tenant_id=self.tenant,
                 user_id=user_id,
             )
+        if operation == "decision":
+            from framework.decisions.jobs import process_decision_job
+
+            return lambda: process_decision_job(job_id, request_payload, self.tenant, user_id)
         if operation == "teams_turn":
             from framework.teams.jobs import process_teams_turn_job
 

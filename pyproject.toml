@@ -46,7 +46,7 @@ dependencies = [
     "chonkie[semantic]==1.7.0",
     "langchain_text_splitters",
     # Vendor security backport; retain filelock>=4.2.1.
-    "litellm==1.103.10",
+    "litellm==1.111.0",
     "markdown-it-py>=4.0,<5",
     "mdit-py-plugins>=0.6.1,<0.7",
     "model2vec==0.8.2",

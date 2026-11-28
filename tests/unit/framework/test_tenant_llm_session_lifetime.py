@@ -206,6 +206,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
                 None,
                 "gemini/gemini-3.1-flash-image",
                 ["openai/gpt-5.4", "anthropic/claude-opus-4-6"],
+                None,
                 config,
             )
             for config in platform_configs
@@ -284,7 +285,7 @@ async def test_platform_availability_write_removes_omitted_unavailable_model() -
     agent_result = MagicMock()
     agent_result.all.return_value = []
     # No workspace default council model or default image model is removed by these writes.
-    agent_result.one.return_value = ([], None)
+    agent_result.one.return_value = ([], None, None)
     session.execute = AsyncMock(return_value=agent_result)
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
@@ -372,7 +373,7 @@ async def test_byo_availability_write_uses_byo_pricing_and_allows_removing_retai
     agent_result = MagicMock()
     agent_result.all.return_value = []
     # No workspace default council model or default image model is removed by these writes.
-    agent_result.one.return_value = ([], None)
+    agent_result.one.return_value = ([], None, None)
     session.execute = AsyncMock(return_value=agent_result)
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
@@ -665,7 +666,7 @@ async def test_delete_uses_locked_policy_state_and_aborts_invalid_byo_policy() -
     agent_result.all.return_value = []
     # No workspace default council model or default image model is removed by these writes.
     workspace_defaults_result = MagicMock()
-    workspace_defaults_result.one.return_value = ([], None)
+    workspace_defaults_result.one.return_value = ([], None, None)
     session.execute = AsyncMock(side_effect=[config_result, agent_result, workspace_defaults_result, remaining_result])
     session.commit = AsyncMock()
     database = SimpleNamespace(async_session_factory=MagicMock())

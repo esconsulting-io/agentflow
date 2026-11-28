@@ -15,13 +15,24 @@ from framework.llm.usage_helpers import model_cost_candidates
 # cosine distance unchanged.
 EMBEDDING_STORAGE_DIMENSION = 1536
 
+# Cohere v3 widths are fixed by the model; LiteLLM 1.111 omits this metadata.
+# https://docs.cohere.com/docs/cohere-embed
+_COHERE_V3_DIMENSIONS = {
+    "cohere/embed-english-v3.0": 1024,
+    "cohere/embed-multilingual-v3.0": 1024,
+    "cohere/embed-english-light-v3.0": 384,
+    "cohere/embed-multilingual-light-v3.0": 384,
+}
+
 
 class EmbeddingDimensionError(RuntimeError):
     """An embedding model or vector does not fit the fixed storage width."""
 
 
 def embedding_model_dimension(model: str) -> int | None:
-    """Return the model's native output vector size, or ``None`` when LiteLLM does not publish one."""
+    """Return a model's fixed or published native output width, or ``None`` when it is unknown."""
+    if model.lower() in _COHERE_V3_DIMENSIONS:
+        return _COHERE_V3_DIMENSIONS[model.lower()]
     metadata_models = [model]
     if model.startswith(("bedrock/", "bedrock/converse/")):
         with contextlib.suppress(BedrockBillingDimensionError):

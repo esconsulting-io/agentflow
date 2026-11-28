@@ -291,3 +291,33 @@ def test_provider_batch_estimate_refuses_uncounted_items(item_input_tokens):
 
     with pytest.raises(AuthorityUnavailable):
         estimate_provider_batch_reservation(_price_snapshot(), item_input_tokens=item_input_tokens, output_tokens=10)
+
+
+def test_decision_admission_reserves_each_question_and_rejects_missing_prices():
+    """A multi-question decision cannot enter the provider with a zero or single-head hold."""
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.billing.code_pricing import code_catalog_rate_card
+    from framework.billing.request_price_ceiling import price_request_reservation
+    from framework.budget.funder_authority import AuthorityUnavailable
+
+    model = "openrouter/typesafe/jev-1.14"
+    snapshot = snapshot_provider_rate_card(
+        rate_card=code_catalog_rate_card(model=model, provider="openrouter", operation="decision"),
+        model_name=model,
+        operation="decision",
+        request_dimensions={},
+        ceiling_usd=Decimal(0),
+        conservative=False,
+    )
+    questions = {"research": {"type": "noul"}, "urgency": {"type": "score"}}
+    hold = price_request_reservation(snapshot, context_window=262144, request_params={"questions": questions})
+    assert hold.ceiling_usd == Decimal("0.02202010")
+    assert hold.conservative is True
+    with pytest.raises(AuthorityUnavailable, match="captured input and output prices"):
+        price_request_reservation(
+            replace(snapshot, rates=tuple(rate for rate in snapshot.rates if rate.meter == "output_tokens")),
+            context_window=262144,
+            request_params={"questions": questions},
+        )
+    with pytest.raises(AuthorityUnavailable, match="bounded questions"):
+        price_request_reservation(snapshot, context_window=262144, request_params={"questions": {}})

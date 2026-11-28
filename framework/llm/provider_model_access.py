@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
-from framework.llm.model_registry import get_model_provider
+from framework.llm.model_registry import get_model_category, get_model_provider
 from framework.llm.provider_metadata_http import get_provider_metadata_client
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -54,7 +54,8 @@ _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES = 512
 PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS = 3.0
 
 ProviderCredentialMode = Literal["active", "platform", "byo"]
-_ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode]
+_CredentialScopeKey = tuple[str, str, str, ProviderCredentialMode]
+_ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode, bool]
 
 
 @dataclass(frozen=True)
@@ -208,6 +209,7 @@ async def _request_provider_model_ids(
     credential_mode: ProviderCredentialMode = "active",
     credentials: ResolvedLiteLLMCredentials | None = None,
     timeout_s: float = 10.0,
+    decision_models: bool = False,
 ) -> set[str]:
     list_url = _PROVIDER_LIST_URLS.get(provider)
     if list_url is None:
@@ -226,6 +228,10 @@ async def _request_provider_model_ids(
     params = credentials.params
     headers: dict[str, str] = {"Accept": "application/json"}
     request_url = list_url
+    if decision_models:
+        if provider != OPENROUTER_PROVIDER_ID:
+            raise ProviderCredentialValidationError("Native decision discovery requires OpenRouter")
+        request_url += "?endpoints=/api/alpha/decisions"
 
     api_key = params.get("api_key")
     if not isinstance(api_key, str) or not api_key.strip():
@@ -288,6 +294,7 @@ async def _fetch_provider_model_ids(
     credential_mode: ProviderCredentialMode = "active",
     credentials: ResolvedLiteLLMCredentials | None = None,
     timeout_s: float = 10.0,
+    decision_models: bool = False,
 ) -> set[str] | None:
     try:
         return await _request_provider_model_ids(
@@ -296,6 +303,7 @@ async def _fetch_provider_model_ids(
             credential_mode=credential_mode,
             credentials=credentials,
             timeout_s=timeout_s,
+            **({"decision_models": True} if decision_models else {}),
         )
     except ProviderCredentialValidationError as exc:
         # Only the provider-wide credential validator establishes rejection;
@@ -310,11 +318,19 @@ async def validate_candidate_provider_credentials(
     model_ids: list[str],
 ) -> None:
     """Validate candidate credentials through provider-owned, non-billable APIs."""
-    listed_models = await _request_provider_model_ids(
-        tenant_id="candidate",
-        provider=provider,
-        credentials=ResolvedLiteLLMCredentials(params={"api_key": api_key}),
+    inventories = {get_model_category(model) == "decision" for model in model_ids} if model_ids else {False}
+    lists = await asyncio.gather(
+        *(
+            _request_provider_model_ids(
+                tenant_id="candidate",
+                provider=provider,
+                credentials=ResolvedLiteLLMCredentials(params={"api_key": api_key}),
+                **({"decision_models": True} if native else {}),
+            )
+            for native in inventories
+        )
     )
+    listed_models = set().union(*lists)
     unavailable = next((model_id for model_id in model_ids if not _model_is_listed(model_id, listed_models)), None)
     if unavailable is not None:
         raise ProviderCredentialValidationError(
@@ -365,7 +381,7 @@ class _TargetModelEvidence:
     expires_at: float
 
 
-_target_model_access_cache: OrderedDict[tuple[_ProviderProbeKey, str], _TargetModelEvidence] = OrderedDict()
+_target_model_access_cache: OrderedDict[tuple[_CredentialScopeKey, str], _TargetModelEvidence] = OrderedDict()
 
 
 def remember_target_model_access(
@@ -467,6 +483,7 @@ async def _fetch_and_cache_provider_model_ids(
             tenant_id=tenant_id,
             provider=provider,
             credentials=credentials,
+            **({"decision_models": True} if key[4] else {}),
         )
     except Exception as exc:  # noqa: BLE001 - provider probing must remain advisory
         get_logger().warning(
@@ -545,6 +562,7 @@ async def _cached_provider_model_ids(
     provider: str,
     credential_mode: ProviderCredentialMode,
     provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
+    decision_models: bool = False,
 ) -> set[str] | None:
     if provider not in _PROVIDER_LIST_URLS:
         return None
@@ -563,7 +581,7 @@ async def _cached_provider_model_ids(
     if not isinstance(credential_version_id, str) or not credential_version_id.strip():
         return None
 
-    key = (tenant_id, provider, credential_version_id.strip(), credential_mode)
+    key = (tenant_id, provider, credential_version_id.strip(), credential_mode, decision_models)
     now = time.monotonic()
     entry = _read_provider_model_access_cache(key, now)
     if entry is not None:
@@ -602,6 +620,7 @@ async def _cached_only_provider_model_ids(
     provider: str,
     credential_mode: ProviderCredentialMode,
     provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
+    decision_models: bool = False,
 ) -> set[str] | None:
     """Read one provider's model list from cache without ever probing.
 
@@ -618,7 +637,7 @@ async def _cached_only_provider_model_ids(
     # the common case to zero I/O.
     scan_now = time.monotonic()
     if not any(
-        key[0] == tenant_id and key[1] == provider and scan_now < entry.fresh_until
+        key[0] == tenant_id and key[1] == provider and key[4] == decision_models and scan_now < entry.fresh_until
         for key, entry in _provider_model_access_cache.items()
     ):
         return None
@@ -636,7 +655,7 @@ async def _cached_only_provider_model_ids(
         return None
     now = time.monotonic()
     entry = _read_provider_model_access_cache(
-        (tenant_id, provider, credential_version_id.strip(), credential_mode), now
+        (tenant_id, provider, credential_version_id.strip(), credential_mode, decision_models), now
     )
     if entry is None or now >= entry.fresh_until:
         return None
@@ -672,11 +691,13 @@ async def resolve_provider_model_access(
     if not model_ids:
         return {}
 
-    providers = {_provider_name_for_model(model_id) for model_id in model_ids}
+    providers = {
+        (_provider_name_for_model(model_id), get_model_category(model_id) == "decision") for model_id in model_ids
+    }
     sorted_providers = sorted(providers)
     probe = _cached_only_provider_model_ids if cached_only else _cached_provider_model_ids
     probe_tasks = {
-        provider: asyncio.create_task(
+        (provider, native): asyncio.create_task(
             _cached_target_model_access(
                 tenant_id,
                 provider,
@@ -690,9 +711,10 @@ async def resolve_provider_model_access(
                 provider=provider,
                 credential_mode=credential_mode,
                 provider_snapshot=provider_snapshot,
+                **({"decision_models": True} if native else {}),
             )
         )
-        for provider in sorted_providers
+        for provider, native in sorted_providers
     }
     try:
         completed, pending = await asyncio.wait(probe_tasks.values(), timeout=deadline_s)
@@ -707,7 +729,7 @@ async def resolve_provider_model_access(
         await asyncio.gather(*pending, return_exceptions=True)
 
     targeted_access: dict[str, ProviderModelAccess] = {}
-    listed_by_provider: dict[str, set[str] | None] = {}
+    listed_by_provider: dict[tuple[str, bool], set[str] | None] = {}
     for provider, task in probe_tasks.items():
         if task not in completed or task.cancelled():
             listed_by_provider[provider] = None
@@ -724,7 +746,7 @@ async def resolve_provider_model_access(
         if model_id in targeted_access:
             continue
         provider = _provider_name_for_model(model_id)
-        provider_list = listed_by_provider.get(provider)
+        provider_list = listed_by_provider.get((provider, get_model_category(model_id) == "decision"))
         if provider_list is None:
             access[model_id] = ProviderModelAccess(accessible=None)
             continue
