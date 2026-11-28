@@ -996,6 +996,30 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
+        "M81-inline-document-parse",
+        "framework/utils/timeout_utils.py",
+        "loop.run_in_executor(_executor, functools.partial(func, *args, **kwargs)),",
+        "asyncio.sleep(0, result=func(*args, **kwargs)),",
+        "Synchronous document parsing blocks the request event loop instead of yielding to other requests.",
+        ("tests/component/knowledge/test_sync_parse_offload.py",),
+    ),
+    Mutation(
+        "M82-inline-attachment-tokenizer",
+        "framework/attachments/ingestion.py",
+        "return await asyncio.to_thread(litellm.token_counter, model=_TOKEN_COUNT_MODEL, text=text)",
+        "await asyncio.sleep(0)\n        return litellm.token_counter(model=_TOKEN_COUNT_MODEL, text=text)",
+        "Attachment token counting yields once, then blocks the request event loop before context admission.",
+        ("tests/component/knowledge/test_sync_parse_offload.py::test_count_attachment_tokens_runs_in_thread",),
+    ),
+    Mutation(
+        "M83-inline-powerpoint-parse",
+        "framework/knowledge/sources/pptx.py",
+        "return await await_cancellation_safe(asyncio.to_thread(read_sync))",
+        "return read_sync()",
+        "PowerPoint extraction blocks the request event loop inside its owned parsing task.",
+        ("tests/component/knowledge/test_sync_parse_offload.py::test_pptx_source_extracts_and_stays_off_loop",),
+    ),
+    Mutation(
         "M51-attachment-preview-row-bound",
         "framework/attachments/parsers.py",
         "                chunk, truncated_by_bytes = _read_bounded_preview_chunk(file_path)\n"

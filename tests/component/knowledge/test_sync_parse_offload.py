@@ -1,20 +1,13 @@
-"""Real-file tests proving PDF/Excel/PPTX parsing runs off the event loop.
+"""Real-file tests proving synchronous document parsing and token counting run off the event loop.
 
-PDF, Excel and PowerPoint parsing (PDFium, pandas, python-pptx) is synchronous,
-so it runs through ``run_with_timeout`` / ``asyncio.to_thread`` instead of
-blocking the request event loop on chat/KB upload paths.
-
-The tests use real PDF/Excel/PPTX documents. They check extracted content,
-parser work occurring in worker threads, and a 1ms heartbeat advancing while a
-deliberately slow parse is in flight. PDFium is not thread-safe, so concurrent
-PDF parses are also exercised end to end.
+Each gated parser call runs in a worker and blocks until the event loop releases it, so an inline call fails
+immediately and a successful parse proves the loop kept running while the parser worked.
 """
 
 import asyncio
 import builtins
 from collections.abc import Callable
 import threading
-import time
 
 import pytest
 from reportlab.pdfgen import canvas
@@ -75,7 +68,6 @@ def _make_pptx(path: str) -> None:
 
 
 def _record_import_threads(monkeypatch: pytest.MonkeyPatch, module_name: str) -> list[int]:
-    """Record thread ids for imports of ``module_name`` while preserving import behavior."""
     original_import: Callable = builtins.__import__
     seen_threads: list[int] = []
 
@@ -88,48 +80,41 @@ def _record_import_threads(monkeypatch: pytest.MonkeyPatch, module_name: str) ->
     return seen_threads
 
 
-def _slow_call(func: Callable, *, delay: float = 0.02) -> Callable:
-    """Wrap a synchronous parser dependency with a deterministic worker delay."""
+async def _parse_while_loop_releases_worker(monkeypatch, target, name, coro):
+    parse = getattr(target, name)
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    entered = asyncio.Event()
+    released = threading.Event()
 
-    def wrapped(*args, **kwargs):
-        time.sleep(delay)
-        return func(*args, **kwargs)
+    def gated_parse(*args, **kwargs):
+        assert threading.get_ident() != loop_thread, f"{name} blocked the event loop"
+        loop.call_soon_threadsafe(entered.set)
+        assert released.wait(30), f"The event loop did not release {name}"
+        return parse(*args, **kwargs)
 
-    return wrapped
+    async def release_from_loop():
+        await entered.wait()
+        released.set()
 
-
-async def _heartbeat_ticks_during(coro):
-    """Run ``coro`` while a 1ms heartbeat counts loop iterations.
-
-    Returns ``(result, ticks)``. If ``coro`` blocks the event loop the
-    heartbeat cannot advance and ``ticks`` stays at/near zero.
-    """
-    ticks = 0
-    stop = False
-
-    async def heartbeat():
-        nonlocal ticks
-        while not stop:
-            ticks += 1
-            await asyncio.sleep(0.001)
-
-    hb = asyncio.create_task(heartbeat())
+    monkeypatch.setattr(target, name, gated_parse)
+    release_task = asyncio.create_task(release_from_loop())
     try:
         result = await coro
+        assert released.is_set(), f"{name} did not run while the event loop could make progress"
+        return result
     finally:
-        stop = True
-        await hb
-    return result, ticks
+        released.set()
+        release_task.cancel()
+        await asyncio.gather(release_task, return_exceptions=True)
 
 
-def _record_pdf_open_threads(monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0) -> list[int]:
-    """Record the thread of every PDF open while preserving the real parser."""
+def _record_pdf_open_threads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     open_pdf = pdf_pages.open_pdf
     seen_threads: list[int] = []
 
     def tracking_open(source):
         seen_threads.append(threading.get_ident())
-        time.sleep(delay)
         return open_pdf(source)
 
     monkeypatch.setattr(pdf_pages, "open_pdf", tracking_open)
@@ -141,14 +126,15 @@ async def test_pdf_parser_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     pdf_path = tmp_path / "report.pdf"
     _make_pdf(str(pdf_path))
     main_thread = threading.get_ident()
-    open_threads = _record_pdf_open_threads(monkeypatch, delay=0.02)
+    open_threads = _record_pdf_open_threads(monkeypatch)
 
-    result, ticks = await _heartbeat_ticks_during(PDFParser().parse(str(pdf_path)))
+    result = await _parse_while_loop_releases_worker(
+        monkeypatch, pdf_pages, "open_pdf", PDFParser().parse(str(pdf_path))
+    )
 
     assert result["text"] == "sample text\n"
     assert result["structured"]["page_count"] == 1
     assert result["summary"] == "PDF with 1 page; page images available with view_file"
-    assert ticks > 0, "PDF parse blocked the event loop (no heartbeat ticks)"
 
     assert open_threads
     assert all(thread_id != main_thread for thread_id in open_threads)
@@ -209,17 +195,17 @@ async def test_excel_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
 
     xlsx_path = tmp_path / "data.xlsx"
     _make_xlsx(str(xlsx_path))
-    monkeypatch.setattr(pd, "read_excel", _slow_call(pd.read_excel))
 
     main_thread = threading.get_ident()
     import_threads = _record_import_threads(monkeypatch, "pandas")
 
-    (content, metadata), ticks = await _heartbeat_ticks_during(read_excel(str(xlsx_path)))
+    content, metadata = await _parse_while_loop_releases_worker(
+        monkeypatch, pd, "read_excel", read_excel(str(xlsx_path))
+    )
 
     assert "SHEET: Summary" in content
     assert "region" in content
     assert metadata["sheet_count"] == 1
-    assert ticks > 0, "Excel parse blocked the event loop (no heartbeat ticks)"
 
     assert import_threads
     assert all(thread_id != main_thread for thread_id in import_threads)
@@ -231,37 +217,29 @@ async def test_pptx_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
 
     pptx_path = tmp_path / "deck.pptx"
     _make_pptx(str(pptx_path))
-    monkeypatch.setattr(pptx, "Presentation", _slow_call(pptx.Presentation))
 
     main_thread = threading.get_ident()
     import_threads = _record_import_threads(monkeypatch, "pptx")
 
-    (content, metadata), ticks = await _heartbeat_ticks_during(read_powerpoint(str(pptx_path)))
+    content, metadata = await _parse_while_loop_releases_worker(
+        monkeypatch, pptx, "Presentation", read_powerpoint(str(pptx_path))
+    )
 
     assert "FY Outlook" in content
     assert "Revenue up double digits" in content
     assert metadata["slide_count"] == 1
-    assert ticks > 0, "PPTX parse blocked the event loop (no heartbeat ticks)"
 
     assert import_threads
     assert all(thread_id != main_thread for thread_id in import_threads)
 
 
 @pytest.mark.asyncio
-async def test_count_attachment_tokens_runs_in_thread(tmp_path, monkeypatch):
+async def test_count_attachment_tokens_runs_in_thread(monkeypatch):
     from framework.attachments import ingestion as attachment_ingestion
 
     text = "revenue " * 100
-    monkeypatch.setattr(
-        attachment_ingestion.litellm, "token_counter", _slow_call(attachment_ingestion.litellm.token_counter)
+    tokens = await _parse_while_loop_releases_worker(
+        monkeypatch, attachment_ingestion.litellm, "token_counter", count_attachment_tokens(text)
     )
 
-    async def _run():
-        start = time.monotonic()
-        tokens = await count_attachment_tokens(text)
-        return tokens, time.monotonic() - start
-
-    (tokens, _elapsed), ticks = await _heartbeat_ticks_during(_run())
-
     assert tokens > 0
-    assert ticks > 0, "Token counting blocked the event loop (no heartbeat ticks)"
