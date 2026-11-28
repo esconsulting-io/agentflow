@@ -1015,7 +1015,6 @@ class McpService:
                 )
             if (
                 current.auth_type == next_server.auth_type == "oauth"
-                and current.oauth_resource != next_server.oauth_resource
                 and current.oauth_resource_indicator != next_server.oauth_resource_indicator
             ):
                 await write_session.execute(

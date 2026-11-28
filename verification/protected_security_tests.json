@@ -61,6 +61,14 @@
     "test_query_rewrite_against_an_unreadable_conversation_is_not_found",
     "test_sources_route_follows_the_selected_scope_bindings"
   ],
+  "tests/integration/test_mcp_oauth_client_setup_reauth.py": [
+    "test_changing_issuer_or_client_id_rejects_a_kept_secret",
+    "test_client_setup_change_forces_reconnect_only_when_the_client_changes",
+    "test_connect_started_before_a_client_change_cannot_store_the_old_grant",
+    "test_endpoint_change_requires_reconnect_when_the_oauth_resource_changes",
+    "test_failed_client_change_leaves_server_credentials_and_flows_untouched",
+    "test_projection_for_a_grant_issued_before_the_client_change_cannot_activate"
+  ],
   "tests/integration/test_oauth_refresh_ownership.py": [
     "test_expired_refresh_lease_cannot_disable_a_successful_rotation",
     "test_owned_refresh_transaction_persists_only_terminal_rejection",

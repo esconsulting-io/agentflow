@@ -368,3 +368,18 @@ async def test_failed_client_change_leaves_server_credentials_and_flows_untouche
         assert await _flow_states(server.id) == FLOWS_UNCHANGED
     finally:
         await McpService.delete_server(server.id)
+
+
+@pytest.mark.parametrize("explicit_resource", [None, "https://resource.example.com/shared"])
+async def test_endpoint_change_requires_reconnect_when_the_oauth_resource_changes(explicit_resource):
+    server = await _create_oauth_server(pre_registered=True)
+    try:
+        if explicit_resource is not None:
+            server = await McpService.update_server(server.id, oauth_resource=explicit_resource)
+        await _seed_credentials_and_flows(server.id)
+        updated = await McpService.update_server(server.id, endpoint_url="https://replacement.example.com/mcp")
+        assert updated.endpoint_url == "https://replacement.example.com/mcp"
+        assert (updated.oauth_resource_indicator != server.oauth_resource_indicator) is (explicit_resource is None)
+        assert await _credential_statuses(server.id) == (RECONNECTED if explicit_resource is None else UNCHANGED)
+    finally:
+        await McpService.delete_server(server.id)

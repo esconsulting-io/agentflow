@@ -100,6 +100,19 @@ MUTATIONS: tuple[Mutation, ...] = (
         )
     ),
     Mutation(
+        "M105-oauth-resource-derived-from-endpoint",
+        "framework/mcp/service.py",
+        "                and current.oauth_resource_indicator != next_server.oauth_resource_indicator\n",
+        "                and current.oauth_resource != next_server.oauth_resource\n"
+        "                and current.oauth_resource_indicator != next_server.oauth_resource_indicator\n",
+        "Changing an endpoint leaves grants for the old derived OAuth resource active.",
+        (
+            "tests/integration/test_mcp_oauth_client_setup_reauth.py::"
+            "test_endpoint_change_requires_reconnect_when_the_oauth_resource_changes[None]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M71-refresh-completion-and-projection-commit-together",
         "framework/knowledge/refresh.py",
         "        written_changes = await _write_website_status(\n"
