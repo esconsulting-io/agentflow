@@ -27,7 +27,8 @@ def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
         agent_data = _build_agent_data(name, cls._agent_config)
         child_names.append(agent_data["name"])
 
-    assert {"DefaultSubAgent", "ResearchAgent", "SlackAgent"} <= set(child_names)
+    assert {"DefaultSubAgent", "ResearchAgent"} <= set(child_names)
+    assert "SlackAgent" not in child_names
 
 
 def test_agent_bootstrap_persists_response_defaults():

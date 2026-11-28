@@ -515,7 +515,6 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
             IntegrationAgentBinding(
                 agent_name="SlackAgent",
                 binding_type="sub_agent",
-                parent_agent_name="MainAgent",
             ),
         ),
         tool_bindings=(),

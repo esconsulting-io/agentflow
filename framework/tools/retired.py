@@ -39,6 +39,10 @@ _RETIRED_TOOL_MESSAGES = {
         "create_motion_html_canvas was retired. Author the motion canvas inline as a complete "
         "<motion_html_canvas> tag in your response; the server validates it when saving."
     ),
+    "SlackAgent": (
+        "SlackAgent is not a sub-agent of this agent. Do the Slack work directly with your Slack search, read and "
+        "send tools; if you have none, tell the user Slack is not connected for this agent."
+    ),
     "model_election": (
         "model_election was retired. Use model_council(question, judgment_type=['vote'], options=[...]) for a "
         "tallied vote; add ballot_type='multi_choice' to let each member select several options, and pass "

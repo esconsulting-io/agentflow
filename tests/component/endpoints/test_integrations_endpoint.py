@@ -451,7 +451,7 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch, _stub_native_i
         {
             "agent_name": "SlackAgent",
             "binding_type": "sub_agent",
-            "parent_agent_name": "MainAgent",
+            "parent_agent_name": None,
         }
     ]
     assert slack["tool_bindings"] == []
@@ -736,7 +736,7 @@ def test_get_slack_integration_returns_managed_oauth_metadata(monkeypatch):
         {
             "agent_name": "SlackAgent",
             "binding_type": "sub_agent",
-            "parent_agent_name": "MainAgent",
+            "parent_agent_name": None,
         }
     ]
 

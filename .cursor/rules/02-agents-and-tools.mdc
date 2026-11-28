@@ -21,7 +21,7 @@ Agent names here must match the `name` column in the `agents` database table.
 |---|---|---|
 | `agents/main_agent.py` | MainAgent | Central orchestrator |
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
-| `agents/slack_agent.py` | SlackAgent | Slack thread interpretation, response drafting, follow-up extraction |
+| `agents/slack_agent.py` | SlackAgent | Slack specialist with no bundled parent; custom agents may link it (MainAgent holds the Slack tools directly) |
 | `agents/model_council_agent.py` | ModelCouncilAgent | Model Council debater (tool-only invocation via the `model_council` tool) |
 | `agents/default_sub_agent.py` | DefaultSubAgent | General-purpose delegated worker (inherits parent tools) |
 

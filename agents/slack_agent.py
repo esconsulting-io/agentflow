@@ -1,4 +1,3 @@
-from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
@@ -37,7 +36,6 @@ static_block(
 @sub_agent(
     agent_id="67029aec-da5c-4895-8855-0bb6a725c503",
     name="SlackAgent",
-    parents=[MAIN_AGENT_NAME],
     description=(
         "Delegate Slack work: catch-ups on channels, DMs and threads; finding messages, people and requests "
         "addressed to the user; and posting, editing, deleting or reacting as the user. Handle a single Slack "

@@ -48,7 +48,7 @@ touching something outside this list, stop and request human approval.
 | `agents/main_agent.py` | MainAgent | Hub (routes to sub-agents) |
 | `agents/research_agent.py` | ResearchAgent | Sub-agent |
 | `agents/model_council_agent.py` | ModelCouncilAgent | Sub-agent |
-| `agents/slack_agent.py` | SlackAgent | Sub-agent |
+| `agents/slack_agent.py` | SlackAgent | Sub-agent (no bundled parent) |
 | `agents/artifact_author_agent.py` | ArtifactAuthorAgent | Sub-agent |
 | `agents/default_sub_agent.py` | DefaultSubAgent | Sub-agent (general-purpose fallback; inherits parent tools) |
 

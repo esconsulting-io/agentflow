@@ -142,7 +142,6 @@ def test_slack_manifest_is_managed_oauth_and_not_external_key_backed() -> None:
         {
             "agent_name": "SlackAgent",
             "binding_type": "sub_agent",
-            "parent_agent_name": "MainAgent",
         }
     ]
     assert manifest.tool_bindings == ()
