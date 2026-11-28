@@ -366,6 +366,8 @@ async def test_stale_session_factory_retries_when_replacement_is_evicted(monkeyp
 async def test_capacity_uses_lru_idle_entry_without_waiting_for_ttl() -> None:
     registry, created = _registry(max_instances=1)
     first = await registry.get_or_create("acme")
+    async with first.async_session_factory():
+        pass
 
     second = await registry.get_or_create("globex")
 
@@ -376,16 +378,15 @@ async def test_capacity_uses_lru_idle_entry_without_waiting_for_ttl() -> None:
 
 
 @pytest.mark.asyncio
-async def test_capacity_does_not_evict_tenant_with_pending_process_admission() -> None:
-    registry, _ = _registry(
-        settings=_settings(process_admission_limit=1, admission_timeout_seconds=1.0),
+async def test_capacity_waits_for_pinned_entries_then_evicts_one() -> None:
+    registry, created = _registry(
+        settings=_settings(process_admission_limit=1, admission_timeout_seconds=5.0),
         max_instances=2,
     )
     first = await registry.get_or_create("acme")
     waiting = await registry.get_or_create("globex")
     release = asyncio.Event()
     holder_entered = asyncio.Event()
-    waiter_entered = asyncio.Event()
 
     async def hold_process_slot() -> None:
         async with first.async_session_factory():
@@ -394,7 +395,7 @@ async def test_capacity_does_not_evict_tenant_with_pending_process_admission() -
 
     async def wait_for_process_slot() -> None:
         async with waiting.async_session_factory():
-            waiter_entered.set()
+            pass
 
     holder = asyncio.create_task(hold_process_slot())
     await holder_entered.wait()
@@ -402,16 +403,50 @@ async def test_capacity_does_not_evict_tenant_with_pending_process_admission() -
     while registry._entries["globex"].pending_leases == 0:
         await asyncio.sleep(0)
 
-    registry._entries["globex"].last_used_at = 0
-    with pytest.raises(RuntimeError, match="cache is at capacity"):
-        await registry.get_or_create("initech")
+    creator = asyncio.create_task(registry.get_or_create("initech"))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not creator.done()
+    assert first.close_calls == 0
     assert waiting.close_calls == 0
-    assert registry.instances["globex"] is waiting
 
     release.set()
     await holder
-    await waiter_entered.wait()
     await waiter
+    third = await creator
+
+    assert third is created[2]
+    assert first.close_calls + waiting.close_calls == 1
+    assert set(registry.instances) in ({"acme", "initech"}, {"globex", "initech"})
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_capacity_saturation_fails_with_retryable_instance_busy_within_timeout() -> None:
+    registry, _ = _registry(settings=_settings(admission_timeout_seconds=0.02), max_instances=1)
+    database = await registry.get_or_create("acme")
+    release = asyncio.Event()
+    holder_entered = asyncio.Event()
+
+    async def hold_lease() -> None:
+        async with database.async_session_factory():
+            holder_entered.set()
+            await release.wait()
+
+    holder = asyncio.create_task(hold_lease())
+    await holder_entered.wait()
+    started = time.monotonic()
+    with pytest.raises(DatabaseBusyError) as caught:
+        await registry.get_or_create("globex")
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.2
+    assert caught.value.scope == "instance"
+    assert caught.value.retry_after_seconds == 3
+    assert database.close_calls == 0
+    assert list(registry.instances) == ["acme"]
+    release.set()
+    await holder
     await registry.shutdown()
 
 
