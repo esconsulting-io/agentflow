@@ -126,6 +126,9 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
         metadata = body["search_metadata"]
         assert metadata["fusion_method"] == "reciprocal_rank_fusion"
         assert metadata["truncated"] is False
+        assert {timing["kb_name"] for timing in metadata["kb_timings"]} == set(contents)
+        assert all(timing["duration_ms"] is None for timing in metadata["kb_timings"])
+        assert all(timing["result_count"] == 1 for timing in metadata["kb_timings"])
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         async with get_async_session() as session:

@@ -242,7 +242,7 @@ async def test_live_reranker_preserves_candidates_for_semantic_mmr(processing_te
     await _seed_documents(
         database,
         [f"semantic candidate {index}" for index in range(15)],
-        [query_embedding for _index in range(15)],
+        [[1.0, index / 15.0, *([0.0] * (_EMBEDDING_DIM - 2))] for index in range(15)],
     )
     kb = make_knowledge_base(
         name="live-reranker-mmr",
@@ -260,12 +260,47 @@ async def test_live_reranker_preserves_candidates_for_semantic_mmr(processing_te
     results = await _search(
         kb,
         "semantic candidate",
-        params=SearchParams(top_k=5, search_type="semantic", rerank=True, similarity_threshold=0.0),
+        params=SearchParams(top_k=5, search_type="semantic", rerank=True, similarity_threshold=0.0, mmr_lambda=1.0),
     )
 
     assert len(reranker.seen_documents) == 15
     assert reranker.requested_top_n == 15
-    assert len(results) == 5
+    assert [document.content for document in results] == [f"semantic candidate {index}" for index in range(14, 9, -1)]
+
+
+@pytest.mark.asyncio
+async def test_live_mixed_model_mmr_keeps_fused_relevance_instead_of_comparing_cosines(processing_tenant) -> None:
+    """Default semantic MMR must not replace model-independent fusion relevance with inflated model scores."""
+    database_a = await _fresh_database(processing_tenant)
+    database_b = await _fresh_database(processing_tenant)
+    await _seed_documents(
+        database_a,
+        ["Answer from model A"],
+        [[0.5, 3**0.5 / 2, *([0.0] * (_EMBEDDING_DIM - 2))]],
+    )
+    await _seed_documents(
+        database_b,
+        ["First candidate from model B", "Second candidate from model B"],
+        [[0.8, sign * 0.6, *([0.0] * (_EMBEDDING_DIM - 2))] for sign in (1, -1)],
+    )
+    knowledge_bases = [
+        _kb_over(database_a, "space-a", embedding_model="test/model-a"),
+        _kb_over(database_b, "space-b", embedding_model="test/model-b"),
+    ]
+    for kb in knowledge_bases:
+        kb._embedder = _DeterministicEmbedder([1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))])
+    params = SearchParams(query="answer", top_k=2, search_type="semantic")
+    ranked = await search_knowledge_bases(knowledge_bases, replace(params, enable_mmr=False), limit=2)
+    selected = await search_knowledge_bases(knowledge_bases, params, limit=2)
+
+    assert {document.content for document in ranked.documents} == {
+        "Answer from model A",
+        "First candidate from model B",
+    }
+    assert [document.id for document in selected.documents] == [document.id for document in ranked.documents]
+    for selected_doc, ranked_doc in zip(selected.documents, ranked.documents, strict=True):
+        assert selected_doc.metadata["semantic_score"] == ranked_doc.metadata["semantic_score"]
+        assert selected_doc.metadata["rrf_score"] == ranked_doc.metadata["rrf_score"]
 
 
 @pytest.mark.asyncio
@@ -574,28 +609,64 @@ async def test_live_neighbors_attach_only_to_final_winners(processing_tenant, mo
 
 
 @pytest.mark.asyncio
-async def test_live_multi_kb_neighbors_attach_only_to_fused_winners(processing_tenant) -> None:
+@pytest.mark.parametrize("stored_neighbors", [False, True])
+@pytest.mark.parametrize("rerank", [False, True])
+async def test_live_multi_kb_neighbors_attach_only_to_fused_winners(
+    processing_tenant, monkeypatch: pytest.MonkeyPatch, stored_neighbors: bool, rerank: bool
+) -> None:
+    """Expansion keeps interleaved winners in final order, including a rerank that reverses their scores."""
     database_a = await _fresh_database(processing_tenant)
     database_b = await _fresh_database(processing_tenant)
-    await _seed_windowed_documents(database_a, {"doc-a": 3})
-    await _seed_windowed_documents(database_b, {"doc-d": 4, "doc-e": 3, "doc-f": 2, "doc-g": 1})
+    strengths = {"doc-a": 4, "doc-b": 3, "doc-c": 2, "doc-d": 1}
+    for database, names in ((database_a, ("doc-a", "doc-c")), (database_b, ("doc-b", "doc-d"))):
+        if stored_neighbors:
+            await _seed_windowed_documents(database, {name: strengths[name] for name in names})
+        else:
+            for name in names:
+                await _seed_document(
+                    database, document_id=name, contents=[" ".join(["target"] * strengths[name]) + f" answer in {name}"]
+                )
+    settings = {"reranker_model": "test/deterministic-reranker"} if rerank else {}
+    knowledge_bases = [_kb_over(database_a, "fused-a", **settings), _kb_over(database_b, "fused-b", **settings)]
+    if rerank:
+        for kb in knowledge_bases:
+            kb._reranker = _ReverseReranker()
 
-    response = await search_multiple_kbs(
-        knowledge_bases=[_kb_over(database_a, "fused-a"), _kb_over(database_b, "fused-b")],
-        params=SearchParams(
-            query="target", top_k=4, search_type="keyword", enable_mmr=False, neighboring_chunks_count=1
-        ),
-        limit=4,
+    params = SearchParams(query="target", top_k=3, search_type="keyword", rerank=rerank, enable_mmr=False)
+    ranked = await search_multiple_kbs(knowledge_bases=knowledge_bases, params=params, limit=3)
+    winners = ["doc-d", "doc-c", "doc-b"] if rerank else ["doc-a", "doc-b", "doc-c"]
+    assert [result["chunk"]["content"] for result in ranked["results"]] == [
+        " ".join(["target"] * strengths[name]) + f" answer in {name}" for name in winners
+    ]
+    scores = [result["score"] for result in ranked["results"]]
+    assert scores == sorted(scores, reverse=not rerank)
+
+    fetch = pgvector_db.fetch_neighbor_chunks_across_kbs
+    fetched_windows = []
+
+    async def counted_fetch(requests):
+        fetched_windows.append(requests)
+        return await fetch(requests)
+
+    monkeypatch.setattr(pgvector_db, "fetch_neighbor_chunks_across_kbs", counted_fetch)
+    expanded = await search_multiple_kbs(
+        knowledge_bases=knowledge_bases, params=replace(params, neighboring_chunks_count=1), limit=3
     )
 
-    # One ranking across both KBs: doc-d, doc-a and doc-e, then doc-f fill the limit and doc-g is cut.
-    # Neighbors that entered ranking as hits would take doc-e's and doc-f's places.
-    chunks = [result["chunk"] for result in response["results"]]
-    primaries = {chunk["content"] for chunk in chunks if not chunk["metadata"].get("is_context_chunk")}
+    assert len(fetched_windows) == 1
+    assert len(fetched_windows[0]) == 3
+    chunks = [result["chunk"] for result in expanded["results"]]
+    primaries = [result for result in expanded["results"] if not result["chunk"]["metadata"].get("is_context_chunk")]
+    assert [result["chunk"]["id"] for result in primaries] == [result["chunk"]["id"] for result in ranked["results"]]
+    for primary, original in zip(primaries, ranked["results"], strict=True):
+        assert primary["score"] == original["score"]
+        for field in ("id", "content", "kb_id", "document_id", "source", "citation_id", "rrf_score"):
+            assert primary["chunk"][field] == original["chunk"][field]
     neighbors = {chunk["content"] for chunk in chunks if chunk["metadata"].get("is_context_chunk")}
-    winners = {"doc-a": 3, "doc-d": 4, "doc-e": 3, "doc-f": 2}
-    assert primaries == {" ".join(["target"] * strength) + f" answer in {name}" for name, strength in winners.items()}
-    assert neighbors == {f"{edge} of {name}" for name in winners for edge in ("opening", "closing")}
+    expected_neighbors = (
+        {f"{edge} of {name}" for name in winners for edge in ("opening", "closing")} if stored_neighbors else set()
+    )
+    assert neighbors == expected_neighbors
 
 
 @pytest.mark.asyncio

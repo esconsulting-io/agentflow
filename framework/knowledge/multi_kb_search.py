@@ -202,6 +202,10 @@ async def search_knowledge_bases(
     different embedding models are ranked in separate semantic lists and merged by rank. A document's ``score`` is
     the raw list score when a single list was ranked and the RRF score otherwise, and ``rrf_score`` is always its
     fused score; a reranker's score is ``rerank_score``. The documents are in final order.
+
+    MMR relevance is the rank percentile of the fused/reranked candidate order, on (0, 1], rather than raw cosine
+    gaps. Its tradeoff therefore depends on candidate count, including within one embedding space; lambda=1
+    preserves the order of candidates with stored vectors. Redundancy is measured only within one model space.
     """
     if not knowledge_bases:
         return KnowledgeSearch(documents=[], searched=[], errors=[], truncated=False, list_depth=0)
@@ -318,8 +322,9 @@ async def search_knowledge_bases(
                     keep_all=use_mmr,
                 )
             if use_mmr and candidates:
+                candidate_count = len(candidates)
                 candidates = maximal_marginal_relevance(
-                    [(doc, float(doc.metadata["semantic_score"])) for doc in candidates],
+                    [(doc, (candidate_count - rank) / candidate_count) for rank, doc in enumerate(candidates)],
                     await fetch_chunk_embeddings([doc.id for doc in candidates]),
                     {doc.id: kb_by_id[doc.metadata["kb_id"]].embedding_model for doc in candidates},
                     lambda_param=params.mmr_lambda,
@@ -495,7 +500,8 @@ async def _expand_final_documents(
             doc.metadata.setdefault("kb_id", kb_id)
             doc.metadata.setdefault("kb_name", kb.name)
         expanded_documents.extend(expanded)
-    return expanded_documents
+    winner_ids = {doc.id for doc in documents}
+    return documents + [doc for doc in expanded_documents if doc.id not in winner_ids]
 
 
 def _format_search_results(
@@ -604,7 +610,6 @@ def _format_search_results(
             }
         )
 
-    # Deterministic sort: score desc, chunk id asc
     return formatted
 
 

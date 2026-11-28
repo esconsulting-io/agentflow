@@ -30,6 +30,9 @@ def test_single_and_multi_search_openapi_use_the_strict_response_model() -> None
         "semantic_branch",
         "none",
     ]
+    timing_schema = components["KnowledgeBaseSearchTimingResponse"]
+    assert timing_schema["properties"]["duration_ms"]["anyOf"] == [{"type": "number"}, {"type": "null"}]
+    assert "duration_ms" not in timing_schema["required"]
 
 
 def test_search_response_model_validates_single_and_multi_shapes() -> None:

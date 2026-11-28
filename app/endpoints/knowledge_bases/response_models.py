@@ -30,6 +30,7 @@ class KnowledgeBaseSearchTimingResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kb_name: str
+    duration_ms: float | None = Field(default=None, description="Per-KB duration is not measured by the shared query.")
     result_count: int
 
 
