@@ -51,6 +51,7 @@ import itertools
 import json
 import math
 import os
+import random
 import re
 import time
 from types import MappingProxyType, SimpleNamespace
@@ -196,7 +197,7 @@ from framework.llm.reasoning import (
     resolve_reasoning,
 )
 from framework.llm.response_formats import to_responses_text_format
-from framework.llm.retry_manager import RetryManager
+from framework.llm.retry_manager import provider_retry_after_seconds
 from framework.llm.service_tier import service_tier_for_model
 from framework.llm.usage_helpers import (
     embedding_input_pricing,
@@ -215,7 +216,6 @@ from framework.models.enums import (
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
-    RetryStrategy,
 )
 from framework.models.executable import ExecutionContext
 from framework.observability.llmobs import (
@@ -1546,8 +1546,8 @@ class _StreamSlotHandle:
         self.slot_stream: _LLMSlotStream | None = None
 
 
-# Idempotent transient provider failures that the single interactive-path
-# RetryManager layer retries. Deliberately the *explicit* leaf classes, NOT
+# Idempotent transient provider failures that ``_open_stream_with_retry``, the
+# single interactive-path retry owner, retries. Deliberately the *explicit* leaf classes, NOT
 # the broad ``litellm.APIError`` base: ``ContextWindowExceededError`` (a
 # ``BadRequestError``), ``AuthenticationError`` and other ``BadRequestError``
 # subclasses are *also* ``APIError`` subclasses in litellm 1.84.0, and those
@@ -5489,81 +5489,84 @@ class LiteLLMService:
                 self._llm_semaphore.release()
             raise
 
-    @staticmethod
-    def _interactive_open_retry_config() -> dict[str, Any]:
-        """Single jittered RetryManager config for the interactive stream open.
-
-        litellm's *internal* retries are disabled (``num_retries=0``) on the
-        interactive streaming path; this is the *one* layer that retries it.
-        Reusing ``RetryManager``'s ``EXPONENTIAL`` strategy gets the jittered
-        ``wait_random_exponential`` the codebase already standardised on
-        (``retry_manager.py`` docstring) — concurrent callers that all hit a
-        provider 429 back off on de-correlated schedules instead of colliding
-        on the same retry tick. ``max_total_retry_time`` bounds the *whole*
-        sequence (all opens + backoffs) via ``stop_after_delay`` so jittered
-        retries cannot exceed the agent's total turn budget.
-        """
-        return RetryManager.configure_retry(
-            strategy=RetryStrategy.EXPONENTIAL,
-            max_retries=max(LLM_STREAM_RETRY_MAX_ATTEMPTS - 1, 0),
-            retry_delay=LLM_STREAM_RETRY_BASE_DELAY,
-            backoff_factor=LLM_STREAM_RETRY_BACKOFF_FACTOR,
-            retry_on_exceptions=list(LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS),
-            max_retry_time=LLM_STREAM_RETRY_MAX_DELAY,
-            max_total_retry_time=LLM_STREAM_RETRY_MAX_TOTAL,
-        )
-
     async def _open_stream_with_retry(
         self,
         open_fn: Callable[[], Awaitable[Any]],
         *,
         response_metadata: dict[str, Any] | None = None,
     ) -> Any:
-        """Retry the streaming-open seam through the single jittered layer.
+        """Open a provider stream, retrying idempotent transient open failures.
 
-        ``open_fn`` must perform exactly one open attempt: acquire a slot via
-        ``_llm_stream_slot``, open the provider stream, wrap it, and ``return``
-        the managed stream. This wrapper retries *only* the open — never a
-        partially consumed stream:
+        This is the only retry owner for interactive model calls: litellm's own
+        retries are disabled (``num_retries=0``) and the agent turn loop does not
+        reopen a failed stream. ``open_fn`` performs exactly one open attempt:
+        it acquires a slot via ``_llm_stream_slot``, opens the provider stream,
+        wraps it, and returns the managed stream. Only the open is retried, never
+        a partially consumed stream.
 
-        - On success ``open_fn`` returns inside its own ``_llm_stream_slot``
-          ``async with``; the slot is owned by the returned stream and no
-          retry runs.
-        - On a transient open failure the exception propagates *out of*
-          ``open_fn``, which means ``_llm_stream_slot``'s ``finally`` has
-          already released that attempt's slot. Only then does the tenacity
-          layer sleep (jittered backoff) and re-invoke ``open_fn``, which
-          acquires a *fresh* slot. The slot is therefore never held across a
-          backoff sleep, and the global pool is not pinned while waiting.
-        - Non-transient errors (ContextWindowExceeded / Auth / budget) are not
-          in the retry set, so they propagate immediately with their typed
-          identity intact (preserving the #42 public-contract exceptions).
+        - A failed attempt has already released its slot when its exception
+          leaves ``open_fn``, so the slot is never held across a backoff sleep.
+        - The wait before the next attempt is the provider's ``Retry-After``
+          when it sent one, otherwise a jittered exponential backoff drawn
+          uniformly between ``LLM_STREAM_RETRY_BASE_DELAY`` and
+          ``base x LLM_STREAM_RETRY_BACKOFF_FACTOR ** (attempt + 1)``, capped at
+          ``LLM_STREAM_RETRY_MAX_DELAY``.
+        - Retrying stops after ``LLM_STREAM_RETRY_MAX_ATTEMPTS`` opens, or as
+          soon as the next wait would end past ``LLM_STREAM_RETRY_MAX_TOTAL``
+          seconds from the first open. A rate limit whose ``Retry-After`` cannot
+          fit in that budget therefore fails on its first attempt.
+        - The final transient failure is logged once at WARN without the
+          provider's message text, then re-raised with its typed identity.
+          Non-transient errors (context window, auth, budget) propagate
+          immediately without retry.
         """
         attempts = 0
-        attempt_elapsed = 0.0
-        total_started = time.perf_counter()
-
-        async def _instrumented_open() -> Any:
-            nonlocal attempts, attempt_elapsed
-            attempts += 1
-            attempt_started = time.perf_counter()
-            try:
-                return await open_fn()
-            finally:
-                attempt_elapsed += max(0.0, time.perf_counter() - attempt_started)
-
+        backoff_seconds = 0.0
+        started = time.perf_counter()
         try:
-            return await RetryManager.execute_with_retry(
-                _instrumented_open,
-                self._interactive_open_retry_config(),
-            )
+            while True:
+                attempts += 1
+                try:
+                    return await open_fn()
+                except LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS as exc:
+                    retry_after_seconds = provider_retry_after_seconds(exc)
+                    wait_seconds = (
+                        retry_after_seconds
+                        if retry_after_seconds is not None
+                        else random.uniform(  # noqa: S311 — backoff jitter, not security
+                            LLM_STREAM_RETRY_BASE_DELAY,
+                            min(
+                                LLM_STREAM_RETRY_MAX_DELAY,
+                                LLM_STREAM_RETRY_BASE_DELAY * LLM_STREAM_RETRY_BACKOFF_FACTOR ** (attempts + 1),
+                            ),
+                        )
+                    )
+                    elapsed_seconds = time.perf_counter() - started
+                    attempts_exhausted = attempts >= LLM_STREAM_RETRY_MAX_ATTEMPTS
+                    if attempts_exhausted or elapsed_seconds + wait_seconds > LLM_STREAM_RETRY_MAX_TOTAL:
+                        logger.warning(
+                            f"LLM stream open failed after {attempts} attempt(s) with {type(exc).__name__}",
+                            event="llm.stream_open_retry_exhausted",
+                            data={
+                                "error_type": type(exc).__name__,
+                                "status_code": getattr(exc, "status_code", None),
+                                "provider": getattr(exc, "llm_provider", None),
+                                "model": getattr(exc, "model", None),
+                                "attempts": attempts,
+                                "elapsed_ms": int(elapsed_seconds * 1000),
+                                "retry_after_seconds": retry_after_seconds,
+                                "stop_reason": "max_attempts" if attempts_exhausted else "retry_budget",
+                            },
+                        )
+                        raise
+                    await asyncio.sleep(wait_seconds)
+                    backoff_seconds += wait_seconds
         finally:
-            total_elapsed = max(0.0, time.perf_counter() - total_started)
             _set_diagnostic_fields(
                 response_metadata,
                 _PREPARE_MODEL_STREAM_DIAGNOSTIC,
                 retry_attempt_count=attempts,
-                retry_backoff_ms=int(max(0.0, total_elapsed - attempt_elapsed) * 1000),
+                retry_backoff_ms=int(backoff_seconds * 1000),
             )
 
     async def _extract_stream_usage_tokens(

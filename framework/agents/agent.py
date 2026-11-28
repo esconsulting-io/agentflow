@@ -131,13 +131,11 @@ from framework.knowledge.scope_policy import runtime_principal_can_read_knowledg
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
-    LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS,
     DiagnosticPhaseChannel,
     InvalidPreviousResponseIdError,
     LiteLLMService,
     LLMProtocolError,
     ResponsesPreOutputEOFError,
-    StreamIdleTimeout,
     _chunk_has_model_payload,
     fold_thinking_delta,
     split_gemini_thought_signature,
@@ -272,18 +270,6 @@ _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
 _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
-_TURN_STREAM_MAX_RETRIES = 2
-_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
-    *LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS,
-    StreamIdleTimeout,
-    ResponsesPreOutputEOFError,
-)
-_NON_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
-    litellm.exceptions.AuthenticationError,
-    litellm.exceptions.BadRequestError,
-    litellm.exceptions.BudgetExceededError,
-    litellm.exceptions.PermissionDeniedError,
-)
 _TURN_BUDGET_WARNING_CONTENT = (
     f"Budget note: at most {TURN_BUDGET_WARNING_REMAINING_TURNS} tool-calling turns remain for this request. "
     "Prioritize completing the core of the request; batch any remaining independent "
@@ -4102,8 +4088,6 @@ class Agent(PromptMixin, Executable):
                         {
                             **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
                             "empty_response_retries": run_state.turn_state.empty_response_retries,
-                            "turn_stream_retries": run_state.turn_state.turn_stream_retries,
-                            "total_turn_stream_retries": run_state.turn_state.total_turn_stream_retries,
                         },
                     )
                     context.finalize_execution_metrics = functools.partial(
@@ -5513,7 +5497,6 @@ class Agent(PromptMixin, Executable):
         has_private_final_candidate = has_response_format or bool(response_guardrails)
         will_gate_response = bool(response_guardrails)
         buffered_events: list[Event] = []
-        streamed_visible_content_to_client = False
         attempt_start_assistant_part_id = context.assistant_message_state_part_id
 
         turn_result: ChatTurnResult | None = None
@@ -5563,8 +5546,6 @@ class Agent(PromptMixin, Executable):
                                 elif will_gate_response:
                                     buffered_events.append(event)
                                 else:
-                                    if _is_client_visible_content_delta(event):
-                                        streamed_visible_content_to_client = True
                                     yield event, None
                             if result is not None:
                                 turn_result = result
@@ -5573,57 +5554,10 @@ class Agent(PromptMixin, Executable):
                         context=context,
                         warning_message=turn_budget_warning_message,
                     )
-            except _RETRYABLE_TURN_STREAM_EXCEPTIONS as exc:
-                if (
-                    isinstance(exc, ResponsesPreOutputEOFError)
-                    and context.cancellation_token is not None
-                    and context.cancellation_token.is_set()
-                ):
+            except ResponsesPreOutputEOFError as exc:
+                if context.cancellation_token is not None and context.cancellation_token.is_set():
                     raise OperationCancelled(context.call_id) from exc
-                if isinstance(exc, ResponsesPreOutputEOFError) and exc.__cause__ is not None:
-                    # Accounting finalization can re-raise the stream error from its own failure.
-                    raise
-                if isinstance(exc, _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS):
-                    raise
-                if streamed_visible_content_to_client or ts.turn_stream_retries >= _TURN_STREAM_MAX_RETRIES:
-                    raise
-                ts.turn_stream_retries += 1
-                ts.total_turn_stream_retries += 1
-                logger.warning(
-                    f"LLM stream failed before visible content on turn {ts.turn}, "
-                    f"retrying (attempt {ts.turn_stream_retries})",
-                    event="agent.turn_stream_retry",
-                    data={
-                        "agent": self.name,
-                        "attempt": ts.turn_stream_retries,
-                        "error_type": type(exc).__name__,
-                        "turn": ts.turn,
-                    },
-                )
-                await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
-
-                # ``ts.turn`` was incremented before the LLM call. A retried
-                # stream made no client-visible progress, so reuse the same
-                # budget slot on the next loop iteration.
-                ts.refund_unproductive_turn()
-                await self._checkpoint_native_turn_budget(context, run_state)
-                backoff_seconds = 0.5 * ts.turn_stream_retries
-                async for retry_event in self._emit_turn_retry_backoff(
-                    context=context,
-                    phase_name="stream_failure_retry",
-                    phase_label="Retry failed model stream",
-                    status_content={
-                        "status": "retrying_stream_failure",
-                        "stream_failure_attempt": ts.turn_stream_retries,
-                        "error_type": type(exc).__name__,
-                    },
-                    attempt=ts.turn_stream_retries,
-                    backoff_seconds=backoff_seconds,
-                    error_type=type(exc).__name__,
-                ):
-                    yield retry_event, None
-                yield None, TurnOutcome.CONTINUE
-                return
+                raise
             except ArtifactPresentationContractError as exc:
                 # The model presented an artifact the run cannot resolve. Like a
                 # rejected final candidate, the reply is discarded and the model
@@ -5675,7 +5609,6 @@ class Agent(PromptMixin, Executable):
         # accumulates across a healthy long run and kills it on the ~3rd blip.
         if turn_result.tool_calls or turn_result.content:
             ts.empty_response_retries = 0
-            ts.turn_stream_retries = 0
 
         if ts.response_guardrail_attempts and turn_result.tool_calls:
             await run_state.response_chain.record({})

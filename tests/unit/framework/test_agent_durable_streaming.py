@@ -2320,27 +2320,30 @@ async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch)
             pass
 
 
-@pytest.mark.parametrize("version", [1, 2, 3])
-def test_released_turn_checkpoints_resume_without_the_retired_artifact_repair_flag(version):
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
+def test_released_turn_checkpoints_resume_without_retired_fields(version):
     previous = _run_state_for_finish_reason()
     previous.turn_state.turn = 1
     previous.turn_state.generation_repair_attempts = 1
     current = previous.capture_turn_budget_checkpoint()
-    released = {
-        **current,
-        "version": version,
-        "effective_reflection": False,
-        "reflection_attempts": 0,
-        "reflection_extensions_granted": 0,
-        "reflection_extension_limit": 3,
-    }
+    released = {**current, "version": version, "turn_stream_retries": 1, "total_turn_stream_retries": 2}
+    if version < 4:
+        released.update(
+            {
+                "effective_reflection": False,
+                "reflection_attempts": 0,
+                "reflection_extensions_granted": 0,
+                "reflection_extension_limit": 3,
+            }
+        )
     if version == 2:
         released["generated_artifact_repair_pending"] = True
     resumed = _run_state_for_finish_reason()
     resumed.restore_turn_budget_checkpoint(released)
-    assert current["version"] == 4
+    assert current["version"] == 5
     assert "generated_artifact_repair_pending" not in current
     assert "effective_reflection" not in current
+    assert "turn_stream_retries" not in current
     assert resumed.capture_turn_budget_checkpoint() == current
 
 
@@ -2351,6 +2354,8 @@ def test_a_released_checkpoint_keeps_the_reflection_turns_it_was_granted():
     released = {
         **current,
         "version": 3,
+        "turn_stream_retries": 0,
+        "total_turn_stream_retries": 0,
         "effective_reflection": True,
         "reflection_attempts": 1,
         "reflection_extensions_granted": 1,

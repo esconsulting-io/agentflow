@@ -3,9 +3,10 @@ Framework-wide retry management for consistent retry behavior across components.
 
 ``RetryManager`` centralizes tenacity configuration, execution, and retryable
 error checks for callers that own their retry boundary. Current integration
-points include ``Tool.run`` per-tool retry config, interactive LLM stream-open
-retry in ``LiteLLMService``, MCP runtime tool calls, and knowledge enrichment
-processing. Conversation tool orchestration delegates retries to the tool being
+points include ``Tool.run`` per-tool retry config, MCP runtime tool calls, and
+knowledge enrichment processing. ``provider_retry_after_seconds`` reads the wait a
+provider asked for; the interactive LLM stream-open retry in ``LiteLLMService``
+and the chat error classifier use it. Conversation tool orchestration delegates retries to the tool being
 run rather than retrying in ``ToolExecutor``.
 
 Usage:
@@ -25,6 +26,8 @@ Usage:
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, TypeVar
 
 import httpx
@@ -43,7 +46,6 @@ from tenacity import (
     retry as tenacity_retry,
     retry_if_exception,
     stop_after_attempt,
-    stop_after_delay,
     wait_fixed,
     wait_random_exponential,
 )
@@ -53,6 +55,42 @@ from framework.models.enums import RetryStrategy
 
 # Type variable for generic return type
 T = TypeVar("T")
+
+
+def provider_retry_after_seconds(exc: BaseException) -> float | None:
+    """Return the wait in seconds a provider asked for on a failed request, or ``None``.
+
+    Reads the provider response's ``retry-after-ms`` header, then ``Retry-After``
+    in delta-seconds or HTTP-date form. litellm keeps the provider headers on the
+    error's ``response`` for chat completions and on ``litellm_response_headers``
+    for the Responses API. A header the provider sent in neither form carries no
+    usable wait and is treated as absent.
+    """
+    response_headers = getattr(getattr(exc, "response", None), "headers", None)
+    raw_headers = response_headers if response_headers else getattr(exc, "litellm_response_headers", None)
+    if not raw_headers:
+        return None
+    headers = httpx.Headers(raw_headers)
+    retry_after_ms = headers.get("retry-after-ms")
+    if retry_after_ms is not None:
+        try:
+            return max(0.0, float(retry_after_ms) / 1000)
+        except ValueError:
+            pass
+    retry_after = headers.get("retry-after")
+    if retry_after is None:
+        return None
+    try:
+        return max(0.0, float(retry_after))
+    except ValueError:
+        pass
+    try:
+        retry_at = parsedate_to_datetime(retry_after)
+    except (TypeError, ValueError):
+        return None
+    if retry_at.tzinfo is None:
+        return None
+    return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
 
 
 def _retry_if_retryable_exception_type(exception_types: tuple[type[Exception], ...]):
@@ -78,7 +116,6 @@ class RetryManager:
         backoff_factor: float = 2.0,
         retry_on_exceptions: list[type[Exception]] | None = None,
         max_retry_time: float | None = None,
-        max_total_retry_time: float | None = None,
     ) -> dict[str, Any]:
         """
         Create a standardized retry configuration dictionary.
@@ -90,13 +127,6 @@ class RetryManager:
             backoff_factor: Multiplier for exponential backoff
             retry_on_exceptions: List of exception types to retry on
             max_retry_time: Per-wait cap (ceiling on any single backoff sleep)
-            max_total_retry_time: Wall-clock ceiling on the *entire* retry
-                sequence (sum of all attempts + backoffs). When set, the stop
-                condition becomes ``stop_after_attempt | stop_after_delay`` so
-                whichever bound trips first ends retrying. Used by the
-                interactive LLM path to keep jittered retries inside the
-                agent's total turn budget; ``None`` (default) preserves the
-                attempt-only stop for tool/enrichment callers.
 
         Returns:
             Dictionary with retry configuration including tenacity decorator
@@ -112,14 +142,7 @@ class RetryManager:
 
         max_attempts = max_retries + 1 if retry_enabled else 1
 
-        # Default stop: cap attempt count. When a total-time budget is given,
-        # OR it with stop_after_delay so the sequence also ends once the
-        # wall-clock ceiling is hit (whichever trips first). This keeps the
-        # interactive LLM path's jittered retries inside the agent turn
-        # budget without changing the attempt-only stop for other callers.
         stop_condition = stop_after_attempt(max_attempts)
-        if max_total_retry_time is not None:
-            stop_condition = stop_condition | stop_after_delay(max_total_retry_time)
 
         retry_config = {
             "retry_enabled": retry_enabled,
@@ -128,7 +151,6 @@ class RetryManager:
             "retry_delay": retry_delay,
             "backoff_factor": backoff_factor,
             "max_retry_time": max_retry_time,
-            "max_total_retry_time": max_total_retry_time,
             "stop": stop_condition,
         }
 

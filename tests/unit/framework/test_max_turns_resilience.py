@@ -513,28 +513,6 @@ def _close_agent_background_tasks(monkeypatch) -> None:
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close)
 
 
-def _trace_phase_backoffs(events: list, phase_name: str) -> list[float]:
-    return [
-        event.content["input"]["backoff_seconds"]
-        for event in events
-        if event.type == EventType.START
-        and isinstance(event.content, dict)
-        and event.content.get("role") == "phase"
-        and event.content.get("name") == phase_name
-    ]
-
-
-def test_turn_stream_non_retryable_exceptions_do_not_inherit_retryable_types():
-    overlaps = [
-        (non_retryable.__name__, retryable.__name__)
-        for non_retryable in agent_module._NON_RETRYABLE_TURN_STREAM_EXCEPTIONS
-        for retryable in agent_module._RETRYABLE_TURN_STREAM_EXCEPTIONS
-        if issubclass(non_retryable, retryable)
-    ]
-
-    assert overlaps == []
-
-
 @pytest.mark.asyncio
 async def test_do_emits_pre_turn_trace_events(monkeypatch):
     agent = Agent(
@@ -866,66 +844,6 @@ async def test_provider_stream_failure_ends_stream_trace_phase():
 
 
 @pytest.mark.asyncio
-async def test_reasoning_only_stream_timeout_retries_turn_and_refunds_budget(monkeypatch, captured_persist):
-    _close_agent_background_tasks(monkeypatch)
-    llm = _ScriptedStreamLLM(
-        [
-            lambda: [
-                _stream_chunk(reasoning_content="thinking "),
-                _stream_chunk(reasoning_content="still thinking"),
-                _stream_idle_timeout(),
-            ],
-            lambda: [
-                _stream_chunk(content="Recovered answer."),
-                _stream_chunk(finish_reason="stop"),
-            ],
-        ]
-    )
-    agent = Agent(
-        name="ResilientAgent",
-        llm_service=llm,
-        max_turns=2,
-        llm_config={"model": "openai/gpt-5.4"},
-    )
-    run_state = _patch_prepared_run(monkeypatch, agent, max_turns=2)
-
-    events = [
-        event
-        async for event in agent.run(
-            "do the work",
-            stream=True,
-            verbose=True,
-            call_id="reasoning_retry",
-        )
-    ]
-
-    retry_events = [
-        event
-        for event in events
-        if event.type == EventType.REFINEMENT and event.content["status"] == "retrying_stream_failure"
-    ]
-    terminal_errors = [event for event in events if event.type == EventType.ERROR]
-    terminal_ends = [event for event in events if event.type == EventType.END and event.call_id == "reasoning_retry"]
-
-    assert llm.calls == 2
-    assert len(llm.response_metadata_inputs) == 2
-    assert "previous_response_id" not in llm.response_metadata_inputs[0]
-    assert "previous_response_id" not in llm.response_metadata_inputs[1]
-    assert _trace_phase_backoffs(events, "stream_failure_retry") == [0.5]
-    assert len(retry_events) == 1
-    assert retry_events[0].content["error_type"] == "StreamIdleTimeout"
-    assert any(event.type == EventType.DELTA and event.content == "Recovered answer." for event in events)
-    assert terminal_errors == []
-    assert terminal_ends[-1].content["success"] is True
-    assert captured_persist == [("final", "Recovered answer.")]
-    assert run_state.turn_state.completed is True
-    assert run_state.turn_state.turn == 1
-    assert run_state.turn_state.turn_stream_retries == 0
-    assert run_state.turn_state.total_turn_stream_retries == 1
-    assert run_state.turn_budget.remaining_turns(run_state.turn_state.turn) == 1
-
-
-@pytest.mark.asyncio
 async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_partial(monkeypatch):
     _close_agent_background_tasks(monkeypatch)
     checkpoints: list[dict] = []
@@ -988,18 +906,12 @@ async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_pa
             )
         ]
 
-    retry_events = [
-        event
-        for event in events
-        if event.type == EventType.REFINEMENT and event.content.get("status") == "retrying_stream_failure"
-    ]
     terminal_errors = [event for event in events if event.type == EventType.ERROR]
     failed_partial_checkpoints = [
         checkpoint for checkpoint in checkpoints if checkpoint.get("stream_state") == "failed_partial"
     ]
 
     assert llm.calls == 1
-    assert retry_events == []
     assert any(event.type == EventType.DELTA and event.content == "Partial answer." for event in events)
     assert terminal_errors[-1].content["error_type"] == "StreamIdleTimeout"
     assert failed_partial_checkpoints
@@ -1037,113 +949,10 @@ async def test_authentication_error_mid_stream_does_not_retry(monkeypatch):
         )
     ]
 
-    retry_events = [
-        event
-        for event in events
-        if event.type == EventType.REFINEMENT and event.content.get("status") == "retrying_stream_failure"
-    ]
     terminal_errors = [event for event in events if event.type == EventType.ERROR]
 
     assert llm.calls == 1
-    assert retry_events == []
     assert terminal_errors[-1].content["error_type"] == "AuthenticationError"
-
-
-@pytest.mark.asyncio
-async def test_third_consecutive_stream_timeout_is_terminal_original_error(monkeypatch):
-    _close_agent_background_tasks(monkeypatch)
-    llm = _ScriptedStreamLLM(
-        [
-            lambda: [_stream_chunk(reasoning_content="one"), _stream_idle_timeout()],
-            lambda: [_stream_chunk(reasoning_content="two"), _stream_idle_timeout()],
-            lambda: [_stream_chunk(reasoning_content="three"), _stream_idle_timeout()],
-            lambda: [
-                _stream_chunk(content="Should not run."),
-                _stream_chunk(finish_reason="stop"),
-            ],
-        ]
-    )
-    agent = Agent(
-        name="ResilientAgent",
-        llm_service=llm,
-        max_turns=5,
-        llm_config={"model": "openai/gpt-5.4"},
-    )
-    run_state = _patch_prepared_run(monkeypatch, agent, max_turns=5)
-
-    events = [
-        event
-        async for event in agent.run(
-            "do the work",
-            stream=True,
-            verbose=True,
-            call_id="stream_retry_limit",
-        )
-    ]
-
-    retry_events = [
-        event
-        for event in events
-        if event.type == EventType.REFINEMENT and event.content.get("status") == "retrying_stream_failure"
-    ]
-    terminal_errors = [event for event in events if event.type == EventType.ERROR]
-
-    assert llm.calls == 3
-    assert _trace_phase_backoffs(events, "stream_failure_retry") == [0.5, 1.0]
-    assert len(retry_events) == 2
-    assert terminal_errors[-1].content["error_type"] == "StreamIdleTimeout"
-    assert run_state.turn_state.turn_stream_retries == 2
-    assert run_state.turn_state.total_turn_stream_retries == 2
-
-
-@pytest.mark.asyncio
-async def test_stream_retry_counter_resets_after_productive_tool_turn(monkeypatch, captured_persist):
-    agent = Agent(name="ResilientAgent", max_turns=5, llm_config={"model": "openai/gpt-5.4"})
-    context = _context()
-    run_state = _run_state(max_turns=5)
-
-    def _tool_turn() -> ChatTurnResult:
-        return ChatTurnResult(
-            content="",
-            tool_calls=[{"id": "c", "type": "function", "function": {"name": "noop", "arguments": "{}"}}],
-            reasoning="",
-            content_start_seq=1,
-            reasoning_start_seq=None,
-        )
-
-    def _final_turn() -> ChatTurnResult:
-        return ChatTurnResult(
-            content="Done.", tool_calls=[], reasoning="", content_start_seq=1, reasoning_start_seq=None
-        )
-
-    scripted: list[BaseException | ChatTurnResult] = [
-        _stream_idle_timeout(),
-        _tool_turn(),
-        _stream_idle_timeout(),
-        _final_turn(),
-    ]
-
-    async def _scripted(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        step = scripted.pop(0)
-        if isinstance(step, BaseException):
-            raise step
-        yield None, step
-
-    async def _noop_dispatch(self, *, context, run_state, turn_result, buffered_events):  # noqa: ANN001, ARG001
-        if False:
-            yield None
-
-    monkeypatch.setattr(Agent, "_process_chat_turn", _scripted)
-    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
-
-    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
-
-    assert captured_persist == [("final", "Done.")]
-    assert _trace_phase_backoffs(events, "stream_failure_retry") == [0.5, 0.5]
-    assert run_state.turn_state.completed is True
-    assert run_state.turn_state.turn_stream_retries == 0
-    assert run_state.turn_state.total_turn_stream_retries == 2
-    assert scripted == []
 
 
 @pytest.mark.asyncio

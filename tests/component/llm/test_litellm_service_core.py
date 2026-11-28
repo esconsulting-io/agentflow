@@ -3975,12 +3975,10 @@ async def test_true_raw_silence_before_first_event_uses_first_chunk_budget(servi
 
 
 # ---------------------------------------------------------------------------
-# Option B retry reconciliation (#75): the interactive streaming-open path has
-# exactly ONE retry owner — the jittered RetryManager layer — with litellm's
-# internal retries disabled (num_retries=0). These tests mock only the
-# litellm + observability boundary; the real semaphore, _llm_stream_slot,
-# _open_stream_with_retry, _interactive_open_retry_config, RetryManager and
-# tenacity all run.
+# The interactive streaming-open path has exactly ONE retry owner —
+# _open_stream_with_retry — with litellm's internal retries disabled
+# (num_retries=0). These tests mock only the litellm + observability boundary;
+# the real semaphore, _llm_stream_slot and _open_stream_with_retry all run.
 # ---------------------------------------------------------------------------
 
 
@@ -4000,7 +3998,7 @@ _OPTB_PATCHES = (
 @contextlib.contextmanager
 def _optb_boundary(acompletion_side_effect):
     """Mock only the litellm + observability boundary; everything inside
-    create_chat_completion (slot, retry, RetryManager, tenacity) runs for
+    create_chat_completion (slot, retry) runs for
     real. Returns the litellm mock so the test can assert call kwargs."""
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
@@ -4049,30 +4047,9 @@ async def _empty_stream():
 
 
 @pytest.mark.asyncio
-async def test_interactive_config_is_jittered_not_zero_delay_constant():
-    """Proof (1) backbone: the single interactive retry layer uses tenacity
-    ``wait_random_exponential`` (jitter), NOT the zero-delay constant retry
-    litellm would otherwise apply to generic APIErrors. Two evaluations at
-    the same attempt differ, and no wait is the degenerate 0.0."""
-    from tenacity import wait_random_exponential
-
-    from framework.llm.litellm_service import LiteLLMService
-
-    cfg = LiteLLMService._interactive_open_retry_config()
-
-    assert isinstance(cfg["wait"], wait_random_exponential)
-    wait_fn = cfg["wait"]
-    samples = {wait_fn(SimpleNamespace(attempt_number=2, outcome=None)) for _ in range(25)}
-    assert len(samples) > 1, "wait is constant — jitter not applied"
-    assert all(s > 0 for s in samples), "a 0.0 wait means zero-delay constant retry leaked in"
-    # The whole sequence is wall-clock bounded so jitter can't blow the budget.
-    assert cfg["max_total_retry_time"] is not None
-
-
-@pytest.mark.asyncio
 async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retries_disabled(service):
     """Proofs (1)+(2): a transient RateLimitError on the interactive open is
-    retried by the jittered RetryManager layer (provider called more than
+    retried by the single open-retry owner (provider called more than
     once, then succeeds), AND every provider call passes ``num_retries=0`` so
     litellm's internal retry is a no-op — no double-retry stacking. The total
     provider call count equals the single layer's attempt count, not the
@@ -4187,7 +4164,7 @@ async def test_slot_released_before_backoff_sleep(service):
     """Proof (3): the slot is NOT held across the jittered backoff sleep.
 
     The retry wraps the open *around* ``_llm_stream_slot``, so on a transient
-    failure the slot's ``finally`` releases it before tenacity sleeps. With a
+    failure the slot's ``finally`` releases it before the backoff sleep. With a
     pool of exactly 1, the first attempt acquires the only slot then fails
     transiently. While the retry layer is sleeping in its (generous) backoff
     before attempt 2, a concurrent task tries to grab the slot. It can only
@@ -4244,7 +4221,7 @@ async def test_slot_released_before_backoff_sleep(service):
 async def test_total_retry_time_bounded_by_turn_budget(service):
     """Proof (4): with the provider failing transiently forever, the WHOLE
     retry sequence (all opens + jittered backoffs) is bounded by
-    ``stop_after_delay`` and finishes far inside the agent's 300s turn
+    ``LLM_STREAM_RETRY_MAX_TOTAL`` and finishes far inside the agent's 300s turn
     budget — jittered retries can never blow the budget."""
     import time
 
@@ -4269,11 +4246,11 @@ async def test_total_retry_time_bounded_by_turn_budget(service):
             )
         elapsed = time.perf_counter() - t0
 
-    # stop_after_delay ended it; well under the 300s DEFAULT_LLM_TIMEOUT even
+    # The total budget ended it; well under the 300s DEFAULT_LLM_TIMEOUT even
     # with the attempt cap raised to 50 (so it's the *time* bound that fired).
     assert elapsed < total_cap + 2.0, f"retry sequence ran {elapsed:.2f}s, total cap {total_cap}s not enforced"
     assert elapsed < 300, "retry envelope must stay inside the agent turn budget"
-    # The original typed transient propagates (reraise=True), not RetryError.
+    # The original typed transient propagates.
     import litellm
 
     assert isinstance(exc_info.value, litellm.exceptions.RateLimitError)

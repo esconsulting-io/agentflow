@@ -187,11 +187,6 @@ class TurnState:
     # any turn that produces output (content or tool calls), so the cap bounds
     # consecutive empty blips rather than accumulating run-wide.
     empty_response_retries: int = 0
-    # Transient provider stream failures that happen before client-visible
-    # assistant text escaped. Refunded like empty responses because the failed
-    # turn made no user-visible progress.
-    turn_stream_retries: int = 0
-    total_turn_stream_retries: int = 0
     # A reply that presents an artifact the run cannot resolve gets one repair
     # turn with the contract error as feedback; a second violation fails the run.
     artifact_contract_repaired: bool = False
@@ -331,8 +326,6 @@ _TURN_CHECKPOINT_STATE_FIELDS = {
     "response_guardrail_attempts": int,
     "generation_repair_attempts": int,
     "empty_response_retries": int,
-    "turn_stream_retries": int,
-    "total_turn_stream_retries": int,
     "artifact_contract_repaired": bool,
     "continue_after_parent_message_reply": bool,
     "turn_budget_warning_injected": bool,
@@ -399,7 +392,7 @@ class _RunState:
     def capture_turn_budget_checkpoint(self) -> dict[str, int | bool]:
         """Actual consumed/current rounds and bounded policy counters, never transcript-derived."""
         return {
-            "version": 4,
+            "version": 5,
             **self.turn_budget.to_audit_dict(turn=self.turn_state.turn),
             **{name: getattr(self.turn_state, name) for name in _TURN_CHECKPOINT_STATE_FIELDS},
         }
@@ -414,7 +407,7 @@ class _RunState:
         version = checkpoint.get("version")
         # Checkpoints before version 4 were written while agents could reflect. Their reflection counters are
         # validated and not restored; reflection turns already granted stay part of the base cap.
-        legacy_fields: dict[str, type] = (
+        reflection_fields: dict[str, type] = (
             {
                 "effective_reflection": bool,
                 "reflection_attempts": int,
@@ -424,6 +417,10 @@ class _RunState:
             if version in (1, 2, 3)
             else {}
         )
+        legacy_fields = dict(reflection_fields)
+        if version in (1, 2, 3, 4):
+            # Checkpoints before version 5 also stored turn-level stream retry counters, validated and not restored.
+            legacy_fields.update({"turn_stream_retries": int, "total_turn_stream_retries": int})
         if version == 2:
             # Version 2 checkpoints also stored a private artifact-repair flag.
             legacy_fields["generated_artifact_repair_pending"] = bool
@@ -436,12 +433,12 @@ class _RunState:
             value = checkpoint[name]
             if type(value) is not expected_type or (expected_type is int and value < 0):
                 raise ValueError("Invalid native turn-state counter")
-        if version not in (1, 2, 3, 4) or checkpoint["turn"] < 1:
+        if version not in (1, 2, 3, 4, 5) or checkpoint["turn"] < 1:
             raise ValueError("Invalid native turn-budget checkpoint version or model round")
         reflection_turns = 0
         # A legacy base cap absorbs its granted reflection turns, so the fields derived from the stored base differ.
-        legacy_base_fields = {"base_max_turns", "parent_reply_extension_limit"} if legacy_fields else set()
-        if legacy_fields:
+        legacy_base_fields = {"base_max_turns", "parent_reply_extension_limit"} if reflection_fields else set()
+        if reflection_fields:
             reflection_turns = cast(int, checkpoint["reflection_extensions_granted"])
             if reflection_turns > cast(int, checkpoint["reflection_extension_limit"]):
                 raise ValueError("Native turn-budget checkpoint exceeds its admitted policy")

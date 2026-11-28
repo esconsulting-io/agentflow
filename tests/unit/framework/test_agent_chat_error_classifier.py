@@ -41,6 +41,7 @@ def test_classifies_litellm_provider_rate_limit_with_provider_metadata() -> None
         "provider": "openai",
         "model": "openai/gpt-5",
         "request_id": "root_call_123",
+        "user_message": "The model provider is rate limiting requests. Try again in a moment.",
     }
 
 
@@ -529,8 +530,7 @@ def test_context_window_errors_carry_an_actionable_user_message() -> None:
     assert context_window["user_message"] == _EXPECTED_CONTEXT_WINDOW_MESSAGE
 
 
-def test_non_context_window_errors_have_no_user_message() -> None:
-    assert "user_message" not in classify_agent_chat_error(exc=_exception_named("RateLimitError", "quota"))
+def test_errors_without_specific_wording_have_no_user_message() -> None:
     assert "user_message" not in classify_agent_chat_error(error_type="RunBudgetReached")
 
 

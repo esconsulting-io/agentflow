@@ -8,9 +8,11 @@ clear, user-facing error states without showing raw provider diagnostics.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import math
 from typing import Any, Literal, get_args
 
 from framework.exceptions import ToolError
+from framework.llm.retry_manager import provider_retry_after_seconds
 from framework.security.redaction import redact_text, redact_value
 
 AgentChatErrorCategory = Literal[
@@ -469,6 +471,18 @@ def classify_agent_chat_error(
         if retry_after_seconds is None and exc is not None:
             retry_after_seconds = getattr(exc, "retry_after_seconds", None)
         result["user_message"] = "Request coordination is temporarily unavailable. Retry shortly."
+    elif category == "provider_rate_limit":
+        # The provider's own message can carry account identifiers, so the
+        # user sees fixed wording plus the provider's requested wait.
+        if retry_after_seconds is None and exc is not None:
+            provider_wait = provider_retry_after_seconds(exc)
+            if provider_wait is not None:
+                retry_after_seconds = math.ceil(provider_wait)
+        result["user_message"] = (
+            f"The model provider is rate limiting requests. Try again in about {retry_after_seconds} seconds."
+            if isinstance(retry_after_seconds, int) and retry_after_seconds > 0
+            else "The model provider is rate limiting requests. Try again in a moment."
+        )
     elif effective_error_type == "PromptConfigReadTimeout":
         result["user_message"] = PROMPT_CONFIG_UNAVAILABLE_MESSAGE
         if retry_after_seconds is None:

@@ -1,4 +1,4 @@
-"""Real LiteLLM Responses streams against a local SSE server drive the agent's turn-stream retry."""
+"""Real LiteLLM Responses streams against a local provider: stream failures and the single open-retry owner."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 import json
+import logging
 import os
+import time
 
 from aiohttp import web
 import pytest
@@ -28,7 +30,7 @@ from tests.fixtures.tenant_model_policy import clear_default_council_models
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 
 MODEL = "openai/gpt-5.4-mini"
-USER_ID = "auth0|responses-eof-retry-test"
+USER_ID = "auth0|responses-stream-failures-test"
 TEST_REDIS_URL = os.getenv("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
 LOOKUP_TOOL = {
     "type": "function",
@@ -41,7 +43,11 @@ LOOKUP_TOOL = {
 
 USER_INPUT = "Answer the question."
 
-Attempt = Callable[[web.StreamResponse], Awaitable[None]]
+# A provider message that must never reach the user: providers put account and key ids in it.
+RAW_PROVIDER_MESSAGE = "Tokens per Minute exceeded for key xai-test-key-fragment: 73051/50000"
+
+Attempt = Callable[[web.Request], Awaitable[web.StreamResponse]]
+SSEBody = Callable[[web.StreamResponse], Awaitable[None]]
 
 
 def _response(status: str, *, output: list[dict] | None = None) -> dict:
@@ -151,9 +157,30 @@ async def _completed_text(stream: web.StreamResponse) -> None:
     )
 
 
+def _sse(body: SSEBody) -> Attempt:
+    async def attempt(request: web.Request) -> web.StreamResponse:
+        stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await stream.prepare(request)
+        await body(stream)
+        return stream
+
+    return attempt
+
+
+def _rate_limited(headers: dict[str, str]) -> Attempt:
+    async def attempt(_request: web.Request) -> web.StreamResponse:
+        return web.json_response(
+            {"error": {"message": RAW_PROVIDER_MESSAGE, "type": "rate_limit_exceeded", "code": "rate_limit_exceeded"}},
+            status=429,
+            headers=headers,
+        )
+
+    return attempt
+
+
 @asynccontextmanager
 async def _fake_responses_provider(attempts: list[Attempt], monkeypatch) -> AsyncIterator[list[dict]]:
-    """Serve one scripted SSE body per POST /v1/responses and record each request body."""
+    """Serve one scripted response per POST /v1/responses and record each request body."""
     requests: list[dict] = []
     scripted = list(attempts)
 
@@ -161,10 +188,7 @@ async def _fake_responses_provider(attempts: list[Attempt], monkeypatch) -> Asyn
         requests.append(await request.json())
         if not scripted:
             raise web.HTTPInternalServerError(text="unexpected extra provider attempt")
-        stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
-        await stream.prepare(request)
-        await scripted.pop(0)(stream)
-        return stream
+        return await scripted.pop(0)(request)
 
     app = web.Application()
     app.router.add_post("/v1/responses", handle)
@@ -227,20 +251,12 @@ async def _run_agent(*, processing_tenant: str, funded_processing_tenant, monkey
         ),
     )
     try:
-        events = [event async for event in agent.run(USER_INPUT, stream=True, verbose=True, call_id="eof_retry")]
+        events = [event async for event in agent.run(USER_INPUT, stream=True, verbose=True, call_id="stream_failure")]
         await drain_background_tasks(timeout=5.0)
     finally:
         clear_context()
         await close_llm_counter_redis()
     return events
-
-
-def _retry_error_types(events: list) -> list[str]:
-    return [
-        event.content["error_type"]
-        for event in events
-        if event.type == EventType.REFINEMENT and event.content.get("status") == "retrying_stream_failure"
-    ]
 
 
 def _final_text(events: list) -> str:
@@ -249,28 +265,31 @@ def _final_text(events: list) -> str:
     )
 
 
+def _errors(events: list) -> list:
+    return [event for event in events if event.type == EventType.ERROR]
+
+
 @pytest.mark.asyncio
-async def test_eof_before_any_output_retries_once_and_succeeds(
+async def test_eof_before_any_output_fails_the_turn_without_reopening(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
-    async with _fake_responses_provider([_eof_before_output, _completed_text], monkeypatch) as requests:
+    async with _fake_responses_provider([_sse(_eof_before_output), _sse(_completed_text)], monkeypatch) as requests:
         events = await _run_agent(
             processing_tenant=processing_tenant,
             funded_processing_tenant=funded_processing_tenant,
             monkeypatch=monkeypatch,
         )
 
-    assert len(requests) == 2
-    assert [tool["type"] for tool in requests[0]["tools"]] == ["function"]
-    assert requests[0]["input"] == requests[1]["input"]
-    assert _retry_error_types(events) == ["ResponsesPreOutputEOFError"]
-    assert [event for event in events if event.type == EventType.ERROR] == []
-    assert _final_text(events) == "Recovered answer."
+    assert len(requests) == 1
+    assert _final_text(events) == ""
+    assert _errors(events)[-1].content["error_type"] == "ResponsesPreOutputEOFError"
 
 
 @pytest.mark.asyncio
-async def test_eof_after_visible_output_is_not_retried(processing_tenant, funded_processing_tenant, monkeypatch):
-    async with _fake_responses_provider([_eof_after_text], monkeypatch) as requests:
+async def test_eof_after_visible_output_keeps_the_partial_and_fails(
+    processing_tenant, funded_processing_tenant, monkeypatch
+):
+    async with _fake_responses_provider([_sse(_eof_after_text)], monkeypatch) as requests:
         events = await _run_agent(
             processing_tenant=processing_tenant,
             funded_processing_tenant=funded_processing_tenant,
@@ -279,23 +298,72 @@ async def test_eof_after_visible_output_is_not_retried(processing_tenant, funded
 
     assert len(requests) == 1
     assert _final_text(events) == "Partial answer that reached the client."
-    assert _retry_error_types(events) == []
-    errors = [event for event in events if event.type == EventType.ERROR]
-    assert errors[-1].content["error_type"] == "LLMProtocolError"
+    assert _errors(events)[-1].content["error_type"] == "LLMProtocolError"
 
 
 @pytest.mark.asyncio
-async def test_stall_after_response_created_raises_retryable_first_chunk_timeout(
+async def test_stall_after_response_created_fails_with_first_chunk_timeout(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
     monkeypatch.setattr(litellm_service_module, "LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.5)
-    async with _fake_responses_provider([_stall_after_created, _completed_text], monkeypatch) as requests:
+    async with _fake_responses_provider([_sse(_stall_after_created), _sse(_completed_text)], monkeypatch) as requests:
         events = await _run_agent(
             processing_tenant=processing_tenant,
             funded_processing_tenant=funded_processing_tenant,
             monkeypatch=monkeypatch,
         )
 
+    assert len(requests) == 1
+    assert _errors(events)[-1].content["error_type"] == "StreamIdleTimeout"
+    assert _errors(events)[-1].content["error_category"] == "provider_timeout"
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_waits_the_provider_retry_after_then_succeeds(
+    processing_tenant, funded_processing_tenant, monkeypatch
+):
+    # Without the provider's 50 ms wait the jittered backoff would sleep at least this long.
+    monkeypatch.setattr(litellm_service_module, "LLM_STREAM_RETRY_BASE_DELAY", 20.0)
+    async with _fake_responses_provider(
+        [_rate_limited({"retry-after-ms": "50"}), _sse(_completed_text)], monkeypatch
+    ) as requests:
+        started = time.perf_counter()
+        events = await _run_agent(
+            processing_tenant=processing_tenant,
+            funded_processing_tenant=funded_processing_tenant,
+            monkeypatch=monkeypatch,
+        )
+        elapsed = time.perf_counter() - started
+
     assert len(requests) == 2
-    assert _retry_error_types(events) == ["StreamIdleTimeout"]
+    assert elapsed < 20.0
+    assert _errors(events) == []
     assert _final_text(events) == "Recovered answer."
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_longer_than_the_retry_budget_fails_once_with_a_typed_error(
+    processing_tenant, funded_processing_tenant, monkeypatch, caplog
+):
+    caplog.set_level(logging.WARNING)
+    async with _fake_responses_provider(
+        [_rate_limited({"retry-after": "120"}), _sse(_completed_text)], monkeypatch
+    ) as requests:
+        events = await _run_agent(
+            processing_tenant=processing_tenant,
+            funded_processing_tenant=funded_processing_tenant,
+            monkeypatch=monkeypatch,
+        )
+
+    assert len(requests) == 1
+    error = _errors(events)[-1].content
+    assert error["error_type"] == "RateLimitError"
+    assert error["error_category"] == "provider_rate_limit"
+    assert error["retryable"] is True
+    assert error["retry_after_seconds"] == 120
+    assert error["error_message"] == "The model provider is rate limiting requests. Try again in about 120 seconds."
+    assert all("xai-test-key-fragment" not in json.dumps(event.content, default=str) for event in events)
+    exhausted = [record for record in caplog.records if "LLM stream open failed after" in record.getMessage()]
+    assert len(exhausted) == 1
+    assert exhausted[0].levelno == logging.WARNING
+    assert "xai-test-key-fragment" not in exhausted[0].getMessage()

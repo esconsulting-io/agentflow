@@ -13,6 +13,7 @@ from typing import Any, TypeGuard
 from framework.database.base import json_object_arg
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import redact_text
+from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import fire_and_forget
 
@@ -34,6 +35,19 @@ TRACE_PHASE_EXCEPTION_EVENTS_ATTR = "_agentflow_trace_phase_events"
 _OPEN_PHASE_CALL_IDS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
     "agentflow_open_trace_phase_call_ids", default=()
 )
+
+
+def _public_phase_error_message(error_type: str | None, error_message: str) -> str:
+    """Phase error text safe to send to clients.
+
+    Provider errors get the classifier's fixed wording, because a provider's own
+    message can carry key or account identifiers. Other errors keep their
+    redacted message as the diagnostic detail.
+    """
+    classification = classify_agent_chat_error(error_type=error_type, error_message=error_message)
+    if classification["error_source"] != "provider":
+        return redact_text(error_message)
+    return classification.get("user_message") or "The model provider request failed."
 
 
 def _now() -> datetime:
@@ -132,7 +146,7 @@ class TracePhase:
         if error_type:
             payload["error_type"] = error_type
         if error_message:
-            payload["error_message"] = redact_text(error_message)
+            payload["error_message"] = _public_phase_error_message(error_type, error_message)
 
         if context.seq_counter <= self.start_seq:
             context.seq_counter = self.start_seq + 1
