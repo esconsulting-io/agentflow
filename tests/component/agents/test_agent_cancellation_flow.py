@@ -61,10 +61,6 @@ async def test_turn_loop_does_not_force_final_response_after_tool_cancellation(m
         tools=[],
         injection_invariants=RuntimeContextInvariants(),
         max_turns=1,
-        max_reflection_attempts=0,
-        effective_reflection=False,
-        original_user_content="cancel during tool",
-        reflection_history=[],
         turn_state=TurnState(),
         llmobs_handle=None,
         execution_start=0.0,
@@ -95,7 +91,6 @@ class _ToolCallingAgent(Agent):
     def __init__(self):
         super().__init__(
             name="CancellationToolAgent",
-            enable_reflection=False,
             max_turns=4,
         )
         self.chat_calls = 0
@@ -129,7 +124,6 @@ class _FollowUpAgent(Agent):
     def __init__(self):
         super().__init__(
             name="CancellationFollowUpAgent",
-            enable_reflection=False,
             max_turns=1,
         )
 
@@ -348,7 +342,7 @@ async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
     tool execution but must still be awaited (and recorded) on every exit path
     — including a tool turn that ends in a tool ERROR.
     """
-    agent = Agent(name="DeferPersistAgent", enable_reflection=False, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="DeferPersistAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="agent_root_defer",
         root_call_id="agent_root_defer",
@@ -363,10 +357,6 @@ async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
         tools=[],
         injection_invariants=RuntimeContextInvariants(),
         max_turns=4,
-        max_reflection_attempts=0,
-        effective_reflection=False,
-        original_user_content="run a tool",
-        reflection_history=[],
         turn_state=TurnState(),
         llmobs_handle=None,
         execution_start=0.0,
@@ -440,7 +430,7 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
     cancel the dispatch filter must forward it (so the client spinner clears)
     while still dropping unrelated nested chatter.
     """
-    agent = Agent(name="CancelForwardAgent", enable_reflection=False, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="CancelForwardAgent", llm_config={"model": "openai/gpt-5.4"})
     token = asyncio.Event()
     token.set()
     context = ExecutionContext(
@@ -457,10 +447,6 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
         tools=[],
         injection_invariants=RuntimeContextInvariants(),
         max_turns=4,
-        max_reflection_attempts=0,
-        effective_reflection=False,
-        original_user_content="delegate then cancel",
-        reflection_history=[],
         turn_state=TurnState(),
         llmobs_handle=None,
         execution_start=0.0,
@@ -543,9 +529,7 @@ async def test_silent_model_stop_survives_agent_trace_teardown_without_another_t
                 ),
             )
 
-    agent = SilentModelAgent(
-        name="SilentCancellationAgent", enable_reflection=False, llm_config={"model": "openai/gpt-5.4"}
-    )
+    agent = SilentModelAgent(name="SilentCancellationAgent", llm_config={"model": "openai/gpt-5.4"})
     agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
     monkeypatch.setattr(service, "_record_stream_usage_accounting", accounting)
     monkeypatch.setattr(service, "_finalize_stream_observability", lambda **_kwargs: None)

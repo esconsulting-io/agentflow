@@ -27,7 +27,7 @@ class _Worker(SubAgent):
 
 
 def _agent(*, with_sub_agent: bool) -> Agent:
-    agent = Agent(name="CapabilityAgent", description="t", enable_reflection=False)
+    agent = Agent(name="CapabilityAgent", description="t")
     for name in (*_SUB_AGENT_CONTROLS, "ask_question"):
         agent.register_tool(tool_registry.get_tool(name))
     if with_sub_agent:

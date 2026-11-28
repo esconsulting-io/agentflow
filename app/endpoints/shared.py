@@ -896,7 +896,6 @@ class RecordedAgentRuntimeOverrides(BaseModel):
     # flag. Supplying it for any other provider's model is rejected at dispatch.
     include_reasoning: StrictBool | None = None
     reasoning_summary: Literal["auto", "concise", "detailed"] | None = None
-    enable_reflection: StrictBool | None = None
     memory_policy: MemoryPolicy | None = None
     retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
 
@@ -1434,36 +1433,6 @@ class SubAgentCallRequest(BaseAgentRequest):
         if value is not None:
             raise ValueError(f"'{info.field_name}' is not supported for sub-agent calls")
         return None
-
-
-class ReflectionCapabilityRequest(BaseModel):
-    """Request model for the reflection capability endpoint.
-
-    Legacy ``query`` and retrieval-planning fields are intentionally rejected:
-    reflection is the only remaining direct capability endpoint.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    original_query: str
-    response: str
-    call_id: str | None = None
-    conversation_id: str | None = None
-
-    @field_validator("original_query", "response")
-    @classmethod
-    def validate_reflection_text(cls, value: str, info: ValidationInfo) -> str:
-        return cast(str, validate_exact_non_empty_string(value, info.field_name, required=True))
-
-    @field_validator("conversation_id")
-    @classmethod
-    def validate_optional_conversation_id(cls, v: str | None):
-        return validate_exact_non_empty_string(v, "conversation_id", required=False)
-
-    @field_validator("call_id")
-    @classmethod
-    def validate_optional_call_id(cls, v: str | None):
-        return _validate_optional_call_id(v)
 
 
 class IntegrationDependencyRequest(BaseModel):

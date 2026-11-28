@@ -89,7 +89,7 @@ class SeqHarness:
             trigger_type="seq_ownership_test",
             trigger_display="Seq ownership test",
             call_id_prefix="seq_test",
-            run_kwargs={"enable_reflection": False, "persist_trace_phases": True},
+            run_kwargs={"persist_trace_phases": True},
         )
         assert not result.failed, result.error
 

@@ -604,7 +604,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "follow up",
                 context,
-                enable_reflection=False,
             ):
                 pass
 
@@ -653,7 +652,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "hi",
                 context,
-                enable_reflection=False,
             ):
                 pass
 
@@ -707,7 +705,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "follow up",
                 context,
-                enable_reflection=False,
             ):
                 pass
 
@@ -782,7 +779,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "continue chatting",
                 context,
-                enable_reflection=False,
             ):
                 pass
 
@@ -934,7 +930,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "hi",
                 context,
-                enable_reflection=False,
             ):
                 pass
 
@@ -1087,7 +1082,6 @@ class TestReasoningPersistence:
             async for _ in agent._do(
                 "Solve this.",
                 context,
-                enable_reflection=False,
             ):
                 pass
             await asyncio.sleep(0)

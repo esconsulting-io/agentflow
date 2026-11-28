@@ -146,7 +146,6 @@ def _agent(llm: MockLLMService) -> Agent:
         name="MainAgent",
         llm_service=llm,
         llm_config={"model": "openai/gpt-5.4-mini"},
-        enable_reflection=False,
         max_turns=4,
     )
     agent.register_tool(ask_question_module.ask_question.get())

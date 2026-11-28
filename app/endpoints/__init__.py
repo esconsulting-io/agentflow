@@ -20,7 +20,6 @@ from app.endpoints.batches import router as batches_router
 from app.endpoints.brand_profile import router as brand_profile_router
 from app.endpoints.budget import router as budget_router
 from app.endpoints.cancellation import router as cancellation_router
-from app.endpoints.capabilities import router as capabilities_router
 from app.endpoints.conversation_topics import router as conversation_topics_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.delegation_events import router as delegation_events_router
@@ -76,7 +75,6 @@ __all__ = [
     "mcp_servers_router",
     "execution_router",
     "internal_execution_router",
-    "capabilities_router",
     "knowledge_bases_catalog_router",
     "cancellation_router",
     "delegation_events_router",

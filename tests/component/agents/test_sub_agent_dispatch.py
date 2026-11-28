@@ -1196,7 +1196,6 @@ async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_c
                 [],
             ],
         ),
-        enable_reflection=False,
         max_turns=2,
         llm_config={"model": "openai/gpt-5.4"},
     )

@@ -98,26 +98,12 @@ def _agent_execution_route_tuples() -> set[tuple[str, str, str, str | None]]:
     return tuples
 
 
-def test_supported_capability_route_contract(route_tuples: set[tuple[str, str, str, str | None]]) -> None:
-    """Only reflection remains on the direct capability route surface."""
-    assert (
-        "POST",
-        "/api/v1/agents/{agent_id}/reflect",
-        "call_reflection_capability",
-        None,
-    ) in route_tuples
-    assert (
-        "POST",
-        "/api/v1/agent/{id}/capability/plan",
-        "call_planning_capability",
-        None,
-    ) not in route_tuples
-    assert (
-        "POST",
-        "/api/v1/agent/{id}/capability/retrieve",
-        "call_retrieval_capability",
-        None,
-    ) not in route_tuples
+def test_no_direct_capability_routes_are_mounted(route_tuples: set[tuple[str, str, str, str | None]]) -> None:
+    """Agents expose no direct reflection, planning or retrieval capability routes."""
+    mounted_paths = {path for _method, path, _name, _operation_id in route_tuples}
+    assert "/api/v1/agents/{agent_id}/reflect" not in mounted_paths
+    assert "/api/v1/agent/{id}/capability/plan" not in mounted_paths
+    assert "/api/v1/agent/{id}/capability/retrieve" not in mounted_paths
 
 
 def test_wiki_search_route_contract(route_tuples: set[tuple[str, str, str, str | None]]) -> None:

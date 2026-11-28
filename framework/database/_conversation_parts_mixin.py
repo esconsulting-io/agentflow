@@ -118,17 +118,6 @@ class _ConversationPartsMixin:
             "error_message",
             "error_info",
             *ERROR_CLASSIFICATION_KEYS,
-            # Reflection bookkeeping stamped on the assistant row.
-            "reflection_outcome",
-            "reflection_attempt",
-            "reflection_attempts",
-            "reflection_max_attempts",
-            "reflection_forced_final",
-            "reflection_rejected",
-            "reflection_rejected_count",
-            "reflection_history",
-            "reflection_reason",
-            "reflection_event_persist_failed",
             # Final-turn markers read by the timeline and workflow output, not
             # by the history rebuilder.
             "final_response",
@@ -223,8 +212,6 @@ class _ConversationPartsMixin:
             extra_metadata=part.extra_metadata,
             feedback=part.feedback,
             feedback_updated_at=part.feedback_updated_at,
-            reflection_forced_final=part.reflection_forced_final,
-            reflection_rejected_count=part.reflection_rejected_count,
         )
 
     async def _bump_conversation_activity_for_part(self, session: AsyncSession, part: ConversationPartData) -> None:
@@ -2310,6 +2297,4 @@ class _ConversationPartsMixin:
             extra_metadata=db_part.extra_metadata,
             feedback=db_part.feedback,
             feedback_updated_at=db_part.feedback_updated_at,
-            reflection_forced_final=db_part.reflection_forced_final,
-            reflection_rejected_count=db_part.reflection_rejected_count,
         )

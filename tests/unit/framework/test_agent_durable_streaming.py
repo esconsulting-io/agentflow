@@ -130,10 +130,6 @@ def _run_state_for_finish_reason() -> _RunState:
         tools=[],
         injection_invariants=RuntimeContextInvariants(),
         max_turns=3,
-        max_reflection_attempts=0,
-        effective_reflection=False,
-        original_user_content="Please answer.",
-        reflection_history=[],
         turn_state=TurnState(),
         llmobs_handle=None,
         execution_start=0.0,
@@ -1673,8 +1669,6 @@ async def test_complete_or_record_turn_text_enqueues_under_same_part_id_when_dur
         stream_state="completed",
         extra_metadata=None,
         completed_at=None,
-        reflection_forced_final=None,
-        reflection_rejected_count=None,
     )
     record_text.assert_not_awaited()  # no fresh seg_<uuid> duplicate
     enqueue.assert_awaited_once()
@@ -1688,8 +1682,6 @@ async def test_complete_or_record_turn_text_enqueues_under_same_part_id_when_dur
     assert payload["status"] == "completed"
     assert payload["extra_metadata"]["stream_state"] == "completed"
     assert payload["extra_metadata"]["partial"] is False
-    assert payload["reflection_forced_final"] is None
-    assert payload["reflection_rejected_count"] is None
 
 
 @pytest.mark.asyncio
@@ -2328,20 +2320,58 @@ async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch)
             pass
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_released_turn_checkpoints_resume_without_the_retired_artifact_repair_flag(version):
     previous = _run_state_for_finish_reason()
     previous.turn_state.turn = 1
     previous.turn_state.generation_repair_attempts = 1
     current = previous.capture_turn_budget_checkpoint()
-    released = {**current, "version": version}
+    released = {
+        **current,
+        "version": version,
+        "effective_reflection": False,
+        "reflection_attempts": 0,
+        "reflection_extensions_granted": 0,
+        "reflection_extension_limit": 3,
+    }
     if version == 2:
         released["generated_artifact_repair_pending"] = True
     resumed = _run_state_for_finish_reason()
     resumed.restore_turn_budget_checkpoint(released)
-    assert current["version"] == 3
+    assert current["version"] == 4
     assert "generated_artifact_repair_pending" not in current
+    assert "effective_reflection" not in current
     assert resumed.capture_turn_budget_checkpoint() == current
+
+
+def test_a_released_checkpoint_keeps_the_reflection_turns_it_was_granted():
+    previous = _run_state_for_finish_reason()
+    previous.turn_state.turn = 3
+    current = previous.capture_turn_budget_checkpoint()
+    released = {
+        **current,
+        "version": 3,
+        "effective_reflection": True,
+        "reflection_attempts": 1,
+        "reflection_extensions_granted": 1,
+        "reflection_extension_limit": 3,
+        "effective_max_turns": current["effective_max_turns"] + 1,
+        "remaining_turns": current["remaining_turns"] + 1,
+    }
+    resumed = _run_state_for_finish_reason()
+    resumed.restore_turn_budget_checkpoint(released)
+    assert resumed.turn_budget.base_max_turns == previous.turn_budget.base_max_turns + 1
+    assert resumed.turn_budget.effective_max_turns == current["effective_max_turns"] + 1
+
+
+@pytest.mark.parametrize("field", ["base_max_turns", "parent_reply_extension_limit"])
+def test_a_current_checkpoint_with_a_changed_base_cap_is_refused(field):
+    previous = _run_state_for_finish_reason()
+    previous.turn_state.turn = 1
+    checkpoint = previous.capture_turn_budget_checkpoint()
+    checkpoint[field] += 1
+    with pytest.raises(ValueError, match="admitted policy"):
+        _run_state_for_finish_reason().restore_turn_budget_checkpoint(checkpoint)
 
 
 @pytest.mark.asyncio

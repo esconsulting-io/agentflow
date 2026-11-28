@@ -45,7 +45,7 @@ def event_to_base_dict(event: Event) -> dict[str, Any]:
                 "show_in_timeline": event.metadata.show_in_timeline,
                 "show_in_panel": event.metadata.show_in_panel,
                 "source_type": event.metadata.source_type,
-                # Include additional data (e.g., reflection metadata)
+                # Include additional data (e.g., turn status metadata)
                 **event.metadata.additional_data,
             }
             if event.metadata

@@ -157,7 +157,6 @@ def _runtime_defaults_from_agent_config(agent: AgentConfig) -> AgentRuntimeOverr
         for field_name in AgentRuntimeOverrides.model_fields
         if field_name in agent.llm_config
     }
-    values["enable_reflection"] = agent.enable_reflection
     values["memory_policy"] = agent.memory_policy
     values["retrieval_mode"] = agent.retrieval_mode
     try:
@@ -2424,7 +2423,6 @@ async def _create_improved_agent(
         source_agent.llm_config or {},
         {key: value for key, value in effective_runtime.items() if key in LLM_CONFIG_KEYS},
     )
-    enable_reflection = effective_runtime.get("enable_reflection", source_agent.enable_reflection)
     memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)
     kb_ids = list(source_agent.knowledge_bases or await db.get_knowledge_bases(source_agent_id))
     assignment_authorizer = await runtime_knowledge_base_assignment_authorizer()
@@ -2453,10 +2451,6 @@ async def _create_improved_agent(
                     if key in effective_runtime
                 }
             ),
-            enable_reflection=enable_reflection,
-            max_reflection_attempts=source_agent.max_reflection_attempts,
-            reflection_model=source_agent.reflection_model,
-            reflection_criteria=source_agent.reflection_criteria,
             parent_ids=[],
             block_ids=block_ids,
             block_mutations=block_mutations or None,

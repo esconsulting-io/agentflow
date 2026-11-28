@@ -20,7 +20,6 @@ def build_agent_config(
     agent_name: str,
     description: str | None,
     icon: str,
-    enable_reflection: bool,
     optional_settings: dict[str, Any],
 ) -> AgentConfig:
     """Build the ``AgentConfig`` an ``@agent`` or ``@sub_agent`` declaration stores on its class.
@@ -42,7 +41,6 @@ def build_agent_config(
         "name": agent_name,
         "description": description,
         "icon": icon,
-        "enable_reflection": enable_reflection,
         **{field: value for field, value in optional_settings.items() if value is not None},
     }
     try:
@@ -67,9 +65,6 @@ def agent(
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
-    enable_reflection: bool = False,
-    max_reflection_attempts: int | None = None,
-    reflection_model: str | None = None,
 ) -> Callable[[AgentClass], AgentClass]:
     """Declare an ``Agent`` class's code-owned configuration.
 
@@ -91,9 +86,6 @@ def agent(
         voice: Default response voice.
         style: Default response style.
         verbosity: Default response verbosity.
-        enable_reflection: Whether a reflection judge reviews the agent's answers.
-        max_reflection_attempts: Maximum reflection attempts per answer.
-        reflection_model: Model the reflection judge uses. Defaults to the tenant's reflection model.
 
     Raises:
         InvalidDefinitionError: The class is not an ``Agent``, is a ``SubAgent``, or the arguments do not form a
@@ -124,11 +116,8 @@ def agent(
             agent_name=agent_name,
             description=description,
             icon=icon,
-            enable_reflection=enable_reflection,
             optional_settings={
                 "llm_config": llm_config,
-                "max_reflection_attempts": max_reflection_attempts,
-                "reflection_model": reflection_model,
                 "voice": voice,
                 "style": style,
                 "verbosity": verbosity,

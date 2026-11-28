@@ -214,7 +214,6 @@ async def _run_turn(
         name="ResponsesStoreGateAgent",
         llm_service=LiteLLMService(),
         llm_config={"model": model, "max_tokens": 4096},
-        enable_reflection=False,
         max_turns=4,
     )
     agent.register_tool(Tool(name="lookup_record", description="Look up a record", func=lookup_record))
@@ -240,10 +239,6 @@ async def _run_turn(
             tools=agent.tool_manager.get_openai_tools(),
             injection_invariants=RuntimeContextInvariants(),
             max_turns=4,
-            max_reflection_attempts=0,
-            effective_reflection=False,
-            original_user_content=user_input,
-            reflection_history=[],
             turn_state=TurnState(),
             llmobs_handle=None,
             execution_start=0.0,

@@ -196,7 +196,6 @@ def _guard_agent(service: LiteLLMService, name: str) -> Agent:
         name=name,
         llm_service=service,
         llm_config={"model": "openai/gpt-5.4", "temperature": 1.0, "max_tokens": 20},
-        enable_reflection=False,
         max_turns=1,
     )
 
@@ -273,7 +272,6 @@ async def test_parallel_tool_results_survive_compaction(
         name=RealTestDataFactory.create_unique_id("ParallelResultAgent"),
         llm_service=service,
         llm_config={"model": model, "temperature": 1.0, "max_tokens": 20},
-        enable_reflection=False,
         max_turns=1,
     )
     manager = agent.memory_manager = ConversationMemoryManager(MemoryConfig(), llm_service=summarizer)
@@ -524,7 +522,6 @@ async def test_history_budget_deferral_does_not_mutate_cached_message(
             response_format=None,
             verbosity=None,
             reasoning_summary=None,
-            enable_reflection=False,
             selected_tools=None,
             request_context=RuntimeContext(memory_enabled=True),
             history_preloaded=True,
@@ -581,7 +578,6 @@ async def _sent_output_limit(model: str, llm_config: dict[str, Any]) -> int:
         name="OutputLimitAgent",
         llm_service=service,
         llm_config={"model": model, **llm_config},
-        enable_reflection=False,
         max_turns=1,
     )
     with patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request:
@@ -651,7 +647,6 @@ async def test_xai_chained_request_does_not_locally_compact_provider_owned_histo
         name="ChainedContextBudgetAgent",
         llm_service=service,
         llm_config={"model": "xai/grok-4", "temperature": 1.0, "max_tokens": 20},
-        enable_reflection=False,
         max_turns=1,
     )
     context = ExecutionContext(call_id="xai_context_budget", root_call_id="xai_context_budget")

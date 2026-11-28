@@ -164,13 +164,11 @@ def _install_evidence_sources(
                 id="agent-1",
                 name="Test Agent",
                 llm_config={"model": "openai/gpt-5.4"},
-                enable_reflection=False,
                 memory_policy=SimpleNamespace(model_dump=lambda: {}),
                 model_dump=lambda **_kwargs: {
                     "id": "agent-1",
                     "name": "Test Agent",
                     "llm_config": {"model": "openai/gpt-5.4"},
-                    "enable_reflection": False,
                     "memory_policy": {},
                 },
             )

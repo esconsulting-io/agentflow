@@ -52,7 +52,6 @@ async def chat(bootstrapped_tenant):
             id=f"admission_agent_{uuid.uuid4().hex}",
             name=f"Admission{uuid.uuid4().hex}",
             is_system_agent=False,
-            enable_reflection=False,
             llm_config={"model": "openai/gpt-5.4"},
         )
     )

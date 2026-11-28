@@ -137,7 +137,6 @@ async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
                     Agent.is_system_agent,
                     Agent.llm_config,
                     Agent.memory_policy,
-                    Agent.enable_reflection,
                     Agent.extra_metadata["label"].label("label"),
                     Agent.extra_metadata["icon_color"].label("icon_color"),
                     Agent.extra_metadata["ui_created"].label("ui_created"),
@@ -160,7 +159,6 @@ async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
             is_system_agent=row.is_system_agent,
             llm_config=row.llm_config,
             memory_policy=row.memory_policy,
-            enable_reflection=row.enable_reflection,
             label=row.label,
             icon_color=row.icon_color,
             metadata={

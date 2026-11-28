@@ -11,7 +11,6 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import REFLECTION_ATTEMPTS_CEILING
 from framework import ToolRuntimeContext, tool
 from framework.agent_request_options import (
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
@@ -28,7 +27,6 @@ from framework.llm.llm_config import (
     apply_llm_config_update,
     validate_llm_config_update,
 )
-from framework.llm.model_registry import JsonSchemaModelId
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import MemoryPolicy
@@ -96,9 +94,6 @@ EditableSettingPath = Literal[
     "model.llmConfig",
     "model.memoryPolicy",
     "model.maxTurns",
-    "model.enableReflection",
-    "model.maxReflectionAttempts",
-    "model.reflectionModel",
     "context.additionalContext",
     "prompts.promptChips",
     "prompts.blockIds",
@@ -139,9 +134,6 @@ _AGENT_EDITABLE_PATHS = frozenset(
         "model.llmConfig",
         "model.memoryPolicy",
         "model.maxTurns",
-        "model.enableReflection",
-        "model.maxReflectionAttempts",
-        "model.reflectionModel",
         "context.additionalContext",
         "prompts.promptChips",
         "prompts.blockIds",
@@ -149,13 +141,6 @@ _AGENT_EDITABLE_PATHS = frozenset(
         "resources.knowledgeBaseIds",
         "resources.skillIds",
         "resources.artifactIds",
-    }
-)
-_SYSTEM_AGENT_EDITABLE_PATHS = frozenset(
-    {
-        "model.enableReflection",
-        "model.maxReflectionAttempts",
-        "model.reflectionModel",
     }
 )
 _RESOURCE_FIELD_BY_PATH = {
@@ -174,16 +159,12 @@ _AGENT_FIELD_BY_PATH = {
     "model.llmConfig": "llm_config",
     "model.memoryPolicy": "memory_policy",
     "model.maxTurns": "max_turns",
-    "model.enableReflection": "enable_reflection",
-    "model.maxReflectionAttempts": "max_reflection_attempts",
-    "model.reflectionModel": "reflection_model",
     "context.additionalContext": "additional_context",
     "prompts.promptChips": "prompt_chips",
 }
 
 _MEMORY_POLICY_ADAPTER = TypeAdapter(MemoryPolicy)
 _PROMPT_CHIPS_ADAPTER = TypeAdapter(Annotated[list[PromptChip], Field(max_length=PROMPT_CHIP_MAX_ITEMS)])
-_REFLECTION_MODEL_ADAPTER = TypeAdapter(JsonSchemaModelId)
 
 logger = get_logger()
 
@@ -248,20 +229,6 @@ def _validate_agent_change_value(path: str, value: JsonValue) -> JsonValue:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{path} must be a positive integer")
         return value
-    if path == "model.enableReflection":
-        if not isinstance(value, bool):
-            raise ValueError(f"{path} must be a boolean")
-        return value
-    if path == "model.maxReflectionAttempts":
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > REFLECTION_ATTEMPTS_CEILING:
-            raise ValueError(f"{path} must be an integer between 0 and {REFLECTION_ATTEMPTS_CEILING}")
-        return value
-    if path == "model.reflectionModel":
-        if value is None:
-            return None
-        if not isinstance(value, str):
-            raise ValueError(f"{path} must be a string")
-        return _REFLECTION_MODEL_ADAPTER.validate_python(value, strict=True)
     if path == "context.additionalContext":
         if not isinstance(value, dict):
             raise ValueError(f"{path} must be an object")
@@ -570,11 +537,7 @@ async def _check_agent_edit(agent_id: str, changes: list[EditSettingChange]) -> 
             return _AgentEdit(
                 agent=agent, updates={}, resources={}, raw_resources={}, authorize_kb_assignment=None, prompt_role=role
             )
-        if (
-            agent.is_system_agent
-            and not is_main_agent(agent)
-            and any(path not in _SYSTEM_AGENT_EDITABLE_PATHS for path in paths)
-        ):
+        if agent.is_system_agent and not is_main_agent(agent):
             raise _error("Cannot edit this system agent setting.", "SYSTEM_AGENT_SETTING_LOCKED")
         updates, raw_resources = _agent_updates(agent, changes)
         authorize_kb_assignment = await runtime_knowledge_base_assignment_authorizer()

@@ -606,7 +606,6 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         llm_config={"model": "openai/gpt-5.5", "temperature": 0},
         keep_messages=2,
         max_turns=1,
-        enable_reflection=False,
     )
     agent._db_agent_id = "agent-db-id"
     monkeypatch.setattr("framework.agents.agent.get_database", AsyncMock(return_value=object()))

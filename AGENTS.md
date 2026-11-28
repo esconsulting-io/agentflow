@@ -171,7 +171,7 @@ used in runs only while `tools.available` is true and `tools.archived_at` is nul
 resolves). Tool routes live in `app/endpoints/tools.py` (`/tools`, `/agents/{agent_id}/tools`). `framework/tools/catalog.py` separately lists the
 small recommended set preselected by new-agent and new-sub-agent creation UIs. That recommendation is not a tool type
 or eligibility rule. The submitted user selection owns optional tools; required tools are derived from agent capabilities.
-Flag-only internal capabilities such as reflection are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by
+Flag-only internal capabilities are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by
 their agent capability setting. API `tool_count` fields count active direct assignments only, excluding flag-only
 capabilities and related sub-agents. Resources converge their required tools: KBs require `read_kb_document` and
 `retrieval`, skills require `load_skill` plus declared skill tool requirements, artifacts require

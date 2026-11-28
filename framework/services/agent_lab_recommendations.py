@@ -157,10 +157,6 @@ available_options:
   demonstrated cost/latency problem. Do not use it to fix reasoning quality.
 - frequency_penalty or presence_penalty: use sparingly and only for a clear
   repetition or novelty problem. Do not tune these by habit.
-- enable_reflection: enable it when a second-pass critique could catch a
-  demonstrated quality/instruction error and the cost/latency trade-off is
-  acceptable; disable it when reflection is implicated in the observed delay
-  or spend and is not needed for the task.
 - selected_tools, skills, and artifacts: a null value preserves the current
   assignment, [] selects none, and a non-null list completely replaces the
   current selection. Use only exact IDs from the corresponding eligible list;
@@ -187,8 +183,8 @@ available_options:
   guidance without strong evidence.
 </available_levers>
 
-Memory auto-recall policies are not run-scoped levers. Reflection adds a critique pass; it does not enable
-automatic memory recall, change a memory policy, or make an unavailable tool available. If a tool is assigned
+Memory auto-recall policies are not run-scoped levers, and no lever enables automatic memory recall, changes a
+memory policy, or makes an unavailable tool available. If a tool is assigned
 but the agent chose a different source, investigate its routing instructions and the question's source requirements.
 Propose a supported, general prompt change only when that diagnosis is evidenced; otherwise return no proposals.
 
@@ -280,7 +276,6 @@ def recommendation_response_format(
             "frequency_penalty": {"type": ["number", "null"]},
             "presence_penalty": {"type": ["number", "null"]},
             "reasoning": {"type": ["string", "null"]},
-            "enable_reflection": {"type": ["boolean", "null"]},
             "response_format": {
                 "anyOf": [
                     {"type": "null"},
@@ -301,7 +296,6 @@ def recommendation_response_format(
             "frequency_penalty",
             "presence_penalty",
             "reasoning",
-            "enable_reflection",
             "response_format",
         ],
         "additionalProperties": False,
@@ -660,11 +654,7 @@ def _compile_analyst_result(content: str) -> AgentLabRecommendationResult:
         changes = []
         for explanation in explanations:
             path = explanation.path.value
-            value = (
-                config.runtime_overrides.get(path)
-                if path in LLM_CONFIG_KEYS or path == "enable_reflection"
-                else getattr(config, path)
-            )
+            value = config.runtime_overrides.get(path) if path in LLM_CONFIG_KEYS else getattr(config, path)
             if value is None:
                 raise ValueError(
                     f"{path} inherits its saved setting. Remove it from changes or provide an explicit supported value."

@@ -113,8 +113,8 @@ def test_create_rejects_update_prompt_mutation() -> None:
 
 @pytest.mark.parametrize(("model", "kwargs"), [(AgentCreateRequest, _NAME), (AgentUpdateRequest, {})])
 def test_mutations_reject_coerced_flags(model, kwargs) -> None:
-    with pytest.raises(ValidationError, match="enable_reflection"):
-        model(**kwargs, enable_reflection="true")
+    with pytest.raises(ValidationError, match="require_approval"):
+        model(**kwargs, require_approval="true")
 
 
 def test_update_rejects_coerced_availability() -> None:
@@ -134,17 +134,15 @@ def test_create_rejects_duplicate_and_noncanonical_ids() -> None:
 
 @pytest.mark.parametrize(
     "field",
-    ["available", "name", "label", "description", "llm_config", "icon", "enable_reflection", "require_approval"],
+    ["available", "name", "label", "description", "llm_config", "icon", "require_approval"],
 )
 def test_update_rejects_ambiguous_nulls(field: str) -> None:
     with pytest.raises(ValidationError, match="cannot be null"):
         AgentUpdateRequest(**{field: None})
 
 
-def test_update_writes_only_the_sent_fields_and_clears_empty_criteria() -> None:
+def test_update_writes_only_the_sent_fields() -> None:
     assert AgentUpdateRequest().updates() == {}
-    assert AgentUpdateRequest(reflection_model=None).updates() == {"reflection_model": None}
-    assert AgentUpdateRequest(reflection_criteria="").updates() == {"reflection_criteria": None}
     assert AgentUpdateRequest(available=False).updates() == {"available": False}
 
 

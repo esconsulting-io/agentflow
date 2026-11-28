@@ -8,12 +8,11 @@ Note: This is a manual/live probe suite, not a deterministic CI gate.
 Key Features Tested:
 1. Management endpoints (agents, tools, sub-agents)
 2. Execution endpoints (run, chat, call operations)
-3. Capability endpoints (reflect)
-4. Knowledge base endpoints (list, search)
-5. Request/response validation
-6. Error handling and edge cases
-7. Authentication and authorization
-8. Performance and reliability
+3. Knowledge base endpoints (list, search)
+4. Request/response validation
+5. Error handling and edge cases
+6. Authentication and authorization
+7. Performance and reliability
 9. Streaming responses
 10. Concurrent operations
 Architecture:
@@ -618,7 +617,6 @@ class ComprehensiveAPITests:
             "name": f"ComprehensiveTestSubAgent_{unique_suffix}",
             "description": "User sub-agent for comprehensive API testing",
             "system_prompt": "You are a concise API test sub-agent.",
-            "enable_reflection": True,
         }
 
         result = self.client.post("/api/v1/agents", json=sub_agent_data)
@@ -817,34 +815,6 @@ class ComprehensiveAPITests:
     # ========================================
 
     @measure_time
-    def test_capability_endpoints(self) -> bool:
-        """Test supported capability endpoints."""
-        print_section("CAPABILITY ENDPOINTS")
-        start_failed_tests = self.failed_tests
-
-        capability_agent_id = self.test_sub_agent_id or self.test_agent_id
-        if not capability_agent_id:
-            print("❌ No capability-enabled test agent available - skipping capability tests")
-            raise AssertionError()  # Test failed
-
-        print_test("Reflect capability")
-        reflect_data = {
-            "response": "Python is good for beginners because it has simple syntax and great documentation.",
-            "original_query": "Why is Python good for beginners?",
-            "call_id": str(uuid.uuid4()),
-        }
-
-        result = self.client.post(f"/api/v1/agents/{capability_agent_id}/reflect", json=reflect_data)
-        print_result(result)
-        self.record_result(result)
-
-        if result.success and result.response_data:
-            response_content = result.response_data.get("result", "")
-            print(f"      Reflection length: {len(str(response_content))} characters")
-
-        self.assert_no_new_failures(start_failed_tests, "Capability Endpoints")
-        return True
-
     # KNOWLEDGE BASE ENDPOINTS TESTS
     # ========================================
 
@@ -1168,7 +1138,6 @@ class ComprehensiveAPITests:
         valid_agent_data = {
             "name": f"SchemaTestSubAgent_{unique_suffix}",
             "description": "Sub-agent for schema validation testing",
-            "enable_reflection": False,
             "llm_config": {
                 "model": "openai/gpt-5.4-mini",
                 "temperature": 0.5,
@@ -1256,7 +1225,6 @@ class ComprehensiveAPITests:
                 "conversation_id": f"test_conv_{int(time.time())}",
                 "message_id": f"test_msg_{int(time.time())}",
                 "model": model,
-                "enable_reflection": False,
             }
 
             if self.test_agent_id:
@@ -1411,7 +1379,6 @@ class ComprehensiveAPITests:
             ("Health Check and Connectivity", self.test_health_check),
             ("Management Endpoints", self.test_management_endpoints),
             ("Execution Endpoints", self.test_execution_endpoints),
-            ("Capability Endpoints", self.test_capability_endpoints),
             ("Knowledge Base Endpoints", self.test_knowledge_base_endpoints),
             (
                 "Prompt Configuration Endpoints",

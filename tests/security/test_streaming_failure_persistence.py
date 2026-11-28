@@ -115,7 +115,6 @@ class _FailingMidStreamAgent(Agent):
     def __init__(self):
         super().__init__(
             name="StreamingFailureTestAgent",
-            enable_reflection=False,
             max_turns=1,
         )
 

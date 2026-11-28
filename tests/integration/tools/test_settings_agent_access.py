@@ -105,11 +105,11 @@ class Tenant:
             finally:
                 clear_context()
 
-    async def agent_reflection(self, agent_id: str) -> bool:
+    async def agent_max_turns(self, agent_id: str) -> int:
         async with tenant_context(self.name):
             agent = await (await get_database()).get_agent(agent_id)
         assert agent is not None
-        return agent.enable_reflection
+        return agent.max_turns
 
     async def create_conversation(self) -> str:
         async with tenant_context(self.name):
@@ -212,14 +212,14 @@ async def test_read_settings_returns_executing_agent_to_non_admin(tenant: Tenant
 async def test_edit_settings_hides_admin_only_agent_before_approval(tenant: Tenant) -> None:
     """Fails when a tenant admin without AgentFlow admin access can target an admin-only agent for an edit."""
     conversation_id = await tenant.create_conversation()
-    before = await tenant.agent_reflection(tenant.admin_only_agent_id)
+    before = await tenant.agent_max_turns(tenant.admin_only_agent_id)
 
     events = await tenant.run(
         edit_settings,
         {
             "scope": "agent",
             "agent_id": tenant.admin_only_agent_id,
-            "changes": [{"path": "model.enableReflection", "value": not before}],
+            "changes": [{"path": "model.maxTurns", "value": before + 1}],
         },
         tenant.runtime(conversation_id),
         agentflow_admin=False,
@@ -230,27 +230,26 @@ async def test_edit_settings_hides_admin_only_agent_before_approval(tenant: Tena
     error = _error(events)
     assert error["error_type"] == "AGENT_NOT_FOUND"
     assert error["error_message"] == "Agent not found or unavailable."
-    assert await tenant.agent_reflection(tenant.admin_only_agent_id) is before
+    assert await tenant.agent_max_turns(tenant.admin_only_agent_id) == before
 
 
-async def test_edit_settings_applies_admin_only_agent_edit_for_admin(tenant: Tenant) -> None:
-    """Fails when the admin-only gate also refuses an approved edit from a principal with AgentFlow admin access."""
+async def test_edit_settings_lets_admin_reach_the_admin_only_agent(tenant: Tenant) -> None:
+    """Fails when the admin-only gate also hides the agent from a principal with AgentFlow admin access, or when the
+    edit of a locked system agent setting is applied."""
     conversation_id = await tenant.create_conversation()
-    before = await tenant.agent_reflection(tenant.admin_only_agent_id)
+    before = await tenant.agent_max_turns(tenant.admin_only_agent_id)
 
     events = await tenant.run(
         edit_settings,
         {
             "scope": "agent",
             "agent_id": tenant.admin_only_agent_id,
-            "changes": [{"path": "model.enableReflection", "value": not before}],
+            "changes": [{"path": "model.maxTurns", "value": before + 1}],
         },
         tenant.runtime(conversation_id),
         agentflow_admin=True,
         is_tenant_admin=True,
     )
 
-    result = _result(events)
-    assert result["agent_id"] == tenant.admin_only_agent_id
-    assert result["values"] == [{"path": "model.enableReflection", "value": not before}]
-    assert await tenant.agent_reflection(tenant.admin_only_agent_id) is (not before)
+    assert _error(events)["error_type"] == "SYSTEM_AGENT_SETTING_LOCKED"
+    assert await tenant.agent_max_turns(tenant.admin_only_agent_id) == before

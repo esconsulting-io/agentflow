@@ -439,7 +439,7 @@ independent attachment policies. New source tools need an explicit disposition b
 | Data analysis | `python_analysis`, `python_stats`, `forecast_timeseries` | Optional; `python_analysis` and `python_stats` code runs on Pyodide in the Deno sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
 | General utilities | `calculator`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
 
-Internal reflection stays flag-gated outside the catalog. `load_data` and `list_tables` are
+`load_data` and `list_tables` are
 unregistered helpers in this checkout, so they are not attachable.
 Tenant-created tools, imported MCP tools, toolkits, and extension tools keep their own catalogs and are never
 labelled Standard. Run one version of the catalog writers across API and worker instances.

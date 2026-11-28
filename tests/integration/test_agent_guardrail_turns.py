@@ -1,8 +1,8 @@
 """Blocking and background guardrails on real chat turns: what the user sees, what is retried and what is recorded.
 
 Turns run through the chat endpoint implementation on a disposable tenant, with the agent's assigned guardrails,
-reflection, sub-agent delegation, the turn budget, run records and ``GET /conversations/{id}/messages``. Only the
-agent LLM (including the reflection judge) and the guardrail model call are scripted.
+sub-agent delegation, the turn budget, run records and ``GET /conversations/{id}/messages``. Only the agent LLM and
+the guardrail model call are scripted.
 """
 
 from __future__ import annotations
@@ -75,39 +75,20 @@ def _completion(content: str) -> SimpleNamespace:
 
 
 class _TurnLLM(MockLLMService):
-    """The root answers in order; it may delegate first, and the reflection judge answers from its own script."""
+    """The root answers in order; it may delegate first."""
 
     def __init__(
         self,
         *answers: str,
         delegate_first: bool = False,
         child_query: str = _CHILD_QUERY,
-        reflections: tuple[dict[str, str], ...] = (),
     ):
         super().__init__()
         self._child_query = child_query
         self._answers = list(answers)
         self._delegate_first = delegate_first
-        self._reflections = list(reflections)
         self.root_requests: list[list[dict]] = []
         self.child_inputs: list[str] = []
-        self.reflection_started = asyncio.Event()
-        self.reflection_cancelled = asyncio.Event()
-        self.hold_reflection: asyncio.Event | None = None
-
-    async def create_chat_completion(self, messages, model, temperature=None, **kwargs):
-        response_format = kwargs.get("response_format") or {}
-        if response_format.get("json_schema", {}).get("name") == "reflection_result":
-            self.reflection_started.set()
-            if self.hold_reflection is not None:
-                try:
-                    await self.hold_reflection.wait()
-                except asyncio.CancelledError:
-                    self.reflection_cancelled.set()
-                    raise
-            verdict = self._reflections.pop(0) if self._reflections else {"outcome": "passed", "critique": ""}
-            return _completion(json.dumps(verdict))
-        return await super().create_chat_completion(messages, model, temperature, **kwargs)
 
     def _get_intelligent_response(self, messages, tools):
         if not tools:
@@ -167,16 +148,14 @@ async def _conversation(harness: ChatHarness, agent_id: str) -> str:
 @pytest.mark.parametrize("revision", [False, True], ids=["new", "revision"])
 @pytest.mark.parametrize("accepted", [False, True], ids=["rejected", "accepted"])
 @pytest.mark.parametrize("checkpoint", ["pending", "settled"])
-@pytest.mark.parametrize("gate", ["reflection", "response_guardrail"])
 @pytest.mark.parametrize("forced_final", [False, True])
 async def test_artifact_writes_remain_private_until_accepted(
-    tenant, monkeypatch, revision, accepted, checkpoint, gate, forced_final
+    tenant, monkeypatch, revision, accepted, checkpoint, forced_final
 ):
     before, pending, after = await artifact_publication_observation(
         monkeypatch,
         revision=revision,
         outcome="accepted" if accepted else "rejected",
-        gate=gate,
         forced_final=forced_final,
     )
     if checkpoint == "pending":
@@ -195,7 +174,7 @@ def visible_artifacts(artifacts):
     return [(artifact.id, artifact.content, artifact.state) for artifact in artifacts]
 
 
-async def artifact_publication_observation(monkeypatch, *, revision, outcome, gate="reflection", forced_final=False):
+async def artifact_publication_observation(monkeypatch, *, revision, outcome, forced_final=False):
     accepted = outcome == "accepted"
     main, _research = await bootstrapped_agents()
     db = await get_database()
@@ -208,21 +187,11 @@ async def artifact_publication_observation(monkeypatch, *, revision, outcome, ga
         proposed,
         "The existing plan remains unchanged.",
         delegate_first=forced_final,
-        reflections=(
-            {"outcome": "failed" if outcome == "rejected" else "passed", "critique": "Reject the proposed plan."},
-        ),
     )
     release = asyncio.Event()
-    if gate == "reflection":
-        llm.hold_reflection = release
-        started = llm.reflection_started
-        guardrail_model = GuardrailModel()
-    else:
-        guardrail_id = await _assign_workspace_guardrail(
-            main.id, monkeypatch, stage="response", execution_mode="blocking"
-        )
-        guardrail_model = _GatedGuardrailModel(release, CLEAR_VERDICT if accepted else block_verdict(guardrail_id))
-        started = guardrail_model.started
+    guardrail_id = await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
+    guardrail_model = _GatedGuardrailModel(release, CLEAR_VERDICT if accepted else block_verdict(guardrail_id))
+    started = guardrail_model.started
     harness = ChatHarness(monkeypatch, llm, guardrail_model)
     conversation_id = await _conversation(harness, main.id)
     if revision:
@@ -271,7 +240,6 @@ async def artifact_publication_observation(monkeypatch, *, revision, outcome, ga
             main.id,
             _QUESTION,
             conversation_id=conversation_id,
-            enable_reflection=gate == "reflection",
             max_turns=1 if forced_final else 4,
         )
     )
@@ -490,29 +458,18 @@ async def test_reflection_and_a_response_guardrail_judge_the_draft_together_and_
     monkeypatch: pytest.MonkeyPatch,
     forced_final: bool,
 ) -> None:
-    """Fails when the guardrail waits for reflection (or the reverse) before judging a draft, when their rejections
-    cost two retries or two repair instructions, or when a rejected draft is published, on a final answer or on the
-    answer forced after the turn budget ran out."""
+    """Fails when the response guardrail no longer judges a draft on its own now that agents have no reflection
+    judge, when its rejection costs more than one retry or repair instruction, or when a rejected draft is published,
+    on a final answer or on the answer forced after the turn budget ran out."""
     main, _research = await bootstrapped_agents()
     slug = await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
-    llm = _TurnLLM(
-        "First draft.",
-        "Corrected draft (CRM report).",
-        delegate_first=forced_final,
-        reflections=({"outcome": "failed", "critique": "Address the user's actual question."},),
-    )
-    # Each check holds its first evaluation until the other has started: run one after the other, they deadlock.
-    guardrail_model = _GatedGuardrailModel(llm.reflection_started, block_verdict(slug, evidence="Cite a source."))
-    llm.hold_reflection = guardrail_model.started
-    harness = ChatHarness(monkeypatch, llm, guardrail_model)
+    llm = _TurnLLM("First draft.", "Corrected draft (CRM report).", delegate_first=forced_final)
+    harness = ChatHarness(monkeypatch, llm, GuardrailModel(block_verdict(slug, evidence="Cite a source.")))
 
-    conversation_id = await harness.chat(
-        main.id, _QUESTION, enable_reflection=True, **({"max_turns": 1} if forced_final else {})
-    )
+    conversation_id = await harness.chat(main.id, _QUESTION, **({"max_turns": 1} if forced_final else {}))
 
     assert [content for content, _metadata in await root_answers(conversation_id)] == ["Corrected draft (CRM report)."]
     (repair,) = llm.repair_instructions()
-    assert "Address the user's actual question." in repair
     assert "Cite a source." in repair
     assert len(llm.root_requests) == (3 if forced_final else 2)
 
@@ -529,21 +486,16 @@ async def _stop(harness: ChatHarness, conversation_id: str) -> None:
     assert stop.status_code == 200, stop.text
 
 
-@pytest.mark.parametrize(
-    ("pending", "stream"),
-    [("response_guardrail", False), ("reflection", False), ("reflection", True)],
-    ids=["response_guardrail", "reflection", "reflection_streamed"],
-)
+@pytest.mark.parametrize("stream", [False, True], ids=["response", "streamed"])
 @pytest.mark.parametrize("artifact", [False, True], ids=["text", "artifact"])
 async def test_a_stop_cancels_a_pending_response_check_at_once_and_the_run_ends_cancelled(
     tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
-    pending: str,
     stream: bool,
     artifact: bool,
 ) -> None:
-    """Fails when a stopped turn waits for its pending blocking response guardrail or reflection check to answer
-    instead of cancelling it, publishes the draft, or ends as anything but cancelled."""
+    """Fails when a stopped turn waits for its pending blocking response guardrail to answer instead of cancelling
+    it, publishes the draft, or ends as anything but cancelled."""
     main, _research = await bootstrapped_agents()
     if artifact:
         await attach_agent_resource_with_required_tools(
@@ -554,24 +506,19 @@ async def test_a_stop_cancels_a_pending_response_check_at_once_and_the_run_ends_
         if artifact
         else "A draft the user stopped."
     )
-    if pending == "response_guardrail":
-        await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
-        guardrail_model = _GatedGuardrailModel(None)
-        check_started, check_cancelled = guardrail_model.started, guardrail_model.cancelled
-    else:
-        guardrail_model = GuardrailModel()
-        llm.hold_reflection = asyncio.Event()
-        check_started, check_cancelled = llm.reflection_started, llm.reflection_cancelled
+    await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
+    guardrail_model = _GatedGuardrailModel(None)
+    check_started, check_cancelled = guardrail_model.started, guardrail_model.cancelled
     harness = ChatHarness(monkeypatch, llm, guardrail_model)
     conversation_id = await _conversation(harness, main.id)
-    request = {"conversation_id": conversation_id, "enable_reflection": pending == "reflection"}
+    request = {"conversation_id": conversation_id}
 
     turn = asyncio.create_task(
         harness.stream(main.id, _QUESTION, **request) if stream else harness.respond(main.id, _QUESTION, **request)
     )
     await asyncio.wait_for(check_started.wait(), timeout=10)
     await _stop(harness, conversation_id)
-    # Shorter than the reflection progress interval and the guardrail model deadline: only a cancelled check fits.
+    # Shorter than the guardrail model deadline: only a cancelled check fits.
     received = await asyncio.wait_for(turn, timeout=4)
 
     assert check_cancelled.is_set()

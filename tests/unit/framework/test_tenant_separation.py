@@ -651,11 +651,7 @@ class TestGlobalToolRegistryTenantState:
         assert tool_registry.get_tool("scoped_tool") is global_tool
 
     def test_internal_reflection_capability_is_not_a_catalog_definition(self, tool_registry):
-        from tools.internal.reflection import get_reflection_tool
-
-        reflection = get_reflection_tool()
-
-        assert reflection.name == "reflection"
+        """Agents have no reflection capability, so nothing named ``reflection`` reaches the tool catalog."""
         assert tool_registry.get_tool("reflection") is None
         assert tool_registry._code_tool_snapshot() == {}
 

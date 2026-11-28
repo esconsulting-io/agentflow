@@ -36,7 +36,6 @@ from app.endpoints.shared import (
     validate_resource_uuid_ids,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.agent_request_options import (
     AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
@@ -59,12 +58,10 @@ from framework.llm.llm_config import (
     build_llm_config,
     validate_llm_config_update,
 )
-from framework.llm.model_registry import JsonSchemaModelId
 from framework.llm.reasoning import (
     ReasoningNotSupportedError,
 )
 from framework.mentions.catalog import list_mention_types
-from framework.models.agent_models import ReflectionAttemptCount, ReflectionCriteria
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
@@ -84,9 +81,7 @@ from framework.services.subagent_service import (
 from framework.services.tenant_config_service import set_agent_display_name_override
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,
-    TenantModelPolicyError,
     get_tenant_llm_service,
-    resolve_reflection_model_from_policy,
     resolved_agent_llm_config,
 )
 from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
@@ -128,12 +123,6 @@ class ResolvedLLMConfig(BaseModel):
         description="The output limit sent, fitted to the model and context; null when no model can run the agent."
     )
     reasoning: dict[str, Any] | None = Field(description="The reasoning intent turns send; null when model is null.")
-    reflection_model: str | None = Field(
-        description=(
-            "The reflection judge model: the agent's reflection model, else the tenant reflection default, else the "
-            "model waterfall's strict-JSON-schema model; null when no tenant model can judge."
-        )
-    )
 
 
 class AgentSummary(CatalogResourceBase):
@@ -161,7 +150,6 @@ class AgentSummary(CatalogResourceBase):
     sub_agent_count: int
     knowledge_base_count: int
     skill_count: int
-    enable_reflection: bool
     llm_config: dict[str, Any] = Field(description="The stored settings; an absent key is resolved per run.")
     resolved_llm_config: ResolvedLLMConfig
     memory_policy: MemoryPolicy
@@ -182,9 +170,6 @@ class AgentDetail(AgentSummary):
     voice: str
     style: str
     verbosity: str
-    max_reflection_attempts: int
-    reflection_model: JsonSchemaModelId | None = Field(description="Null inherits the tenant reflection judge.")
-    reflection_criteria: str | None
     require_approval: bool = Field(description="Whether a parent's delegation to this agent requires approval.")
     locked_arguments: dict[str, Any] = Field(
         description=(
@@ -255,10 +240,6 @@ class AgentCreateRequest(_AgentSettings):
     icon_color: str | None = None
     animation_type: str | None = None
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
-    enable_reflection: StrictBool = False
-    max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
-    reflection_model: JsonSchemaModelId | None = None
-    reflection_criteria: ReflectionCriteria | None = None
     require_approval: StrictBool = False
     voice: str = "default"
     style: str = "default"
@@ -355,8 +336,7 @@ class AgentUpdateRequest(_AgentSettings):
     """``PATCH /agents/{agent_id}``: omitted fields keep their value.
 
     Bundled agents keep their registration name; use the display-name override to rename one.
-    ``reflection_model: null`` inherits the tenant judge, ``reflection_criteria: null`` clears the rubric addendum,
-    and ``prompt_chips: null`` restores the defaults.
+    ``prompt_chips: null`` restores the defaults.
     """
 
     available: StrictBool | SkipJsonSchema[None] = None
@@ -373,10 +353,6 @@ class AgentUpdateRequest(_AgentSettings):
     kb_retrieval_options: KBRetrievalOptions | SkipJsonSchema[None] = None
     additional_context: dict[str, Any] | SkipJsonSchema[None] = None
     max_turns: int | SkipJsonSchema[None] = None
-    enable_reflection: StrictBool | SkipJsonSchema[None] = None
-    max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
-    reflection_model: JsonSchemaModelId | None = None
-    reflection_criteria: ReflectionCriteria | None = None
     require_approval: StrictBool | SkipJsonSchema[None] = None
     locked_arguments: dict[str, Any] | SkipJsonSchema[None] = Field(
         default=None,
@@ -399,7 +375,7 @@ class AgentUpdateRequest(_AgentSettings):
 
     @model_validator(mode="after")
     def reject_ambiguous_nulls(self) -> Self:
-        nullable = {"prompt_chips", "reflection_model", "reflection_criteria", "display_name_override"}
+        nullable = {"prompt_chips", "display_name_override"}
         nulls = sorted(name for name in self.model_fields_set - nullable if getattr(self, name) is None)
         if nulls:
             raise ValueError(f"Fields cannot be null; omit them to keep their values: {', '.join(nulls)}")
@@ -426,11 +402,8 @@ class AgentUpdateRequest(_AgentSettings):
         return stripped
 
     def updates(self) -> dict[str, Any]:
-        """The agent fields to write; an empty ``reflection_criteria`` clears it."""
-        values = self.model_dump(include=self.model_fields_set - {"display_name_override", "icon_type"})
-        if "reflection_criteria" in values and not values["reflection_criteria"]:
-            values["reflection_criteria"] = None
-        return values
+        """The agent fields to write."""
+        return self.model_dump(include=self.model_fields_set - {"display_name_override", "icon_type"})
 
 
 # =============================================================================
@@ -518,15 +491,9 @@ async def _catalog(
     return catalog, parents
 
 
-def _resolved_llm_config(
-    model_policy: TenantModelPolicy, llm_config: dict[str, Any], reflection_model: str | None
-) -> dict[str, Any]:
-    """What an agent's turns and its reflection judge run with, from the runtime resolvers."""
-    try:
-        judge = resolve_reflection_model_from_policy(model_policy, reflection_model)
-    except TenantModelPolicyError:
-        judge = None
-    return {**resolved_agent_llm_config(model_policy, llm_config), "reflection_model": judge}
+def _resolved_llm_config(model_policy: TenantModelPolicy, llm_config: dict[str, Any]) -> dict[str, Any]:
+    """What an agent's turns run with, from the runtime resolvers."""
+    return resolved_agent_llm_config(model_policy, llm_config)
 
 
 async def _tenant_model_policy(current_user: AuthenticatedPrincipal) -> TenantModelPolicy:
@@ -542,11 +509,10 @@ def _summary_values(
     names: dict[str, str],
     is_admin: bool,
     model_policy: TenantModelPolicy,
-    reflection_model: str | None,
 ) -> dict[str, Any]:
     return {
         **payload,
-        "resolved_llm_config": _resolved_llm_config(model_policy, payload["llm_config"], reflection_model),
+        "resolved_llm_config": _resolved_llm_config(model_policy, payload["llm_config"]),
         "editable": is_admin,
         "default_for_new_agent": False,
         "agents": [
@@ -572,7 +538,6 @@ def _summaries(
                 names=names,
                 is_admin=is_admin,
                 model_policy=model_policy,
-                reflection_model=catalog[agent_id][0].config.reflection_model,
             )
         )
         for agent_id in agent_ids
@@ -601,7 +566,6 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
             names=names,
             is_admin=is_admin,
             model_policy=await _tenant_model_policy(current_user),
-            reflection_model=config.reflection_model,
         ),
         tenant_configurable_llm=config.is_system_agent,
         additional_context=config.additional_context,
@@ -609,9 +573,6 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
         voice=config.voice,
         style=config.style,
         verbosity=config.verbosity,
-        max_reflection_attempts=config.max_reflection_attempts,
-        reflection_model=config.reflection_model,
-        reflection_criteria=config.reflection_criteria,
         require_approval=_requires_delegation_approval(config),
         locked_arguments=(config.metadata or {}).get(LOCKED_ARGUMENTS_KEY, {}) if is_admin else {},
         animation_type=(config.metadata or {}).get("animation_type"),
@@ -659,7 +620,7 @@ async def get_new_agent_template(current_user: CurrentUser) -> NewAgentTemplateR
     template = await build_new_agent_template(await get_database())
     return NewAgentTemplateResponse(
         **asdict(template),
-        resolved_llm_config=_resolved_llm_config(await _tenant_model_policy(current_user), {}, None),
+        resolved_llm_config=_resolved_llm_config(await _tenant_model_policy(current_user), {}),
     )
 
 
@@ -735,10 +696,6 @@ async def create_agent(request: AgentCreateRequest, http_request: Request, curre
             icon_color=request.icon_color,
             animation_type=request.animation_type,
             kb_retrieval_options=request.kb_retrieval_options,
-            enable_reflection=request.enable_reflection,
-            max_reflection_attempts=request.max_reflection_attempts,
-            reflection_model=request.reflection_model,
-            reflection_criteria=request.reflection_criteria,
             require_approval=request.require_approval,
             voice=request.voice,
             style=request.style,

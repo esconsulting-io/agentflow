@@ -57,7 +57,6 @@ async def _run_slow_tool(assignment_config: dict[str, object] | None) -> tuple[l
     agent = Agent(
         name="ExecutionTimeoutAgent",
         llm_service=llm_service,
-        enable_reflection=False,
         max_turns=2,
         llm_config={"model": "openai/gpt-5.4"},
     )

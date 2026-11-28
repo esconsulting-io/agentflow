@@ -53,9 +53,7 @@ def _datetime_blocks(call: dict[str, Any]) -> list[str]:
 
 
 def _new_agent(name: str, llm_service: MockLLMService) -> Agent:
-    return Agent(
-        name=name, llm_service=llm_service, enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"}
-    )
+    return Agent(name=name, llm_service=llm_service, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
 
 
 @pytest.mark.asyncio
@@ -126,7 +124,6 @@ async def test_anchor_is_pinned_for_the_whole_run_across_a_tool_round_trip() -> 
     agent = Agent(
         name="DatetimeRunPinnedAgent",
         llm_service=llm_service,
-        enable_reflection=False,
         max_turns=2,
         llm_config={"model": "openai/gpt-5.4"},
     )

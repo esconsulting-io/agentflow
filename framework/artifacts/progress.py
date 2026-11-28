@@ -371,7 +371,7 @@ def terminal_artifact_state(name: str, stream_status: str) -> dict[str, Any]:
     """Build the persisted ``state`` patch for an artifact's terminal status.
 
     Pure function of ``name`` + ``stream_status`` (no middleware
-    instance state), so the reflection-reject supersede path can reuse the
+    instance state), so the rejected-draft supersede path can reuse the
     exact patch the streaming finalize/rescue paths write.
     """
     state: dict[str, Any] = {"stream_status": stream_status}

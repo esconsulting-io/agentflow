@@ -338,10 +338,6 @@ class PostgreSQLDatabase(
             raise ValueError("Conversation part seq must be an int")
         if key == "duration_ms" and value is not None and type(value) is not int:
             raise ValueError("Conversation part duration_ms must be an int")
-        if key == "reflection_forced_final" and value is not None and type(value) is not bool:
-            raise ValueError("Conversation part reflection_forced_final must be a bool")
-        if key == "reflection_rejected_count" and value is not None and (type(value) is not int or value < 0):
-            raise ValueError("Conversation part reflection_rejected_count must be a non-negative int")
         if key == "status" and value is not None and value not in CONVERSATION_PART_STATUSES:
             raise ValueError(f"Unsupported conversation part status: {value!r}")
         return value

@@ -30,12 +30,9 @@ Agent names here must match the `name` column in the `agents` database table.
 - `Agent` (`framework/agents/agent.py`) — full-featured base class (~4300 lines)
 - `SubAgent` (`framework/agents/sub_agent.py`) — extends Agent for sub-agent behavior
 
-### Reflection Capability Input
+### Agent Turn Input
 - Agent turns may carry multimodal OpenAI-style content-part lists (text + image/audio parts).
-- Planning and retrieval are normal assigned tools. Reflection is an internal capability, not a catalog tool, and
-  receives the raw `original_query` plus the candidate `response` from `Agent.reflect()`.
-- For multimodal turns, `original_query` may be a content-part list; the reflection tool decides whether to forward
-  media parts based on the reflection model's vision capability.
+- Planning and retrieval are normal assigned tools.
 
 Supporting modules (split from the original monolithic agent.py):
 - `agent_factory.py` — factory pattern for agent instantiation
@@ -72,7 +69,6 @@ from framework.decorators import sub_agent
     parents=[MAIN_AGENT_NAME],  # list[str] — parent agent(s) that can invoke me
     description="Performs research tasks",
     icon="magnifying_glass",  # required; a key from framework.ui_icon_contract.UI_ICON_KEYS
-    enable_reflection=False,
 )
 class ResearchAgent(SubAgent):  # Must inherit SubAgent, NOT Agent
     pass
@@ -101,10 +97,10 @@ shown as Standard. Required assignments are separately reconciled by `framework/
 conversation recovery is always required, resource requirements follow active assignments, and delegation controls follow
 active parent-child relationships. Required grants cannot be individually disabled; removing their last prerequisite
 removes only managed grants, preserving explicit selections and restoring earlier opt-outs. Flag-only internal capabilities
-such as reflection are not catalog tools or `agent_tools` assignments; their agent config flag is the sole gate. API
+are not catalog tools or `agent_tools` assignments; their agent config flag is the sole gate. API
 `tool_count` fields count active direct assignments only, excluding flag-only capabilities and related sub-agents.
 
-Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `llm_config`, `icon`, `enable_reflection`, `require_approval`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice`, `style`, and `verbosity` defaults pulled from `framework/personalization.py`. Prompt text is blocks-only: use targeted Prompt Builder blocks instead of the retired `system_prompt` / `custom_instructions` fields. Parent agents can override a sub-agent invocation's `voice` / `style` / `verbosity` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
+Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `llm_config`, `icon`, `require_approval`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice`, `style`, and `verbosity` defaults pulled from `framework/personalization.py`. Prompt text is blocks-only: use targeted Prompt Builder blocks instead of the retired `system_prompt` / `custom_instructions` fields. Parent agents can override a sub-agent invocation's `voice` / `style` / `verbosity` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
 
 ### Sub-Agent Output Eviction
 Sub-agent invocations satisfy the tool-protocol surface but bypass the `register_cached_tool` summarizer registry, so

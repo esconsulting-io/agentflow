@@ -2979,9 +2979,8 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
         name="Source",
         retrieval_mode="automatic",
         llm_config={"temperature": 1},
-        enable_reflection=True,
     )
-    overrides = {**overrides, "temperature": 0, "enable_reflection": False, "response_format": None}
+    overrides = {**overrides, "temperature": 0, "response_format": None}
     if summary_location == "response":
         overrides["reasoning_summary"] = "detailed"
     session = ConversationData(
@@ -3069,7 +3068,6 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
     assert result.agent_id == "promoted"
     assert create.await_args.kwargs["retrieval_mode"] == expected
     assert create.await_args.kwargs["llm_config"] == {"temperature": 0}
-    assert create.await_args.kwargs["enable_reflection"] is False
     assert create.await_args.kwargs["clone_source_agent_id"] == source.id
     assert create.await_args.kwargs["clone_source_config_fingerprint"] == "a" * 64
     assert create.await_args.kwargs["parent_ids"] == []

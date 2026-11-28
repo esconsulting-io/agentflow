@@ -107,7 +107,6 @@ async def chat(
         "message": message,
         "message_id": f"up_{uuid.uuid4().hex}",
         "stream": stream,
-        "enable_reflection": False,
         "selected_tools": [],
         "conversation_id": conversation_id,
     }

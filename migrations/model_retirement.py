@@ -3,8 +3,9 @@
 A retirement revision declares a :class:`ModelRetirement` and calls :func:`retire_models`, which moves each saved
 choice that a run dispatches from a retired id to its replacement:
 
-- ``agents.llm_config.model`` and ``agents.reflection_model`` (agents and sub-agents);
-- ``tenant_config.default_model``, ``tenant_config.default_reflection_model`` and every
+- ``agents.llm_config.model`` and, in schemas before 0381_drop_reflection, ``agents.reflection_model`` (agents and
+  sub-agents);
+- ``tenant_config.default_model``, ``tenant_config.default_reflection_model`` before 0381_drop_reflection, and every
   ``tenant_config.llm_helper_models`` value;
 - ``guardrails.model`` and ``agent_guardrails.model``;
 - every value in a tool's workspace argument locks (``tools.configuration.locked_arguments``) that is a retired id;
@@ -121,9 +122,17 @@ def retire_models(retirement: ModelRetirement) -> None:
         move=lambda document: _move_lab_session(retirement, document),
         touch=False,
     )
-    moved |= _move_model_column(bind, retirement, "agents", "reflection_model")
+    # The reflection model columns exist only in schemas before 0381_drop_reflection.
+    present = {
+        (table, column["name"])
+        for table in ("agents", "tenant_config", "guardrails", "agent_guardrails")
+        for column in sa.inspect(bind).get_columns(table)
+    }
+    if ("agents", "reflection_model") in present:
+        moved |= _move_model_column(bind, retirement, "agents", "reflection_model")
     moved |= _move_model_column(bind, retirement, "tenant_config", "default_model")
-    moved |= _move_model_column(bind, retirement, "tenant_config", "default_reflection_model")
+    if ("tenant_config", "default_reflection_model") in present:
+        moved |= _move_model_column(bind, retirement, "tenant_config", "default_reflection_model")
     moved |= _move_object_values(bind, retirement, table="tenant_config", column="llm_helper_models", path=())
     moved |= _move_model_column(bind, retirement, "guardrails", "model")
     moved |= _move_model_column(bind, retirement, "agent_guardrails", "model")
@@ -131,11 +140,6 @@ def retire_models(retirement: ModelRetirement) -> None:
     _enable_replacements(bind, retirement, moved)
     # The guardrail allowlists exist only in schemas before 0358_guardrail_catalog_columns, so a retirement
     # revision on either side of it drops retired ids from every selection its schema has.
-    present = {
-        (table, column["name"])
-        for table in ("guardrails", "agent_guardrails")
-        for column in sa.inspect(bind).get_columns(table)
-    }
     for table, column in (
         ("tenant_config", "llm_enabled_models"),
         ("llm_configurations", "allowed_models"),

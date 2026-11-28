@@ -50,7 +50,6 @@ async def test_agent_chat_projects_inspection_image_into_provider_messages(monke
         name="InspectionBoundary",
         llm_service=service,
         llm_config={"model": "openai/gpt-5.4", "temperature": 1.0},
-        enable_reflection=False,
         max_turns=1,
     )
     viewer_id = str(uuid4())

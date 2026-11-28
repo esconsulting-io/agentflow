@@ -51,7 +51,7 @@ Agent._do()                            (framework/agents/agent.py)
   |     |    -> DELTA events; tool_calls collected
   |     |-- if tool_calls -> ToolExecutor.execute(...)
   |     |                    (framework/agents/tool_executor.py)
-  |     +-- if content and no tool_calls -> optional reflection -> END
+  |     +-- if content and no tool_calls -> blocking response checks -> END
   v
 create_sse_response(event_generator)   (framework/streaming/response.py)
   |-- try_acquire_sse_slot()           (framework/streaming/capacity.py; bounded semaphore, 503 when full)

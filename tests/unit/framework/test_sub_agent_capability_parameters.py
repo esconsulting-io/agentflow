@@ -28,7 +28,6 @@ pytestmark = [
     name="TestCapabilitySubAgent",
     description="Test sub-agent for capability parameter testing",
     parents=["MainAgent"],
-    enable_reflection=False,
     icon="cpu_chip",
 )
 class CapabilitySubAgentForTest(SubAgent):
@@ -115,7 +114,6 @@ class TestSubAgentCapabilityParameters:
         sub = CapabilitySubAgentForTest()
 
         # These should match the decorator parameters
-        assert sub.config.enable_reflection is False
         assert "model" not in sub.config.llm_config
 
     def test_sub_agent_partial_llm_config_adds_no_model(self):
@@ -402,7 +400,6 @@ class TestSubAgentCapabilityParameters:
                 history_preloaded=True,
                 max_turns=3,
                 selected_tools=["lookup"],
-                enable_reflection=False,
                 reasoning_summary="auto",
                 response_format=response_format,
                 guardrail_execution_plan=guardrail_execution_plan,
@@ -419,7 +416,6 @@ class TestSubAgentCapabilityParameters:
         assert captured_run_kwargs["history_preloaded"] is True
         assert captured_run_kwargs["max_turns"] == 3
         assert captured_run_kwargs["selected_tools"] == ["lookup"]
-        assert captured_run_kwargs["enable_reflection"] is False
         assert captured_run_kwargs["reasoning_summary"] == "auto"
         assert captured_run_kwargs["response_format"] is response_format
         assert captured_run_kwargs["guardrail_execution_plan"] is guardrail_execution_plan

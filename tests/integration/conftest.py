@@ -461,7 +461,6 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
             id=agent_id,
             name=agent_id,
             is_system_agent=False,
-            enable_reflection=False,
             llm_config={"model": "openai/gpt-5.4"},
         )
     )
@@ -472,7 +471,6 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
             id=child_id,
             name=child_name,
             is_system_agent=False,
-            enable_reflection=False,
             llm_config={"model": "openai/gpt-5.4"},
         )
     )

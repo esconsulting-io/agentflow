@@ -473,8 +473,6 @@ class ExecutionService:
         completed_at: datetime | None = None,
         *,
         session: Any | None = None,
-        reflection_forced_final: bool | None = None,
-        reflection_rejected_count: int | None = None,
     ) -> ConversationPartData:
         """Write a visible assistant text segment as a conversation_part."""
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
@@ -493,8 +491,6 @@ class ExecutionService:
                 display_metadata=_agent_transcript_display_metadata(AGENT_TEXT_PART_TYPE),
                 extra_metadata=_agent_transcript_extra_metadata(AGENT_TEXT_PART_TYPE, extra_metadata),
                 status=status,
-                reflection_forced_final=reflection_forced_final,
-                reflection_rejected_count=reflection_rejected_count,
             ),
             operation="record_agent_text_segment",
             session=session,
@@ -585,8 +581,6 @@ class ExecutionService:
         error_info: dict[str, Any] | None = None,
         extra_metadata: dict[str, Any] | None = None,
         completed_at: datetime | None = None,
-        reflection_forced_final: bool | None = None,
-        reflection_rejected_count: int | None = None,
     ) -> ConversationPartData | None:
         """Update the durable streaming assistant row with the latest state."""
         db = await get_database()
@@ -595,7 +589,7 @@ class ExecutionService:
             {
                 "content_type": "text",
                 "stream_state": stream_state,
-                "partial": stream_state in {"streaming", "pending_reflection", "failed_partial", "cancelled_partial"},
+                "partial": stream_state in {"streaming", "failed_partial", "cancelled_partial"},
                 **json_object_arg(extra_metadata, "extra_metadata"),
             },
         )
@@ -605,10 +599,6 @@ class ExecutionService:
             "display_metadata": _agent_transcript_display_metadata(AGENT_TEXT_PART_TYPE),
             "extra_metadata": metadata,
         }
-        if reflection_forced_final is not None:
-            updates["reflection_forced_final"] = reflection_forced_final
-        if reflection_rejected_count is not None:
-            updates["reflection_rejected_count"] = reflection_rejected_count
         if error_info is not None:
             updates["error_info"] = error_info
             metadata["is_error"] = stream_state == "failed_partial"
@@ -814,36 +804,17 @@ class ExecutionService:
         return response_result
 
     @staticmethod
-    async def supersede_assistant_message_state(
-        part_id: str,
-        *,
-        reflection_rejection: dict[str, Any] | None = None,
-    ) -> ConversationPartData | None:
+    async def supersede_assistant_message_state(part_id: str) -> ConversationPartData | None:
         """Soft-replace a durable assistant-message row via ``replaced_at``.
 
-        Reflection buffers a draft and discards it on rejection; with durable
-        streaming on, that draft already wrote a row. Setting ``replaced_at``
-        drops it from the single ``active_parts_filter()`` chokepoint both the
-        active-view read and the parts-stats read funnel through, so the
-        rejected text never reaches the timeline join, cursor, or recovery.
-
-        When ``reflection_rejection`` is supplied the same write stamps the
-        rejected row with ``reflection_rejected``/``reflection_reason``/
-        ``reflection_attempt`` so a row recovered via
-        ``get_conversation_parts(..., include_replaced=True)`` is
-        self-describing — the critique that flagged it lives on the row, not
-        only on a separate refinement-event part.
+        A rejected draft or retried attempt may already have written a row. Setting ``replaced_at`` drops it from
+        the single ``active_parts_filter()`` chokepoint both the active-view read and the parts-stats read funnel
+        through, so the rejected text never reaches the timeline join, cursor, or recovery.
         """
         db = await get_database()
-        updates: dict[str, Any] = {"replaced_at": utc_now_naive()}
-        if reflection_rejection is not None:
-            existing = await db.get_conversation_part(part_id)
-            if existing is None:
-                return None
-            merged = dict(existing.extra_metadata)
-            merged.update(reflection_rejection)
-            updates["metadata"] = merged
-        return await db.update_conversation_part(part_id, updates, bump_conversation_activity=True)
+        return await db.update_conversation_part(
+            part_id, {"replaced_at": utc_now_naive()}, bump_conversation_activity=True
+        )
 
     @staticmethod
     async def record_interaction_event(

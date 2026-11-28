@@ -27,8 +27,7 @@ from framework.services.agent_lab_recommendations import (
 )
 
 
-@pytest.mark.parametrize("enabled, title", [(True, "Enable reflection"), (False, "Disable reflection")])
-def test_recommendation_names_the_executable_change_instead_of_an_unsupported_memory_policy(enabled, title) -> None:
+def test_recommendation_names_the_executable_change_instead_of_an_unsupported_memory_policy() -> None:
     result = _compile_analyst_result(
         json.dumps(
             {
@@ -36,47 +35,22 @@ def test_recommendation_names_the_executable_change_instead_of_an_unsupported_me
                     {
                         "id": "memory-routing",
                         "title": "Enable automatic memory recall",
-                        "hypothesis": "A critique may notice the missed memory search.",
+                        "hypothesis": "More reasoning may notice the missed memory search.",
                         "changes": [
-                            {"path": "enable_reflection", "operation": "set", "rationale": "Critique tool selection."}
+                            {"path": "reasoning", "operation": "set", "rationale": "Reconsider tool selection."}
                         ],
-                        "effective_config": {"runtime_overrides": {"enable_reflection": enabled}},
-                        "expected_tradeoffs": "An extra critique costs time and tokens.",
+                        "effective_config": {"runtime_overrides": {"reasoning": "high"}},
+                        "expected_tradeoffs": "Additional reasoning costs time and tokens.",
                     }
                 ]
             }
         )
     )
     proposal = result.proposals[0]
-    assert proposal.title == title
-    assert proposal.changes[0].value is enabled
-    assert proposal.effective_config.runtime_overrides == {"enable_reflection": enabled}
+    assert proposal.title == "Update reasoning"
     stored = result.model_dump()
     stored["proposals"][0]["title"] = "Enable automatic memory recall"
-    assert AgentLabRecommendationResult.model_validate(stored).proposals[0].title == title
-
-
-@pytest.mark.parametrize("value", [None, "false", 0, 1])
-def test_stored_reflection_change_distinguishes_inheritance_from_boolean_values(value) -> None:
-    payload = {
-        "proposals": [
-            {
-                "id": "saved-reflection",
-                "title": "Enable automatic memory recall",
-                "hypothesis": "Use the saved agent setting.",
-                "changes": [{"path": "enable_reflection", "operation": "set", "value": value, "rationale": "Reset."}],
-                "effective_config": {"runtime_overrides": {"enable_reflection": value}},
-                "expected_tradeoffs": "Inherits the saved policy.",
-            }
-        ]
-    }
-    if value is None:
-        proposal = AgentLabRecommendationResult.model_validate(payload).proposals[0]
-        assert proposal.title == "Use saved reflection setting"
-        assert proposal.changes[0].value is None
-    else:
-        with pytest.raises(ValidationError, match="enable_reflection must be a boolean or null"):
-            AgentLabRecommendationResult.model_validate(payload)
+    assert AgentLabRecommendationResult.model_validate(stored).proposals[0].title == "Update reasoning"
 
 
 def test_auto_contract_rejects_unknown_feedback_and_more_than_two_proposals() -> None:
@@ -255,7 +229,6 @@ def test_recommendation_schema_only_allows_run_scoped_editable_paths() -> None:
         "frequency_penalty",
         "presence_penalty",
         "max_tokens",
-        "enable_reflection",
         "response_format",
         "selected_tools",
         "skills",
@@ -270,60 +243,6 @@ def test_recommendation_schema_only_allows_run_scoped_editable_paths() -> None:
         "type": "string",
         "const": "json_object",
     }
-
-
-@pytest.mark.asyncio
-async def test_recommendations_use_tenant_reflection_model_and_strict_json(monkeypatch) -> None:
-    calls: list[dict] = []
-    proposal = {
-        "id": "reason-more",
-        "hypothesis": "More reasoning may improve tool selection.",
-        "changes": [{"path": "reasoning", "operation": "set", "rationale": "Review the evidence."}],
-        "effective_config": {"runtime_overrides": {"reasoning": "high"}},
-        "expected_tradeoffs": "Additional reasoning costs time and tokens.",
-    }
-
-    async def resolve_model(_tenant_id, model, **kwargs):
-        assert model is None
-        assert kwargs == {"task": "Agent Lab recommendations", "require_json_schema": True}
-        return SimpleNamespace(model="anthropic/tenant-house-model")
-
-    class FakeLlm:
-        async def create_chat_completion(self, **kwargs):
-            calls.append(kwargs)
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"proposals": [proposal]})))]
-            )
-
-    monkeypatch.setattr("framework.services.agent_lab_recommendations.resolve_tenant_model", resolve_model)
-    ServiceRegistry.register("llm_service", FakeLlm())
-    try:
-        snapshot = build_evidence_snapshot(
-            session_id="lab-1",
-            source_conversation_id="conversation-1",
-            source_agent_id="agent-1",
-            source_agent_name="Agent One",
-            source_user_part_id="part-1",
-            source_assistant_part_id="part-2",
-            source_assistant_call_id="call-2",
-            current_agent_config={"llm_config": {"model": "openai/gpt-5.4-mini"}},
-            source_trace={},
-            feedback=AgentLabFeedback(text="The answer was wrong."),
-            messages=[],
-            available_options={"models": ["openai/gpt-5.4-mini"]},
-        )
-        result = await recommend_agent_lab_configurations(snapshot, tenant_id="tenant-1")
-    finally:
-        ServiceRegistry.clear()
-
-    assert len(result.proposals) == 1
-    compiled = result.proposals[0]
-    assert compiled.title == "Update reasoning"
-    assert compiled.changes[0].value == {"mode": "effort", "effort": "high"}
-    assert compiled.effective_config.runtime_overrides == {"reasoning": {"mode": "effort", "effort": "high"}}
-    assert len(calls) == 1
-    assert calls[0]["model"] == "anthropic/tenant-house-model"
-    assert calls[0]["allow_model_policy_fallback"] is False
 
 
 @pytest.mark.asyncio
@@ -581,3 +500,57 @@ def test_generated_instruction_schema_routes_durable_behavior_and_runtime_accept
         }
     )
     assert (block.scope, block.message, block.mode) == ("conversation", "system", "cached")
+
+
+@pytest.mark.asyncio
+async def test_recommendations_use_tenant_task_model_and_strict_json(monkeypatch) -> None:
+    calls: list[dict] = []
+    proposal = {
+        "id": "reason-more",
+        "hypothesis": "More reasoning may improve tool selection.",
+        "changes": [{"path": "reasoning", "operation": "set", "rationale": "Review the evidence."}],
+        "effective_config": {"runtime_overrides": {"reasoning": "high"}},
+        "expected_tradeoffs": "Additional reasoning costs time and tokens.",
+    }
+
+    async def resolve_model(_tenant_id, model, **kwargs):
+        assert model is None
+        assert kwargs == {"task": "Agent Lab recommendations", "require_json_schema": True}
+        return SimpleNamespace(model="anthropic/tenant-house-model")
+
+    class FakeLlm:
+        async def create_chat_completion(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"proposals": [proposal]})))]
+            )
+
+    monkeypatch.setattr("framework.services.agent_lab_recommendations.resolve_tenant_model", resolve_model)
+    ServiceRegistry.register("llm_service", FakeLlm())
+    try:
+        snapshot = build_evidence_snapshot(
+            session_id="lab-1",
+            source_conversation_id="conversation-1",
+            source_agent_id="agent-1",
+            source_agent_name="Agent One",
+            source_user_part_id="part-1",
+            source_assistant_part_id="part-2",
+            source_assistant_call_id="call-2",
+            current_agent_config={"llm_config": {"model": "openai/gpt-5.4-mini"}},
+            source_trace={},
+            feedback=AgentLabFeedback(text="The answer was wrong."),
+            messages=[],
+            available_options={"models": ["openai/gpt-5.4-mini"]},
+        )
+        result = await recommend_agent_lab_configurations(snapshot, tenant_id="tenant-1")
+    finally:
+        ServiceRegistry.clear()
+
+    assert len(result.proposals) == 1
+    compiled = result.proposals[0]
+    assert compiled.title == "Update reasoning"
+    assert compiled.changes[0].value == {"mode": "effort", "effort": "high"}
+    assert compiled.effective_config.runtime_overrides == {"reasoning": {"mode": "effort", "effort": "high"}}
+    assert len(calls) == 1
+    assert calls[0]["model"] == "anthropic/tenant-house-model"
+    assert calls[0]["allow_model_policy_fallback"] is False

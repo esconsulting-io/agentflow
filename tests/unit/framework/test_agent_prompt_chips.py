@@ -150,10 +150,6 @@ def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, resp
         style="default",
         verbosity="medium",
         kb_retrieval_options={},
-        enable_reflection=False,
-        max_reflection_attempts=1,
-        reflection_model="openai/gpt-5.4",
-        reflection_criteria=None,
         prompt_chips=[],
         keep_messages=5,
         extra_metadata={},
@@ -165,7 +161,6 @@ def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, resp
 
     config = agent_model_to_config(row)
     assert config.prompt_chips == []
-    assert config.reflection_model == "openai/gpt-5.4"
     assert config.llm_config["model"] == model
     assert config.llm_config.get("response_format") == response_format
     assert config.llm_config["top_p"] == 0.8

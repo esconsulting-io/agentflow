@@ -130,7 +130,6 @@ from framework.services.tenant_llm_service import (
     is_supported_provider_id,
     resolve_chat_model_from_policy,
     resolve_model_access_availability,
-    resolve_reflection_model_from_policy,
 )
 from framework.streaming.capacity import acquire_sse_slot_or_503
 from framework.streaming.response import create_sse_response
@@ -1088,8 +1087,6 @@ class LLMConfigListResponse(BaseModel):
             "the Default model, else the cheapest enabled chat model. Null when none is invocable."
         )
     )
-    default_reflection_model: str | None
-    resolved_reflection_model: str | None
     default_image_generation_model: str | None = Field(
         description="Workspace default image model, which an image call without a model runs on; null when unset."
     )
@@ -1147,16 +1144,6 @@ class LLMDefaultModelRequest(BaseModel):
     default_model: str | None = Field(
         min_length=1,
         description="Tenant Default model (an enabled chat model); null clears it.",
-    )
-
-
-class LLMReflectionDefaultRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    default_reflection_model: str | None = Field(
-        default=None,
-        min_length=1,
-        description="Tenant house-default reflection judge model; null clears the tenant default.",
     )
 
 
@@ -1356,11 +1343,6 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         helper: model if model is None or model in invocable_chat_model_ids else None
         for helper, model in helper_models.items()
     }
-    visible_default_reflection_model = (
-        policy.default_reflection_model
-        if policy.default_reflection_model and policy.default_reflection_model in invocable_chat_model_ids
-        else None
-    )
     # The models calls run on when they make no explicit choice, resolved through
     # the runtime waterfall (tenant default → tenant Default model → cheapest
     # capable enabled model). ``None`` when the tenant has no such invocable
@@ -1376,12 +1358,6 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         resolved_default_model = None
     if resolved_default_model not in invocable_chat_model_ids:
         resolved_default_model = None
-    try:
-        resolved_reflection_model = resolve_reflection_model_from_policy(policy, None)
-    except TenantModelPolicyError:
-        resolved_reflection_model = None
-    if resolved_reflection_model not in invocable_chat_model_ids:
-        resolved_reflection_model = None
     resolved_helper_models = {
         helper.value: (
             resolved.model
@@ -1406,8 +1382,6 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         resolved_helper_models=resolved_helper_models,
         default_model=visible_default_model,
         resolved_default_model=resolved_default_model,
-        default_reflection_model=visible_default_reflection_model,
-        resolved_reflection_model=resolved_reflection_model,
         default_image_generation_model=policy.default_image_generation_model,
         resolved_image_generation_model=(
             policy.default_image_generation_model if policy.default_image_generation_model in image_models else None
@@ -2066,24 +2040,6 @@ async def set_llm_default_model(
             str(exc),
             {"default_model": request.default_model},
         ) from exc
-    return await _configuration_list_response(current_user.tenant_name)
-
-
-@router.put("/config/reflection-default", response_model=LLMConfigListResponse)
-async def set_llm_reflection_default(
-    request: LLMReflectionDefaultRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-):
-    """Set the tenant house-default reflection judge model (or clear it)."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
-    try:
-        await get_tenant_llm_service().set_default_reflection_model(
-            current_user.tenant_name,
-            request.default_reflection_model,
-            updated_by=current_user.user_id,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
     return await _configuration_list_response(current_user.tenant_name)
 
 

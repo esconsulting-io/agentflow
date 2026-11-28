@@ -181,7 +181,6 @@ async def manager_tree(completion_intent, monkeypatch) -> AsyncIterator[ManagerT
             id=leaf_id,
             name=leaf_name,
             is_system_agent=False,
-            enable_reflection=False,
             llm_config={"model": "openai/gpt-5.4"},
         )
     )

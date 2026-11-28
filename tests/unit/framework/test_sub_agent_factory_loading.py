@@ -352,7 +352,6 @@ async def test_user_created_agent_loads_only_active_persisted_tool_assignments(m
         id="tool_parent",
         name="ToolParent",
         is_system_agent=False,
-        enable_reflection=True,
         metadata={},
     )
     db.session = _FakeSession(
@@ -377,7 +376,6 @@ async def test_user_created_agent_loads_only_active_persisted_tool_assignments(m
     assert parent.tool_manager.get_tool("disabled_tool") is None
     assert parent.tool_manager.get_tool("missing_row_tool") is None
     assert parent.tool_manager.get_tool("reflection") is None
-    assert parent.get_capabilities()["reflection"] is True
 
 
 async def test_user_created_agent_loads_assigned_knowledge_bases(monkeypatch):

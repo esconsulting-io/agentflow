@@ -250,22 +250,6 @@ def _outbox_json_object(value: Any, field_name: str) -> dict[str, Any]:
     return value
 
 
-def _outbox_bool(value: Any, field_name: str) -> bool | None:
-    if value is None:
-        return None
-    if type(value) is not bool:
-        raise ValueError(f"Outbox {field_name} must be a bool")
-    return value
-
-
-def _outbox_non_negative_int(value: Any, field_name: str) -> int | None:
-    if value is None:
-        return None
-    if type(value) is not int or value < 0:
-        raise ValueError(f"Outbox {field_name} must be a non-negative int")
-    return value
-
-
 async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, artifact_action_part_id: str) -> None:
     db = await get_database()
     has_access = await db.verify_conversation_access(
@@ -352,10 +336,6 @@ async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | 
             started_at=_outbox_naive_datetime(payload.get("started_at"), "started_at"),
             completed_at=_outbox_naive_datetime(payload.get("completed_at"), "completed_at"),
             session=session,
-            reflection_forced_final=_outbox_bool(payload.get("reflection_forced_final"), "reflection_forced_final"),
-            reflection_rejected_count=_outbox_non_negative_int(
-                payload.get("reflection_rejected_count"), "reflection_rejected_count"
-            ),
         )
     except IntegrityError as exc:
         if not await _absorb_integrity_error(exc, "record_agent_text_segment", payload):

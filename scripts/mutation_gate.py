@@ -229,10 +229,11 @@ MUTATIONS: tuple[Mutation, ...] = (
         "framework/services/artifact_service.py",
         "    if scope is None or not scope.writes_drafts:\n",
         "    if scope is None or not scope.delegated:\n",
-        "A root candidate becomes public before reflection accepts it, reproducing the historical authoring policy.",
+        "A root candidate becomes public before its response check accepts it, reproducing the historical authoring "
+        "policy.",
         (
             "tests/integration/test_agent_guardrail_turns.py::"
-            "test_artifact_writes_remain_private_until_accepted[False-reflection-pending-rejected-new]",
+            "test_artifact_writes_remain_private_until_accepted[False-pending-rejected-new]",
         ),
         requires_database=True,
     ),
@@ -244,7 +245,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "An accepted response points at a private artifact that the user cannot retrieve.",
         (
             "tests/integration/test_agent_guardrail_turns.py::"
-            "test_artifact_writes_remain_private_until_accepted[False-reflection-settled-accepted-new]",
+            "test_artifact_writes_remain_private_until_accepted[False-settled-accepted-new]",
         ),
         requires_database=True,
     ),

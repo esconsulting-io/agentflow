@@ -38,7 +38,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
     config = EvaluationModelConfig(
         model_id="openai/gpt-5.4-mini",
         reasoning=ReasoningConfig(mode="effort", effort="low"),
-        request_overrides={"temperature": 1, "max_tokens": 2048, "enable_reflection": False},
+        request_overrides={"temperature": 1, "max_tokens": 2048},
     )
     question = EvaluationQuestionInput(
         turns=[QuestionTurn(question="Read the ticket", expected_answer="Must mention the open issue")],

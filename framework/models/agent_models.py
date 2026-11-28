@@ -2,26 +2,21 @@
 Agent Models
 
 Agent configuration models and outcome models for agent capabilities like
-reflection and knowledge base integration.
+knowledge base integration.
 """
 
 from datetime import datetime
 from enum import Enum
-from typing import Annotated, Any, Literal, Self, TypeAlias
+from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, field_validator, model_validator
 
 from config.settings import (
-    DEFAULT_ENABLE_REFLECTION,
-    DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
     MAIN_AGENT_NAME,
-    REFLECTION_ATTEMPTS_CEILING,
-    REFLECTION_CRITERIA_MAX_CHARS,
 )
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.llm_config import build_llm_config
-from framework.llm.model_registry import JsonSchemaModelId
 from framework.models.core_models import BaseAgentInfo
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
@@ -34,19 +29,6 @@ from framework.personalization import (
     normalize_verbosity,
     normalize_voice,
 )
-
-ReflectionAttemptCount: TypeAlias = Annotated[
-    int,
-    Field(ge=0, le=REFLECTION_ATTEMPTS_CEILING),
-]
-
-# Free-text rubric addendum appended to the reflection judge instructions. An
-# empty string means "no additional criteria"; over-length input is rejected at
-# the mutation boundary rather than truncated.
-ReflectionCriteria: TypeAlias = Annotated[
-    str,
-    Field(max_length=REFLECTION_CRITERIA_MAX_CHARS),
-]
 
 AGENT_TOOL_COUNT_DESCRIPTION = (
     "Number of active direct agent_tools assignments that are visible in the client catalog; "
@@ -133,16 +115,6 @@ class AgentConfig(BaseAgentInfo):
     style: str = DEFAULT_STYLE
     verbosity: str = DEFAULT_VERBOSITY
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
-
-    # Capability toggles
-    enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
-    max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
-    # ``None`` (the default) inherits the tenant/global reflection judge model;
-    # a concrete id pins this agent's judge (validated schema-capable).
-    reflection_model: JsonSchemaModelId | None = None
-    # Per-agent addendum appended to the reflection judge rubric. ``None`` (or an
-    # empty string) leaves the platform rubric byte-identical.
-    reflection_criteria: ReflectionCriteria | None = None
 
     # Code-defined sub-agent opt-in to tenant ownership of its complete model config.
     tenant_configurable_llm: StrictBool = False
@@ -247,22 +219,6 @@ class RetrievalResult(BaseModel):
     results: list[dict[str, Any]]
     total_results: int
     search_metadata: dict[str, Any]
-
-
-class ReflectionResult(BaseModel):
-    """Model for reflection tool outcomes."""
-
-    outcome: Literal["passed", "failed", "errored"]
-    critique: str
-
-    @model_validator(mode="after")
-    def validate_critique(self) -> Self:
-        has_critique = bool(self.critique.strip())
-        if self.outcome == "failed" and not has_critique:
-            raise ValueError("A failed reflection outcome requires a critique")
-        if self.outcome != "failed" and has_critique:
-            raise ValueError(f"A {self.outcome} reflection outcome cannot include a critique")
-        return self
 
 
 class PlanStep(BaseModel):

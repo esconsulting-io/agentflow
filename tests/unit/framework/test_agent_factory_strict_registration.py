@@ -148,7 +148,6 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
         id="agent_123",
         name="FactoryGateAgent",
         is_system_agent=True,
-        enable_reflection=False,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
     original_implementations = AgentFactory.list_implementations()
@@ -202,79 +201,6 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
 
         assert agent.tool_manager.get_tool("normal_tool") is normal_tool
         assert agent.tool_manager.get_tool("reflection") is None
-        assert agent.get_capabilities()["reflection"] is False
-    finally:
-        AgentFactory.clear_registrations()
-        for name, impl in original_implementations.items():
-            AgentFactory.register_implementation(name, impl)
-
-
-@pytest.mark.asyncio
-async def test_create_from_db_keeps_enabled_capability_internal_without_tenant_assignment(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """An enabled capability remains flag-visible but never becomes an LLM tool."""
-
-    normal_tool = Tool(name="normal_tool", description="Normal tool", func=lambda: None)
-    agent_data = AgentConfig(
-        id="agent_123",
-        name="FactoryGateAgent",
-        is_system_agent=True,
-        enable_reflection=True,
-    )
-    mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
-    original_implementations = AgentFactory.list_implementations()
-
-    try:
-        AgentFactory.clear_registrations()
-        AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
-
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.get_database",
-            AsyncMock(return_value=mock_db),
-        )
-        monkeypatch.setattr(
-            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
-            AsyncMock(
-                return_value={
-                    "agent_123": ActiveAgentToolAssignments(
-                        agent_id="agent_123",
-                        agent_name="FactoryGateAgent",
-                        tool_fingerprints=(("normal_tool", ""),),
-                    )
-                }
-            ),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._resolve_assignment_tools",
-            AsyncMock(return_value=[normal_tool]),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
-            lambda: None,
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_tool_catalog_approval_defaults",
-            AsyncMock(return_value=None),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_tool_config_overrides",
-            AsyncMock(return_value=None),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_agent_knowledge_bases",
-            AsyncMock(return_value=None),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_sub_agents",
-            AsyncMock(return_value=None),
-        )
-
-        agent = await AgentFactory.create_from_db("agent_123")
-
-        assert agent.tool_manager.get_tool("normal_tool") is normal_tool
-        assert agent.tool_manager.get_tool("reflection") is None
-        assert agent.get_capabilities()["reflection"] is True
     finally:
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():
@@ -444,7 +370,6 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         id="agent_123",
         name="FactoryGateAgent",
         is_system_agent=True,
-        enable_reflection=False,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
     assignment_resolver = AsyncMock(return_value=[customer_tool])

@@ -627,8 +627,9 @@ class ConversationPartData(BaseModel):
     output_data: dict[str, Any] | None = None
     error_info: dict[str, Any] | None = None
     # Execution rows use queued/running/completed/failed/cancelled. Agent text
-    # rows may also use streaming/pending_reflection/failed_partial/cancelled_partial while a
-    # streamed assistant response is being durably checkpointed.
+    # rows may also use streaming/failed_partial/cancelled_partial while a
+    # streamed assistant response is being durably checkpointed; drafts stored
+    # by the retired reflection stage read as pending_reflection.
     status: ConversationPartStatus | None = None
 
     started_at: datetime | None = None
@@ -643,12 +644,6 @@ class ConversationPartData(BaseModel):
     extra_metadata: JsonObjectBag = Field(default_factory=dict)
     feedback: ConversationPartFeedback | None = None
     feedback_updated_at: datetime | None = None
-
-    # Reflection (self-critique) outcomes on the final assistant text row.
-    # ``None`` on rows reflection never ran for; set on the accepted/forced
-    # final turn so the failed-reflection set is queryable without a JSON scan.
-    reflection_forced_final: bool | None = None
-    reflection_rejected_count: StrictIntValue | None = None
 
 
 def conversation_part_attachment_reference_ids(part: ConversationPartData) -> tuple[str, ...]:

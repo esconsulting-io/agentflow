@@ -158,7 +158,7 @@ from framework.llm.response_formats import (
 )
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentConfig, ReflectionResult
+from framework.models.agent_models import AgentConfig
 from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     PENDING_ARTIFACT_CORRECTION_KEY,
@@ -187,7 +187,6 @@ from framework.observability.llmobs import (
 )
 from framework.prompts.context_aggregation import defer_next_attached_document
 from framework.prompts.system_context import system_event_block
-from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
@@ -234,7 +233,6 @@ from framework.streaming.artifact_middleware import (
 )
 from framework.tools.catalog import ARTIFACT_CREATOR_TOOL_NAME, MCP_RESOURCE_TOOL_NAMES
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
-from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
     TOOL_RUNTIME_VISIBILITY_GOAL_MODE,
@@ -243,10 +241,8 @@ from framework.tools.tool import (
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
-from framework.utils.kwargs_utils import build_call_id
 from framework.utils.local_ttl_cache import TtlLruCache
 from framework.vision.attachment_images import count_attachment_images
-from framework.vision.content_parts import extract_text_from_content
 from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
     build_workflow_output_metadata,
@@ -269,7 +265,6 @@ DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 # both thresholds is flushed by the forced terminal checkpoint, so this only
 # widens the *mid-stream crash* window to <=1.0s of already-lossy deltas.
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 1.0
-REFLECTION_TOOL_NAME = "reflection"
 PLANNING_TOOL_NAME = "planning"
 UPDATE_PLAN_TOOL_NAME = "update_plan"
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
@@ -278,7 +273,6 @@ _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
 _TURN_STREAM_MAX_RETRIES = 2
-_REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS = 5.0
 _RETRYABLE_TURN_STREAM_EXCEPTIONS = (
     *LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS,
     StreamIdleTimeout,
@@ -587,7 +581,6 @@ class _FinalCandidateAssessment:
     terminal_event: Event | None = None
     feedback: str | None = None
     response_guardrail_attempts: int = 0
-    reflection_rejected: bool = False
     generation_rejected: bool = False
 
 
@@ -922,84 +915,6 @@ def _finish_reason_value(raw_finish_reason: Any) -> str | None:
     raise TypeError("finish_reason must be a non-empty string, a string-valued enum, or None")
 
 
-def _reflection_attempt_metadata(
-    reflection_result: dict[str, Any],
-    *,
-    attempt: int,
-    max_attempts: int,
-) -> dict[str, Any]:
-    """Validate a reflection tool result into durable attempt metadata."""
-    result = ReflectionResult.model_validate(reflection_result)
-    critique_str = result.critique.strip()
-    entry: dict[str, Any] = {
-        "attempt": attempt,
-        "max_attempts": max_attempts,
-        "outcome": result.outcome,
-        "critique": critique_str,
-    }
-    return entry
-
-
-def _reflection_summary_metadata(
-    reflection_history: list[dict[str, Any]],
-    *,
-    forced_final: bool,
-    event_persist_failed: bool = False,
-) -> dict[str, Any]:
-    """Build assistant-part metadata for reflection replay/debugging."""
-    if not reflection_history:
-        return {}
-
-    sanitized_history: list[dict[str, Any]] = []
-    for entry in reflection_history:
-        sanitized_entry = dict(entry)
-        critique = sanitized_entry.get("critique")
-        if not (isinstance(critique, str) and critique):
-            sanitized_entry.pop("critique", None)
-        sanitized_history.append(sanitized_entry)
-
-    latest = sanitized_history[-1]
-    critique = latest.get("critique")
-    metadata: dict[str, Any] = {
-        "reflection_outcome": latest["outcome"],
-        "reflection_attempts": len(sanitized_history),
-        "reflection_max_attempts": latest.get("max_attempts"),
-        "reflection_forced_final": forced_final,
-        "reflection_rejected_count": _reflection_rejected_count(sanitized_history),
-        "reflection_history": sanitized_history,
-    }
-    if isinstance(critique, str) and critique:
-        metadata["reflection_reason"] = critique
-    if event_persist_failed:
-        metadata["reflection_event_persist_failed"] = True
-    return metadata
-
-
-def _reflection_rejected_count(reflection_history: list[dict[str, Any]]) -> int:
-    """Count reflection attempts that failed the draft."""
-    return sum(1 for entry in reflection_history if entry.get("outcome") == "failed")
-
-
-def _reflection_rejection_metadata(reflection_history: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build the rejection stamp for a superseded failed draft row.
-
-    The latest history entry is the rejection that triggered this refine turn.
-    Stamping it onto the rejected row makes that row self-describing: a reader
-    who recovers it via ``include_replaced=True`` sees both the rejected text
-    and the critique that flagged it, without joining to the refinement-event
-    part.
-    """
-    latest = reflection_history[-1] if reflection_history else {}
-    metadata: dict[str, Any] = {
-        "reflection_rejected": True,
-        "reflection_attempt": latest.get("attempt"),
-    }
-    critique = latest.get("critique")
-    if isinstance(critique, str) and critique:
-        metadata["reflection_reason"] = critique
-    return metadata
-
-
 @dataclasses.dataclass(frozen=True, slots=True)
 class AgentDefinition:
     """Code-owned access policy that ``@agent`` declares for an agent class.
@@ -1042,18 +957,6 @@ class Agent(PromptMixin, Executable):
             seq=context.next_seq() if seq is None else seq,
         )
 
-    def _reflection_verifying_content(
-        self, *, context: ExecutionContext, attempt: int, max_attempts: int
-    ) -> dict[str, Any]:
-        content: dict[str, Any] = {
-            "reflection_verifying": True,
-            "reflection_attempt": attempt,
-            "reflection_max_attempts": max_attempts,
-        }
-        if context.conversation_id is not None:
-            content["conversation_id"] = context.conversation_id
-        return content
-
     def __init__(
         self,
         config: AgentConfig | None = None,
@@ -1065,8 +968,6 @@ class Agent(PromptMixin, Executable):
         voice: str | None = None,
         style: str | None = None,
         verbosity: str | None = None,
-        enable_reflection: bool | None = None,
-        max_reflection_attempts: int | None = None,
         max_turns: int | None = None,
         keep_messages: int | None = None,
         enable_metrics: bool = True,
@@ -1089,7 +990,6 @@ class Agent(PromptMixin, Executable):
             voice: Default response voice for this agent
             style: Default response structure for this agent
             verbosity: Default response length/detail level for this agent
-            enable_reflection: Enable reflection capabilities
             max_turns: Maximum conversation turns before stopping
             keep_messages: Recent-tail size kept after compaction (also used by
                 the reactive ContextWindowExceededError recovery path)
@@ -1107,8 +1007,6 @@ class Agent(PromptMixin, Executable):
             "voice": voice,
             "style": style,
             "verbosity": verbosity,
-            "enable_reflection": enable_reflection,
-            "max_reflection_attempts": max_reflection_attempts,
             "max_turns": max_turns,
             "keep_messages": keep_messages,
         }
@@ -1639,12 +1537,6 @@ class Agent(PromptMixin, Executable):
     def tool_definitions(self) -> list[dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
         return self.tool_manager.get_openai_tools()
-
-    def get_capabilities(self) -> dict[str, bool]:
-        """Get agent capabilities."""
-        return {
-            "reflection": self.config.enable_reflection,
-        }
 
     def _structured_output(self, response_format: dict[str, Any] | None) -> bool:
         """Whether the run answers with a response_format, which bypasses inline artifact tags."""
@@ -2726,7 +2618,7 @@ class Agent(PromptMixin, Executable):
             artifact_middleware = None
             # Stable reference: the rescue path rebinds ``artifact_middleware``
             # to None mid-stream, but the object (and the ids it persisted up
-            # to that point) must still be reachable for reflection-reject
+            # to that point) must still be reachable for rejected-draft
             # cleanup once the stream ends.
             artifact_middleware_ref: ArtifactMiddleware | None = None
             if context.conversation_id and params.response_format is None:
@@ -3369,7 +3261,6 @@ class Agent(PromptMixin, Executable):
         allowed_artifact_types: frozenset[str] = frozenset(),
         resolved_tenant_model: ResolvedTenantModel | None = None,
         durable_stream: bool = True,
-        pending_reflection: bool = False,
         context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
     ) -> AsyncGenerator[tuple[Event | None, ChatTurnResult | None], None]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
@@ -3487,11 +3378,11 @@ class Agent(PromptMixin, Executable):
                         "content": content,
                         "seq": content_segment_start_seq,
                         "part_id": part_id,
-                        "status": "pending_reflection" if pending_reflection else "streaming",
+                        "status": "streaming",
                         "extra_metadata": {
                             **_citation_metadata(),
                             "content_type": "text",
-                            "stream_state": "pending_reflection" if pending_reflection else "streaming",
+                            "stream_state": "streaming",
                             "partial": True,
                         },
                         "started_at": iso_or_none(started_at),
@@ -3517,11 +3408,6 @@ class Agent(PromptMixin, Executable):
                 return
             if not content_buffer:
                 return
-            persisted_stream_state = (
-                "pending_reflection"
-                if pending_reflection and stream_state in {"streaming", "completed"}
-                else stream_state
-            )
             try:
                 created = False
                 checkpoint_at = time.monotonic()
@@ -3530,7 +3416,7 @@ class Agent(PromptMixin, Executable):
                     new_part_id = _segment_part_id(context, "stream_text", content_segment_start_seq)
                     durable_text_part_id = new_part_id
                     context.assistant_message_state_part_id = durable_text_part_id
-                    context.assistant_message_state = "pending_reflection" if pending_reflection else "streaming"
+                    context.assistant_message_state = "streaming"
                     if terminal_checkpoint:
                         begin_coro = ExecutionService.begin_assistant_message_state(
                             conversation_id=context.conversation_id,
@@ -3541,7 +3427,7 @@ class Agent(PromptMixin, Executable):
                             part_id=new_part_id,
                             content=content_buffer,
                             started_at=content_started_at,
-                            stream_state=persisted_stream_state,
+                            stream_state=stream_state,
                             extra_metadata=_citation_metadata(),
                         )
                         await _run_durable_write(begin_coro, "streaming")
@@ -3589,15 +3475,15 @@ class Agent(PromptMixin, Executable):
                     checkpoint_coro = ExecutionService.checkpoint_assistant_message_state(
                         part_id=durable_text_part_id,
                         content=content_buffer,
-                        stream_state=persisted_stream_state,
+                        stream_state=stream_state,
                         error_info=error_info,
                         completed_at=content_completed_at,
                     )
                     if terminal_checkpoint:
-                        await _run_durable_write(checkpoint_coro, persisted_stream_state)
+                        await _run_durable_write(checkpoint_coro, stream_state)
                     else:
                         durable_write_task = fire_and_forget(
-                            _run_durable_write(checkpoint_coro, persisted_stream_state),
+                            _run_durable_write(checkpoint_coro, stream_state),
                             description="assistant message streaming checkpoint",
                             on_error=lambda _exc: None,
                         )
@@ -3625,7 +3511,7 @@ class Agent(PromptMixin, Executable):
                     allowed_artifact_types=allowed_artifact_types,
                     resolved_tenant_model=resolved_tenant_model,
                     context_usage_snapshot_tasks=context_usage_snapshot_tasks,
-                    defer_artifact_publication=pending_reflection or not durable_stream,
+                    defer_artifact_publication=not durable_stream,
                 )
             ) as owned_stream:
                 async for event, payload in owned_stream:
@@ -3749,7 +3635,7 @@ class Agent(PromptMixin, Executable):
                 # turn with default tool_calls/reasoning.
                 raise RuntimeError("chat() generator exhausted without yielding a terminal ChatTurnPayload")
             normal_chat_done = True
-            if turn_generation_feedback and not pending_reflection:
+            if turn_generation_feedback:
                 # Buffered artifacts such as HTML canvas have no live result
                 # snapshot. Retain their trusted presentation markers as well
                 # as their stored objects; otherwise a text discard hides them.
@@ -3993,7 +3879,6 @@ class Agent(PromptMixin, Executable):
         reasoning_summary: str | None = None,
         show_reasoning: bool | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
         request_context: RuntimeContext | None = None,
         history_preloaded: bool = False,
@@ -4012,7 +3897,7 @@ class Agent(PromptMixin, Executable):
         """Main agent orchestration: thin wrapper that wires together the
         per-stage helpers — request-context prep, the per-turn loop, the
         forced no-tools final turn, and final metric emission. The per-turn
-        lifecycle (chat → tools-or-reflect-or-done) lives in ``_run_turn``;
+        lifecycle (chat → tools-or-done) lives in ``_run_turn``;
         the loop in ``_run_turn_loop``.
 
         Endpoint-fast-path flags (skip the work the endpoint already did):
@@ -4064,7 +3949,6 @@ class Agent(PromptMixin, Executable):
                 reasoning_summary=reasoning_summary,
                 show_reasoning=show_reasoning,
                 tool_choice=tool_choice,
-                enable_reflection=enable_reflection,
                 selected_tools=selected_tools,
                 request_context=request_context,
                 history_preloaded=history_preloaded,
@@ -4393,7 +4277,6 @@ class Agent(PromptMixin, Executable):
         include_reasoning: bool | None = None,
         show_reasoning: bool | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        enable_reflection: bool | None,
         selected_tools: list[str] | None,
         request_context: RuntimeContext | None,
         history_preloaded: bool,
@@ -4681,10 +4564,6 @@ class Agent(PromptMixin, Executable):
         history_has_interrupted = bool(resumed_parts) or history_contains_interrupted_tool_turn(
             context.conversation_history
         )
-        # ``original_user_content`` preserves the raw input (a multimodal
-        # content-part list on vision turns) so reflection can judge the
-        # answer against the actual images.
-        original_user_content = input
 
         async def _defer_attachment_bodies_for_history_budget(
             content: str | list[dict[str, Any]],
@@ -4895,11 +4774,6 @@ class Agent(PromptMixin, Executable):
                 ),
             )
 
-        max_reflection_attempts = self.config.max_reflection_attempts
-        effective_reflection = enable_reflection if enable_reflection is not None else self.config.enable_reflection
-        if resumed_turn_budget is not None:
-            effective_reflection = cast(bool, resumed_turn_budget["effective_reflection"])
-
         prompt_result: dict[str, Any] = {}
         with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
             # The conversation's stored system messages for this agent scope; its
@@ -5001,11 +4875,7 @@ class Agent(PromptMixin, Executable):
                 tools=cached_tools,
                 injection_invariants=injection_invariants,
                 max_turns=resolved_max_turns,
-                max_reflection_attempts=max_reflection_attempts,
-                effective_reflection=effective_reflection,
                 resolved_tenant_model=resolved_tenant_model,
-                original_user_content=original_user_content,
-                reflection_history=[],
                 guardrail_execution_plan=guardrail_execution_plan,
                 guardrail_run_id=guardrail_run_id,
                 turn_state=TurnState(),
@@ -5422,7 +5292,7 @@ class Agent(PromptMixin, Executable):
         run_state: _RunState,
         conversation_part_ids_appended_as_continuations: set[str],
     ) -> AsyncIterator[tuple[Event | None, TurnOutcome | None]]:
-        """Run one turn: cancellation/injection check → chat → tools-or-reflect-or-done.
+        """Run one turn: cancellation/injection check → chat → tools-or-done.
 
         Yields ``(event, outcome)`` tuples; on every yield at least one
         of the two is non-``None``. Three shapes:
@@ -5638,16 +5508,11 @@ class Agent(PromptMixin, Executable):
         # to be intermediate; native structured output is never released before
         # final local schema validation.
         is_parent_message_reply = self.role == ExecutionType.SUB_AGENT and ts.continue_after_parent_message_reply
-        will_reflect = (
-            not is_parent_message_reply
-            and run_state.effective_reflection
-            and ts.reflection_attempts < run_state.max_reflection_attempts
-        )
         response_format = None if is_parent_message_reply else run_state.params.response_format
         has_response_format = response_format is not None
         response_guardrails = run_state.guardrail_execution_plan.response_blocking
         has_private_final_candidate = has_response_format or bool(response_guardrails)
-        will_gate_response = will_reflect or bool(response_guardrails)
+        will_gate_response = bool(response_guardrails)
         buffered_events: list[Event] = []
         streamed_visible_content_to_client = False
         attempt_start_assistant_part_id = context.assistant_message_state_part_id
@@ -5681,7 +5546,6 @@ class Agent(PromptMixin, Executable):
                     turn_stream = self._process_chat_turn(
                         context,
                         durable_stream=not has_private_final_candidate,
-                        pending_reflection=will_reflect and not has_private_final_candidate,
                         params=turn_params,
                         request_context=run_state.request_context,
                         response_chain=run_state.response_chain,
@@ -5692,79 +5556,19 @@ class Agent(PromptMixin, Executable):
                         resolved_tenant_model=run_state.resolved_tenant_model,
                         context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
                     )
-                    if will_reflect and context.stream:
-                        turn_iter = turn_stream
-                        next_turn_item: asyncio.Task[tuple[Event | None, ChatTurnResult | None]] | None = (
-                            asyncio.ensure_future(anext(turn_iter))
-                        )
-                        draft_status_started = False
-                        next_draft_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
-                        try:
-                            while True:
-                                timeout = max(0.0, next_draft_status_at - time.monotonic())
-                                if next_turn_item is None:
-                                    next_turn_item = asyncio.ensure_future(anext(turn_iter))
-                                done, _ = await asyncio.wait({next_turn_item}, timeout=timeout)
-                                if not done:
-                                    draft_status_content: dict[str, Any] = {
-                                        "reflection_drafting": True,
-                                        "reflection_attempt": ts.reflection_attempts + 1,
-                                        "reflection_max_attempts": run_state.max_reflection_attempts,
-                                    }
-                                    yield self._turn_status_event(context, draft_status_content), None
-                                    next_draft_status_at = (
-                                        time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
-                                    )
-                                    continue
-                                try:
-                                    event, result = next_turn_item.result()
-                                except StopAsyncIteration:
-                                    break
-                                next_turn_item = None
-                                if event is not None and event.type == EventType.DELTA and not draft_status_started:
-                                    draft_status_started = True
-                                    next_draft_status_at = (
-                                        time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
-                                    )
-                                    draft_status_content = {
-                                        "reflection_drafting": True,
-                                        "reflection_attempt": ts.reflection_attempts + 1,
-                                        "reflection_max_attempts": run_state.max_reflection_attempts,
-                                    }
-                                    yield self._turn_status_event(context, draft_status_content), None
-                                if event is not None and not (
-                                    has_response_format and _is_client_visible_content_delta(event)
-                                ):
+                    async with contextlib.aclosing(turn_stream) as owned_stream:
+                        async for event, result in owned_stream:
+                            if event is not None:
+                                if has_response_format and _is_client_visible_content_delta(event):
+                                    pass
+                                elif will_gate_response:
                                     buffered_events.append(event)
-                                if result is not None:
-                                    turn_result = result
-                        finally:
-                            if next_turn_item is not None and not next_turn_item.done():
-                                next_turn_item.cancel()
-                                with contextlib.suppress(asyncio.CancelledError):
-                                    await next_turn_item
-                            try:
-                                await turn_iter.aclose()
-                            except Exception as exc:  # noqa: BLE001
-                                logger.warning(
-                                    f"Failed to close reflection-buffered turn stream: {exc}",
-                                    event="agent.reflection_progress_turn_stream_close_failed",
-                                    data={"agent": self.name, "error_type": type(exc).__name__},
-                                )
-                    else:
-                        async with contextlib.aclosing(turn_stream) as owned_stream:
-                            async for event, result in owned_stream:
-                                if event is not None:
-                                    if has_response_format and _is_client_visible_content_delta(event):
-                                        pass
-                                    elif will_gate_response:
-                                        buffered_events.append(event)
-                                    else:
-                                        if _is_client_visible_content_delta(event):
-                                            streamed_visible_content_to_client = True
-                                        yield event, None
-                                if result is not None:
-                                    turn_result = result
+                                else:
+                                    if _is_client_visible_content_delta(event):
+                                        streamed_visible_content_to_client = True
+                                    yield event, None
+                            if result is not None:
+                                turn_result = result
                 finally:
                     self._remove_turn_budget_warning_message(
                         context=context,
@@ -5939,7 +5743,6 @@ class Agent(PromptMixin, Executable):
                     turn_result=turn_result,
                     response_format=response_format,
                     response_guardrails=response_guardrails,
-                    will_reflect=will_reflect,
                     response_guardrail_attempts=ts.response_guardrail_attempts,
                 ):
                     if assessment_event is not None:
@@ -5971,8 +5774,6 @@ class Agent(PromptMixin, Executable):
                 if assessment.generation_rejected:
                     ts.refund_unproductive_turn()
                     await self._checkpoint_native_turn_budget(context, run_state)
-                elif assessment.reflection_rejected:
-                    run_state.turn_budget.grant_reflection_extension()
                 else:
                     run_state.turn_budget.grant_response_guardrail_extension()
                 yield None, TurnOutcome.CONTINUE
@@ -5997,7 +5798,6 @@ class Agent(PromptMixin, Executable):
                     context=context,
                     run_state=run_state,
                     turn_result=turn_result,
-                    will_reflect=will_reflect,
                     phase_text="parent_message_reply" if is_parent_message_reply else "final",
                     phase_reasoning="parent_message_reply_reasoning" if is_parent_message_reply else "final_reasoning",
                     is_final=not is_parent_message_reply,
@@ -6377,118 +6177,6 @@ class Agent(PromptMixin, Executable):
             raise RuntimeError("Cannot persist signed reasoning without the effective model")
         return {"model": effective_model}
 
-    async def _run_reflection(
-        self,
-        *,
-        context: ExecutionContext,
-        run_state: _RunState,
-        turn_result: ChatTurnResult,
-    ) -> AsyncGenerator[tuple[Event | None, str | None], None]:
-        """Run reflection and (on rejection) emit the refinement event.
-
-        Yields ``(event, refinement_signal)`` tuples. Mid-stream yields
-        carry the reflection's events with ``refinement_signal=None``.
-        On rejection, the final yield is ``(None, "refine")`` — the
-        caller knows to retry the turn. On approval, the generator
-        exits without a terminating yield.
-        """
-        ts = run_state.turn_state
-        ts.reflection_attempts += 1
-
-        reflection_call_id = build_call_id("reflection")
-        reflection_result = None
-        judge_errored = False
-        try:
-            response_for_reflection = expand_citation_arguments(turn_result.content, turn_result.citation_invocation)
-            async for event in self.reflect(
-                response_for_reflection,
-                run_state.original_user_content,
-                context.conversation_history,
-                call_id=reflection_call_id,
-                verbose=context.verbose,
-                parent_call_id=context.call_id,
-                root_call_id=context.root_call_id,
-                conversation_id=context.conversation_id,
-                message_id=context.message_id,
-                request_context=run_state.request_context,
-                cancellation_token=context.cancellation_token,
-            ):
-                if event.type == EventType.ERROR and event.call_id == reflection_call_id:
-                    # A judge LLM failure (timeout/5xx) surfaces as a terminal ERROR
-                    # on the reflection call instead of an END result. The draft is
-                    # published under the fail-open ``errored`` outcome below, so
-                    # suppress this internal event for the answer we keep.
-                    judge_errored = True
-                    continue
-                yield event, None
-                if (
-                    event.type == EventType.END
-                    and event.call_id == reflection_call_id
-                    and event.content
-                    and isinstance(event.content.get("result"), dict)
-                ):
-                    reflection_result = event.content["result"]
-        except ValueError as exc:
-            if str(exc) != "Reflection tool not found":
-                raise
-            judge_errored = True
-
-        if judge_errored or not isinstance(reflection_result, dict):
-            # Reflection availability and response publication are separate
-            # policies. Record the judge error exactly and keep the draft under
-            # the current fail-open publication policy.
-            logger.warning(
-                "Reflection judge errored; approving draft under the fail-open policy",
-                event="reflection.errored",
-                data={"agent": self.name, "attempt": ts.reflection_attempts},
-            )
-            run_state.reflection_history.append(
-                _reflection_attempt_metadata(
-                    {"outcome": "errored", "critique": ""},
-                    attempt=ts.reflection_attempts,
-                    max_attempts=run_state.max_reflection_attempts,
-                )
-            )
-            return
-
-        assert isinstance(reflection_result, dict)
-        reflection_entry = _reflection_attempt_metadata(
-            reflection_result,
-            attempt=ts.reflection_attempts,
-            max_attempts=run_state.max_reflection_attempts,
-        )
-        run_state.reflection_history.append(reflection_entry)
-
-        if reflection_entry["outcome"] != "failed":
-            return
-
-        # Notify client before discarding the preamble so the UI can render a "Refining…" hint.
-        # ``_reflection_attempt_metadata`` returns ``critique`` as a stripped
-        # string (empty when the LLM emitted nothing, never ``None``), so no
-        # coalesce is needed at the read site.
-        critique = reflection_entry.get("critique", "")
-        refinement_content: dict[str, Any] = {
-            "reflection_attempt": reflection_entry["attempt"],
-            "reflection_max_attempts": reflection_entry["max_attempts"],
-            "reflection_outcome": "failed",
-        }
-        if critique:
-            refinement_content["reflection_reason"] = critique
-        refinement_seq = context.next_seq()
-        yield (
-            self._turn_status_event(context, refinement_content, seq=refinement_seq),
-            None,
-        )
-        await self._record_refinement_event_safe(
-            context=context,
-            run_state=run_state,
-            parent_call_id=context.call_id if context.parent_call_id else None,
-            reflection_entry=reflection_entry,
-            seq=refinement_seq,
-        )
-        # Terminating yield carries the refine signal; no event of its own.
-        yield None, "refine"
-
     async def _publish_turn_artifacts(self, context: ExecutionContext, turn_result: ChatTurnResult) -> None:
         if not turn_result.artifact_publications:
             return
@@ -6511,9 +6199,7 @@ class Agent(PromptMixin, Executable):
         self,
         *,
         context: ExecutionContext,
-        run_state: _RunState,
         turn_result: ChatTurnResult,
-        reflection_rejected: bool,
     ) -> None:
         """Retire every durable artifact produced by a rejected private draft."""
         if turn_result.streamed_artifact_ids:
@@ -6532,12 +6218,7 @@ class Agent(PromptMixin, Executable):
                 _record_context_error(context, "Agent.supersede rejected draft artifacts", exc)
         if turn_result.durable_text_part_id:
             try:
-                await ExecutionService.supersede_assistant_message_state(
-                    turn_result.durable_text_part_id,
-                    reflection_rejection=(
-                        _reflection_rejection_metadata(run_state.reflection_history) if reflection_rejected else None
-                    ),
-                )
+                await ExecutionService.supersede_assistant_message_state(turn_result.durable_text_part_id)
             except Exception as exc:  # noqa: BLE001 - cleanup must not hide the rejection
                 _record_context_error(context, "Agent.supersede rejected draft row", exc)
 
@@ -6549,7 +6230,6 @@ class Agent(PromptMixin, Executable):
         turn_result: ChatTurnResult,
         response_format: dict[str, Any] | None,
         response_guardrails: tuple[GuardrailRuntime, ...],
-        will_reflect: bool,
         response_guardrail_attempts: int,
     ) -> AsyncIterator[tuple[Event | None, _FinalCandidateAssessment | None]]:
         """Run every blocking final-response check before a draft is published."""
@@ -6565,9 +6245,7 @@ class Agent(PromptMixin, Executable):
             except (ResponseFormatValidationError, CitationHandleContractError) as exc:
                 await self._discard_candidate_response(
                     context=context,
-                    run_state=run_state,
                     turn_result=turn_result,
-                    reflection_rejected=False,
                 )
                 if run_state.turn_state.grant_generation_repair():
                     yield (
@@ -6618,108 +6296,6 @@ class Agent(PromptMixin, Executable):
             else None
         )
 
-        reflection_request = None
-        if will_reflect:
-            if context.stream:
-                yield (
-                    self._turn_status_event(
-                        context,
-                        self._reflection_verifying_content(
-                            context=context,
-                            attempt=run_state.turn_state.reflection_attempts + 1,
-                            max_attempts=run_state.max_reflection_attempts,
-                        ),
-                    ),
-                    None,
-                )
-            reflection_phase = TracePhase.start(
-                context,
-                "run_reflection",
-                "Run reflection",
-                input_data={
-                    "attempt": run_state.turn_state.reflection_attempts + 1,
-                    "max_attempts": run_state.max_reflection_attempts,
-                },
-            )
-            yield reflection_phase.start_event(), None
-            try:
-                reflection_iter = self._run_reflection(
-                    context=context,
-                    run_state=run_state,
-                    turn_result=turn_result,
-                )
-                next_item: asyncio.Task[tuple[Event | None, str | None]] = asyncio.ensure_future(anext(reflection_iter))
-                # A stop cancels the pending judge at once instead of waiting for its answer.
-                cancel_requested = (
-                    asyncio.ensure_future(context.cancellation_token.wait())
-                    if context.cancellation_token is not None
-                    else None
-                )
-                next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
-                try:
-                    while True:
-                        done, _ = await asyncio.wait(
-                            {next_item} if cancel_requested is None else {next_item, cancel_requested},
-                            timeout=max(0.0, next_status_at - time.monotonic()) if context.stream else None,
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if cancel_requested is not None and cancel_requested in done:
-                            raise OperationCancelled(context.call_id, cancellation_token=context.cancellation_token)
-                        if not done:
-                            yield (
-                                self._turn_status_event(
-                                    context,
-                                    self._reflection_verifying_content(
-                                        context=context,
-                                        attempt=max(1, run_state.turn_state.reflection_attempts),
-                                        max_attempts=run_state.max_reflection_attempts,
-                                    ),
-                                ),
-                                None,
-                            )
-                            next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
-                            continue
-                        try:
-                            event, refinement = next_item.result()
-                        except StopAsyncIteration:
-                            break
-                        next_item = asyncio.ensure_future(anext(reflection_iter))
-                        next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
-                        if event is not None:
-                            yield event, None
-                        if refinement is not None:
-                            reflection_request = refinement
-                finally:
-                    for waiter in (next_item, cancel_requested):
-                        if waiter is not None and not waiter.done():
-                            waiter.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await waiter
-                    try:
-                        await reflection_iter.aclose()
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning(
-                            f"Failed to close reflection progress stream: {exc}",
-                            event="agent.reflection_progress_stream_close_failed",
-                            data={"agent": self.name, "error_type": type(exc).__name__},
-                        )
-            except (Exception, asyncio.CancelledError) as exc:
-                if response_guardrail_task is not None:
-                    if not response_guardrail_task.done():
-                        response_guardrail_task.cancel()
-                    await asyncio.gather(response_guardrail_task, return_exceptions=True)
-                yield await _complete_trace_phase(context, reflection_phase, success=False, exc=exc), None
-                raise
-            yield (
-                await _complete_trace_phase(
-                    context,
-                    reflection_phase,
-                    result={"request": reflection_request or "approve"},
-                ),
-                None,
-            )
-
-        reflection_rejected = reflection_request == "refine"
         try:
             evaluation = await self._evaluate_blocking_response_guardrails(
                 content=_public_turn_content(turn_result),
@@ -6753,18 +6329,12 @@ class Agent(PromptMixin, Executable):
                     ),
                     None,
                 )
-            await self._discard_candidate_response(
-                context=context,
-                run_state=run_state,
-                turn_result=turn_result,
-                reflection_rejected=reflection_rejected,
-            )
+            await self._discard_candidate_response(context=context, turn_result=turn_result)
             yield (
                 None,
                 _FinalCandidateAssessment(
                     terminal_event=_response_guardrail_evaluation_error_event(context),
                     response_guardrail_attempts=response_guardrail_attempts,
-                    reflection_rejected=reflection_rejected,
                 ),
             )
             return
@@ -6778,49 +6348,33 @@ class Agent(PromptMixin, Executable):
                 None,
             )
 
-        guardrail_rejected = not evaluation.passed
-        if not reflection_rejected and not guardrail_rejected:
+        if evaluation.passed:
             yield None, _FinalCandidateAssessment(response_guardrail_attempts=response_guardrail_attempts)
             return
 
-        await self._discard_candidate_response(
-            context=context,
-            run_state=run_state,
-            turn_result=turn_result,
-            reflection_rejected=reflection_rejected,
-        )
-        if guardrail_rejected and (
-            evaluation.end_turn or response_guardrail_attempts >= run_state.max_response_guardrail_retries
-        ):
+        await self._discard_candidate_response(context=context, turn_result=turn_result)
+        if evaluation.end_turn or response_guardrail_attempts >= run_state.max_response_guardrail_retries:
             yield (
                 None,
                 _FinalCandidateAssessment(
                     terminal_event=await self._publish_guardrail_block(context, evaluation),
                     response_guardrail_attempts=response_guardrail_attempts,
-                    reflection_rejected=reflection_rejected,
                 ),
             )
             return
 
-        feedback: list[str] = []
-        if reflection_rejected:
-            critique = run_state.reflection_history[-1].get("critique", "") if run_state.reflection_history else ""
-            feedback.append(REFINEMENT_PROMPT.format(critique=critique) if critique else REFINEMENT_PROMPT_NO_CRITIQUE)
-        if guardrail_rejected:
-            response_guardrail_attempts += 1
-            guardrail_feedback, guardrail_status = _response_guardrail_feedback(
-                evaluation,
-                attempt=response_guardrail_attempts,
-                max_attempts=run_state.max_response_guardrail_retries,
-            )
-            feedback.append(guardrail_feedback["content"])
-            yield self._turn_status_event(context, guardrail_status), None
+        response_guardrail_attempts += 1
+        guardrail_feedback, guardrail_status = _response_guardrail_feedback(
+            evaluation,
+            attempt=response_guardrail_attempts,
+            max_attempts=run_state.max_response_guardrail_retries,
+        )
+        yield self._turn_status_event(context, guardrail_status), None
         yield (
             None,
             _FinalCandidateAssessment(
-                feedback="\n\n".join(feedback),
+                feedback=guardrail_feedback["content"],
                 response_guardrail_attempts=response_guardrail_attempts,
-                reflection_rejected=reflection_rejected,
             ),
         )
 
@@ -7085,7 +6639,6 @@ class Agent(PromptMixin, Executable):
         context: ExecutionContext,
         run_state: _RunState,
         turn_result: ChatTurnResult,
-        will_reflect: bool,
         phase_text: str,
         phase_reasoning: str,
         is_final: bool,
@@ -7109,22 +6662,10 @@ class Agent(PromptMixin, Executable):
                 completed_at=turn_result.reasoning_completed_at,
             )
         ]
-        reflection_metadata: dict[str, Any] | None = None
         if turn_result.content:
-            reflection_metadata = _reflection_summary_metadata(
-                run_state.reflection_history,
-                forced_final=bool(
-                    run_state.reflection_history
-                    and run_state.reflection_history[-1].get("outcome") == "failed"
-                    and not will_reflect
-                ),
-                event_persist_failed=run_state.reflection_event_persist_failed,
-            )
-            extra_metadata: dict[str, Any] | None = dict(reflection_metadata) if reflection_metadata else None
+            extra_metadata: dict[str, Any] | None = None
             if is_final:
-                if extra_metadata is None:
-                    extra_metadata = {}
-                extra_metadata["final_response"] = True
+                extra_metadata = {"final_response": True}
                 if phase_text == "final_no_tools":
                     extra_metadata.update(terminal_outcome="incomplete", truncated=True, stop_reason="max_turns")
                 if run_state.request_context.origin_type == WORKFLOW_CHAT_ORIGIN_TYPE:
@@ -7140,22 +6681,12 @@ class Agent(PromptMixin, Executable):
                     turn_result=turn_result,
                     phase=phase_text,
                     extra_metadata=extra_metadata,
-                    reflection_forced_final=(
-                        bool(reflection_metadata["reflection_forced_final"]) if reflection_metadata else None
-                    ),
-                    reflection_rejected_count=(
-                        int(reflection_metadata["reflection_rejected_count"]) if reflection_metadata else None
-                    ),
                     persistence_required=run_state.params.response_format is not None,
                 )
             )
         await asyncio.gather(*persistence_tasks)
         if is_final:
             run_state.turn_state.completed_assistant_turn = turn_result
-        if turn_result.content and reflection_metadata:
-            if context.metadata is None:
-                context.metadata = EventMetadata()
-            context.metadata.additional_data.update(reflection_metadata)
 
         # The forced-final fallback re-surfaces the pre-tool answer the
         # agent already streamed; ToolExecutor already appended that exact
@@ -7204,14 +6735,7 @@ class Agent(PromptMixin, Executable):
         """
         response_format = run_state.params.response_format
         response_guardrails = run_state.guardrail_execution_plan.response_blocking
-        remaining_reflection_attempts = max(
-            0,
-            run_state.max_reflection_attempts - run_state.turn_state.reflection_attempts,
-        )
-        has_non_reflection_private_gate = bool(response_format is not None or response_guardrails)
-        has_private_final_candidate = bool(
-            has_non_reflection_private_gate or (run_state.effective_reflection and remaining_reflection_attempts)
-        )
+        has_private_final_candidate = bool(response_format is not None or response_guardrails)
         # Steer the wrap-up as a temporary trailing message so Responses API
         # continuations deliver it after any pending tool outputs.
         forced_final_message = _active_turn_system_message(
@@ -7245,22 +6769,16 @@ class Agent(PromptMixin, Executable):
                     1
                     + _EMPTY_RESPONSE_MAX_RETRIES
                     + run_state.max_response_guardrail_retries
-                    + remaining_reflection_attempts
                     + run_state.turn_state.generation_repairs_remaining
                 )
             for _forced_attempt in range(ts.forced_final_attempts, ts.forced_final_attempt_limit):
                 ts.forced_final_attempts += 1
                 await self._checkpoint_native_turn_budget(context, run_state)
-                will_reflect = (
-                    run_state.effective_reflection
-                    and run_state.turn_state.reflection_attempts < run_state.max_reflection_attempts
-                )
                 forced_result = None
                 forced_buffered_events = []
                 async for event, result in self._process_chat_turn(
                     context,
-                    durable_stream=not has_non_reflection_private_gate,
-                    pending_reflection=will_reflect and not has_non_reflection_private_gate,
+                    durable_stream=not has_private_final_candidate,
                     params=forced_params,
                     request_context=run_state.request_context,
                     response_chain=run_state.response_chain,
@@ -7289,10 +6807,6 @@ class Agent(PromptMixin, Executable):
                 if forced_result.tool_calls:
                     self._record_forced_final_dropped_tool_calls(context, forced_result.tool_calls)
                 if forced_result.content:
-                    will_reflect = (
-                        run_state.effective_reflection
-                        and run_state.turn_state.reflection_attempts < run_state.max_reflection_attempts
-                    )
                     assessment = None
                     async for assessment_event, assessment_result in self._assess_final_candidate(
                         context=context,
@@ -7300,7 +6814,6 @@ class Agent(PromptMixin, Executable):
                         turn_result=forced_result,
                         response_format=response_format,
                         response_guardrails=response_guardrails,
-                        will_reflect=will_reflect,
                         response_guardrail_attempts=ts.forced_final_guardrail_retries,
                     ):
                         if assessment_event is not None:
@@ -7359,7 +6872,6 @@ class Agent(PromptMixin, Executable):
                     context=context,
                     run_state=run_state,
                     turn_result=forced_result,
-                    will_reflect=False,
                     phase_text="final_no_tools",
                     phase_reasoning="final_no_tools_reasoning",
                     is_final=True,
@@ -7421,15 +6933,11 @@ class Agent(PromptMixin, Executable):
                         started_at=time.perf_counter(),
                     )
                 except _ResponseGuardrailEvaluationError:
-                    await self._discard_candidate_response(
-                        context=context, run_state=run_state, turn_result=fallback_result, reflection_rejected=False
-                    )
+                    await self._discard_candidate_response(context=context, turn_result=fallback_result)
                     yield _response_guardrail_evaluation_error_event(context)
                     return
                 if not evaluation.passed:
-                    await self._discard_candidate_response(
-                        context=context, run_state=run_state, turn_result=fallback_result, reflection_rejected=False
-                    )
+                    await self._discard_candidate_response(context=context, turn_result=fallback_result)
                     yield await self._publish_guardrail_block(context, evaluation)
                     return
             logger.warning("Forced final turn empty after retry; falling back to last streamed assistant answer.")
@@ -7459,7 +6967,6 @@ class Agent(PromptMixin, Executable):
                 context=context,
                 run_state=run_state,
                 turn_result=fallback_result,
-                will_reflect=False,
                 phase_text="final_no_tools",
                 phase_reasoning="final_no_tools_reasoning",
                 is_final=True,
@@ -7717,8 +7224,6 @@ class Agent(PromptMixin, Executable):
         extra_metadata: dict[str, Any] | None = None,
         started_at: datetime | None = None,
         completed_at: datetime | None = None,
-        reflection_forced_final: bool | None = None,
-        reflection_rejected_count: int | None = None,
         persistence_required: bool = False,
     ) -> None:
         """Persist assistant text, raising when publication depends on the write."""
@@ -7741,8 +7246,6 @@ class Agent(PromptMixin, Executable):
                 extra_metadata=extra_metadata,
                 started_at=started_at,
                 completed_at=completed_at,
-                reflection_forced_final=reflection_forced_final,
-                reflection_rejected_count=reflection_rejected_count,
             )
         except Exception as e:
             logger.error(
@@ -7754,51 +7257,6 @@ class Agent(PromptMixin, Executable):
             if persistence_required:
                 raise
 
-    async def _record_refinement_event_safe(
-        self,
-        *,
-        context: ExecutionContext,
-        run_state: _RunState,
-        parent_call_id: str | None,
-        reflection_entry: dict[str, Any],
-        seq: int,
-    ) -> None:
-        """Persist a reflection rejection marker for timeline replay/debugging.
-
-        The final-part ``reflection_history`` is the authoritative per-attempt
-        audit trail; this per-attempt row is a convenience for timeline replay.
-        A persist failure must not abort the refine turn, but it must also not
-        silently drop the critique: surface it as a recorded context error and
-        flag ``run_state`` so the final summary metadata reports
-        ``reflection_event_persist_failed``.
-        """
-        if not context.conversation_id:
-            return
-        extra_metadata: dict[str, Any] = {
-            "content_type": "json",
-            "event_type": EventType.REFINEMENT.value,
-            "show_in_timeline": False,
-            "reflection_attempt": reflection_entry.get("attempt"),
-            "reflection_max_attempts": reflection_entry.get("max_attempts"),
-            "reflection_outcome": "failed",
-        }
-        critique = reflection_entry.get("critique")
-        if isinstance(critique, str) and critique:
-            extra_metadata["reflection_reason"] = critique
-        try:
-            await ExecutionService.record_agent_text_segment(
-                conversation_id=context.conversation_id,
-                call_id=context.call_id,
-                parent_call_id=parent_call_id,
-                root_call_id=context.root_call_id,
-                content="",
-                seq=seq,
-                extra_metadata=extra_metadata,
-            )
-        except Exception as exc:  # noqa: BLE001 — refinement-event persistence must not abort the refine turn
-            run_state.reflection_event_persist_failed = True
-            _record_context_error(context, "Agent.record refinement event", exc)
-
     async def _complete_or_record_turn_text(
         self,
         *,
@@ -7809,8 +7267,6 @@ class Agent(PromptMixin, Executable):
         use_outbox: bool = False,
         outbox_part_id: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
-        reflection_forced_final: bool | None = None,
-        reflection_rejected_count: int | None = None,
         persistence_required: bool = False,
     ) -> None:
         """Complete a durable streamed row, or persist the turn text normally."""
@@ -7874,8 +7330,6 @@ class Agent(PromptMixin, Executable):
                 "completed_at": iso_or_none(turn_result.content_completed_at),
                 "part_id": part_id,
                 "extra_metadata": extra_metadata,
-                "reflection_forced_final": reflection_forced_final,
-                "reflection_rejected_count": reflection_rejected_count,
             }
             if terminal_stream_state:
                 payload["status"] = "completed"
@@ -7907,8 +7361,6 @@ class Agent(PromptMixin, Executable):
                     stream_state="completed",
                     extra_metadata=extra_metadata,
                     completed_at=turn_result.content_completed_at,
-                    reflection_forced_final=reflection_forced_final,
-                    reflection_rejected_count=reflection_rejected_count,
                 )
                 context.assistant_message_state_part_id = durable_text_part_id
                 if updated is not None:
@@ -7970,8 +7422,6 @@ class Agent(PromptMixin, Executable):
             extra_metadata=extra_metadata,
             started_at=turn_result.content_started_at,
             completed_at=turn_result.content_completed_at,
-            reflection_forced_final=reflection_forced_final,
-            reflection_rejected_count=reflection_rejected_count,
             persistence_required=persistence_required,
         )
 
@@ -8019,164 +7469,12 @@ class Agent(PromptMixin, Executable):
                 exc_info=True,
             )
 
-    async def _run_reflection_tool(
-        self,
-        arguments: dict[str, Any],
-        *,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        conversation_history: list[dict[str, Any]] | None = None,
-        request_context: RuntimeContext | None = None,
-        cancellation_token: asyncio.Event | None = None,
-    ) -> AsyncIterator[Event]:
-        """Execute the internal reflection evaluator with standard argument threading."""
-        from tools.internal.reflection import get_reflection_tool
-
-        tool = get_reflection_tool()
-
-        # Reflection uses tools/internal/reflection.py's dedicated judge config;
-        # per-call agent model overrides would make the quality gate inconsistent.
-        async for event in tool.run(
-            input=json.dumps(arguments),
-            stream=True,
-            verbose=verbose if verbose is not None else False,
-            runtime=build_tool_runtime_context(
-                call_id=call_id or build_call_id(REFLECTION_TOOL_NAME),
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,
-                cancellation_token=cancellation_token,
-                request_context=request_context,
-            ),
-        ):
-            yield event
-
-    async def reflect(
-        self,
-        response: str,
-        original_query: str | list[dict[str, Any]],
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        request_context: RuntimeContext | None = None,
-        cancellation_token: asyncio.Event | None = None,
-    ) -> AsyncIterator[Event]:
-        """Execute reflection capability.
-
-        ``original_query`` is the raw user input for the turn — a plain string
-        on text-only turns, or a multimodal content-part list on vision turns.
-        The reflection tool decides whether to forward images based on the
-        reflection model's vision capability.
-
-        The judge uses the agent's persisted reflection model while retaining
-        platform-owned sampling and output settings.
-        """
-        _reflect_handle = start_llmobs_span(
-            "task",
-            name="agent.reflect",
-            ml_app=resolve_ml_app(self.name),
-            session_id=conversation_id or root_call_id or call_id,
-            input_data=f"query={extract_text_from_content(original_query)}",
-            tags={"capability": "reflection", "agent.name": self.name},
-        )
-        reflection_failed = False
-        reflection_aborted = False
-        reflection_error_type: str | None = None
-        reflection_error_message: str | None = None
-        try:
-            async for event in self._run_reflection_tool(
-                # ``conversation_history`` is deliberately NOT part of this
-                # payload: the tool's signature never declared it (it reads the
-                # history from its runtime context below), and history messages
-                # carry non-JSON internal keys such as the ``_user_turn_started_at``
-                # datetime stamp.
-                {
-                    "response": response,
-                    "original_query": original_query,
-                    "reflection_model": self.config.reflection_model,
-                    "reflection_criteria": self.config.reflection_criteria,
-                },
-                call_id=call_id,
-                verbose=verbose,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,
-                request_context=request_context,
-                cancellation_token=cancellation_token,
-            ):
-                _, event_execution_status = terminal_outcome_from_metadata(
-                    getattr(event.metadata, "additional_data", None)
-                )
-                if event.type == EventType.ERROR or event_execution_status == "failed":
-                    event_content = event.content if isinstance(event.content, dict) else {}
-                    event_error_type = str(event_content.get("error_type") or "ReflectionError")
-                    event_error_message = str(
-                        event_content.get("error_message")
-                        or event_content.get("message")
-                        or event.content
-                        or "Reflection failed"
-                    )
-                    if event_execution_status == "cancelled" or (
-                        event_execution_status != "failed"
-                        and event_error_type in {"OperationCancelled", "CancelledError"}
-                    ):
-                        reflection_aborted = True
-                    else:
-                        reflection_failed = True
-                        reflection_error_type = event_error_type
-                        reflection_error_message = event_error_message
-                        mark_llmobs_span_error(
-                            span=_reflect_handle.span,
-                            error_type=reflection_error_type,
-                            error_message=reflection_error_message,
-                        )
-                yield event
-        except BaseException as exc:
-            if isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
-                reflection_aborted = True
-            else:
-                reflection_failed = True
-                reflection_error_type, reflection_error_message = _exception_error_fields(exc)
-                mark_llmobs_span_error(
-                    span=_reflect_handle.span,
-                    error_type=reflection_error_type,
-                    error_message=reflection_error_message,
-                )
-            raise
-        finally:
-            if reflection_failed:
-                with contextlib.suppress(Exception):
-                    annotate_llmobs_span(
-                        span=_reflect_handle.span,
-                        tags={"capability": "reflection", "status": "failed"},
-                    )
-            elif not reflection_aborted:
-                with contextlib.suppress(Exception):
-                    annotate_llmobs_span(
-                        span=_reflect_handle.span,
-                        tags={"capability": "reflection", "status": "completed"},
-                    )
-            _reflect_handle.close()
-
     def to_dict(self) -> dict[str, Any]:
         """Convert agent to dictionary."""
         return {
             **super().to_dict(),
             "sub_agent_count": len(self.list_sub_agents()),
             "knowledge_base_count": len(self._registered_knowledge_bases),
-            "capabilities": self.get_capabilities(),
             "icon_color": self.config.icon_color,
             "llm_config": self.config.llm_config,
             "memory_policy": self.config.memory_policy.model_dump(),

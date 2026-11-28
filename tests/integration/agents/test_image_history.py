@@ -985,7 +985,6 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
         response_format=None,
         verbosity=None,
         reasoning_summary=None,
-        enable_reflection=None,
         selected_tools=None,
         request_context=RuntimeContext(memory_enabled=True),
         history_preloaded=True,

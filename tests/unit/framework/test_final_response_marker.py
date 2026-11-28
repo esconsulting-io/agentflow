@@ -8,7 +8,7 @@ the user receives. ``parent_message_reply`` rows are intermediate
 side-channel responses, so they pass ``is_final=False`` and stay unmarked.
 
 The marker merges into ``extra_metadata`` rather than overwriting, so
-existing keys (reflection_history, stream_state, etc.) survive.
+existing keys (stream_state, etc.) survive.
 """
 
 from datetime import datetime
@@ -61,10 +61,6 @@ def _run_state(
         tools=[],
         injection_invariants=RuntimeContextInvariants(),
         max_turns=10,
-        max_reflection_attempts=1,
-        effective_reflection=False,
-        original_user_content="hello",
-        reflection_history=[],
         turn_state=TurnState(),
         llmobs_handle=None,
         execution_start=0.0,
@@ -102,7 +98,6 @@ async def test_final_phase_sets_final_response_marker_in_extra_metadata():
         context=_context(),
         run_state=_run_state(),
         turn_result=_turn_result(),
-        will_reflect=False,
         phase_text="final",
         phase_reasoning="final_reasoning",
         is_final=True,
@@ -142,7 +137,6 @@ async def test_final_workflow_response_persists_output_contract(response_format,
         context=_context(),
         run_state=_run_state(origin_type="workflow_chat", response_format=response_format),
         turn_result=_turn_result(),
-        will_reflect=False,
         phase_text="final",
         phase_reasoning="final_reasoning",
         is_final=True,
@@ -162,7 +156,6 @@ async def test_final_user_chat_response_does_not_persist_workflow_output_contrac
         context=_context(),
         run_state=_run_state(origin_type="user_chat", response_format={"type": "json_object"}),
         turn_result=_turn_result(),
-        will_reflect=False,
         phase_text="final",
         phase_reasoning="final_reasoning",
         is_final=True,
@@ -179,7 +172,6 @@ async def test_parent_message_reply_phase_does_not_set_final_response_marker():
         context=_context(parent_call_id="parent_call_xyz"),
         run_state=_run_state(),
         turn_result=_turn_result(content="parent reply"),
-        will_reflect=False,
         phase_text="parent_message_reply",
         phase_reasoning="parent_message_reply_reasoning",
         is_final=False,
@@ -197,37 +189,12 @@ async def test_final_no_tools_phase_sets_final_response_marker():
         context=_context(),
         run_state=_run_state(),
         turn_result=_turn_result(content="forced final"),
-        will_reflect=False,
         phase_text="final_no_tools",
         phase_reasoning="final_no_tools_reasoning",
         is_final=True,
     )
 
     assert captured_metadata.get("final_response") is True
-
-
-@pytest.mark.asyncio
-async def test_final_phase_merges_marker_with_existing_reflection_metadata():
-    """Reflection metadata + final_response coexist in extra_metadata."""
-    agent, captured_metadata = _capture_agent()
-
-    run_state = _run_state()
-    # Simulate a reflection that ran and was approved.
-    run_state.reflection_history = [{"outcome": "passed", "attempt": 1, "max_attempts": 1, "critique": ""}]
-
-    await agent._persist_final_assistant_turn(
-        context=_context(),
-        run_state=run_state,
-        turn_result=_turn_result(),
-        will_reflect=False,
-        phase_text="final",
-        phase_reasoning="final_reasoning",
-        is_final=True,
-    )
-
-    assert captured_metadata.get("final_response") is True
-    # Reflection-summary metadata also lands.
-    assert "reflection_history" in captured_metadata or "reflection_attempts" in captured_metadata
 
 
 @pytest.mark.asyncio

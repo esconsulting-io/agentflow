@@ -404,8 +404,8 @@ async def wake_parent_with_child_message(
         request_context.add_user_prompt_blocks(
             reminders=[named_context_block("child_message_state", require_non_empty_str(state_reminder, "state"))]
         )
-        # The woken parent keeps its full toolset so it can answer; reflection stays off.
-        return {"enable_reflection": False, "request_context": request_context}
+        # The woken parent keeps its full toolset so it can answer.
+        return {"request_context": request_context}
 
     async def prepare_prompt() -> str | None:
         nonlocal state_reminder

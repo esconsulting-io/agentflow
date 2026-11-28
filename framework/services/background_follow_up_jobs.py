@@ -343,7 +343,7 @@ async def deliver_background_completion(
         # The turn runs with the user's current memory switch, not the one the child run started with, so turning
         # memory off while the child ran applies; an evaluation conversation stays off.
         run_context.memory_enabled = await load_follow_up_memory_enabled(request.conversation_id, request.user_id)
-        return {"enable_reflection": False, "request_context": run_context}
+        return {"request_context": run_context}
 
     async def enforce_goal_turn(follow_up: AgentFollowUpResult) -> None:
         # Goal enforcement writes against this root turn, so it runs under its lease.

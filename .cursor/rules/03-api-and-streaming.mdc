@@ -154,7 +154,6 @@ Every customer-facing route lives under **`/api/v1`**.
 - **Document viewer**: `/api/v1/documents/viewer`
 - **Prompts**: `/api/v1/agents/{agent_id}/prompt-blocks` (+ `/preview`), `/api/v1/agents/preview`,
   `/api/v1/agents/new-agent-template/prompt-blocks`, `/api/v1/prompt-blocks/{prompt_block_id}`
-- **Capabilities**: `/api/v1/agents/{agent_id}/reflect`
 - **Manifest**: `/api/v1/agents/{agent_id}/manifest`
 - **Skills**: `/api/v1/skills`, `/api/v1/skills/{skill_id}`,
   `/api/v1/skills/{skill_id}/files/{file_path}`, `/api/v1/skills/preview`, `/api/v1/agents/{agent_id}/skills[/{skill_id}]`

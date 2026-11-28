@@ -26,14 +26,11 @@ class TestAgentInitialization:
         agent = Agent(
             name="FullTestAgent",
             description="A fully configured test agent",
-            enable_reflection=True,
             llm_config={"model": "openai/gpt-5.4"},
         )
 
         assert agent.name == "FullTestAgent"
         assert agent.description == "A fully configured test agent"
-        # Fix: Access capabilities through config
-        assert agent.config.enable_reflection is True
 
     def test_agent_initialization_with_llm_service(self, isolated_service_registry):  # noqa: ARG002
         """Test agent initialization with specific LLM service."""
@@ -113,16 +110,6 @@ class TestAgentSubAgentManagement:
 
 class TestAgentCapabilities:
     """Test agent capability management."""
-
-    def test_reflection_capability(self, full_test_environment):  # noqa: ARG002
-        """Reflection stays flag-gated and internal instead of becoming an LLM tool."""
-        agent = Agent(name="TestAgent", enable_reflection=True, llm_config={"model": "openai/gpt-5.4"})
-        agent._ensure_initialized()
-
-        capabilities = agent.get_capabilities()
-        assert capabilities["reflection"] is True
-        assert agent.tool_manager.get_tool("reflection") is None
-        assert all(tool["function"]["name"] != "reflection" for tool in agent.tool_definitions)
 
 
 class TestAgentErrorHandling:

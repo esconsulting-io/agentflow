@@ -31,9 +31,6 @@ def sub_agent(
     style: str | None = None,
     verbosity: str | None = DEFAULT_SUB_AGENT_VERBOSITY,
     exclude_prompt_block_ids: tuple[str, ...] | list[str] = (),
-    enable_reflection: bool = False,
-    max_reflection_attempts: int | None = None,
-    reflection_model: str | None = None,
     tenant_configurable_llm: bool = False,
     require_approval: ApprovalConfigInput = False,
     evictable: bool = True,
@@ -62,9 +59,6 @@ def sub_agent(
         verbosity: Default response verbosity. Defaults to ``DEFAULT_SUB_AGENT_VERBOSITY``.
         exclude_prompt_block_ids: Configurable prompt blocks left out of the seeded defaults. They stay in the
             catalog for tenant customization.
-        enable_reflection: Whether a reflection judge reviews the sub-agent's answers.
-        max_reflection_attempts: Maximum reflection attempts per answer.
-        reflection_model: Model the reflection judge uses. Defaults to the tenant's reflection model.
         tenant_configurable_llm: Whether the tenant owns the sub-agent's ``llm_config``; bootstrap then preserves
             tenant updates.
         require_approval: Whether delegating needs user approval: a bool, an ``ApprovalConfig``, or the
@@ -108,11 +102,8 @@ def sub_agent(
             agent_name=agent_name,
             description=description,
             icon=icon,
-            enable_reflection=enable_reflection,
             optional_settings={
                 "llm_config": llm_config,
-                "max_reflection_attempts": max_reflection_attempts,
-                "reflection_model": reflection_model,
                 "voice": voice,
                 "style": style,
                 "verbosity": verbosity,

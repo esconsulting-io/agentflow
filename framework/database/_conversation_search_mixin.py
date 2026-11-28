@@ -283,7 +283,7 @@ class _ConversationSearchMixin:
         to match the distinct key, so the rank-ordered LIMIT (all-terms matches
         first, then ``ts_rank``) is applied via a wrapping SELECT.
 
-        Unpublished reflection candidates (``pending_reflection``) never anchor
+        Retired unpublished drafts stored as ``pending_reflection`` never anchor
         a match: every reader filters them out, so an anchor on one could not
         be rendered.
         """

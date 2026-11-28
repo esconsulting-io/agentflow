@@ -21,14 +21,12 @@ from app.endpoints.execution import (
     _apply_agent_defaults,
     _record_agent_run_dispatch_latency,
 )
-from app.endpoints.llm import LLMReflectionDefaultRequest
 from app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
     REQUEST_ID_LIST_MAX_ITEMS,
     SESSION_CONTEXT_MAX_STRING_CHARS,
     BaseAgentRequest,
     ModelChatConfigurationChangeRequest,
-    ReflectionCapabilityRequest,
     SubAgentCallRequest,
     SystemPromptPreviewRequest,
     ToolCallRequest,
@@ -77,13 +75,6 @@ class TestRemovedFieldsRejected:
     def test_conversation_history_rejected_on_all_request_types(self):
         """conversation_history is removed from all request models."""
         with pytest.raises(ValidationError, match="conversation_history"):
-            ReflectionCapabilityRequest(
-                original_query="Test capability query",
-                response="Test capability response",
-                conversation_history=[{"role": "user", "content": "Previous message"}],
-            )
-
-        with pytest.raises(ValidationError, match="conversation_history"):
             BaseAgentRequest(
                 message="Test message",
                 conversation_id="conv-123",
@@ -98,31 +89,6 @@ class TestRemovedFieldsRejected:
                 message_id="msg-456",
                 conversation_history=[{"role": "user", "content": "removed-field"}],
             )
-
-    def test_reflection_capability_request_rejects_removed_retrieval_options(self):
-        with pytest.raises(ValidationError, match="knowledge_bases"):
-            ReflectionCapabilityRequest(
-                original_query="refund policy",
-                response="The policy is...",
-                knowledge_bases=["kb_123"],
-                limit=5,
-                search_type="hybrid",
-            )
-
-    def test_reflection_capability_request_rejects_ignored_query_field(self):
-        with pytest.raises(ValidationError) as exc_info:
-            ReflectionCapabilityRequest(
-                query="refund policy",
-                original_query="refund policy",
-                response="The policy is...",
-            )
-        assert any(
-            error["loc"] == ("query",) and error["type"] == "extra_forbidden" for error in exc_info.value.errors()
-        )
-
-    def test_reflection_capability_request_rejects_empty_original_query(self):
-        with pytest.raises(ValidationError, match="original_query"):
-            ReflectionCapabilityRequest(original_query="", response="A draft response")
 
     def test_sub_agent_request_rejects_removed_reset_conversation_history(self):
         """Sub-agent request no longer accepts reset_conversation_history."""
@@ -172,157 +138,6 @@ class TestRemovedFieldsRejected:
         with pytest.raises(ValidationError, match="verbosity must be one of"):
             SubAgentCallRequest(message="Run sub-agent", verbosity="HIGH")
 
-    def test_chat_request_accepts_conversation_capability_toggles(self):
-        """Capabilities are conversation-specific request overrides."""
-        request = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-            enable_reflection=False,
-        )
-
-        assert request.enable_reflection is False
-
-    def test_agent_config_update_accepts_admin_capability_toggles(self):
-        """Admin config updates can persist agent-level capability flags."""
-        request = AgentUpdateRequest(
-            enable_reflection=False,
-            max_reflection_attempts=2,
-        )
-
-        assert request.enable_reflection is False
-        assert request.max_reflection_attempts == 2
-
-    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
-    def test_reflection_model_requires_strict_json_schema_support(self, request_type):
-        request = request_type(reflection_model="openai/gpt-5.4-mini")
-        assert request.reflection_model == "openai/gpt-5.4-mini"
-
-        with pytest.raises(ValidationError, match="must support strict JSON Schema responses"):
-            request_type(reflection_model="openrouter/poolside/laguna-s-2.1")
-
-        with pytest.raises(ValidationError, match="Unsupported model"):
-            request_type(reflection_model="openai/not-in-the-catalog")
-
-    def test_reflection_default_request_only_allows_null_or_nonempty_model_id(self):
-        assert LLMReflectionDefaultRequest().default_reflection_model is None
-        assert LLMReflectionDefaultRequest(default_reflection_model="openai/gpt-5.4-mini").default_reflection_model == (
-            "openai/gpt-5.4-mini"
-        )
-
-        with pytest.raises(ValidationError):
-            LLMReflectionDefaultRequest(default_reflection_model="")
-
-    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
-    def test_reflection_model_null_update_switches_to_inherit(self, request_type):
-        # Explicit null is a MEANINGFUL update (switch to inherit); it must be
-        # exempt from the "fields cannot be null; omit to preserve" guard.
-        request = request_type(reflection_model=None)
-        assert request.reflection_model is None
-        assert "reflection_model" in request.model_fields_set
-
-    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
-    def test_reflection_criteria_null_update_clears_rubric(self, request_type):
-        # Explicit null is a MEANINGFUL update (clear the rubric addendum),
-        # symmetric with reflection_model; it must be exempt from the
-        # "fields cannot be null; omit to preserve" guard.
-        request = request_type(reflection_criteria=None)
-        assert request.reflection_criteria is None
-        assert "reflection_criteria" in request.model_fields_set
-
-    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
-    def test_reflection_criteria_empty_string_update_clears_rubric(self, request_type):
-        # Empty string is also accepted and clears the criteria.
-        request = request_type(reflection_criteria="")
-        assert request.reflection_criteria == ""
-        assert "reflection_criteria" in request.model_fields_set
-
-    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
-    def test_reflection_criteria_omitted_is_unchanged(self, request_type):
-        # Omission is distinct from clearing: the field is not in the update set.
-        request = request_type()
-        assert "reflection_criteria" not in request.model_fields_set
-
-    def test_sub_agent_create_persists_complete_reflection_configuration(self):
-        defaults = AgentCreateRequest(
-            name="Research helper",
-            description="Handles research",
-        )
-        # Omitted reflection_model stores null (inherit the tenant/global judge).
-        assert defaults.reflection_model is None
-
-        request = AgentCreateRequest(
-            name="Research helper",
-            description="Handles research",
-            enable_reflection=True,
-            max_reflection_attempts=2,
-            reflection_model="openai/gpt-5.4-mini",
-        )
-
-        assert request.enable_reflection is True
-        assert request.max_reflection_attempts == 2
-        assert request.reflection_model == "openai/gpt-5.4-mini"
-
-        # Explicit null on create is accepted and means "inherit".
-        inheriting = AgentCreateRequest(
-            name="Research helper",
-            description="Handles research",
-            reflection_model=None,
-        )
-        assert inheriting.reflection_model is None
-
-        # A concrete but non-schema-capable pin is still rejected.
-        with pytest.raises(ValidationError, match="must support strict JSON Schema responses"):
-            AgentCreateRequest(
-                name="Research helper",
-                description="Handles research",
-                reflection_model="openrouter/poolside/laguna-s-2.1",
-            )
-
-    def test_max_reflection_attempts_rejects_out_of_range_values(self):
-        from config.settings import REFLECTION_ATTEMPTS_CEILING
-
-        for value in (-1, REFLECTION_ATTEMPTS_CEILING + 1):
-            with pytest.raises(ValidationError):
-                AgentUpdateRequest(max_reflection_attempts=value)
-
-    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
-    def test_reflection_criteria_accepts_bounded_text_and_rejects_over_length(self, request_type):
-        from config.settings import REFLECTION_CRITERIA_MAX_CHARS
-
-        at_limit = "x" * REFLECTION_CRITERIA_MAX_CHARS
-        assert request_type(reflection_criteria=at_limit).reflection_criteria == at_limit
-
-        with pytest.raises(ValidationError):
-            request_type(reflection_criteria="x" * (REFLECTION_CRITERIA_MAX_CHARS + 1))
-
-    def test_sub_agent_create_rejects_over_length_reflection_criteria(self):
-        from config.settings import REFLECTION_CRITERIA_MAX_CHARS
-
-        with pytest.raises(ValidationError):
-            AgentCreateRequest(
-                name="Research helper",
-                description="Handles research",
-                reflection_criteria="x" * (REFLECTION_CRITERIA_MAX_CHARS + 1),
-            )
-
-    def test_max_reflection_attempts_zero_passes_through(self):
-        """``0`` is a valid in-range value and is preserved unchanged."""
-        request = AgentUpdateRequest(max_reflection_attempts=0)
-        assert request.max_reflection_attempts == 0
-
-    def test_max_reflection_attempts_in_range_passes_through(self):
-        """An in-range value is preserved unchanged."""
-        from config.settings import REFLECTION_ATTEMPTS_CEILING
-
-        request = AgentUpdateRequest(max_reflection_attempts=REFLECTION_ATTEMPTS_CEILING)
-        assert request.max_reflection_attempts == REFLECTION_ATTEMPTS_CEILING
-
-    def test_max_reflection_attempts_none_passes_through(self):
-        """An omitted attempts field stays ``None``."""
-        request = AgentUpdateRequest(enable_reflection=True)
-        assert request.max_reflection_attempts is None
-
     def test_chat_request_uses_agent_memory_policy_without_model_defaults(self):
         request = BaseAgentRequest(
             message="Test message",
@@ -338,7 +153,6 @@ class TestRemovedFieldsRejected:
             agent,
         )
 
-        assert request.enable_reflection is None
         assert request.memory_policy is agent_policy
         assert request.model is None
         assert request.reasoning_summary is None
@@ -841,8 +655,6 @@ class TestModelOverrideValidation:
             "voice",
             "style",
             "verbosity",
-            "enable_reflection",
-            "max_reflection_attempts",
         ],
     )
     def test_agent_config_update_rejects_ambiguous_null_fields(self, field_name: str):
@@ -852,10 +664,17 @@ class TestModelOverrideValidation:
     def test_agent_config_update_openapi_only_advertises_documented_null_resets(self):
         properties = AgentUpdateRequest.model_json_schema()["properties"]
 
-        for field_name in ("prompt_chips", "reflection_model", "reflection_criteria"):
-            assert "null" in {variant.get("type") for variant in properties[field_name]["anyOf"]}
+        assert "null" in {variant.get("type") for variant in properties["prompt_chips"]["anyOf"]}
         for field_name in ("available", "description", "llm_config", "max_turns"):
             assert "anyOf" not in properties[field_name]
+
+    @pytest.mark.parametrize(
+        "field_name", ["enable_reflection", "max_reflection_attempts", "reflection_model", "reflection_criteria"]
+    )
+    @pytest.mark.parametrize("request_type", [AgentCreateRequest, AgentUpdateRequest])
+    def test_agent_requests_reject_retired_reflection_fields(self, request_type, field_name: str):
+        with pytest.raises(ValidationError, match=field_name):
+            request_type(**({"name": "Reviewer"} if request_type is AgentCreateRequest else {}), **{field_name: None})
 
     @pytest.mark.parametrize("field_name", ["system_prompt", "custom_instructions"])
     def test_agent_config_update_rejects_legacy_prompt_authority_fields(self, field_name: str):
@@ -1119,26 +938,6 @@ class TestContextInputBounds:
 
         with pytest.raises(ValidationError, match="arguments"):
             ToolCallRequest(arguments={" query ": "renewals"})
-
-    def test_reflection_capability_request_rejects_repaired_call_id(self):
-        with pytest.raises(ValidationError, match="call_id"):
-            ReflectionCapabilityRequest(
-                original_query="refund policy",
-                response="The policy is...",
-                call_id=" call-1 ",
-            )
-
-    def test_reflection_capability_request_rejects_repaired_conversation_id(self):
-        with pytest.raises(ValidationError, match="conversation_id"):
-            ReflectionCapabilityRequest(
-                original_query="refund policy",
-                response="The policy is...",
-                conversation_id=" conv-1 ",
-            )
-
-    def test_reflection_capability_request_rejects_empty_required_text(self):
-        with pytest.raises(ValidationError, match="response"):
-            ReflectionCapabilityRequest(original_query="refund policy", response="")
 
     def test_system_prompt_preview_uses_same_context_bounds(self):
         with pytest.raises(ValidationError, match="knowledge_bases"):

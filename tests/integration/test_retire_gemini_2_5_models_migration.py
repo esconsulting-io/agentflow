@@ -317,8 +317,8 @@ def test_upgrade_moves_saved_choices_and_drops_retired_selections() -> None:
 
     # Every moved choice hydrates and validates against its replacement's capabilities.
     for agent_id in moved:
-        llm_config, reflection_model = migrated["agents"][agent_id]
-        agent = AgentConfig(name=agent_id, llm_config=llm_config, reflection_model=reflection_model)
+        llm_config, _reflection_model = migrated["agents"][agent_id]
+        agent = AgentConfig(name=agent_id, llm_config=llm_config)
         LLMGenerationConfig.model_validate(agent.llm_config)
     TenantLLMService._validate_enabled_model_ids(migrated["enabled"])
     TenantLLMService._validate_helper_models(migrated["helpers"])

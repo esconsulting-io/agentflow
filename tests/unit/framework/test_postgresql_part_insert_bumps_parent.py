@@ -69,8 +69,6 @@ class _FakePartRow:
         self.extra_metadata = {}
         self.feedback = None
         self.feedback_updated_at = None
-        self.reflection_forced_final = None
-        self.reflection_rejected_count = None
 
 
 class _TrackedAttachment:
@@ -999,7 +997,6 @@ async def test_operational_extra_metadata_keys_keep_the_structural_snapshot():
                 "stream_state": "completed",
                 "partial": False,
                 "is_error": False,
-                "reflection_outcome": "accepted",
                 "final_response": True,
                 "terminal_outcome": "completed",
                 "tool_timing_ms": {"total_before_persistence": 12},

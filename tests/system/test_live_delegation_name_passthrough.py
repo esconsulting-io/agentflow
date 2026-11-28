@@ -78,7 +78,6 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
                 "message": QUERY,
                 "message_id": f"up_{uuid.uuid4().hex}",
                 "stream": False,
-                "enable_reflection": False,
                 "conversation_id": conversation_id,
             },
         )

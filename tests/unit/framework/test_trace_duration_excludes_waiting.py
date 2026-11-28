@@ -94,8 +94,6 @@ class _FakePartRow:
         self.extra_metadata = {}
         self.feedback = None
         self.feedback_updated_at = None
-        self.reflection_forced_final = None
-        self.reflection_rejected_count = None
 
 
 class _FakeSession:

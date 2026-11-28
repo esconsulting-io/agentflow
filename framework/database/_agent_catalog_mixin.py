@@ -9,7 +9,7 @@ from sqlalchemy import desc, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
+from config.settings import DEFAULT_MAX_TURNS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
 from framework.llm.llm_config import (
@@ -149,10 +149,6 @@ class _AgentCatalogMixin:
             verbosity=agent.verbosity,
             prompt_chips=[chip.model_dump() for chip in agent.prompt_chips] if agent.prompt_chips is not None else None,
             kb_retrieval_options=agent.kb_retrieval_options.model_dump(),
-            enable_reflection=agent.enable_reflection,
-            max_reflection_attempts=agent.max_reflection_attempts,
-            reflection_model=agent.reflection_model,
-            reflection_criteria=agent.reflection_criteria,
             keep_messages=agent.keep_messages,
             extra_metadata={
                 **(agent.metadata or {}),
@@ -647,12 +643,6 @@ class _AgentCatalogMixin:
                         verbosity=agent_data.get("verbosity", "medium"),
                         prompt_chips=agent_data.get("prompt_chips"),
                         kb_retrieval_options=agent_data.get("kb_retrieval_options", {}),
-                        enable_reflection=agent_data.get("enable_reflection", False),
-                        max_reflection_attempts=agent_data.get(
-                            "max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS
-                        ),
-                        reflection_model=agent_data.get("reflection_model"),
-                        reflection_criteria=agent_data.get("reflection_criteria"),
                         keep_messages=agent_data.get("keep_messages", 5),
                         extra_metadata=agent_data.get("metadata"),
                         created_at=now,

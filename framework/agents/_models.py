@@ -102,10 +102,8 @@ class TurnBudget:
     """
 
     base_max_turns: int
-    reflection_extension_limit: int = 0
     response_guardrail_extension_limit: int = 0
     completion_continuation_recheck_limit: int = _COMPLETION_CONTINUATION_RECHECK_LIMIT
-    reflection_extensions_granted: int = 0
     response_guardrail_extensions_granted: int = 0
     completion_continuation_rechecks: int = 0
     completion_continuation_extensions_granted: int = 0
@@ -119,7 +117,6 @@ class TurnBudget:
     def effective_max_turns(self) -> int:
         return (
             self.base_max_turns
-            + self.reflection_extensions_granted
             + self.response_guardrail_extensions_granted
             + self.completion_continuation_extensions_granted
             + self.parent_reply_extensions_granted
@@ -139,12 +136,6 @@ class TurnBudget:
 
     def is_exhausted(self, turn: int) -> bool:
         return self.enabled and turn >= self.effective_max_turns
-
-    def grant_reflection_extension(self) -> bool:
-        if not self.enabled or self.reflection_extensions_granted >= self.reflection_extension_limit:
-            return False
-        self.reflection_extensions_granted += 1
-        return True
 
     def grant_response_guardrail_extension(self) -> bool:
         if not self.enabled or self.response_guardrail_extensions_granted >= self.response_guardrail_extension_limit:
@@ -171,8 +162,6 @@ class TurnBudget:
             "base_max_turns": self.base_max_turns,
             "effective_max_turns": self.effective_max_turns,
             "remaining_turns": self.remaining_turns(turn),
-            "reflection_extensions_granted": self.reflection_extensions_granted,
-            "reflection_extension_limit": self.reflection_extension_limit,
             "response_guardrail_extensions_granted": self.response_guardrail_extensions_granted,
             "response_guardrail_extension_limit": self.response_guardrail_extension_limit,
             "completion_continuation_rechecks": self.completion_continuation_rechecks,
@@ -189,7 +178,6 @@ class TurnState:
 
     turn: int = 0
     completed: bool = False
-    reflection_attempts: int = 0
     response_guardrail_attempts: int = 0
     # Response-format corrections granted this run.
     generation_repair_attempts: int = 0
@@ -223,7 +211,7 @@ class TurnState:
     # instead of writing a duplicate ``agent_text`` row.
     last_assistant_part_id: str | None = None
     last_assistant_finish_reason: str | None = None
-    # False when reflection buffered and suppressed the pre-tool text from the
+    # False when a response gate buffered and suppressed the pre-tool text from the
     # client stream. The forced-final fallback must emit it before persisting.
     last_assistant_content_streamed: bool = True
     turn_budget_warning_injected: bool = False
@@ -255,7 +243,7 @@ class TurnOutcome(enum.Enum):
     paths slot in without renaming.
     """
 
-    CONTINUE = "continue"  # loop again (tool dispatch, reflection refine, empty-retry, etc.)
+    CONTINUE = "continue"  # loop again (tool dispatch, guardrail rewrite, empty-retry, etc.)
     COMPLETED = "completed"  # final assistant text persisted; exit loop successfully
     FAIL = "fail"  # graceful error exit; turn already emitted Event.error
 
@@ -340,7 +328,6 @@ def resolve_sub_agent_tool_overrides(
 
 _TURN_CHECKPOINT_STATE_FIELDS = {
     "turn": int,
-    "reflection_attempts": int,
     "response_guardrail_attempts": int,
     "generation_repair_attempts": int,
     "empty_response_retries": int,
@@ -374,13 +361,6 @@ class _RunState:
     tools: list[dict[str, Any]]
     injection_invariants: "RuntimeContextInvariants"
     max_turns: dataclasses.InitVar[int]
-    max_reflection_attempts: int
-    effective_reflection: bool
-    # Raw user input for this turn: a plain string on text-only turns, or a
-    # multimodal content-part list on vision turns. Reflection consumes this
-    # so it can judge the answer against the original images.
-    original_user_content: str | list[dict[str, Any]]
-    reflection_history: list[dict[str, Any]]
     turn_state: TurnState
     llmobs_handle: "LLMObsSpanHandle | None"
     execution_start: float
@@ -408,61 +388,70 @@ class _RunState:
     resumed_continuation_part_ids: frozenset[str] = frozenset()
     # The final answer a reclaimed invocation had already persisted as its last turn.
     resumed_final_answer: str | None = None
-    # Set when a per-attempt refinement-event part failed to persist. The
-    # final-part ``reflection_history`` is the authoritative audit trail, so a
-    # dropped refinement-event row is non-fatal — but it must be visible, not
-    # silent, so the summary metadata surfaces it as
-    # ``reflection_event_persist_failed``.
-    reflection_event_persist_failed: bool = False
     turn_budget: TurnBudget = dataclasses.field(init=False)
 
     def __post_init__(self, max_turns: int) -> None:
         self.turn_budget = TurnBudget(
             base_max_turns=max_turns,
-            reflection_extension_limit=self.max_reflection_attempts,
             response_guardrail_extension_limit=self.max_response_guardrail_retries,
         )
 
     def capture_turn_budget_checkpoint(self) -> dict[str, int | bool]:
         """Actual consumed/current rounds and bounded policy counters, never transcript-derived."""
         return {
-            "version": 3,
-            "effective_reflection": self.effective_reflection,
+            "version": 4,
             **self.turn_budget.to_audit_dict(turn=self.turn_state.turn),
             **{name: getattr(self.turn_state, name) for name in _TURN_CHECKPOINT_STATE_FIELDS},
         }
 
     @staticmethod
     def parse_turn_budget_checkpoint(checkpoint: Mapping[str, int | bool]) -> tuple[TurnBudget, dict[str, int | bool]]:
+        if not isinstance(checkpoint, Mapping):
+            raise ValueError("Invalid native turn-budget checkpoint fields")
         budget_fields = {item.name for item in dataclasses.fields(TurnBudget)}
         audit_fields = budget_fields | {"effective_max_turns", "remaining_turns", "parent_reply_extension_limit"}
         state_fields = _TURN_CHECKPOINT_STATE_FIELDS
-        # Version 2 checkpoints also stored a private artifact-repair flag; it is validated and not restored.
-        stored_fields = (
-            {**state_fields, "generated_artifact_repair_pending": bool}
-            if isinstance(checkpoint, Mapping) and checkpoint.get("version") == 2
-            else state_fields
+        version = checkpoint.get("version")
+        # Checkpoints before version 4 were written while agents could reflect. Their reflection counters are
+        # validated and not restored; reflection turns already granted stay part of the base cap.
+        legacy_fields: dict[str, type] = (
+            {
+                "effective_reflection": bool,
+                "reflection_attempts": int,
+                "reflection_extensions_granted": int,
+                "reflection_extension_limit": int,
+            }
+            if version in (1, 2, 3)
+            else {}
         )
-        if not isinstance(checkpoint, Mapping) or set(checkpoint) != (
-            audit_fields | set(stored_fields) | {"version", "effective_reflection"}
-        ):
+        if version == 2:
+            # Version 2 checkpoints also stored a private artifact-repair flag.
+            legacy_fields["generated_artifact_repair_pending"] = bool
+        if set(checkpoint) != audit_fields | set(state_fields) | set(legacy_fields) | {"version"}:
             raise ValueError("Invalid native turn-budget checkpoint fields")
-        if type(checkpoint["effective_reflection"]) is not bool:
-            raise ValueError("Invalid admitted native reflection mode")
         for name in audit_fields | {"version"}:
             if type(checkpoint[name]) is not int or checkpoint[name] < 0:
                 raise ValueError("Native turn-budget counters must be non-negative integers")
-        for name, expected_type in stored_fields.items():
+        for name, expected_type in {**state_fields, **legacy_fields}.items():
             value = checkpoint[name]
             if type(value) is not expected_type or (expected_type is int and value < 0):
                 raise ValueError("Invalid native turn-state counter")
-        if checkpoint["version"] not in (1, 2, 3) or checkpoint["turn"] < 1:
+        if version not in (1, 2, 3, 4) or checkpoint["turn"] < 1:
             raise ValueError("Invalid native turn-budget checkpoint version or model round")
-        budget = TurnBudget(**{name: checkpoint[name] for name in budget_fields})
+        reflection_turns = 0
+        # A legacy base cap absorbs its granted reflection turns, so the fields derived from the stored base differ.
+        legacy_base_fields = {"base_max_turns", "parent_reply_extension_limit"} if legacy_fields else set()
+        if legacy_fields:
+            reflection_turns = cast(int, checkpoint["reflection_extensions_granted"])
+            if reflection_turns > cast(int, checkpoint["reflection_extension_limit"]):
+                raise ValueError("Native turn-budget checkpoint exceeds its admitted policy")
+        budget = TurnBudget(
+            **{name: checkpoint[name] for name in budget_fields if name != "base_max_turns"},
+            base_max_turns=cast(int, checkpoint["base_max_turns"]) + reflection_turns,
+        )
         if (
             not budget.enabled
             or checkpoint["turn"] > budget.effective_max_turns
-            or budget.reflection_extensions_granted > budget.reflection_extension_limit
             or budget.response_guardrail_extensions_granted > budget.response_guardrail_extension_limit
             or budget.completion_continuation_rechecks > budget.completion_continuation_recheck_limit
             or budget.completion_continuation_extensions_granted > budget.completion_continuation_rechecks
@@ -470,7 +459,12 @@ class _RunState:
             or checkpoint["forced_final_attempts"] > checkpoint["forced_final_attempt_limit"]
             or checkpoint["forced_final_empty_retries"] > checkpoint["forced_final_attempts"]
             or checkpoint["forced_final_guardrail_retries"] > budget.response_guardrail_extension_limit
-            or budget.to_audit_dict(turn=checkpoint["turn"]) != {name: checkpoint[name] for name in audit_fields}
+            or {
+                name: value
+                for name, value in budget.to_audit_dict(turn=cast(int, checkpoint["turn"])).items()
+                if name not in legacy_base_fields
+            }
+            != {name: checkpoint[name] for name in audit_fields if name not in legacy_base_fields}
         ):
             raise ValueError("Native turn-budget checkpoint exceeds its admitted policy")
         return budget, {name: checkpoint[name] for name in state_fields}
@@ -478,8 +472,6 @@ class _RunState:
     def restore_turn_budget_checkpoint(self, checkpoint: Mapping[str, int | bool]) -> None:
         budget, state = self.parse_turn_budget_checkpoint(checkpoint)
         self.turn_budget = budget
-        self.max_reflection_attempts = budget.reflection_extension_limit
         self.max_response_guardrail_retries = budget.response_guardrail_extension_limit
-        self.effective_reflection = cast(bool, checkpoint["effective_reflection"])
         for name, value in state.items():
             setattr(self.turn_state, name, value)

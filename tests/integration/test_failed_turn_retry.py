@@ -74,7 +74,6 @@ async def chat(bootstrapped_tenant, agent_registry):
             id=f"retry_agent_{uuid.uuid4().hex}",
             name=f"Retry{uuid.uuid4().hex}",
             is_system_agent=False,
-            enable_reflection=False,
             llm_config={"model": "openai/gpt-5.4"},
         )
     )
@@ -617,7 +616,7 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
         assert "agent_id" not in original_receipt
         assert failed.extra_metadata["agent_id"] == agent_id
         if changed_owner == "agent":
-            await db.update_agent(agent_id, {"enable_reflection": True})
+            await db.update_agent(agent_id, {"max_turns": 7})
             await shared_endpoint.invalidate_agent_resource_runtime_cache(
                 agent_id, tools=False, operation="retry_agent_configuration_changed"
             )

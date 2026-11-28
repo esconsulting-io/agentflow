@@ -1,6 +1,6 @@
 ---
 name: verify-artifact-publication
-description: Verify private candidate artifact writes, reflection or blocking response acceptance, Stop, child presentation, and revision conflicts after changes to the agent turn or artifact publication paths.
+description: Verify private candidate artifact writes, blocking response acceptance, Stop, child presentation, and revision conflicts after changes to the agent turn or artifact publication paths.
 ---
 
 # Verify artifact publication
@@ -22,7 +22,7 @@ The required `maintenance-model` CI job runs this command with PostgreSQL and Re
 Also run the behavioral checks when changing publication or ownership:
 
 ```sh
-uv run pytest tests/integration/test_agent_guardrail_turns.py tests/integration/test_child_artifact_drafts.py tests/integration/test_rejected_artifact_cleanup.py tests/component/streaming/test_reflection_reject_artifact_orphan.py tests/security/test_streaming_failure_persistence.py -q
+uv run pytest tests/integration/test_agent_guardrail_turns.py tests/integration/test_child_artifact_drafts.py tests/integration/test_rejected_artifact_cleanup.py tests/security/test_streaming_failure_persistence.py -q
 uv run python scripts/mutation_gate.py --require-database --id M94-private-candidate-writes-public-artifacts M95-accepted-candidate-never-publishes-artifacts
 ```
 

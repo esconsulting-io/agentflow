@@ -87,7 +87,6 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
             run_on_duplicate_seed=True,
             run_kwargs={
                 "request_context": context.request_context,
-                "enable_reflection": True,
             },
             conversation_run_id=conversation_run_id,
             run_user_id=context.snapshot.goal.created_by_user_id,

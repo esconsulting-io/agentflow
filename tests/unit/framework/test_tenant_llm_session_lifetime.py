@@ -203,7 +203,6 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
                 [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
                 helper_assignments("openai/gpt-5.4-mini"),
                 "openai/gpt-5.4",
-                None,
                 "gemini/gemini-3.1-flash-image",
                 ["openai/gpt-5.4", "anthropic/claude-opus-4-6"],
                 None,
@@ -238,7 +237,6 @@ async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
                 helper_assignments("openai/gpt-5.4-mini"),
                 None,
                 None,
-                None,
                 [],
                 None,
             )
@@ -262,7 +260,6 @@ async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> Non
                 [],
                 [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
                 helper_assignments("openai/gpt-5.4-mini"),
-                None,
                 None,
                 None,
                 [],

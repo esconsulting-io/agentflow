@@ -466,7 +466,6 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
             "in `tools/**/*.py` to fix tool selection (see tool mapping below)\n"
             "- **LLM configuration**: Adjust temperature, llm_config reasoning, or model in agent decorators\n"
             "- **Simplification**: Remove unused prompt blocks to reduce token spend and noise\n"
-            "- **Agent capability toggles**: Try enable_reflection=True\n"
             "- Do NOT repeat the same kind of prompt block edit that was already discarded"
         )
 
@@ -684,7 +683,7 @@ def _invoke_autonomous_agent(proposal_path: str) -> None:
     EDITABLE FILE TYPES (pick ONE lever per iteration):
     1. Prompt blocks: framework/prompts/blocks/**/*.py (content of prompt strings)
     2. Prompt registry: framework/prompts/registry.py (which blocks go to which agents)
-    3. Agent decorators: agents/*.py (enable_reflection, llm_config, description)
+    3. Agent decorators: agents/*.py (llm_config, description)
     4. Tool metadata: tools/**/*.py — ONLY the @tool() decorator kwargs:
        - description= (what the LLM sees to decide when to call the tool)
        - agent= (which agent(s) have access to the tool)

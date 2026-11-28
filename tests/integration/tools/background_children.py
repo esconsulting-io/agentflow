@@ -331,7 +331,7 @@ class BackgroundChildren:
             trigger_type="orchestration_test",
             trigger_display="Orchestration test",
             call_id_prefix="orch_test",
-            run_kwargs={"enable_reflection": False},
+            run_kwargs={},
         )
         assert not result.failed, result.error
 

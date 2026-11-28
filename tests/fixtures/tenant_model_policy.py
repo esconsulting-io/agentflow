@@ -23,7 +23,6 @@ def platform_model_policy(
     *,
     enabled: set[str],
     default_model: str | None = None,
-    default_reflection_model: str | None = None,
 ) -> TenantModelPolicy:
     """A platform policy whose platform credentials cover exactly the providers of ``enabled``."""
     return TenantModelPolicy(
@@ -32,7 +31,6 @@ def platform_model_policy(
         allowed_models=frozenset(),
         enabled_models=frozenset(enabled),
         default_model=default_model,
-        default_reflection_model=default_reflection_model,
     )
 
 

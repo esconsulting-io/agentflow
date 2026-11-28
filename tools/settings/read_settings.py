@@ -103,9 +103,6 @@ _AGENT_SETTING_PATHS_BY_SECTION: dict[AgentSettingsSectionName, tuple[str, ...]]
         "model.memoryPolicy",
         "model.maxTurns",
         "model.keepMessages",
-        "model.enableReflection",
-        "model.maxReflectionAttempts",
-        "model.reflectionModel",
     ),
     "context": ("context.additionalContext",),
     "prompts": (

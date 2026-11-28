@@ -429,7 +429,7 @@ from framework.agents.agent_factory import AgentFactory
 ### Meta-Loop Directive
 `meta/program.md` defines the editable surface (what the meta-agent can change) and fixed boundary (what it cannot). Proposals are written to `meta/proposals/`. State persists in `meta/state.json`.
 
-**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (`enable_reflection`, LLM config), tool decorator metadata (`description=`), and bundled tool-to-agent assignments in `agents/tool_defaults.py` (`@tool` no longer accepts an `agent=` consumer).
+**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (LLM config), tool decorator metadata (`description=`), and bundled tool-to-agent assignments in `agents/tool_defaults.py` (`@tool` no longer accepts an `agent=` consumer).
 
 **Fixed boundary**: `framework/agents/agent.py`, `framework/database/`, `framework/llm/`, `framework/decorators/`, `app/endpoints/`, `migrations/`, tests.
 

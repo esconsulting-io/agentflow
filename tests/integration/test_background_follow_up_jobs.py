@@ -160,7 +160,7 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
             async for event in super().run(**kwargs):
                 yield event
 
-    agent = RootAgent(name=f"FollowUp{suffix}", llm_service=model, enable_reflection=False, max_turns=1)
+    agent = RootAgent(name=f"FollowUp{suffix}", llm_service=model, max_turns=1)
     agent._db_agent_id = agent_id
     monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", AsyncMock(return_value=agent))
 

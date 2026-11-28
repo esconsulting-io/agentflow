@@ -37,7 +37,6 @@ async def test_agent_chat_omits_top_p_for_remapped_effective_model(admitted_budg
         name="TopPBoundaryAgent",
         llm_service=service,
         llm_config={"model": "anthropic/claude-sonnet-4-6", "temperature": 1.0},
-        enable_reflection=False,
         max_turns=1,
     )
     resolved_model = ResolvedTenantModel(
@@ -107,7 +106,6 @@ async def test_agent_chat_forwards_top_p_for_an_affected_openai_responses_model(
         name="OpenAITopPBoundaryAgent",
         llm_service=service,
         llm_config={"model": "openai/gpt-5.5", "temperature": 1.0},
-        enable_reflection=False,
         max_turns=1,
     )
     resolved_model = ResolvedTenantModel(
@@ -149,7 +147,6 @@ async def test_agent_chat_forwards_show_reasoning_to_provider_request() -> None:
         name="AnthropicReasoningDisplayAgent",
         llm_service=service,
         llm_config={"model": "anthropic/claude-opus-4-8", "temperature": 1.0},
-        enable_reflection=False,
         max_turns=1,
     )
 

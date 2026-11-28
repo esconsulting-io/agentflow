@@ -34,7 +34,6 @@ from sqlalchemy.orm import Mapped, declarative_base, deferred, mapped_column, re
 from sqlalchemy.sql import func
 
 from config.settings import (
-    DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
     MAIN_AGENT_NAME,
 )
@@ -280,10 +279,6 @@ class Agent(Base):
     verbosity = Column(String(50), default="medium", nullable=False)
     prompt_chips = Column(JSONB(none_as_null=True), nullable=True)
     kb_retrieval_options = Column(JSONB(none_as_null=True), server_default=sa.text("'{}'::jsonb"), nullable=False)
-    enable_reflection = Column(Boolean, default=False, nullable=False)
-    max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
-    reflection_model = Column(String(255), nullable=True, default=None)
-    reflection_criteria = Column(Text, nullable=True)
     keep_messages = Column(Integer, default=5, nullable=False)
     extra_metadata = Column(JSON)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -301,7 +296,6 @@ class Agent(Base):
         Index("idx_agents_name", "name"),
         Index("idx_agents_is_active", "is_active"),
         Index("idx_agents_created_at", "created_at"),
-        Index("idx_agents_enable_reflection", "enable_reflection"),
         Index("idx_agents_system_agent", "is_system_agent"),
         Index("idx_agents_created_by", "created_by_user_id"),
     )
@@ -1810,12 +1804,6 @@ class ConversationPart(Base):
     feedback = Column(String(32))  # Assistant message feedback: thumbs_up / thumbs_down
     feedback_updated_at = Column(DateTime)
 
-    # Reflection (self-critique) outcomes promoted out of ``extra_metadata`` so
-    # the failed-reflection set is queryable. Both are NULL on rows reflection
-    # never ran for; the partial index covers force-shipped failed drafts.
-    reflection_forced_final = Column(Boolean, nullable=True)
-    reflection_rejected_count = Column(Integer, nullable=True)
-
     # Relationships
     conversation = orm_relationship("Conversation", back_populates="conversation_parts")
 
@@ -1889,12 +1877,6 @@ class ConversationPart(Base):
         ),
         Index("idx_conversation_parts_fts", "content_tsvector", postgresql_using="gin"),
         Index(
-            "idx_cp_reflection_forced_final",
-            "conversation_id",
-            "seq",
-            postgresql_where=sa.text("reflection_forced_final IS TRUE"),
-        ),
-        Index(
             "idx_conversation_parts_cursor_feedback",
             "conversation_id",
             "feedback",
@@ -1926,8 +1908,8 @@ def active_parts_filter():
     """Select published, non-replaced conversation parts.
 
     Use in every read path that reflects the user-visible conversation
-    state. Reflection candidates remain durable but private until promoted to
-    ``completed``. Cost / metric / outbox paths intentionally do NOT apply
+    state. Drafts the retired reflection stage stored as ``pending_reflection``
+    stay private. Cost / metric / outbox paths intentionally do NOT apply
     this filter so superseded and pending attempts remain auditable.
     """
     return sa.and_(
@@ -2559,7 +2541,6 @@ class TenantConfigModel(Base):
     service_tier = Column(String(32), nullable=True)
     web_search_provider = Column(String(32), nullable=True)
     default_model = Column(String(255), nullable=True)
-    default_reflection_model = Column(String(255), nullable=True)
     default_image_generation_model = Column(String(255), nullable=True)
     default_decision_model = Column(String(255), nullable=True)
     default_council_models = Column(

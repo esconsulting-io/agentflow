@@ -312,7 +312,7 @@ async def native_scenario(
                     calculator = await ToolService.get_tool_by_name("calculator")
                     assert calculator is not None
                     await db.assign_tool_to_agent(harness.agent_ids["ResearchAgent"], calculator.id)
-                await db.update_agent(harness.agent_ids["ResearchAgent"], {"max_turns": 4, "enable_reflection": False})
+                await db.update_agent(harness.agent_ids["ResearchAgent"], {"max_turns": 4})
                 from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 
                 await invalidate_agent_resource_runtime_cache(
@@ -386,7 +386,6 @@ async def create_independent_root(harness: BackgroundChildren, principal):
             name=f"IndependentRoot{uuid4().hex[:10]}",
             created_by_user_id=principal.user_id,
             is_system_agent=False,
-            enable_reflection=False,
             llm_config={"model": MODEL, "temperature": 0.0},
         )
     )

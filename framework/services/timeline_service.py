@@ -91,18 +91,6 @@ def _is_timeline_execution_response_part_type(part_type: str | None) -> bool:
     return is_execution_response_part_type(part_type) or is_trace_phase_response_part_type(part_type)
 
 
-_REFLECTION_METADATA_KEYS = (
-    "reflection_outcome",
-    "reflection_reason",
-    "reflection_attempt",
-    "reflection_attempts",
-    "reflection_max_attempts",
-    "reflection_history",
-    "reflection_forced_final",
-    "reflection_rejected_count",
-    "reflection_event_persist_failed",
-)
-
 _TRACE_PHASE_METADATA_KEYS = (
     "trace_phase",
     "phase_name",
@@ -194,13 +182,6 @@ def _transcript_event_metadata(part: ConversationPartData, *, default_show_in_ti
     if part.display_metadata.get("show_in_panel") is not None:
         metadata["show_in_panel"] = part.display_metadata.get("show_in_panel")
     return metadata
-
-
-def _extract_reflection_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, Any]:
-    """Return reflection/refinement keys from a conversation part metadata dict."""
-    if not isinstance(extra_metadata, dict):
-        return {}
-    return {key: extra_metadata[key] for key in _REFLECTION_METADATA_KEYS if key in extra_metadata}
 
 
 def _interaction_warning_data(
@@ -1260,15 +1241,6 @@ class TimelineBuilder:
         )
         if user_part is not None and user_part.extra_metadata.get("ui_hidden"):
             asst_metadata["trigger_seed_part_id"] = user_part.id
-        for ap in all_agent_parts:
-            ap_extra = ap.extra_metadata
-            # Refinement event parts carry per-attempt singular keys
-            # (reflection_attempt, reflection_reason) that belong only on
-            # unifiedEvents refinement entries, not on the assistant message's
-            # plural-key summary metadata.
-            if ap_extra.get("event_type") == "refinement":
-                continue
-            asst_metadata.update(_extract_reflection_metadata(ap_extra))
         if is_error_root:
             error_extra = error_agent_parts[-1].extra_metadata
             asst_metadata["is_error"] = True
@@ -1411,27 +1383,6 @@ class TimelineBuilder:
         # Agent text, reasoning, and durable agent-local events
         for ap in all_agent_parts:
             ap_extra = ap.extra_metadata
-            if ap_extra.get("event_type") == "refinement":
-                reflection_metadata = _extract_reflection_metadata(ap_extra)
-                unified_events.append(
-                    {
-                        "type": "refinement",
-                        "call_id": ap.call_id or root_call_id,
-                        "parent_call_id": ap.parent_call_id,
-                        "root_call_id": ap.root_call_id or root_call_id,
-                        "content": reflection_metadata,
-                        "metadata": {
-                            "content_type": "json",
-                            "show_in_timeline": False,
-                            **reflection_metadata,
-                        },
-                        "timestamp": ap.started_at.isoformat() if ap.started_at else None,
-                        "call_type": "agent",
-                        "call_name": "Assistant",
-                        "seq": ap.seq,
-                    }
-                )
-                continue
             if not ap.content:
                 continue
             is_reasoning = ap.part_type == AGENT_REASONING_PART_TYPE

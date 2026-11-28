@@ -43,7 +43,6 @@ static_block(
         "addressed to the user; and posting, editing, deleting or reacting as the user. Handle a single Slack "
         "search, read or send directly."
     ),
-    enable_reflection=False,
     icon="slack-agent",
     label="Slack",
     verbosity="low",

@@ -105,7 +105,6 @@ class _SyncToolCallingSubAgent(SubAgent):
         super().__init__(
             name="SyncToolCallingSub",
             description="calls a sync blocking tool",
-            enable_reflection=False,
             max_turns=4,
         )
         self.chat_calls = 0

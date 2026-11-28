@@ -28,7 +28,6 @@ class _MarkerOnlyAgent(Agent):
     def __init__(self):
         super().__init__(
             name="MarkerOnlyAgent",
-            enable_reflection=False,
             max_turns=4,
         )
         self._turn = 0

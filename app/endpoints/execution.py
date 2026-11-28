@@ -241,7 +241,6 @@ from framework.utils.datetime_utils import as_utc_naive
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (
     build_call_id,
-    build_capability_overrides,
     build_execution_kwargs,
     extract_client_continuation_ids,
 )
@@ -415,21 +414,16 @@ def _build_runtime_kwargs(
     *,
     user_id: str,
     show_reasoning: bool | None = None,
-    include_capability_overrides: bool = False,
     include_llm_overrides: bool = False,
 ) -> dict[str, Any]:
     """Build execution kwargs for one authenticated request."""
     kwargs = build_execution_kwargs(
         request,
-        include_capabilities=False,
         include_llm_overrides=include_llm_overrides,
     )
     kwargs["user_id"] = user_id
     if show_reasoning is not None:
         kwargs["show_reasoning"] = show_reasoning
-
-    if include_capability_overrides:
-        kwargs.update(build_capability_overrides(request))
 
     return kwargs
 
@@ -3690,7 +3684,6 @@ async def _chat_with_agent_impl(
                         request,
                         user_id=current_user.user_id,
                         show_reasoning=user_settings["general"]["showReasoning"],
-                        include_capability_overrides=True,
                         include_llm_overrides=True,
                     )
                     # Reserve variant slots before guardrails so the prompt
@@ -3938,7 +3931,6 @@ async def _chat_with_agent_impl(
             request,
             user_id=current_user.user_id,
             show_reasoning=user_settings["general"]["showReasoning"],
-            include_capability_overrides=True,
             include_llm_overrides=True,
         )
         guardrail_execution_plan = await prepare_prompt_guardrails(

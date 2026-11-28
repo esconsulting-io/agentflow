@@ -67,7 +67,6 @@ async def test_agent_enforces_structured_tool_approval_when_description_denies_i
     agent = Agent(
         name="StructuredApprovalAgent",
         llm_service=llm_service,
-        enable_reflection=False,
         max_turns=2,
         llm_config={"model": "openai/gpt-5.4"},
     )

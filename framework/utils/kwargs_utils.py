@@ -44,7 +44,6 @@ def extract_client_continuation_ids(request: BaseModel) -> tuple[str | None, str
     return conversation_id, message_id
 
 
-_CAPABILITY_FIELDS = ("enable_reflection",)
 _LLM_OVERRIDE_FIELDS = (
     "model",
     "temperature",
@@ -63,20 +62,9 @@ _LLM_OVERRIDE_FIELDS = (
 )
 
 
-def build_capability_overrides(request: BaseModel) -> dict[str, Any]:
-    """Collect non-None capability flags from a request for pass-through."""
-    overrides = {}
-    for capability in _CAPABILITY_FIELDS:
-        value = getattr(request, capability, None)
-        if value is not None:
-            overrides[capability] = value
-    return overrides
-
-
 def build_execution_kwargs(
     request: BaseModel,
     include_llm_overrides: bool = True,
-    include_capabilities: bool = True,
 ) -> dict[str, Any]:
     """Build execution kwargs from a request model.
 
@@ -95,9 +83,6 @@ def build_execution_kwargs(
                 if (value := getattr(request, field_name, None)) is not None
             }
         )
-
-    if include_capabilities:
-        kwargs.update(build_capability_overrides(request))
 
     for field in ("max_turns", "selected_tools"):
         value = getattr(request, field, None)

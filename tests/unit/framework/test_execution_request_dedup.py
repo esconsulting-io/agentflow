@@ -1552,8 +1552,8 @@ async def test_direct_subagent_cancels_started_profile_read_when_prompt_configs_
     from framework.agents.agent import Agent
     from framework.agents.sub_agent import SubAgent
 
-    parent = Agent(name="ParentAgent", enable_reflection=False)
-    child = SubAgent(name="TestSubAgent", enable_reflection=False, retrieval_mode="tool_calls")
+    parent = Agent(name="ParentAgent")
+    child = SubAgent(name="TestSubAgent", retrieval_mode="tool_calls")
     child._db_agent_id = "sub-agent-db-id"
     profile_started, profile_cancelled = asyncio.Event(), asyncio.Event()
 

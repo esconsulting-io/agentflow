@@ -195,7 +195,6 @@ def test_improving_a_tested_draft_preserves_its_original_resource_and_prompt_ove
             "request_overrides": {
                 "selected_tools": ["read"],
                 "skills": ["source-skill"],
-                "enable_reflection": False,
                 "prompt_blocks": [{"name": "original_draft", "body": "Read all sources"}],
             }
         }
@@ -205,7 +204,6 @@ def test_improving_a_tested_draft_preserves_its_original_resource_and_prompt_ove
     _, _, overrides = improvements._execution_config(snapshot, proposed)
     assert overrides["selected_tools"] == ["read"]
     assert overrides["skills"] == ["source-skill"]
-    assert overrides["enable_reflection"] is False
     assert [block["name"] for block in overrides["prompt_blocks"]] == ["original_draft", "verification"]
 
 
@@ -591,13 +589,9 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
         name="Source",
         llm_config={"model": "openai/gpt-5.4", "max_tokens": 16384, "reasoning": {"mode": "effort", "effort": "low"}},
         knowledge_bases=[],
-        enable_reflection=False,
         memory_policy="off",
         kb_retrieval_options=None,
         retrieval_mode="automatic",
-        max_reflection_attempts=1,
-        reflection_model=None,
-        reflection_criteria=None,
     )
     database = SimpleNamespace(
         get_agent=AsyncMock(return_value=source_agent),

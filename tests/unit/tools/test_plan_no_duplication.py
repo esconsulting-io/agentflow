@@ -31,7 +31,7 @@ def test_planning_is_a_normal_assignable_tool_and_reflection_is_not_catalogued()
 
 def test_selected_planning_tool_includes_update_plan_tool():
     """Selecting planning also exposes update_plan so the model can revise a draft."""
-    agent = Agent(name="MainAgent", llm_service=None, enable_reflection=False)
+    agent = Agent(name="MainAgent", llm_service=None)
     agent.register_tool(planning.planning.get())
     agent.register_tool(plan_update.update_plan.get())
     bind_runtime_artifact_types_fixture(frozenset({"draft_plan"}))

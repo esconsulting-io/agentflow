@@ -19,7 +19,6 @@ class AgentLabChangePath(StrEnum):
     PRESENCE_PENALTY = "presence_penalty"
     MAX_TOKENS = "max_tokens"
     RESPONSE_FORMAT = "response_format"
-    ENABLE_REFLECTION = "enable_reflection"
     SELECTED_TOOLS = "selected_tools"
     SKILLS = "skills"
     ARTIFACTS = "artifacts"
@@ -88,15 +87,7 @@ class AgentLabConfigChange(AgentLabChangeExplanation):
 def agent_lab_proposal_title(changes: list[AgentLabConfigChange]) -> str:
     labels = []
     for change in changes:
-        if change.path == AgentLabChangePath.ENABLE_REFLECTION:
-            if change.value is None:
-                labels.append("Use saved reflection setting")
-            elif type(change.value) is not bool:
-                raise ValueError("enable_reflection must be a boolean or null to inherit")
-            else:
-                labels.append("Enable reflection" if change.value else "Disable reflection")
-        else:
-            labels.append(f"Update {change.path.value.replace('_', ' ')}")
+        labels.append(f"Update {change.path.value.replace('_', ' ')}")
     title = "; ".join(labels)
     return title if len(title) <= 160 else f"Update {len(changes)} configuration settings"
 

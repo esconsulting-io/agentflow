@@ -289,7 +289,7 @@ def _compare_turn_variant_kwargs(
     request = BaseAgentRequest.model_validate(
         {"message": "Compare these", "message_id": "msg-1", "stream": True, **turn_overrides}
     )
-    base = _build_runtime_kwargs(request, user_id="u1", include_capability_overrides=True, include_llm_overrides=True)
+    base = _build_runtime_kwargs(request, user_id="u1", include_llm_overrides=True)
     assert request.response_variants is not None
     return [
         _variant_runtime_kwargs(base, variant, agent_default_model=agent_default_model)

@@ -197,7 +197,6 @@ async def _run_agent(*, processing_tenant: str, funded_processing_tenant, monkey
         name="ResponsesEOFAgent",
         llm_service=LiteLLMService(),
         llm_config={"model": MODEL},
-        enable_reflection=False,
         max_turns=3,
     )
 
@@ -213,10 +212,6 @@ async def _run_agent(*, processing_tenant: str, funded_processing_tenant, monkey
             tools=[LOOKUP_TOOL],
             injection_invariants=RuntimeContextInvariants(),
             max_turns=3,
-            max_reflection_attempts=0,
-            effective_reflection=False,
-            original_user_content=USER_INPUT,
-            reflection_history=[],
             turn_state=TurnState(),
             llmobs_handle=None,
             execution_start=0.0,

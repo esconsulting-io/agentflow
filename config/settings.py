@@ -450,25 +450,6 @@ REDIS_URL: str | None = os.getenv("REDIS_URL")
 # ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 25
 TURN_BUDGET_WARNING_REMAINING_TURNS = 2
-DEFAULT_ENABLE_REFLECTION = False
-# Single source of truth for the per-agent reflection attempt default. Matches
-# the baseline schema's ``server_default="3"`` so no migration is needed; the
-# DB column default, tenant bootstrap, sub-agent service, and agent-catalog
-# upsert all reference this constant.
-DEFAULT_MAX_REFLECTION_ATTEMPTS = 3
-# Saturating ceiling for the per-agent ``max_reflection_attempts`` config knob.
-# Configuration writes outside this bound are rejected so the stored value is
-# always the exact caller-selected attempt count.
-REFLECTION_ATTEMPTS_CEILING = 5
-# Upper bound on the per-agent ``reflection_criteria`` rubric addendum. Writes
-# beyond this length are rejected at the API boundary rather than truncated so
-# the persisted rubric is always exactly what the caller supplied.
-REFLECTION_CRITERIA_MAX_CHARS = 2000
-# The reflection judge is a single blocking call on the critical path of a
-# user-visible turn. It must fail fast rather than inherit the 300s request
-# timeout — a slow judge would otherwise blank the UI for minutes before the
-# fail-open fallback can run.
-REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS = 25
 
 # ============ CONVERSATION HISTORY MANAGEMENT ============
 # Proactive compaction threshold as a percentage of the model's context window.

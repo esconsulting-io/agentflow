@@ -63,7 +63,7 @@ def _dispatch_call_sites() -> list[tuple[str, int, bool]]:
 
 def test_every_llm_dispatch_call_site_pins_reasoning_explicitly() -> None:
     sites = _dispatch_call_sites()
-    assert len(sites) > 30, "the sweep found suspiciously few call sites — did the scan break?"
+    assert len(sites) >= 30, "the sweep found suspiciously few call sites — did the scan break?"
 
     unpinned = [
         f"{relpath}:{lineno}"

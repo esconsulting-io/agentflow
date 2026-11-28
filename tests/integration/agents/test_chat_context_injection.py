@@ -290,7 +290,7 @@ class FakeAgent:
             "max_turns": 1,
         }
 
-        self.config = AgentConfig(name=name, **self._config_overrides, max_reflection_attempts=0, keep_messages=30)
+        self.config = AgentConfig(name=name, **self._config_overrides, keep_messages=30)
 
         self.tool_manager = ToolManager(name)
         self.last_input = None
@@ -347,7 +347,6 @@ async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, sea
     persist = AsyncMock(return_value=(0, None))
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", persist)
     monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
     request = exec_mod.BaseAgentRequest(
         message="Find the cancellation terms",
         message_id="kb-mode-test",
@@ -411,7 +410,6 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
 
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     response = await exec_mod.chat_with_agent(
         exec_mod.BaseAgentRequest(
@@ -657,7 +655,6 @@ async def test_text_only_attachments_injected(monkeypatch):
         "build_execution_kwargs",
         lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     # Attachment content stub
     content_fetch_calls: list[dict[str, object]] = []
@@ -729,7 +726,6 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
         "build_execution_kwargs",
         lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     async def fake_get_attachment_content(file_id: str, **_kwargs):
         return {
@@ -794,7 +790,6 @@ async def test_processing_placeholder_injection(monkeypatch):
         "build_execution_kwargs",
         lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     async def fake_get_attachment_content(file_id: str, **_kwargs):
         return {
@@ -866,7 +861,6 @@ async def test_kb_only_context_injected(monkeypatch):
         "build_execution_kwargs",
         lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     # Create a real KB with content
     temp_dir = tempfile.mkdtemp()
@@ -947,7 +941,6 @@ async def test_combined_files_and_kb_injected(monkeypatch):
         "build_execution_kwargs",
         lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     async def fake_get_attachment_content(file_id: str, **_kwargs):
         return {
@@ -1040,7 +1033,6 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
         "build_execution_kwargs",
         lambda _request, **_kwargs: {},
     )
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     # Image attachment
     content_fetch_calls: list[tuple[str, dict[str, object]]] = []
@@ -1343,7 +1335,6 @@ async def test_partial_kb_search_failure_reaches_chat_and_delegated_prompts(monk
     persist = AsyncMock()
     monkeypatch.setattr(exec_mod.ConversationService, "complete_admitted_user_message", persist)
     monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
-    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
     await exec_mod.chat_with_agent(
         exec_mod.BaseAgentRequest(
             message="Find cancellation terms",

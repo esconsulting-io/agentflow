@@ -89,11 +89,7 @@ class _DbAgent:
     verbosity: str = "medium"
     kb_retrieval_options: dict[str, Any] = field(default_factory=dict)
     automatic: bool = False
-    enable_reflection: bool = False
     retrieval_mode: str = "both"
-    max_reflection_attempts: int = 3
-    reflection_model: str = "openai/gpt-5.4-mini"
-    reflection_criteria: str | None = None
     keep_messages: int = 5
     extra_metadata: dict[str, Any] | None = None
     created_at: Any = None
@@ -123,10 +119,6 @@ class _DbAgent:
             voice=agent.voice,
             style=agent.style,
             verbosity=agent.verbosity,
-            enable_reflection=agent.enable_reflection,
-            max_reflection_attempts=agent.max_reflection_attempts,
-            reflection_model=agent.reflection_model,
-            reflection_criteria=agent.reflection_criteria,
             keep_messages=agent.keep_messages,
             extra_metadata=agent.metadata,
             created_at=agent.created_at,
@@ -686,32 +678,6 @@ async def test_update_user_sub_agent_preserves_empty_and_null_prompt_chip_overri
     ]
 
 
-async def test_update_system_sub_agent_allows_tenant_owned_reflection_configuration(fake_database):
-    updated = await SubAgentService.update_agent(
-        "child",
-        {
-            "enable_reflection": True,
-            "max_reflection_attempts": 2,
-            "reflection_model": "openai/gpt-5.4-mini",
-        },
-    )
-
-    assert updated is not None
-    assert updated.enable_reflection is True
-    assert updated.max_reflection_attempts == 2
-    assert updated.reflection_model == "openai/gpt-5.4-mini"
-    assert fake_database.updates == [
-        (
-            "child",
-            {
-                "enable_reflection": True,
-                "max_reflection_attempts": 2,
-                "reflection_model": "openai/gpt-5.4-mini",
-            },
-        )
-    ]
-
-
 async def test_update_system_sub_agent_stores_tenant_require_approval_override(fake_database):
     """Requires approval is a tenant setting for code-defined sub-agents too.
 
@@ -724,37 +690,6 @@ async def test_update_system_sub_agent_stores_tenant_require_approval_override(f
     assert updated is not None
     assert updated.metadata["require_approval"] is True
     assert fake_database.updates == [("child", {"metadata": {"require_approval": True}})]
-
-
-async def test_update_sub_agent_clears_reflection_model_to_inherit(fake_database):
-    # An explicit null in the updates dict must reach the write path so the
-    # column is cleared (switch to inherit), not silently dropped.
-    updated = await SubAgentService.update_agent("child", {"reflection_model": None})
-
-    assert updated is not None
-    assert updated.reflection_model is None
-    assert fake_database.updates == [("child", {"reflection_model": None})]
-
-
-@pytest.mark.parametrize(
-    "invalid_model",
-    ["", "openai/not-in-the-catalog", "openrouter/poolside/laguna-s-2.1"],
-)
-async def test_update_sub_agent_rejects_invalid_reflection_model_before_write(fake_database, invalid_model):
-    with pytest.raises(ValueError):
-        await SubAgentService.update_agent("child", {"reflection_model": invalid_model})
-
-    assert fake_database.updates == []
-
-
-async def test_update_sub_agent_clears_reflection_criteria(fake_database):
-    # An explicit null in the updates dict must reach the write path so the
-    # rubric addendum is cleared, not silently dropped.
-    updated = await SubAgentService.update_agent("child", {"reflection_criteria": None})
-
-    assert updated is not None
-    assert updated.reflection_criteria is None
-    assert fake_database.updates == [("child", {"reflection_criteria": None})]
 
 
 async def test_delete_sub_agent_refreshes_parent_count(fake_database):
@@ -1019,36 +954,6 @@ async def test_create_agent_preserves_an_explicit_empty_prompt_chip_list(fake_da
 
     assert created.prompt_chips == []
     assert fake_database.agents[created.id].prompt_chips == []
-
-
-@pytest.mark.asyncio
-async def test_create_agent_defaults_reflection_model_to_inherit(fake_database, monkeypatch):
-    created = await SubAgentService.create_agent(
-        parent_ids=["parent"],
-        user_id="user-1",
-        name="Inheriting Child",
-        description="Created without a pinned judge",
-        **_EMPTY_CREATE_RESOURCES,
-    )
-
-    # Omitted reflection_model stores null (inherit the tenant/global judge).
-    assert created.reflection_model is None
-    assert fake_database.agents[created.id].reflection_model is None
-
-
-@pytest.mark.asyncio
-async def test_create_agent_pins_explicit_reflection_model(fake_database, monkeypatch):
-    created = await SubAgentService.create_agent(
-        parent_ids=["parent"],
-        user_id="user-1",
-        name="Pinned Child",
-        description="Created with a concrete judge",
-        reflection_model="openai/gpt-5.4-mini",
-        **_EMPTY_CREATE_RESOURCES,
-    )
-
-    assert created.reflection_model == "openai/gpt-5.4-mini"
-    assert fake_database.agents[created.id].reflection_model == "openai/gpt-5.4-mini"
 
 
 @pytest.mark.asyncio

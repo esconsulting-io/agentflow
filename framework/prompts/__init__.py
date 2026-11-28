@@ -13,7 +13,7 @@ Everything else is imported from its specific submodule:
     framework.prompts.blocks — filesystem discovery bootstrap
     framework.prompts.configuration — input validation
     framework.prompts.context_aggregation — LLM input building with context tags and attachment rendering
-    framework.prompts.templates — reflection/refinement/query-rewrite templates
+    framework.prompts.templates — query-rewrite template
     framework.prompts.utils — text utilities
 """
 

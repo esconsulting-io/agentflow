@@ -888,8 +888,8 @@ class ConversationMemoryManager:
                 return history
 
         # Anchor the FIRST system message (the agent's role/instructions) at
-        # index 0. Any other system-role messages — including refinements
-        # injected mid-conversation by the reflection loop — stay in their
+        # index 0. Any other system-role messages — including steering
+        # injected mid-conversation by the turn loop — stay in their
         # original chronological position alongside the rest of the
         # conversation so the LLM sees the actual flow it was asked to act on.
         # A leading prior-compaction summary is NOT an anchor: it is body that

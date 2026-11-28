@@ -156,16 +156,14 @@ contract — that is implementation, not configuration.
 
 ### 2.5 Prompt-Text Levers
 
-Named prompt constants in `framework/prompts/templates.py` shape planning,
-reflection, and retrieval behavior. The **text** of these constants is a tunable
+Named prompt constants in `framework/prompts/templates.py` shape planning
+and retrieval behavior. The **text** of these constants is a tunable
 lever; the loop and tool code that consumes them stays fixed (see Section 3).
 
 | Constant | Drives |
 |----------|--------|
 | `PLANNING_PROMPT` | System prompt appended to the `planning` tool call (`tools/internal/planning.py`) |
 | `PLANNING_DIRECTIVE` | Per-turn system reminder that nudges toward planning when planning is enabled (`framework/agents/agent.py`) |
-| `REFLECTION_RUBRIC` | Self-critique rubric for the `reflection` tool judge (`tools/internal/reflection.py`) |
-| `REFINEMENT_PROMPT` / `REFINEMENT_PROMPT_NO_CRITIQUE` | Post-critique retry instruction fed back to the agent |
 | `QUERY_REWRITE_PROMPT` | Retrieval query rewrite prompt (`framework/knowledge/query_processing.py`) |
 
 The forced-final-turn wrap-up wording is an inline string literal inside
@@ -225,7 +223,6 @@ Per-agent LLM parameters set via decorator kwargs:
 | `frequency_penalty` | Repetition penalty (-2.0 to 2.0) | Decorator kwarg |
 | `presence_penalty` | Topic diversity (-2.0 to 2.0) | Decorator kwarg |
 | `planning_llm_config` | Separate model/temp for planning phase | Decorator kwarg |
-| `reflection_llm_config` | Separate model/temp for reflection phase | Decorator kwarg |
 
 ### 2.9 Agent Capability Toggles
 
@@ -234,7 +231,6 @@ Boolean flags on the decorator that activate framework-level behaviors:
 | Toggle | Effect |
 |--------|--------|
 | `enable_planning` | Pre-run planning phase (think before acting) |
-| `enable_reflection` | Post-response self-critique and retry |
 
 Each can be turned on/off per agent. Enabling planning adds latency but can
 improve correctness on complex multi-step tasks. Retrieval is no longer a
@@ -429,7 +425,7 @@ Each failure pattern maps to specific levers on the editable surface.
 | F7 | **Incomplete response** | Low completeness; answer cut off or missing sections | `max_tokens` increase, INSTRUCTIONS block, completeness emphasis in prompt |
 | F8 | **Bad formatting** | Low formatting score; no markdown, walls of text | ANSWER_FORMAT block, UI blocks, formatting examples |
 | F9 | **Tool execution error** | Tool called with wrong arguments, crashes | Tool descriptions (in tool files), execution_protocol block (failure recovery), tool_guidance block |
-| F10 | **Silent failure** | Agent reports success but output is wrong or empty | Reflection (`enable_reflection=True`), execution_protocol block (failure recovery), safety checks |
+| F10 | **Silent failure** | Agent reports success but output is wrong or empty | execution_protocol block (failure recovery), safety checks |
 
 ### Diagnosis Procedure
 

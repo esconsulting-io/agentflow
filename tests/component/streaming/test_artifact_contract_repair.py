@@ -8,9 +8,9 @@ marker in a slightly different form. The artifact middleware raised
 
 The real agent turn loop runs against ``MockLLMService`` with the real
 ``ArtifactMiddleware``; only the artifact lookup (no such artifact) and the
-durable ``agent_text`` row store are in-memory. The row store is the stateful
-one the reflection-reject tests use, so the rows the discarded reply wrote, the
-supersede, and the active read are the same rows.
+durable ``agent_text`` row store are in-memory. The row store is stateful, so
+the rows the discarded reply wrote, the supersede, and the active read are the
+same rows.
 """
 
 from __future__ import annotations
@@ -20,15 +20,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agents.agent import Agent
+from framework.database.base import ConversationPartData
 from framework.models.executable import Event, EventType
-from tests.component.streaming.test_reflection_reject_durable_row import (
-    _DurableRowStore,
-    _persistence_patches,
-    _ReflectionDraftAgent,
-    _reset_services as _reset_services,  # noqa: F401 - autouse fixture
-    _timeline_assistant_texts,
-    store as store,  # noqa: F401 - fixture
-)
+from framework.services import ServiceRegistry
+from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.services.timeline_service import TimelineBuilder
+from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.nonpersistent_agent import (
     no_prompt_block_sources,  # noqa: F401
     nonpersistent_agent_admission,
@@ -51,13 +49,158 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+class _DurableRowStore:
+    """Stateful in-memory stand-in for the durable ``agent_text`` rows the agent writes.
+
+    Backs ``ExecutionService.begin_assistant_message_state``, ``checkpoint_assistant_message_state`` and
+    ``supersede_assistant_message_state``. ``active_rows`` applies the ``active_parts_filter()`` predicate.
+    """
+
+    def __init__(self) -> None:
+        self.rows: dict[str, ConversationPartData] = {}
+
+    async def begin(
+        self,
+        *,
+        conversation_id: str,
+        call_id: str,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        seq: int,
+        part_id: str,
+        content: str = "",
+        extra_metadata: dict[str, Any] | None = None,  # noqa: ARG002
+        started_at: Any = None,  # noqa: ARG002
+        stream_state: str = "streaming",
+    ) -> ConversationPartData:
+        assert part_id not in self.rows, f"durable row {part_id} created twice"
+        row = ConversationPartData(
+            id=part_id,
+            conversation_id=conversation_id,
+            part_type="agent_text",
+            seq=seq,
+            content=content,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            started_at=utc_now_naive(),
+            status=stream_state,
+        )
+        self.rows[part_id] = row
+        return row
+
+    async def checkpoint(
+        self,
+        *,
+        part_id: str,
+        content: str,
+        stream_state: str = "streaming",
+        error_info: dict[str, Any] | None = None,  # noqa: ARG002
+        extra_metadata: dict[str, Any] | None = None,
+        completed_at: Any = None,  # noqa: ARG002
+    ) -> ConversationPartData | None:
+        row = self.rows.get(part_id)
+        if row is None:
+            return None
+        update: dict[str, Any] = {"content": content, "status": stream_state}
+        if extra_metadata is not None:
+            update["extra_metadata"] = {**row.extra_metadata, **extra_metadata}
+        updated = row.model_copy(update=update)
+        self.rows[part_id] = updated
+        return updated
+
+    async def supersede(self, part_id: str) -> ConversationPartData | None:
+        row = self.rows.get(part_id)
+        if row is None:
+            return None
+        updated = row.model_copy(update={"replaced_at": utc_now_naive()})
+        self.rows[part_id] = updated
+        return updated
+
+    def all_rows(self) -> list[ConversationPartData]:
+        return sorted(self.rows.values(), key=lambda p: (p.seq, p.id))
+
+    def active_rows(self) -> list[ConversationPartData]:
+        return [p for p in self.all_rows() if p.replaced_at is None and p.status != "pending_reflection"]
+
+    def replaced_rows(self) -> list[ConversationPartData]:
+        return [p for p in self.all_rows() if p.replaced_at is not None]
+
+
+class _DraftAgent(Agent):
+    """Real agent whose turn loop runs against ``MockLLMService``."""
+
+    def __init__(self, *, llm_service: Any) -> None:
+        super().__init__(
+            name="DraftAgent",
+            max_turns=6,
+            llm_service=llm_service,
+            llm_config={"model": "openai/gpt-5.4"},
+        )
+        self.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> _DurableRowStore:
+    """Route durable assistant-row writes through one stateful store."""
+    s = _DurableRowStore()
+
+    async def _outboxed_begin(handler_name: str, payload: dict[str, Any]) -> str:
+        assert handler_name == HANDLER_RECORD_AGENT_TEXT_SEGMENT
+        await s.begin(
+            conversation_id=payload["conversation_id"],
+            call_id=payload["call_id"],
+            parent_call_id=payload.get("parent_call_id"),
+            root_call_id=payload.get("root_call_id"),
+            seq=payload["seq"],
+            part_id=payload["part_id"],
+            content=payload["content"],
+            extra_metadata=payload.get("extra_metadata"),
+            started_at=payload.get("started_at"),
+        )
+        return "outbox_durable_begin"
+
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", _outboxed_begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", s.begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", s.checkpoint)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.supersede_assistant_message_state", s.supersede)
+    return s
+
+
+@pytest.fixture(autouse=True)
+def _reset_services():
+    original = ServiceRegistry._services.copy()
+    ServiceRegistry._services.clear()
+    yield
+    ServiceRegistry._services.clear()
+    ServiceRegistry._services.update(original)
+
+
+def _persistence_patches():
+    """No-DB stubs for side-channels that are not the durable text row."""
+    return (
+        patch("framework.agents.agent.ExecutionService.record_agent_text_segment", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.agents.agent.ExecutionService.record_agent_reasoning_segment", new=AsyncMock(return_value=None)
+        ),
+        patch("framework.agents.agent.ExecutionService.log_execution_metrics", new=AsyncMock(return_value=None)),
+        patch("framework.agents.agent.ConversationService.get_pending_injections", new=AsyncMock(return_value=[])),
+    )
+
+
+def _timeline_assistant_texts(store: _DurableRowStore) -> list[str]:
+    """Assistant message contents the real ``TimelineBuilder`` renders from the active rows."""
+    messages = TimelineBuilder(store.active_rows(), []).build()
+    return [m["content"] for m in messages if m["role"] == "assistant"]
+
+
 _NONEXISTENT_REF_REPLY = 'Here is a draft email about the Q2 review: <artifact ref="art_email_draft" />'
 _MALFORMED_REF_REPLY = "Adams Group's health score is 58, yellow with medium churn risk. <artifact id=art_health />"
 _REPAIRED_REPLY = "Subject: Q2 review next week. Hi John, can we meet Tuesday to walk through the Q2 numbers?"
 
 
 async def _run(llm: MockLLMService) -> list[Event]:
-    agent = _ReflectionDraftAgent(reflect_outcomes=[], enable_reflection=False, llm_service=llm)
+    agent = _DraftAgent(llm_service=llm)
     events: list[Event] = []
     p1, p2, p3, p4 = _persistence_patches()
     with (

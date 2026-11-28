@@ -295,7 +295,6 @@ async def test_run_goal_wake_follow_up_runs_root_agent_and_checkpoints(
     assert '"idempotency_key":"reply_1"' in follow_up_kwargs["prompt"]
 
     run_kwargs = follow_up_kwargs["run_kwargs"]
-    assert run_kwargs["enable_reflection"] is True
     assert "selected_tools" not in run_kwargs
     request_context = run_kwargs["request_context"]
     assert request_context.goal_mode_active is True

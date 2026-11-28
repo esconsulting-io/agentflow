@@ -2266,7 +2266,7 @@ class ConversationService:
         response_id pointing at a now-replaced response.
 
         Artifacts the replaced turn's agent calls produced are driven to a
-        terminal status (mirroring the reflection-reject cleanup) so a
+        terminal status (mirroring the rejected-draft cleanup) so a
         regenerated turn never leaves live ``complete``/actionable artifact
         rows detached from any active text part. Returns the count of parts
         replaced.

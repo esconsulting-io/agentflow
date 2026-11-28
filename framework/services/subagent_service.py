@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
+from config.settings import DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
 from framework.database.connection import get_database
@@ -22,10 +22,6 @@ from framework.database.migration_models import (
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.llm_config import build_llm_config
-from framework.llm.model_registry import (
-    normalize_supported_model_id,
-    validate_json_schema_model_id,
-)
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from framework.models.agent_models import (
@@ -104,14 +100,6 @@ async def _validated_sub_agent_locks(agent: AgentConfig, locked_arguments: objec
 
 class InvalidPromptCompositionError(ValueError):
     """A create-time prompt-block composition is malformed or references unknown blocks."""
-
-
-def _validate_reflection_model(model: object) -> str | None:
-    """Validate an optional reflection model before any persistence work."""
-    if model is None:
-        return None
-    normalized = normalize_supported_model_id(model, field_name="reflection model", allow_none=False)
-    return validate_json_schema_model_id(normalized)
 
 
 async def _apply_prompt_composition_in_session(
@@ -501,16 +489,12 @@ _BUNDLED_AGENT_CONFIGURATION_FIELDS = (
             "additional_context",
             "available",
             "description",
-            "enable_reflection",
             "icon",
             "kb_retrieval_options",
             "llm_config",
-            "max_reflection_attempts",
             "max_turns",
             "memory_policy",
             "prompt_chips",
-            "reflection_criteria",
-            "reflection_model",
             "retrieval_mode",
             "style",
             "verbosity",
@@ -545,10 +529,6 @@ class SubAgentService:
         icon_color: str | None = None,
         animation_type: str | None = None,
         kb_retrieval_options: KBRetrievalOptions | None = None,
-        enable_reflection: bool = False,
-        max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
-        reflection_model: str | None = None,
-        reflection_criteria: str | None = None,
         require_approval: bool = False,
         voice: str | None = None,
         style: str | None = None,
@@ -570,7 +550,6 @@ class SubAgentService:
         ``block_ids=None`` snapshots the default prompt composition, and ``mention_type_keys=None`` leaves the agent
         on every available mention type.
         """
-        reflection_model = _validate_reflection_model(reflection_model)
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         source_agent = await db.get_agent(clone_source_agent_id) if clone_source_agent_id is not None else None
@@ -663,10 +642,6 @@ class SubAgentService:
             else DEFAULT_SUB_AGENT_VERBOSITY,
             prompt_chips=prompt_chips,
             kb_retrieval_options=kb_retrieval_options if kb_retrieval_options is not None else KBRetrievalOptions(),
-            enable_reflection=enable_reflection,
-            reflection_model=reflection_model,
-            reflection_criteria=reflection_criteria,
-            max_reflection_attempts=max_reflection_attempts,
             knowledge_bases=validated_kb_ids,
             keep_messages=5,
             metadata=metadata,
@@ -791,8 +766,6 @@ class SubAgentService:
             return None
 
         updates = dict(updates)
-        if "reflection_model" in updates:
-            updates["reflection_model"] = _validate_reflection_model(updates["reflection_model"])
         if updates.get("available") is False and is_main_agent(agent):
             raise ValueError(f"{agent.name} is always available")
 

@@ -130,12 +130,8 @@ def _build_agent_data(name: str, config: AgentConfig) -> dict[str, Any]:
         "style": config.style,
         "verbosity": config.verbosity,
         "retrieval_mode": config.retrieval_mode,
-        "enable_reflection": config.enable_reflection,
         "llm_config": build_llm_config(config.llm_config),
         "max_turns": config.max_turns,
-        "max_reflection_attempts": config.max_reflection_attempts,
-        "reflection_model": config.reflection_model,
-        "reflection_criteria": config.reflection_criteria,
         "metadata": metadata,
     }
     if config.id is not None:
@@ -238,8 +234,7 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text(
-                "SELECT name, is_system_agent, extra_metadata AS metadata, llm_config, enable_reflection, "
-                "retrieval_mode, max_reflection_attempts, reflection_model, reflection_criteria "
+                "SELECT name, is_system_agent, extra_metadata AS metadata, llm_config, retrieval_mode "
                 "FROM agents WHERE lower(name) = ANY(:names)"
             ),
             {"names": [name.lower() for name in configs]},
@@ -259,14 +254,10 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
             continue
 
         if existing is not None:
-            # Reflection and reasoning are tenant-owned after the system agent
+            # Retrieval and reasoning are tenant-owned after the system agent
             # is first materialized. Bootstrap continues converging code-owned
             # fields, but must not undo user choices made in Agent Configuration.
-            agent_data["enable_reflection"] = existing.enable_reflection
             agent_data["retrieval_mode"] = existing.retrieval_mode
-            agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
-            agent_data["reflection_model"] = existing.reflection_model
-            agent_data["reflection_criteria"] = existing.reflection_criteria
             if (
                 agent_config.tenant_configurable_llm
                 and tenant_configurable_llm_from_metadata(existing.metadata)
