@@ -85,6 +85,13 @@ repos:
         pass_filenames: false
         files: ^((agents|app|artifacts|config|content_packs|examples|framework|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|scripts/check_icon_contract\.py)$
 
+      - id: check-runtime-ddl
+        name: Keep runtime schema changes in migrations
+        entry: python scripts/check_runtime_ddl.py
+        language: python
+        pass_filenames: false
+        types: [python]
+
       - id: check-migration-conflicts
         name: Check for database migration conflicts
         entry: bash
