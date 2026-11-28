@@ -28,55 +28,6 @@ class _FakeLiteLLMModule:
 
 
 @pytest.mark.asyncio
-async def test_install_shared_http_client_sets_http2_and_attaches(monkeypatch):
-    captured_kwargs: dict = {}
-
-    class FakeAsyncClient:
-        def __init__(self, **kwargs):
-            captured_kwargs.update(kwargs)
-
-        async def aclose(self):
-            pass
-
-    monkeypatch.setattr(http_client, "_http2_available", lambda: True)
-    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
-
-    fake_litellm = _FakeLiteLLMModule()
-    client = http_client.install_shared_http_client(fake_litellm)
-
-    assert client is not None
-    assert captured_kwargs["http2"] is True
-    assert captured_kwargs["follow_redirects"] is True
-    limits = captured_kwargs["limits"]
-    assert limits.max_keepalive_connections == http_client._DEFAULT_KEEPALIVE
-    assert limits.max_connections == http_client._DEFAULT_MAX_CONNECTIONS
-    assert limits.keepalive_expiry == http_client._DEFAULT_KEEPALIVE_EXPIRY
-    assert fake_litellm.aclient_session is client
-
-
-@pytest.mark.asyncio
-async def test_install_is_idempotent(monkeypatch):
-    instantiations = 0
-
-    class FakeAsyncClient:
-        def __init__(self, **kwargs):
-            nonlocal instantiations
-            instantiations += 1
-
-        async def aclose(self):
-            pass
-
-    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
-
-    fake_litellm = _FakeLiteLLMModule()
-    first = http_client.install_shared_http_client(fake_litellm)
-    second = http_client.install_shared_http_client(fake_litellm)
-
-    assert first is second
-    assert instantiations == 1
-
-
-@pytest.mark.asyncio
 async def test_install_shared_http_client_falls_back_when_h2_missing(monkeypatch):
     captured_kwargs: list[dict] = []
 
@@ -98,68 +49,6 @@ async def test_install_shared_http_client_falls_back_when_h2_missing(monkeypatch
     assert client is not None
     assert [kwargs["http2"] for kwargs in captured_kwargs] == [True, False]
     assert fake_litellm.aclient_session is client
-
-
-@pytest.mark.asyncio
-async def test_responses_client_wraps_the_same_pool_as_the_chat_path():
-    """One pool, two call paths.
-
-    The chat path reads ``litellm.aclient_session``; the Responses path
-    only ever sees the ``AsyncHTTPHandler`` we hand it. If the handler
-    held its own httpx we would be running two unrelated pools with two
-    sets of limits, and prewarm would warm only one of them.
-    """
-    fake_litellm = _FakeLiteLLMModule()
-    handler = http_client.install_shared_responses_client(fake_litellm)
-
-    assert handler is not None
-    assert handler.client is http_client._shared_client
-    assert handler.client is fake_litellm.aclient_session
-
-    await http_client.close_shared_http_client()
-
-
-@pytest.mark.asyncio
-async def test_responses_client_is_reused_not_rebuilt_per_request():
-    """``create_response`` installs on every request; rebuilding the
-    handler each time would hand LiteLLM a new object per call.
-    """
-    fake_litellm = _FakeLiteLLMModule()
-    first = http_client.install_shared_responses_client(fake_litellm)
-    second = http_client.install_shared_responses_client(fake_litellm)
-
-    assert first is second
-    assert first.client is second.client
-
-    await http_client.close_shared_http_client()
-
-
-@pytest.mark.asyncio
-async def test_responses_client_follows_a_rebuilt_shared_client(monkeypatch):
-    """When the OpenAI client library closes our httpx out from under us,
-    ``install_shared_http_client`` rebuilds it — the Responses handler
-    must bind to the replacement rather than keep serving the dead pool.
-    """
-
-    class FakeAsyncClient:
-        def __init__(self, **kwargs):
-            self.is_closed = False
-
-        async def aclose(self):
-            self.is_closed = True
-
-    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
-
-    fake_litellm = _FakeLiteLLMModule()
-    first = http_client.install_shared_responses_client(fake_litellm)
-    assert first is not None
-    first.client.is_closed = True
-
-    second = http_client.install_shared_responses_client(fake_litellm)
-
-    assert second is not first
-    assert second.client is http_client._shared_client
-    assert second.client is not first.client
 
 
 @pytest.mark.asyncio
@@ -411,39 +300,6 @@ async def test_close_shared_http_client_tolerates_aclose_error():
 
     await http_client.close_shared_http_client()
     assert http_client._shared_client is None
-
-
-@pytest.mark.asyncio
-async def test_install_rebuilds_when_existing_client_is_closed(monkeypatch):
-    """A closed shared client is the canonical failure mode the heal path
-    guards against — the OpenAI client library's ``AsyncOpenAI.close()`` cascades
-    into ``await self._client.aclose()`` on whatever ``http_client`` it
-    was given. The next install must rebuild rather than hand back the
-    dead instance.
-    """
-    instantiations: list[object] = []
-
-    class FakeAsyncClient:
-        def __init__(self, **kwargs):
-            instantiations.append(self)
-            self.is_closed = False
-
-        async def aclose(self):
-            self.is_closed = True
-
-    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
-
-    fake_litellm = _FakeLiteLLMModule()
-    first = http_client.install_shared_http_client(fake_litellm)
-    assert first is not None
-
-    # Simulate the OpenAI client library closing our shared client out from under us.
-    first.is_closed = True
-
-    second = http_client.install_shared_http_client(fake_litellm)
-    assert second is not first
-    assert len(instantiations) == 2
-    assert fake_litellm.aclient_session is second
 
 
 @pytest.mark.asyncio
@@ -749,23 +605,3 @@ def test_provider_open_timing_is_a_noop_without_a_span():
     from framework.llm import litellm_service
 
     litellm_service._record_provider_open_timing(None, {"dispatched_at": 1.0, "headers_at": 2.0})
-
-
-@pytest.mark.asyncio
-async def test_shared_client_really_negotiates_http2_when_h2_is_installed():
-    """Every other HTTP/2 test monkeypatches ``_http2_available``, so a change
-    that silently disabled HTTP/2 for real traffic would leave them all green.
-    This one asks the real dependency probe."""
-    fake_litellm = _FakeLiteLLMModule()
-
-    client = http_client.install_shared_http_client(fake_litellm)
-
-    try:
-        assert http_client._http2_available() is True, "h2 must be installed; litellm pulls it in"
-        # ``http2=True`` is not readable off the client, but the negotiated
-        # protocol set on its transport is.
-        transport = client._transport
-        assert getattr(transport, "_pool", None) is not None
-        assert transport._pool._http2 is True
-    finally:
-        await http_client.close_shared_http_client()

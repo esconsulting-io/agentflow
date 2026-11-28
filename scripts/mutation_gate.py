@@ -426,12 +426,22 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/integration/test_provider_stream_close.py",),
     ),
     Mutation(
+        "M80-closed-provider-client",
+        "framework/llm/http_client.py",
+        'if _shared_client is not None and not getattr(_shared_client, "is_closed", False):',
+        "if _shared_client is not None:",
+        "After the OpenAI SDK closes the shared pool, every later provider request fails on the dead client.",
+        (
+            "tests/integration/test_http_transport.py::test_pool_closed_by_the_openai_sdk_is_replaced_before_the_next_request",
+        ),
+    ),
+    Mutation(
         "M1-connection-reuse",
         "framework/llm/http_client.py",
         "keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,",
         "keepalive_expiry=0.0,",
         "Connection reuse disabled: every LLM call pays a fresh TCP+TLS handshake.",
-        ("tests/unit/framework/test_http_client.py",),
+        ("tests/integration/test_http_transport.py::test_chat_and_responses_paths_share_one_negotiated_connection",),
     ),
     Mutation(
         "M2-reasoning-effort",
@@ -490,7 +500,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "def _http2_available() -> bool:",
         "def _http2_available() -> bool:\n    return False",
         "HTTP/2 multiplexing silently off for every provider call.",
-        ("tests/unit/framework/test_http_client.py",),
+        ("tests/integration/test_http_transport.py::test_chat_and_responses_paths_share_one_negotiated_connection",),
     ),
     Mutation(
         "M9-stale-summary-hides-uncovered-history",
