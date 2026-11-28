@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import json
 import re
 from typing import Annotated, Any, Literal, Self, cast
-from urllib.parse import urlparse
 import uuid
 
 from fastapi import HTTPException, status
@@ -33,7 +32,6 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.sse_event_shapes import conversation_recovery_stream_url
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from config import settings as settings_module
 from framework.agent_request_options import (
     AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_MESSAGE_MAX_CHARS,
@@ -72,6 +70,7 @@ from framework.database.base import (
     validate_conversation_grant_values,
 )
 from framework.database.connection import get_current_tenant
+from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.knowledge.retrieval_mode import RetrievalMode
@@ -283,34 +282,6 @@ def _validate_network_allowlist(v: list[str] | None, field_name: str) -> list[st
     if v is None:
         return None
     return validate_sandbox_network_allowlist(v, field_name=field_name)
-
-
-def _validate_callback_url(url: str) -> None:
-    """Reject a callback destination that cannot work, at the boundary.
-
-    Delivery rejects a non-public host and treats that rejection as terminal —
-    the outbox row is dropped, the receiver is never told, and the caller waits
-    out its deadline hours later. The most likely misconfiguration is also the
-    quietest one: an internal load balancer or service-discovery name, which
-    resolves to a private address. Catching the shape here turns a silent,
-    delayed, total failure into a 422 on the request that configured it.
-
-    Scheme is restricted to https because the body carries conversation and run
-    identifiers; plaintext http is allowed only where explicitly enabled for
-    local development.
-
-    The flag is read off the settings module at call time rather than bound at
-    import, so a deployment that changes it does not need this module reloaded
-    and tests can exercise both schemes without process-level env mutation.
-    """
-    parsed = urlparse(url)
-    if not parsed.hostname:
-        raise ValueError("'callback_url' must be an absolute URL with a host")
-    allowed_schemes = {"https", "http"} if settings_module.AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL else {"https"}
-    if parsed.scheme not in allowed_schemes:
-        raise ValueError(f"'callback_url' scheme must be one of: {', '.join(sorted(allowed_schemes))}")
-    if parsed.username or parsed.password:
-        raise ValueError("'callback_url' must not embed credentials")
 
 
 def _validate_optional_call_id(value: str | None) -> str | None:

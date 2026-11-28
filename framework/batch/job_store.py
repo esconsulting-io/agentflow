@@ -1299,11 +1299,18 @@ async def mark_completed_in_session(session: Any, ownership: BatchJobOwnership) 
             WHERE id = :job_id
               AND status = 'processing'
               AND claim_token = :claim_token
+            RETURNING metadata
             """
         ),
         {**_ownership_params(ownership), "now": datetime.now(timezone.utc)},
     )
-    return _owned_mutation_applied(result, ownership, "complete")
+    if not _owned_mutation_applied(result, ownership, "complete"):
+        return False
+    completed = result.one()
+    from framework.execution.completion_callback import enqueue_batch_completion
+
+    await enqueue_batch_completion(session, ownership.job_id, completed.metadata, "completed")
+    return True
 
 
 async def mark_completed(ownership: BatchJobOwnership) -> bool:
@@ -1388,12 +1395,14 @@ async def mark_failed_in_session(session: Any, ownership: BatchJobOwnership, err
             WHERE id = :job_id
               AND status = 'processing'
               AND claim_token = :claim_token
+            RETURNING metadata
             """
         ),
         {**_ownership_params(ownership), "error": error, "now": now},
     )
     if not _owned_mutation_applied(result, ownership, "fail"):
         return False
+    failed = result.one()
     await fail_source_job_in_session(session, job_id=ownership.job_id, error_message=error)
     await session.execute(
         sa.text(
@@ -1408,6 +1417,9 @@ async def mark_failed_in_session(session: Any, ownership: BatchJobOwnership, err
         ),
         {"job_id": ownership.job_id, "error": error, "now": now},
     )
+    from framework.execution.completion_callback import enqueue_batch_completion
+
+    await enqueue_batch_completion(session, ownership.job_id, failed.metadata, "failed")
     return True
 
 
@@ -2001,6 +2013,10 @@ async def _mark_cancelled_with_cascade_in_session(
     if cancelled is None:
         return False, None
 
+    from framework.execution.completion_callback import enqueue_batch_completion
+
+    await enqueue_batch_completion(session, job_id, cancelled.metadata, "cancelled")
+
     await fail_source_job_in_session(session, job_id=job_id, error_message=cancel_reason)
 
     await session.execute(
@@ -2197,7 +2213,9 @@ async def _cancel_background_source_in_session(
     return subtree_job_id, request_payload, tenant_id, owner
 
 
-async def _write_results_in_session(session: Any, job_id: str, results: list[dict[str, Any]]) -> None:
+async def _write_results_in_session(
+    session: Any, job_id: str, results: list[dict[str, Any]], *, recount_progress: bool = True
+) -> None:
     """
     Persist per-item results and update processed count.
 
@@ -2294,6 +2312,11 @@ async def _write_results_in_session(session: Any, job_id: str, results: list[dic
         for param_chunk in _chunked(failed_params, JOB_ITEM_WRITE_CHUNK_SIZE):
             await session.execute(failed_update, param_chunk)
 
+    if recount_progress:
+        await _recount_progress_in_session(session, job_id)
+
+
+async def _recount_progress_in_session(session: Any, job_id: str) -> None:
     await session.execute(
         sa.text(
             """
@@ -2331,22 +2354,34 @@ async def lock_processing_claim_in_session(session: Any, ownership: BatchJobOwne
         )
 
 
-async def save_results_in_session(session: Any, ownership: BatchJobOwnership, results: list[dict[str, Any]]) -> None:
+async def save_results_in_session(
+    session: Any, ownership: BatchJobOwnership, results: list[dict[str, Any]], *, recount_progress: bool = True
+) -> None:
     """Persist results in the caller's transaction only while the local processing claim is current."""
     await lock_processing_claim_in_session(session, ownership)
-    await _write_results_in_session(session, ownership.job_id, results)
+    await _write_results_in_session(session, ownership.job_id, results, recount_progress=recount_progress)
 
 
-async def save_results(ownership: BatchJobOwnership, results: list[dict[str, Any]]) -> None:
+async def save_results(
+    ownership: BatchJobOwnership, results: list[dict[str, Any]], *, recount_progress: bool = True
+) -> None:
     """Persist results only while the local processing claim is current."""
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
-            await save_results_in_session(session, ownership, results)
+            await save_results_in_session(session, ownership, results, recount_progress=recount_progress)
             await session.commit()
         except Exception:
             await session.rollback()
             raise
+
+
+async def refresh_progress(ownership: BatchJobOwnership) -> None:
+    """Refresh a page's coarse counter without delaying per-item result durability."""
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await lock_processing_claim_in_session(session, ownership)
+        await _recount_progress_in_session(session, ownership.job_id)
 
 
 async def get_status(job_id: str) -> dict[str, Any] | None:

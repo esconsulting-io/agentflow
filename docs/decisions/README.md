@@ -32,6 +32,19 @@ process bounded pages. `blocking=true` executes the same stored operation inline
 ID; retrieve it with `GET /api/v1/llm/decisions/{id}`. The agent tool uses the framework's normal `blocking=false`
 background-tool mechanism around this same operation.
 
+`GET /api/v1/llm/decisions/requests/{request_id}` recovers the operation by its original submission UUID after a
+lost HTTP response. The response's `progress` includes status counts and an ordered `{id, status}` entry for every
+item, including pending and processing work. Finished answers remain in `results`. Item results commit individually;
+the batch's coarse processed counter is refreshed once per page rather than scanning the batch after every item.
+
+An optional `callback: {url, secret}` on submission or retry requests sends a signed terminal notification through
+the existing completion-callback outbox. Use an HTTPS public destination and a secret of at least 32 characters.
+The body contains `operation: "decision"`, `run_id` (operation UUID), `message_id` (submission UUID), and
+`run_status` (`completed`, `failed`, or `cancelled`); no conversation identity is fabricated. Its signing secret
+is encrypted in durable job metadata, and notification enqueue commits in the same transaction as the terminal
+transition. Delivery may repeat, so receivers must persist receipts idempotently and retrieve the operation before
+routing. A completed batch may contain failed items. Callback transport failure does not invalidate paid results.
+
 - `noul`: numeric probability of yes, 0–1.
 - `choice`: selected declared criterion ID and its distribution; criteria are a map of IDs to descriptions.
 - `score`: numeric rubric score, distribution and echoed `legend`; criteria are 2–10 descriptions in score order.

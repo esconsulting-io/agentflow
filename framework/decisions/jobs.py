@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 from uuid import NAMESPACE_URL, uuid5
 
 import sqlalchemy as sa
@@ -14,6 +15,7 @@ from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database, tenant_context
 from framework.decisions.models import (
     DecisionItem,
+    DecisionProgress,
     DecisionRequest,
     DecisionResponse,
     DecisionResult,
@@ -65,17 +67,30 @@ async def decision_status(job_id: str, principal: AuthenticatedPrincipal) -> Dec
     config = metadata["config"]["request"]
     records = await store.get_results(job_id, offset=0, limit=1000)
     results = []
+    item_progress = []
+    counts = dict.fromkeys(
+        ("pending", "processing", "succeeded", "refused", "failed", "submission_unknown", "cancelled"), 0
+    )
     for record in records:
+        status = record["status"]
         if record["result"] is not None:
-            results.append(DecisionResult.model_validate(record["result"]))
+            result = DecisionResult.model_validate(record["result"])
+            results.append(result)
+            counts[result.status] += 1
+            status = result.status
         elif record["status"] in {"failed", "cancelled"}:
             results.append(DecisionResult(id=record["input"]["id"], status=record["status"], error=record["error"]))
+            counts[record["status"]] += 1
+        else:
+            counts[record["status"]] += 1
+        item_progress.append({"id": record["input"]["id"], "status": status})
     return DecisionResponse(
         id=job_id,
         status=job["status"],
         model=config["model"],
         questions=config["questions"],
         results=results,
+        progress=DecisionProgress(total=len(records), items=item_progress, **counts),
         error=job.get("error"),
     )
 
@@ -127,7 +142,18 @@ async def submit_decisions(
     if principal.runtime_budget_context is None:
         raise ValueError("A trusted budget context is required for decisions")
     job_id = decision_job_id(submission.request_id, principal)
-    digest = hashlib.sha256(submission.model_dump_json(exclude={"blocking", "request_id"}).encode()).hexdigest()
+    digest_payload = submission.model_dump(mode="json", exclude={"blocking", "request_id", "callback"})
+    if submission.callback is not None:
+        digest_payload["callback"] = {
+            "url": submission.callback.url,
+            "secret_digest": hashlib.sha256(submission.callback.secret.get_secret_value().encode()).hexdigest(),
+        }
+    digest_json = (
+        submission.model_dump_json(exclude={"blocking", "request_id", "callback"})
+        if submission.callback is None
+        else json.dumps(digest_payload, sort_keys=True, separators=(",", ":"))
+    )
+    digest = hashlib.sha256(digest_json.encode()).hexdigest()
     existing = await store.get_status(job_id)
     if existing is not None:
         _, metadata = await _owned_job(job_id, principal)
@@ -139,9 +165,9 @@ async def submit_decisions(
             raise DecisionConflict("request_id already identifies different decision input or funding")
     else:
         prepared = await prepare_decision(submission, principal.tenant_name)
-        request = DecisionRequest.model_validate(submission.model_dump(exclude={"blocking", "request_id"})).model_copy(
-            update={"model": prepared.model}
-        )
+        request = DecisionRequest.model_validate(
+            submission.model_dump(exclude={"blocking", "request_id", "callback"})
+        ).model_copy(update={"model": prepared.model})
         context = (
             usage_context
             if usage_context is not None
@@ -164,6 +190,16 @@ async def submit_decisions(
             else None,
             "identity": principal.identity.model_dump(mode="json", exclude={"user_id"}),
         }
+        if submission.callback is not None:
+            from framework.utils.encryption import get_encryption_service
+
+            config["completion_callback"] = {
+                "url": submission.callback.url,
+                "request_id": submission.request_id,
+                "secret_enc": get_encryption_service().encrypt(
+                    submission.callback.secret.get_secret_value(), associated_data=job_id.encode()
+                ),
+            }
         metadata = store.JobMetadata(
             operation="decision",
             config=config,
@@ -322,9 +358,11 @@ async def process_decision_job(
                                             "error": None,
                                         }
                                     ],
+                                    recount_progress=False,
                                 )
 
                         await asyncio.gather(*(evaluate(item) for item in pending))
+                        await store.refresh_progress(ownership)
                     if registered_token.is_set() or (cancellation_token is not None and cancellation_token.is_set()):
                         await store.mark_cancelled(job_id)
                     else:
@@ -368,6 +406,7 @@ async def retry_decisions(job_id: str, retry: DecisionRetry, principal: Authenti
                 "request_id": retry.request_id,
                 "items": items,
                 "blocking": retry.blocking,
+                "callback": retry.callback,
             }
         ),
         principal,

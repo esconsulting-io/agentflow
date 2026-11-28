@@ -87,6 +87,23 @@ def test_response_contract_requires_the_serialized_fields_consumers_validate():
     app.include_router(router)
     schemas = app.openapi()["components"]["schemas"]
     result = DecisionResult(id="item", status="cancelled")
-    response = DecisionResponse(id="operation", status="cancelled", model=None, questions={}, results=[result])
+    response = DecisionResponse(
+        id="operation",
+        status="cancelled",
+        model=None,
+        questions={},
+        results=[result],
+        progress={
+            "total": 1,
+            "pending": 0,
+            "processing": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "refused": 0,
+            "submission_unknown": 0,
+            "cancelled": 1,
+            "items": [{"id": "item", "status": "cancelled"}],
+        },
+    )
     assert set(schemas["DecisionResult"]["required"]) == set(result.model_dump(mode="json"))
     assert set(schemas["DecisionResponse"]["required"]) == set(response.model_dump(mode="json"))

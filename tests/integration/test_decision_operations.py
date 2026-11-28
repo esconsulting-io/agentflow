@@ -1,5 +1,6 @@
 """A decision result is routable only after real monetary admission and durable settlement."""
 
+import asyncio
 from decimal import Decimal
 import json
 from unittest.mock import AsyncMock
@@ -22,9 +23,99 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 MODEL = "openrouter/typesafe/jev-1.14"
 
 
+async def test_live_item_progress_distinguishes_queued_processing_and_settled_work(
+    processing_tenant, funded_processing_tenant, monkeypatch
+):
+    from litellm.decisions import call
+
+    budget, _, _ = funded_processing_tenant
+    principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)
+    provider = call._HANDLER.adecisions
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def gated_provider(**kwargs):
+        started.set()
+        await release.wait()
+        return await provider(**kwargs)
+
+    monkeypatch.setattr(call._HANDLER, "adecisions", gated_provider)
+    token = current_auth_principal.set(principal)
+    task = None
+    try:
+        queued = await jobs.submit_decisions(
+            DecisionSubmission(
+                request_id=str(uuid4()),
+                blocking=False,
+                max_concurrent=1,
+                items=[{"id": "first", "state": "One"}, {"id": "second", "state": "Two"}],
+                questions={"research": {"type": "noul", "instructions": "Needs research?"}},
+            ),
+            principal,
+        )
+        assert [item.status for item in queued.progress.items] == ["pending", "pending"]
+        job = await job_store.get_status(queued.id)
+        metadata = job_store.parse_metadata_dict(job["metadata"])
+        worker = BatchJobWorker(processing_tenant)
+        task = asyncio.create_task(
+            worker._background_job_factory(job, "decision", metadata, _request_payload_from_job(job, metadata))()
+        )
+        await asyncio.wait_for(started.wait(), 30)
+        active = await jobs.decision_status(queued.id, principal)
+        assert [(item.id, item.status) for item in active.progress.items] == [
+            ("first", "processing"),
+            ("second", "pending"),
+        ]
+        assert active.progress.processing == active.progress.pending == 1
+        assert active.results == []
+        release.set()
+        await task
+        settled = await jobs.decision_status(queued.id, principal)
+        assert [item.status for item in settled.progress.items] == ["succeeded", "succeeded"]
+        assert len(dispatches) == 2
+    finally:
+        release.set()
+        if task is not None:
+            await task
+        current_auth_principal.reset(token)
+
+
+@pytest.mark.parametrize("size", [1, 41])
+async def test_decision_progress_recount_is_bounded_by_pages(
+    processing_tenant, funded_processing_tenant, monkeypatch, size
+):
+    budget, _, _ = funded_processing_tenant
+    principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)
+    db = await get_database()
+    recounts = []
+
+    def observe(connection, cursor, statement, parameters, context, executemany):
+        if "UPDATE batch_jobs" in statement and "SELECT COUNT(*)" in statement:
+            recounts.append(statement)
+
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
+    token = current_auth_principal.set(principal)
+    try:
+        response = await jobs.submit_decisions(
+            DecisionSubmission(
+                request_id=str(uuid4()),
+                items=[{"id": str(i), "state": f"Item {i}"} for i in range(size)],
+                questions={"research": {"type": "noul", "instructions": "Needs research?"}},
+            ),
+            principal,
+        )
+    finally:
+        current_auth_principal.reset(token)
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
+    assert len(dispatches) == size
+    assert response.progress.succeeded == response.progress.total == size
+    assert response.progress.pending == response.progress.processing == 0
+    assert len(recounts) == (size + 39) // 40
+
+
 def native_decision_runtime(monkeypatch, tenant, budget):
     from litellm.decisions import call
 
+    monkeypatch.setenv("ENCRYPTION_KEY", "00" * 32)
     principal = authenticated_principal_fixture(
         user_id="decision-owner", tenant_name=tenant, token_use="access", runtime_budget_context=budget
     )
@@ -93,6 +184,10 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
         blocking=blocking,
         items=[{"id": "first", "state": "request one"}, {"id": "second", "state": "request two"}],
         questions={"research": {"type": "noul", "instructions": "Needs external research?"}},
+        callback={
+            "url": "https://callback.example/complete",
+            "secret": "test-only-callback-secret-that-is-long-enough",
+        },
     )
     token = current_auth_principal.set(principal)
     try:
@@ -105,9 +200,15 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
         app.include_router(router, prefix="/api/v1")
         app.dependency_overrides[get_current_principal] = lambda: principal
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://decision.test") as client:
-            submitted = await client.post("/api/v1/llm/decisions", json=request.model_dump(mode="json"))
+            payload = request.model_dump(mode="json")
+            payload["callback"]["secret"] = request.callback.secret.get_secret_value()
+            submitted = await client.post("/api/v1/llm/decisions", json=payload)
             assert submitted.status_code == 200, submitted.text
             response = DecisionResponse.model_validate(submitted.json())
+            retrieved = await client.get(f"/api/v1/llm/decisions/requests/{request.request_id}")
+            assert retrieved.status_code == 200
+            assert retrieved.json() == submitted.json()
+            assert request.callback.secret.get_secret_value() not in submitted.text
         if not blocking:
             assert response.status == "queued"
             assert dispatches == []
@@ -135,6 +236,22 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
         assert len(dispatches) == 2
         db = await get_database()
         async with db.async_session_factory() as session:
+            callbacks = (
+                (
+                    await session.execute(
+                        sa.text(
+                            "SELECT payload FROM persistence_outbox WHERE handler='deliver_run_callback' "
+                            "AND payload->'body'->>'run_id'=:id"
+                        ),
+                        {"id": response.id},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(callbacks) == 1
+            assert request.callback.secret.get_secret_value() not in str(callbacks)
+            assert callbacks[0]["body"]["message_id"] == request.request_id
             rows = (
                 await session.execute(
                     sa.text(
@@ -192,7 +309,9 @@ async def test_restart_preserves_completed_items_and_refuses_to_redispatch_uncer
         ownership = await job_store.mark_processing(queued.id)
         assert ownership is not None
         assert await jobs._claim_items(ownership, [0, 1]) == {0, 1}
-        native_request = DecisionRequest.model_validate(request.model_dump(exclude={"request_id", "blocking"}))
+        native_request = DecisionRequest.model_validate(
+            request.model_dump(exclude={"request_id", "blocking", "callback"})
+        )
         prepared = await service.prepare_decision(native_request, processing_tenant)
         saved = await service.evaluate_decision_item(
             item=request.items[0],

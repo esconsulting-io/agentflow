@@ -12,6 +12,7 @@ from framework.context.tool_context import current_auth_principal
 from framework.decisions.jobs import (
     DecisionConflict,
     cancel_decision_request,
+    decision_job_id,
     decision_status,
     retry_decisions,
     submit_decisions,
@@ -48,6 +49,15 @@ async def get_decisions(job_id: UUID, request: Request, current_user: Principal)
     principal = await _execution_principal(request, current_user)
     try:
         return await decision_status(str(job_id), principal)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Decision operation not found") from exc
+
+
+@router.get("/requests/{request_id}", response_model=DecisionResponse)
+async def get_decision_request(request_id: UUID, request: Request, current_user: Principal):
+    principal = await _execution_principal(request, current_user)
+    try:
+        return await decision_status(decision_job_id(str(request_id), principal), principal)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Decision operation not found") from exc
 

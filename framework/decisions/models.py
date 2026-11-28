@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 Identifier = Annotated[str, Field(strict=True, pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")]
 Text = Annotated[str, Field(strict=True, min_length=1)]
@@ -54,9 +54,25 @@ class DecisionRequest(DecisionModel):
         return self
 
 
+class DecisionCallback(DecisionModel):
+    url: Text
+    secret: SecretStr = Field(min_length=32)
+
+    @field_validator("url")
+    @classmethod
+    def valid_url(cls, value: str) -> str:
+        from framework.execution.completion_callback import validate_callback_url
+
+        if value != value.strip():
+            raise ValueError("Callback URL must not contain surrounding whitespace")
+        validate_callback_url(value)
+        return value
+
+
 class DecisionSubmission(DecisionRequest):
     request_id: RequestId
     blocking: bool = Field(default=True, strict=True)
+    callback: DecisionCallback | None = None
 
 
 class PredicateAnswer(DecisionModel):
@@ -102,6 +118,23 @@ class DecisionResult(DecisionModel):
     retryable: bool = False
 
 
+class DecisionItemProgress(DecisionModel):
+    id: str
+    status: Literal["pending", "processing", "succeeded", "refused", "failed", "submission_unknown", "cancelled"]
+
+
+class DecisionProgress(DecisionModel):
+    total: int
+    pending: int
+    processing: int
+    succeeded: int
+    refused: int
+    failed: int
+    submission_unknown: int
+    cancelled: int
+    items: list[DecisionItemProgress]
+
+
 class DecisionResponse(DecisionModel):
     model_config = ConfigDict(json_schema_serialization_defaults_required=True)
 
@@ -110,6 +143,7 @@ class DecisionResponse(DecisionModel):
     model: str | None
     questions: dict[Identifier, DecisionQuestion]
     results: list[DecisionResult]
+    progress: DecisionProgress
     error: str | None = None
 
 
@@ -151,3 +185,4 @@ class DecisionRetry(DecisionModel):
     request_id: RequestId
     item_ids: list[Text] = Field(min_length=1, max_length=1000)
     blocking: bool = Field(default=True, strict=True)
+    callback: DecisionCallback | None = None

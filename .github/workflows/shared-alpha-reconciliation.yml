@@ -10,6 +10,12 @@ on:
       - 'scripts/manual/verify_shared_alpha_history.py'
       - '.github/workflows/shared-alpha-reconciliation.yml'
   workflow_dispatch:
+    inputs:
+      extra_baselines:
+        type: string
+        description: 'Additional full Core SHAs as a JSON array: include both adopted releases, latest shared head and unreconciled legacy work.'
+        required: false
+        default: '[]'
 
 permissions:
   contents: read
@@ -57,17 +63,22 @@ jobs:
       - name: Retain complete previous-version source comparisons
         env:
           BASELINE_SHA: ${{ matrix.sha }}
+          EXTRA_BASELINES: ${{ inputs.extra_baselines || '[]' }}
         run: |
           python - <<'PY'
-          import json, os, subprocess
+          import hashlib, json, os, re, subprocess
           from pathlib import Path
           output = Path(os.environ['RUNNER_TEMP']) / 'alpha-reconciliation-source-evidence'
           output.mkdir()
           candidate = os.environ['GITHUB_SHA']
-          baselines = list(dict.fromkeys([os.environ['BASELINE_SHA'], '4be57a8d6a0da39072390c65c44abfbe76ef8b3c']))
+          extra = json.loads(os.environ['EXTRA_BASELINES'])
+          if not isinstance(extra, list) or not all(isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha) for sha in extra):
+              raise ValueError('extra_baselines must be a JSON array of full lowercase Core SHAs')
+          baselines = list(dict.fromkeys([os.environ['BASELINE_SHA'], '4be57a8d6a0da39072390c65c44abfbe76ef8b3c', *extra]))
           def git(*args):
               return subprocess.check_output(['git', '--no-pager', *args])
-          report = {'candidate': candidate, 'release_authorized': False, 'baselines': []}
+          report = {'candidate': candidate, 'candidate_tree': git('rev-parse', candidate + '^{tree}').decode().strip(),
+                    'release_authorized': False, 'baselines': []}
           for index, baseline in enumerate(baselines, 1):
               for suffix, args in [
                   ('patch', ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', baseline, candidate, '--']),
@@ -76,7 +87,9 @@ jobs:
                   ('missing-commits', ['log', '--format=%H %s', f'{candidate}..{baseline}', '--']),
               ]:
                   (output / f'baseline-{index}.{suffix}').write_bytes(git(*args))
-              report['baselines'].append({'source_sha': baseline, 'patch': f'baseline-{index}.patch'})
+              patch = f'baseline-{index}.patch'
+              report['baselines'].append({'source_sha': baseline, 'patch': patch,
+                  'patch_sha256': hashlib.sha256((output / patch).read_bytes()).hexdigest()})
           (output / 'source-comparisons.json').write_text(json.dumps(report, indent=2) + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
               summary.write('Full two-tree patches and commit inventories are attached. Both variants of the 300 reviewed historical migration differences are preserved; the review verifier and both populated upgrade jobs must pass. This does not authorize publication.\n')
