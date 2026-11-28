@@ -37,8 +37,9 @@ from framework.guardrails.settlement import (
     PROMPT_BACKGROUND_EVALUATION_KEY,
     STALE_SETTLEMENT_AFTER,
     claim_block_application,
-    finalize_block_application,
+    finalize_unapplied_block,
     recover_stale_settlements,
+    renew_block_application,
 )
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
@@ -182,7 +183,7 @@ async def test_review_reports_how_a_background_prompt_block_settled(
     )
     assert await claim_block_application(not_applied_run.id) is True
     assert await claim_block_application(not_applied_run.id) is False
-    await finalize_block_application(
+    await finalize_unapplied_block(
         not_applied_run.id,
         outcome=GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED,
         error_type="RuntimeError",
@@ -227,6 +228,28 @@ def _pending_record(status: GuardrailEvaluationStatus, activity_at: str) -> dict
 
 
 @pytest.mark.asyncio
+async def test_recovery_cannot_settle_a_claim_renewed_since_its_snapshot(tenant: str) -> None:
+    conversation = await ConversationService.create_conversation(owner_user_id=_OWNER)
+    stale_at = (utc_now_naive() - STALE_SETTLEMENT_AFTER - timedelta(minutes=1)).isoformat()
+    snapshot = await ConversationService.create_run(
+        conversation_id=conversation.id,
+        user_id=_OWNER,
+        status="completed",
+        metadata=_pending_record(GuardrailEvaluationStatus.BLOCK_APPLYING, stale_at),
+    )
+    assert await renew_block_application(snapshot.id) is True
+    renewed = await ConversationService.get_run(snapshot.id)
+    assert renewed is not None
+    assert await recover_stale_settlements([snapshot]) is False
+    stored = await ConversationService.get_run(snapshot.id)
+    assert stored is not None
+    assert stored.metadata == renewed.metadata
+    assert stored.metadata["guardrails"]["evaluations"][PROMPT_BACKGROUND_EVALUATION_KEY]["status"] == (
+        GuardrailEvaluationStatus.BLOCK_APPLYING
+    )
+
+
+@pytest.mark.asyncio
 async def test_stale_settlements_recover_and_live_ones_keep_the_conversation_active(tenant: str) -> None:
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER)
     stale_at = (utc_now_naive() - STALE_SETTLEMENT_AFTER - timedelta(minutes=1)).isoformat()
@@ -262,16 +285,16 @@ async def test_stale_settlements_recover_and_live_ones_keep_the_conversation_act
     # The records already read are settled now, so recovering them again changes nothing.
     assert await recover_stale_settlements(runs.values()) is False
 
-    # Only the worker that claimed a block may record it applied; an unclaimed record stays pending.
     unclaimed = await ConversationService.create_run(
         conversation_id=conversation.id,
         user_id=_OWNER,
         status="completed",
         metadata=_pending_record(GuardrailEvaluationStatus.BLOCK_PENDING, fresh_at),
     )
-    await finalize_block_application(
-        unclaimed.id, outcome=GuardrailEvaluationStatus.BLOCKED, error_type=None, error_message=None
-    )
+    with pytest.raises(ValueError, match="Applied guardrails must commit with their answer replacement"):
+        await finalize_unapplied_block(
+            unclaimed.id, outcome=GuardrailEvaluationStatus.BLOCKED, error_type=None, error_message=None
+        )
     unclaimed_run = await ConversationService.get_run(unclaimed.id)
     assert unclaimed_run is not None
     assert (

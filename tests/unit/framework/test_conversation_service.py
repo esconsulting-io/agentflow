@@ -409,7 +409,8 @@ async def test_reserve_conversation_part_seq_block_only_defaults_when_size_omitt
 
 
 @pytest.mark.asyncio
-async def test_guardrail_evaluation_transition_uses_database_compare_and_set():
+@pytest.mark.parametrize("expected_record", [None, {"status": "block_pending", "started_at": "2026-11-23T12:00:00Z"}])
+async def test_guardrail_evaluation_transition_uses_database_compare_and_set(expected_record):
     db = AsyncMock()
     db.update_conversation_run_guardrail_evaluation_if_status.return_value = SimpleNamespace(id="run_123")
     updates = {"status": "blocked_not_applied", "error_type": "GuardrailSettlementInterrupted"}
@@ -420,15 +421,17 @@ async def test_guardrail_evaluation_transition_uses_database_compare_and_set():
             evaluation_key="prompt:background",
             expected_status=GuardrailEvaluationStatus.BLOCK_PENDING,
             evaluation_updates=updates,
+            expected_record=expected_record,
         )
 
     assert result.id == "run_123"
-    db.update_conversation_run_guardrail_evaluation_if_status.assert_awaited_once_with(
-        "run_123",
-        evaluation_key="prompt:background",
-        expected_status=GuardrailEvaluationStatus.BLOCK_PENDING,
-        evaluation_updates=updates,
-    )
+    transition = db.update_conversation_run_guardrail_evaluation_if_status
+    assert transition.await_count == 1
+    assert transition.await_args.args == ("run_123",)
+    assert transition.await_args.kwargs["evaluation_key"] == "prompt:background"
+    assert transition.await_args.kwargs["expected_status"] == GuardrailEvaluationStatus.BLOCK_PENDING
+    assert transition.await_args.kwargs["evaluation_updates"] == updates
+    assert transition.await_args.kwargs["expected_record"] == expected_record
 
 
 @pytest.mark.asyncio

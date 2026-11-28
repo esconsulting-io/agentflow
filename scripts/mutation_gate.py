@@ -113,6 +113,68 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
     ),
     Mutation(
+        "M88-guardrail-status-commits-before-answer",
+        "framework/guardrails/prompt_block.py",
+        "                session=session,\n",
+        "",
+        "A failed answer replacement leaves a durable applied guardrail status from a separate transaction.",
+        (
+            "tests/integration/test_prompt_guardrail_block_apply.py::"
+            "test_guardrail_replacement_and_applied_status_commit_together[conversations]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M89-recovered-guardrail-still-writes",
+        "framework/guardrails/prompt_block.py",
+        "            if applied is None:\n                return False\n",
+        "",
+        "A guardrail worker replaces the answer after stale recovery has settled its claim as not applied.",
+        (
+            "tests/integration/test_prompt_guardrail_block_apply.py::"
+            "test_recovered_guardrail_worker_cannot_later_replace_the_answer",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M90-guardrail-finalizer-can-fabricate-application",
+        "framework/guardrails/settlement.py",
+        "    if outcome not in (GuardrailEvaluationStatus.SUPERSEDED, GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED):\n"
+        '        raise ValueError("Applied guardrails must commit with their answer replacement")\n',
+        "",
+        "A separate status finalizer can mark an unclaimed guardrail applied without replacing any answer.",
+        (
+            "tests/integration/test_prompt_guardrail_review.py::"
+            "test_stale_settlements_recover_and_live_ones_keep_the_conversation_active",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M86-guardrail-recovery-ignores-renewal",
+        "framework/guardrails/settlement.py",
+        "        expected_record=dict(record),\n",
+        "",
+        "Recovery interrupts a live guardrail worker after its heartbeat renewed the stale snapshot.",
+        (
+            "tests/integration/test_prompt_guardrail_review.py::"
+            "test_recovery_cannot_settle_a_claim_renewed_since_its_snapshot",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M87-guardrail-record-fence-removed",
+        "framework/database/postgresql.py",
+        "                if expected_record is not None and evaluation != expected_record:\n"
+        "                    return None\n",
+        "",
+        "The database accepts a recovery write against an outdated guardrail evaluation despite a live renewal.",
+        (
+            "tests/integration/test_prompt_guardrail_review.py::"
+            "test_recovery_cannot_settle_a_claim_renewed_since_its_snapshot",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M71-refresh-completion-and-projection-commit-together",
         "framework/knowledge/refresh.py",
         "        written_changes = await _write_website_status(\n"

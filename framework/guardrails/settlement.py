@@ -1,9 +1,10 @@
 """Settlement of a positive background prompt verdict on its conversation run.
 
 The verdict is one record, ``conversation_runs.metadata.guardrails.evaluations["prompt:background"]``. It is written
-``block_pending``; the worker that applies the block claims it (``block_applying``), renews the claim while the
-cancelled answer winds down, and finalizes it ``blocked``, ``superseded`` or ``blocked_not_applied``. Every
-transition is a compare-and-set on the record's status, so the live worker and stale recovery cannot both settle it.
+``block_pending``; the worker that applies the block claims it (``block_applying``) and renews the claim while the
+cancelled answer winds down. The answer replacement records ``blocked`` in its own transaction; every other outcome
+is settled ``superseded`` or ``blocked_not_applied`` here. Every transition is a compare-and-set on the record, so the
+live worker and stale recovery cannot both settle it.
 """
 
 from __future__ import annotations
@@ -28,20 +29,27 @@ STALE_SETTLEMENT_AFTER = timedelta(minutes=15)
 
 _PENDING_STATUSES = frozenset({GuardrailEvaluationStatus.BLOCK_PENDING, GuardrailEvaluationStatus.BLOCK_APPLYING})
 
-PromptGuardrailBlockOutcome = Literal[
-    GuardrailEvaluationStatus.BLOCKED,
+UnappliedPromptGuardrailBlockOutcome = Literal[
     GuardrailEvaluationStatus.SUPERSEDED,
     GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED,
 ]
+PromptGuardrailBlockOutcome = Literal[GuardrailEvaluationStatus.BLOCKED] | UnappliedPromptGuardrailBlockOutcome
 """Terminal result of applying a positive prompt-guardrail verdict."""
 
 
-async def _transition(run_id: str, *, expected: GuardrailEvaluationStatus, updates: dict[str, Any]) -> bool:
+async def _transition(
+    run_id: str,
+    *,
+    expected: GuardrailEvaluationStatus,
+    updates: dict[str, Any],
+    expected_record: dict[str, Any] | None = None,
+) -> bool:
     updated = await ConversationService.update_guardrail_evaluation_if_status(
         run_id,
         evaluation_key=PROMPT_BACKGROUND_EVALUATION_KEY,
         expected_status=expected,
         evaluation_updates=updates,
+        expected_record=expected_record,
     )
     return updated is not None
 
@@ -73,18 +81,20 @@ async def renew_block_application(run_id: str | None) -> bool:
     )
 
 
-async def finalize_block_application(
+async def finalize_unapplied_block(
     run_id: str | None,
     *,
-    outcome: PromptGuardrailBlockOutcome,
+    outcome: UnappliedPromptGuardrailBlockOutcome,
     error_type: str | None,
     error_message: str | None,
 ) -> None:
-    """Record the terminal outcome from the state this worker holds.
+    """Record an outcome that left the answer untouched, from the state this worker holds.
 
     A worker that never claimed the record (the target was superseded first, or the claim raised) settles it from
-    ``block_pending``.
+    ``block_pending``. ``blocked`` is never recorded here: it commits with the answer replacement.
     """
+    if outcome not in (GuardrailEvaluationStatus.SUPERSEDED, GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED):
+        raise ValueError("Applied guardrails must commit with their answer replacement")
     if run_id is None:
         return
     updates: dict[str, Any] = {"status": outcome}
@@ -93,8 +103,6 @@ async def finalize_block_application(
     if error_message is not None:
         updates["error_message"] = error_message
     if await _transition(run_id, expected=GuardrailEvaluationStatus.BLOCK_APPLYING, updates=updates):
-        return
-    if outcome is GuardrailEvaluationStatus.BLOCKED:
         return
     await _transition(run_id, expected=GuardrailEvaluationStatus.BLOCK_PENDING, updates=updates)
 
@@ -140,6 +148,7 @@ async def _recover_stale_settlement(run: ConversationRunData) -> bool:
     recovered = await _transition(
         run.id,
         expected=GuardrailEvaluationStatus(record["status"]),
+        expected_record=dict(record),
         updates={
             "status": GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED,
             "error_type": "GuardrailSettlementInterrupted",
@@ -159,7 +168,8 @@ async def _recover_stale_settlement(run: ConversationRunData) -> bool:
 async def recover_stale_settlements(runs: Iterable[ConversationRunData]) -> bool:
     """Settle ``blocked_not_applied`` every pending block whose worker is gone; ``True`` when any run changed.
 
-    A run whose root call is still active is left alone. Failures are logged per run and do not stop the others.
+    A run whose root call is still active is left alone, and so is a record its worker renewed after ``runs`` was
+    read. Failures are logged per run and do not stop the others.
     """
     pending = [run for run in runs if run_has_pending_settlement(run)]
     results = await asyncio.gather(*(_recover_stale_settlement(run) for run in pending), return_exceptions=True)

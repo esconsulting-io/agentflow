@@ -9,16 +9,18 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 import json
 import time
 from typing import Any
 import uuid
 
 import pytest
+from sqlalchemy import text
 
 from framework.cancellation import cancelled_outcome, deregister_call, register_call
 from framework.database.connection import get_database
-from framework.guardrails import llm_evaluator, prompt_block
+from framework.guardrails import llm_evaluator, prompt_block, settlement
 from framework.guardrails.catalog import assign_agent_guardrail
 from framework.guardrails.constants import PII_GUARDRAIL_ID, GuardrailEvaluationStatus
 from framework.guardrails.execution import (
@@ -32,6 +34,7 @@ from framework.guardrails.prompt_block import PromptGuardrailJob
 from framework.guardrails.settlement import PROMPT_BACKGROUND_EVALUATION_KEY, claim_block_application
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
+from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.guardrail_conversations import (
     bound_session_tenant,
     conversation_messages,
@@ -151,6 +154,18 @@ class _Turn:
         assert run is not None
         return run.metadata["guardrails"]["evaluations"][PROMPT_BACKGROUND_EVALUATION_KEY]
 
+    async def claim(self, job: PromptGuardrailJob, evaluation: GuardrailEvaluation) -> None:
+        await record_guardrail_run_evaluation(
+            job.run_id,
+            self.plan.prompt_background,
+            stage="prompt",
+            execution_mode="background",
+            started_at=time.perf_counter(),
+            evaluation=evaluation,
+            status=GuardrailEvaluationStatus.BLOCK_PENDING,
+        )
+        assert await claim_block_application(job.run_id) is True
+
 
 def _blocked_evaluation(replacement_message: str) -> GuardrailEvaluation:
     return GuardrailEvaluation(
@@ -162,6 +177,93 @@ def _blocked_evaluation(replacement_message: str) -> GuardrailEvaluation:
         feedback=(_VERDICT["evidence"],),
         replacement_message=replacement_message,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault_table", ["conversation_runs", "conversations"])
+async def test_guardrail_replacement_and_applied_status_commit_together(
+    session_tenant: str, monkeypatch: pytest.MonkeyPatch, fault_table: str
+) -> None:
+    monkeypatch.setattr(llm_evaluator, "call_guardrail_model", _block_verdict)
+    turn = await _Turn.create(session_tenant)
+    message_id, seq = await persist_user_message(turn.conversation_id, _PROMPT)
+    job = await turn.job(message_id, seq)
+    (segment,) = await persist_answer_parts(turn.conversation_id, job.root_call_id, [(seq + 1, "Original answer")])
+    versions = await conversation_versions(turn.conversation_id)
+    fault = f"guardrail_commit_fault_{uuid.uuid4().hex}"
+    condition = (
+        "NEW.extra_metadata #>> '{guardrails,evaluations,prompt:background,status}' = 'blocked'"
+        if fault_table == "conversation_runs"
+        else "NEW.replay_version > OLD.replay_version"
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            text(
+                f"CREATE FUNCTION {fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                f"IF {condition} THEN RAISE EXCEPTION 'Guardrail commit fault'; END IF; RETURN NEW; END $$"
+            )
+        )
+        await session.execute(
+            text(f"CREATE TRIGGER {fault} BEFORE UPDATE ON {fault_table} FOR EACH ROW EXECUTE FUNCTION {fault}()")
+        )
+    try:
+        (result,) = await asyncio.gather(turn.settle(job), return_exceptions=True)
+        (row,) = await root_answer_rows(turn.conversation_id, job.root_call_id)
+        assert (row.id, row.content) == (segment, "Original answer")
+        assert await conversation_versions(turn.conversation_id) == versions
+        assert isinstance(result, dict)
+        assert result["status"] == GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED
+        assert "Guardrail commit fault" in result["error_message"]
+    finally:
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(text(f"DROP TRIGGER {fault} ON {fault_table}"))
+            await session.execute(text(f"DROP FUNCTION {fault}()"))
+
+
+@pytest.mark.asyncio
+async def test_recovered_guardrail_worker_cannot_later_replace_the_answer(
+    session_tenant: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(llm_evaluator, "call_guardrail_model", _block_verdict)
+    turn = await _Turn.create(session_tenant)
+    message_id, seq = await persist_user_message(turn.conversation_id, _PROMPT)
+    job = await turn.job(message_id, seq)
+    (segment,) = await persist_answer_parts(turn.conversation_id, job.root_call_id, [(seq + 1, "Original answer")])
+    reached_replace = asyncio.Event()
+    allow_replace = asyncio.Event()
+    replace = prompt_block._replace_or_insert_blocked_assistant_part
+
+    async def delayed_replace(*args, **kwargs):
+        reached_replace.set()
+        await allow_replace.wait()
+        return await replace(*args, **kwargs)
+
+    monkeypatch.setattr(prompt_block, "_replace_or_insert_blocked_assistant_part", delayed_replace)
+    worker = asyncio.create_task(turn.settle(job))
+    try:
+        await asyncio.wait_for(reached_replace.wait(), timeout=10)
+        snapshot = await ConversationService.get_run(job.run_id or "")
+        assert snapshot is not None
+        assert snapshot.metadata["guardrails"]["evaluations"][PROMPT_BACKGROUND_EVALUATION_KEY]["status"] == (
+            GuardrailEvaluationStatus.BLOCK_APPLYING
+        )
+        future = utc_now_naive() + settlement.STALE_SETTLEMENT_AFTER + timedelta(minutes=1)
+        with monkeypatch.context() as clock:
+            clock.setattr(settlement, "utc_now_naive", lambda: future)
+            assert await settlement.recover_stale_settlements([snapshot]) is True
+        versions = await conversation_versions(turn.conversation_id)
+        allow_replace.set()
+        record = await asyncio.wait_for(worker, timeout=10)
+        assert record["status"] == GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED
+        (row,) = await root_answer_rows(turn.conversation_id, job.root_call_id)
+        assert (row.id, row.content) == (segment, "Original answer")
+        assert await conversation_versions(turn.conversation_id) == versions
+    finally:
+        allow_replace.set()
+        if not worker.done():
+            worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -330,20 +432,29 @@ async def test_the_locked_replacement_rechecks_the_latest_message_and_a_repeat_k
         turn.conversation_id, job.root_call_id, [(seq + 1, "Calling"), (seq + 2, " now.")]
     )
 
+    versions = await conversation_versions(turn.conversation_id)
+    assert await prompt_block._replace_or_insert_blocked_assistant_part(job, evaluation, replacement) is False
+    assert [row.content for row in await root_answer_rows(turn.conversation_id, job.root_call_id)] == [
+        "Calling",
+        " now.",
+    ]
+    assert await conversation_versions(turn.conversation_id) == versions
+    await turn.claim(job, evaluation)
     assert await prompt_block._replace_or_insert_blocked_assistant_part(job, evaluation, replacement) is True
     versions = await conversation_versions(turn.conversation_id)
-    assert await prompt_block._replace_or_insert_blocked_assistant_part(job, evaluation, replacement) is True
+    assert await prompt_block._replace_or_insert_blocked_assistant_part(job, evaluation, replacement) is False
     rows = await root_answer_rows(turn.conversation_id, job.root_call_id)
     assert [row.id for row in rows] == [first, second]
     assert [row.id for row in rows if not row.extra_metadata.get("ui_hidden")] == [first]
     assert rows[0].content == replacement
-    assert await conversation_versions(turn.conversation_id) == (versions[0] + 1, versions[1] + 1)
+    assert await conversation_versions(turn.conversation_id) == versions
 
     stale_id, stale_seq = await persist_user_message(turn.conversation_id, _PROMPT)
     stale_job = await turn.job(stale_id, stale_seq)
     (stale_segment,) = await persist_answer_parts(
         turn.conversation_id, stale_job.root_call_id, [(stale_seq + 1, "Calling now.")]
     )
+    await turn.claim(stale_job, evaluation)
     await persist_user_message(turn.conversation_id, "Never mind.")
     versions = await conversation_versions(turn.conversation_id)
 

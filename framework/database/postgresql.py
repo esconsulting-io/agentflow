@@ -2296,17 +2296,22 @@ class PostgreSQLDatabase(
         evaluation_key: str,
         expected_status: str,
         evaluation_updates: dict[str, Any],
+        expected_record: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationRunData | None:
         """Merge ``evaluation_updates`` into ``guardrails.evaluations[evaluation_key]`` when its status matches.
 
         The row lock makes stale settlement recovery a compare-and-set against
         the same durable row updated by the live guardrail worker. Whichever
         transition commits second observes the first instead of clobbering it.
+        ``expected_record`` additionally requires the whole record to be unchanged
+        since the caller read it. With ``session`` the write joins the caller's
+        transaction, which commits it and notifies the conversation stream.
         """
         try:
-            async with self.async_session_factory() as session, session.begin():
-                await _fence_root_run(session, run_id)
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                await _fence_root_run(scoped_session, run_id)
+                result = await scoped_session.execute(
                     select(ConversationRun).where(ConversationRun.id == run_id).with_for_update()
                 )
                 db_run = result.scalar_one_or_none()
@@ -2323,6 +2328,8 @@ class PostgreSQLDatabase(
                 evaluation = evaluations.get(evaluation_key)
                 if not isinstance(evaluation, dict) or evaluation.get("status") != expected_status:
                     return None
+                if expected_record is not None and evaluation != expected_record:
+                    return None
 
                 metadata["guardrails"] = {
                     **guardrails,
@@ -2330,9 +2337,14 @@ class PostgreSQLDatabase(
                 }
                 db_run.extra_metadata = typing_cast(Any, metadata)
                 db_run.updated_at = typing_cast(Any, utc_now_naive())
+                await scoped_session.flush()
+                if session is None:
+                    await scoped_session.commit()
+                updated = self._conversation_run_to_data(db_run)
 
-            await notify_conversation_stream_changed(db_run.conversation_id)
-            return self._conversation_run_to_data(db_run)
+            if session is None:
+                await notify_conversation_stream_changed(updated.conversation_id)
+            return updated
         except SQLAlchemyError as e:
             logger.error(f"Failed to compare-and-set guardrail evaluation for run {run_id}: {e}")
             raise

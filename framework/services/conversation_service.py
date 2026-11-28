@@ -48,7 +48,7 @@ from framework.database.base import (
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
 )
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_current_tenant, get_database, require_canonical_tenant_session
 from framework.database.migration_models import Conversation
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
@@ -1289,15 +1289,21 @@ class ConversationService:
         evaluation_key: str,
         expected_status: GuardrailEvaluationStatus,
         evaluation_updates: dict[str, Any],
+        expected_record: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationRunData | None:
-        """Atomically merge a transition into one keyed guardrail evaluation when its durable status matches."""
+        """Atomically merge a transition into one keyed guardrail evaluation when its durable state matches."""
         updates = json_object_arg(evaluation_updates, "evaluation_updates")
+        if session is not None:
+            await require_canonical_tenant_session(session)
         db = await get_database()
         return await db.update_conversation_run_guardrail_evaluation_if_status(
             run_id,
             evaluation_key=evaluation_key,
             expected_status=expected_status,
             evaluation_updates=updates,
+            expected_record=expected_record,
+            session=session,
         )
 
     @staticmethod

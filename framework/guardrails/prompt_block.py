@@ -40,10 +40,11 @@ from framework.guardrails.parsing import (
 )
 from framework.guardrails.review import guardrail_replacement_metadata
 from framework.guardrails.settlement import (
+    PROMPT_BACKGROUND_EVALUATION_KEY,
     STALE_SETTLEMENT_AFTER,
     PromptGuardrailBlockOutcome,
     claim_block_application,
-    finalize_block_application,
+    finalize_unapplied_block,
     renew_block_application,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -51,6 +52,7 @@ from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.services.conversation_root_turn_service import detached_root_turn
+from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
@@ -340,12 +342,13 @@ async def _run_prompt_guardrails(
             outcome = GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED
             error_type = type(exc).__name__
             error_message = redact_text(str(exc), max_chars=512)
-        await finalize_block_application(
-            job.run_id,
-            outcome=outcome,
-            error_type=error_type,
-            error_message=error_message,
-        )
+        if outcome is not GuardrailEvaluationStatus.BLOCKED:
+            await finalize_unapplied_block(
+                job.run_id,
+                outcome=outcome,
+                error_type=error_type,
+                error_message=error_message,
+            )
         _record_block_apply_transition(job, status=outcome, error_type=error_type)
 
 
@@ -465,6 +468,19 @@ async def _replace_or_insert_blocked_assistant_part(
         latest_user_seq = cast(int, latest_user.seq)
         if latest_user_id != job.message_id or latest_user_seq != job.target_user_seq:
             return False
+
+        # The applied status commits with the replacement, and only while this
+        # worker still holds its claim: stale recovery may have settled it.
+        if job.run_id is not None:
+            applied = await ConversationService.update_guardrail_evaluation_if_status(
+                job.run_id,
+                evaluation_key=PROMPT_BACKGROUND_EVALUATION_KEY,
+                expected_status=GuardrailEvaluationStatus.BLOCK_APPLYING,
+                evaluation_updates={"status": GuardrailEvaluationStatus.BLOCKED},
+                session=session,
+            )
+            if applied is None:
+                return False
 
         # One verdict, every variant. Compare variants all answer the same user
         # prompt, so a block that only replaced the turn-owning root would leave
