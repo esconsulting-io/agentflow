@@ -19,7 +19,9 @@ pytestmark = [
 ]
 
 
-def _postgres_registry(*, managed: bool = True) -> tuple[TenantDatabaseRegistry, list[PostgreSQLDatabase]]:
+def _postgres_registry(
+    *, managed: bool = True, max_instances: int = 2
+) -> tuple[TenantDatabaseRegistry, list[PostgreSQLDatabase]]:
     databases: list[PostgreSQLDatabase] = []
     database_url = make_url(os.environ["DATABASE_URL"])
     if database_url.drivername in {"postgres", "postgresql"}:
@@ -49,7 +51,53 @@ def _postgres_registry(*, managed: bool = True) -> tuple[TenantDatabaseRegistry,
         sweep_interval_seconds=60,
         shutdown_timeout_seconds=1,
     )
-    return TenantDatabaseRegistry(create_database=create_database, max_instances=2, settings=settings), databases
+    return TenantDatabaseRegistry(
+        create_database=create_database, max_instances=max_instances, settings=settings
+    ), databases
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repeat_cancel", [False, True])
+async def test_cancellation_during_capacity_eviction_does_not_strand_the_creation_slot(monkeypatch, repeat_cancel):
+    registry, databases = _postgres_registry(max_instances=1)
+    original = await registry.get_or_create("original")
+    async with original.async_session_factory() as session:
+        original_pid = await session.scalar(text("SELECT pg_backend_pid()"))
+    disposing = asyncio.Event()
+    release = asyncio.Event()
+    close = original.close
+
+    async def pause_disposal():
+        disposing.set()
+        await release.wait()
+        await close()
+
+    monkeypatch.setattr(original, "close", pause_disposal)
+    creation = asyncio.create_task(registry.get_or_create("cancelled"))
+    try:
+        await asyncio.wait_for(disposing.wait(), timeout=5)
+        creation.cancel()
+        await asyncio.sleep(0)
+        if repeat_cancel:
+            creation.cancel()
+            await asyncio.sleep(0)
+        assert not creation.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await creation
+        replacement = await registry.get_or_create("replacement")
+        async with replacement.async_session_factory() as session:
+            assert await session.scalar(text("SELECT 42")) == 42
+            assert not await session.scalar(
+                text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = :pid)"), {"pid": original_pid}
+            )
+    finally:
+        release.set()
+        creation.cancel()
+        await asyncio.gather(creation, return_exceptions=True)
+        await registry.shutdown()
+        for database in databases:
+            await database.close()
 
 
 @pytest.mark.asyncio

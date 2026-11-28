@@ -99,6 +99,25 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
+        "M153-registry-eviction-runs-inside-creation-cleanup",
+        "framework/database/tenant_registry.py",
+        "        database: TenantDatabase | None = None\n"
+        "        published_entry: _TenantEntry | None = None\n"
+        "        try:\n"
+        '            await await_cancellation_safe(self._dispose_entries(evicted, reason="capacity"))\n',
+        '        await self._dispose_entries(evicted, reason="capacity")\n'
+        "        database: TenantDatabase | None = None\n"
+        "        published_entry: _TenantEntry | None = None\n"
+        "        try:\n",
+        "Cancelling a tenant's first request while an idle pool is evicted permanently consumes a registry slot, "
+        "so later tenants are rejected as at capacity, and can leave the evicted backend open.",
+        (
+            "tests/integration/test_tenant_database_registry_postgres.py::"
+            "test_cancellation_during_capacity_eviction_does_not_strand_the_creation_slot",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M127-parent-watchdog-ignores-capacity-wait",
         "framework/agents/tool_executor.py",
         "                    + TOOL_CONCURRENCY_WAIT_SECONDS\n",

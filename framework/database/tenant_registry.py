@@ -24,6 +24,7 @@ from framework.database.base import (
 from framework.database.errors import DatabaseBusyError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
+from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()
 
@@ -278,10 +279,10 @@ class TenantDatabaseRegistry:
                 raise RuntimeError("Tenant database registry is shutting down")
             evicted = self._reserve_creation_locked(tenant_name)
 
-        await self._dispose_entries(evicted, reason="capacity")
         database: TenantDatabase | None = None
         published_entry: _TenantEntry | None = None
         try:
+            await await_cancellation_safe(self._dispose_entries(evicted, reason="capacity"))
             database = self._create_database(tenant_name)
             await database.initialize()
             entry = self._build_entry(tenant_name, database)
