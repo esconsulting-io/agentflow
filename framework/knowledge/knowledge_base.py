@@ -181,7 +181,6 @@ class KnowledgeBase:
     default_field_alphas = _Setting[dict[VectorField, float]]()
     reranker_model = _Setting[str | None]()
     reranker_top_n = _Setting[int]()
-    query_processor_config = _Setting[dict[str, Any]]()
     source_config = _Setting[dict[str, Any]]()
 
     def __init__(

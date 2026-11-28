@@ -310,7 +310,6 @@ class KnowledgeBaseSummary(CatalogResourceBase):
     default_field_alphas: JsonValue
     reranker_model: str | None
     reranker_top_n: int | None
-    query_processor_config: JsonValue
     source_config: JsonValue
     processing_status: str | None
     processing_error: str | None

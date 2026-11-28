@@ -93,6 +93,9 @@ def test_core_pending_revisions_carry_each_declaration() -> None:
     assert [item for item in pending if item.revision == "0382_migrate_retired_canvas_skill_requirements"] == [
         PendingRevision(revision="0382_migrate_retired_canvas_skill_requirements", backward_compatible=False)
     ]
+    assert [item for item in pending if item.revision == "0380_drop_kb_query_processor_config"] == [
+        PendingRevision(revision="0380_drop_kb_query_processor_config", backward_compatible=False)
+    ]
     assert pending[-1].revision == core.head
     assert pending_revisions(core, [core.head]) == ()
 

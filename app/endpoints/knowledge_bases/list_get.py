@@ -190,7 +190,6 @@ def _catalog_fields(
         "default_field_alphas": config.get("default_field_alphas"),
         "reranker_model": config.get("reranker_model"),
         "reranker_top_n": config.get("reranker_top_n"),
-        "query_processor_config": config.get("query_processor_config"),
         "source_config": config.get("source_config"),
         "processing_status": processing_status,
         "processing_error": website_cfg.get("processing_error"),

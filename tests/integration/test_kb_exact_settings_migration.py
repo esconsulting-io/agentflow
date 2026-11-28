@@ -49,11 +49,21 @@ def _alembic(tenant: str) -> Config:
     return config
 
 
+async def _apply(tenant: str, revision: str, action: str) -> None:
+    from tests.fixtures.migration_operations import apply_revision_operation
+
+    await asyncio.to_thread(apply_revision_operation, _alembic(tenant).attributes["database_url"], revision, action)
+
+
 async def _migrate(tenant: str, action: str, revision: str) -> None:
     from tests.fixtures.migration_operations import apply_revision_operation
 
     url = _alembic(tenant).attributes["database_url"]
-    revisions = (_REVISION, "0368_strip_kb_chunk_numbering_keys") if revision == "head" else (_REVISION,)
+    revisions = (
+        (_REVISION, "0368_strip_kb_chunk_numbering_keys", "0380_drop_kb_query_processor_config")
+        if revision == "head"
+        else (_REVISION,)
+    )
     if action == "downgrade":
         revisions = tuple(reversed(revisions))
     for target in revisions:
@@ -155,6 +165,8 @@ async def test_upgrade_pins_models_refingerprints_current_indexes_and_flags_the_
     await insert_legacy_chunk(website, 0, _STALE)
 
     await _migrate(processing_tenant, "upgrade", _REVISION)
+    # The current runtime parses configs without the key 0380 removes.
+    await _apply(processing_tenant, "0380_drop_kb_query_processor_config", "upgrade")
 
     configs = {kb_id: await _config(kb_id) for kb_id in (uniform, mixed, empty, explicit, stale, unstamped, website)}
     assert {kb_id: config["embedding_model"] for kb_id, config in configs.items()} == {

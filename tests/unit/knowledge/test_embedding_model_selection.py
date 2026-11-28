@@ -31,7 +31,6 @@ def test_kb_cache_fingerprint_names_the_stored_embedding_model_not_the_process_e
     [
         ("default_title_alpha", 0.7),
         ("default_field_alphas", {"description": 0.4}),
-        ("query_processor_config", {"hyde": {"num_hypotheses": 2}}),
         ("contextual_batch_size", 3),
         ("reranker_model", "cohere/rerank-v3.5"),
         ("reranker_top_n", 4),

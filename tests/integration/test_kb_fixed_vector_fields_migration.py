@@ -58,7 +58,11 @@ async def _migrate(tenant: str, action: str, revision: str) -> None:
 
     url = _alembic(tenant).attributes["database_url"]
     if revision == "head":
-        revisions = ("0367_kb_exact_settings", "0368_strip_kb_chunk_numbering_keys")
+        revisions = (
+            "0367_kb_exact_settings",
+            "0368_strip_kb_chunk_numbering_keys",
+            "0380_drop_kb_query_processor_config",
+        )
         if action == "downgrade":
             revisions = tuple(reversed(revisions))
     elif action == "downgrade":
