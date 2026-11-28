@@ -27,6 +27,7 @@ from framework.database.connection import close_database, get_database, set_curr
 from framework.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -129,6 +130,33 @@ async def test_list_and_detail_wire_shape(client: AsyncClient) -> None:
     missing = await client.get(f"/api/v1/agents/{uuid4()}")
     assert missing.status_code == 404
     assert missing.json()["code"] == "agent_not_found"
+
+
+@pytest.mark.parametrize("enabled", [set(), {"openai/gpt-5.4-mini"}])
+async def test_catalog_output_limit_tracks_whether_a_model_can_run(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, enabled: set[str]
+) -> None:
+    """An unconfigured workspace remains browsable without inventing an output budget."""
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled=enabled))
+    _act_as(_admin())
+    listing = await client.get("/api/v1/agents")
+    assert listing.status_code == 200, listing.text
+    main = next(row for row in listing.json() if row["name"] == MAIN_AGENT_NAME)
+    detail = await client.get(f"/api/v1/agents/{main['id']}")
+    template = await client.get("/api/v1/agents/new-agent-template")
+    for response in (detail, template):
+        assert response.status_code == 200, response.text
+    for config in (
+        main["resolved_llm_config"],
+        detail.json()["resolved_llm_config"],
+        template.json()["resolved_llm_config"],
+    ):
+        if enabled:
+            assert config["model"] == "openai/gpt-5.4-mini"
+            assert isinstance(config["max_tokens"], int) and config["max_tokens"] > 0
+        else:
+            assert config["model"] is None
+            assert config["max_tokens"] is None
 
 
 async def test_new_agent_template_is_what_create_applies_to_omitted_lists(client: AsyncClient) -> None:

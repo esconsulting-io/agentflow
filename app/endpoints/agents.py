@@ -124,7 +124,9 @@ class ResolvedLLMConfig(BaseModel):
     presence_penalty: float | None = Field(
         description="Stored value, else the provider default; null when the model rejects it."
     )
-    max_tokens: int = Field(description="Stored output budget, else the agent-turn default.")
+    max_tokens: int | None = Field(
+        description="The output limit sent, fitted to the model and context; null when no model can run the agent."
+    )
     reasoning: dict[str, Any] | None = Field(description="The reasoning intent turns send; null when model is null.")
     reflection_model: str | None = Field(
         description=(
