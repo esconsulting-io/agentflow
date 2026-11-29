@@ -106,10 +106,10 @@ async def test_forecast_roles_without_bands_reject_missing_or_ambiguous_actual_a
         expected = "can have only one actual series"
     author = AuthoredArtifactContent("conv_forecast_roles")
     with pytest.raises(AuthoredArtifactValidationError, match=expected):
-        await author.prepare("line_chart", {"label_key": "date", "series": series, "rows": rows})
+        await author.prepare("chart", {"kind": "line", "label_key": "date", "series": series, "rows": rows})
 
     # A forecast-only chart is valid: it has no actual series to connect to.
-    saved = await author.prepare("line_chart", {"label_key": "date", "series": [series[1]], "rows": rows})
+    saved = await author.prepare("chart", {"kind": "line", "label_key": "date", "series": [series[1]], "rows": rows})
     assert saved["dataset"]["rows"] == rows
 
 
@@ -149,7 +149,7 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
         "bands": [{"for": "forecast", "lower": "lo80", "upper": "hi80", "label": "80% interval"}],
     }
     saved = normalize_artifact_content(
-        "line_chart", await author.prepare("line_chart", {**presentation, "ref": dataset.cache_id})
+        "chart", await author.prepare("chart", {"kind": "line", **presentation, "ref": dataset.cache_id})
     )
     assert saved["dataset"]["rows"] == rows
     assert saved["dataset"]["forecast_levels"] == [80]
@@ -158,25 +158,30 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
         "tool_name": "forecast_timeseries",
         "tool_call_id": "call_forecast",
     }
-    renamed = await author.prepare("line_chart", {**presentation, "title": "Outlook"}, previous=saved)
+    renamed = await author.prepare("chart", {"kind": "line", **presentation, "title": "Outlook"}, previous=saved)
     assert renamed["dataset"] == saved["dataset"]
     assert renamed["title"] == "Outlook"
     resolver.assert_awaited_once_with("conv_owned", dataset.cache_id)
     with pytest.raises(AuthoredArtifactValidationError, match="forecast"):
         await author.prepare(
-            "line_chart", {"label_key": "date", "series": [{"key": "actual", "label": "Actual"}]}, previous=saved
+            "chart",
+            {"kind": "line", "label_key": "date", "series": [{"key": "actual", "label": "Actual"}]},
+            previous=saved,
         )
     with pytest.raises(AuthoredArtifactValidationError, match="snapshots cannot be authored"):
-        await author.prepare("line_chart", {**presentation, "dataset": saved["dataset"]})
+        await author.prepare("chart", {"kind": "line", **presentation, "dataset": saved["dataset"]})
     forged = deepcopy(saved["dataset"])
     forged["source"]["cache_id"] = "cr_ffffffffffff"
     with pytest.raises(AuthoredArtifactValidationError, match="snapshots cannot be authored"):
-        await author.prepare("line_chart", {**presentation, "dataset": forged}, previous=saved)
+        await author.prepare("chart", {"kind": "line", **presentation, "dataset": forged}, previous=saved)
     with pytest.raises(AuthoredArtifactValidationError, match="not a dataset issued"):
-        await AuthoredArtifactContent("conv_foreign").prepare("line_chart", {**presentation, "ref": dataset.cache_id})
+        await AuthoredArtifactContent("conv_foreign").prepare(
+            "chart", {"kind": "line", **presentation, "ref": dataset.cache_id}
+        )
     replacement = await author.prepare(
-        "line_chart",
+        "chart",
         {
+            "kind": "line",
             "rows": [{"period": "Nov", "value": 0}],
             "label_key": "period",
             "series": [{"key": "value", "label": "Value"}],
@@ -200,16 +205,16 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
     )
     long_presentation = {"label_key": "period", "series": [{"key": "value", "label": "Value"}]}
     long_saved = normalize_artifact_content(
-        "line_chart", await author.prepare("line_chart", {**long_presentation, "ref": long_source.cache_id})
+        "chart", await author.prepare("chart", {"kind": "line", **long_presentation, "ref": long_source.cache_id})
     )
     assert long_saved["dataset"]["rows"] == long_rows
     with pytest.raises(AuthoredArtifactValidationError, match="2000"):
-        await author.prepare("line_chart", {**long_presentation, "rows": long_rows})
+        await author.prepare("chart", {"kind": "line", **long_presentation, "rows": long_rows})
 
     current = ArtifactData(
         id="art_visual",
         conversation_id="conv_owned",
-        artifact_type="line_chart",
+        artifact_type="chart",
         content=saved,
         updated_at=datetime(2026, 11, 6, tzinfo=timezone.utc),
     )
@@ -224,7 +229,7 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
     monkeypatch.setattr(service, "get_database", AsyncMock(return_value=database))
     catalog = Artifact(
         id="visual_type",
-        name="line_chart",
+        name="chart",
         description="Trend",
         label="Trend",
         icon="show_chart",
@@ -244,7 +249,7 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
             await service.ArtifactService.update_artifact_content_for_user(current.id, candidate, "part", "writer")
     save.assert_not_awaited()
     result = await service.ArtifactService.update_artifact_content_for_user(
-        current.id, {**presentation, "title": "Reviewed"}, "part", "writer"
+        current.id, {"kind": "line", **presentation, "title": "Reviewed"}, "part", "writer"
     )
     assert result.content["dataset"] == saved["dataset"]
     assert result.content["title"] == "Reviewed"
@@ -295,19 +300,19 @@ async def test_ref_bound_line_members_snapshot_their_columns_and_keep_the_row_li
     members = [{"for": "mean", "keys": ["row_1", "row_2"], "label": "Individual rows"}]
 
     saved = normalize_artifact_content(
-        "line_chart", await author.prepare("line_chart", {**plain, "members": members, "ref": short.cache_id})
+        "chart", await author.prepare("chart", {"kind": "line", **plain, "members": members, "ref": short.cache_id})
     )
     assert saved["members"] == members
     assert saved["dataset"]["rows"] == short.dataset.rows
 
     with pytest.raises(AuthoredArtifactValidationError, match="Unknown field 'row_3'"):
         await author.prepare(
-            "line_chart",
-            {**plain, "members": [{**members[0], "keys": ["row_1", "row_3"]}], "ref": short.cache_id},
+            "chart",
+            {"kind": "line", **plain, "members": [{**members[0], "keys": ["row_1", "row_3"]}], "ref": short.cache_id},
         )
     density = normalize_artifact_content(
-        "line_chart", await author.prepare("line_chart", {**plain, "ref": long.cache_id})
+        "chart", await author.prepare("chart", {"kind": "line", **plain, "ref": long.cache_id})
     )
     assert len(density["dataset"]["rows"]) == 2001
     with pytest.raises(AuthoredArtifactValidationError, match="2000"):
-        await author.prepare("line_chart", {**plain, "members": members, "ref": long.cache_id})
+        await author.prepare("chart", {"kind": "line", **plain, "members": members, "ref": long.cache_id})

@@ -1626,7 +1626,7 @@ class TestUnbufferedStreamingTags:
     @pytest.mark.parametrize(
         "chunks",
         [
-            ["Trend:\n", "<line", "_chart", ' ref="cr_123456abcdef"', "\n\nDone"],
+            ["Trend:\n", "<chart", ' kind="line"', ' ref="cr_123456abcdef"', "\n\nDone"],
             ["Wrap it in an HTML ", "<table"],
             ['Before <table ref="cr_XYZ'],
         ],

@@ -201,14 +201,6 @@ def _invalidate_all_middleware_tag_caches() -> None:
 # renderer vocabulary.
 INLINE_VISUAL_ARTIFACT_TYPES = frozenset(
     {
-        "line_chart",
-        "bar_chart",
-        "donut_chart",
-        "scatter_chart",
-        "bubble_chart",
-        "heatmap_chart",
-        "waterfall_chart",
-        "beeswarm_chart",
         "table",
         "metric",
         "chart",

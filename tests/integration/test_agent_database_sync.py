@@ -173,14 +173,6 @@ class TestAgentDatabaseSync:
                 )
             await session.commit()
         visual_names = {
-            "line_chart",
-            "bar_chart",
-            "donut_chart",
-            "scatter_chart",
-            "bubble_chart",
-            "heatmap_chart",
-            "waterfall_chart",
-            "beeswarm_chart",
             "table",
             "metric",
             "chart",
@@ -206,7 +198,7 @@ class TestAgentDatabaseSync:
             assert {(row.display_mode, row.is_active) for row in actual} == {("inline", True)}
             await session.execute(
                 text("UPDATE agent_artifacts SET is_active=false WHERE agent_id=:agent AND artifact_id=:artifact"),
-                {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "artifact": artifact_id_for("line_chart")},
+                {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "artifact": artifact_id_for("chart")},
             )
         for _ in range(2):
             await _sync_resource_catalog(db, get_current_tenant())
@@ -214,14 +206,14 @@ class TestAgentDatabaseSync:
             assert (
                 await session.execute(
                     text("SELECT is_active FROM agent_artifacts WHERE agent_id=:agent AND artifact_id=:artifact"),
-                    {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "artifact": artifact_id_for("line_chart")},
+                    {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "artifact": artifact_id_for("chart")},
                 )
             ).scalar_one() is False
             assert (
                 await session.execute(
                     text("SELECT count(*) FROM artifacts WHERE name=ANY(:names)"), {"names": sorted(visual_names)}
                 )
-            ).scalar_one() == 18
+            ).scalar_one() == 10
             for table, column, ident in (
                 ("agent_skills", "skill_id", skill_id_for("skill-authoring")),
                 ("agent_artifacts", "artifact_id", artifact_id_for("draft_skill")),

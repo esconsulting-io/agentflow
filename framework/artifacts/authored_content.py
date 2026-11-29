@@ -7,10 +7,10 @@ import json
 from typing import Any
 
 from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
-from framework.artifacts.data_views import VIEW_COMPONENTS, validate_view_spec
+from framework.artifacts.data_views import validate_view_spec
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.artifacts.inline_visuals import VisualDataset
+from framework.artifacts.inline_visuals import VisualDataset, dataset_view_name
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.attachments import search_attachment_files
@@ -67,9 +67,13 @@ class AuthoredArtifactContent:
     async def prepare(
         self, name: str, content: dict[str, Any], *, previous: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        if name in VIEW_COMPONENTS:
+        view = dataset_view_name(name, content)
+        if view is not None:
+            presentation = dict(content)
+            kind = presentation.pop("kind") if name == "chart" else None
             try:
-                return await self._prepare_visual(name, content, previous=previous)
+                prepared = await self._prepare_visual(view, presentation, previous=previous)
+                return prepared if kind is None else {"kind": kind, **prepared}
             except AuthoredArtifactValidationError:
                 raise
             except ValueError as exc:

@@ -24,7 +24,7 @@ async def test_private_archived_collision_is_reported_without_catalog_writes():
         assert created
         defaults = load_artifact_defaults()
         selected = {default.name: default for default in defaults}
-        line = selected["line_chart"]
+        line = selected["chart"]
         metric = selected["metric"]
         custom_id = uuid.uuid4()
         async with tenant_context(tenant):

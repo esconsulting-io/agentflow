@@ -1,7 +1,7 @@
 """The view contract for forecast datasets, shared by forecast_timeseries and the view validator.
 
 A forecast dataset has ``date``, ``actual`` and ``forecast`` columns plus one ``lo<level>`` / ``hi<level>``
-pair per interval level. A ``line_chart`` that binds one must draw the actual and forecast series with
+pair per interval level. A line ``chart`` that binds one must draw the actual and forecast series with
 their roles and one band per level; anything else would show interval bounds as ordinary lines.
 """
 
@@ -58,20 +58,20 @@ def forecast_report_chart(
 
 
 def forecast_view_tag(levels: list[int], *, grouped: bool, currency: str | None, cache_id: str = CACHE_ID_TOKEN) -> str:
-    """A ready-to-use line_chart tag for a forecast dataset (one forecast per group when grouped)."""
+    """A ready-to-use line chart tag for a forecast dataset (one forecast per group when grouped)."""
     chart = forecast_report_chart(levels, grouped=grouped, currency=currency, cache_id=cache_id)
     series = json.dumps(chart["series"], separators=(",", ":"))
     bands = json.dumps(chart["bands"], separators=(",", ":"))
     group = f' group_key="{GROUP_COLUMN}"' if grouped else ""
     money = f' value_format="currency" currency="{currency}"' if currency else ""
     return (
-        f'<line_chart ref="{cache_id}" title="Forecast" label_key="{DATE_COLUMN}"{group}{money} '
+        f'<chart kind="line" ref="{cache_id}" title="Forecast" label_key="{DATE_COLUMN}"{group}{money} '
         f"series='{series}' bands='{bands}' />"
     )
 
 
 def forecast_view_issue(levels: list[int], spec: dict[str, Any], *, grouped: bool, currency: str | None) -> str | None:
-    """Why a line_chart spec over a forecast dataset does not draw it as a forecast, or None when it does."""
+    """Why a line chart spec over a forecast dataset does not draw it as a forecast, or None when it does."""
     raw_series = spec.get("series")
     series = raw_series if isinstance(raw_series, list) else []
     # Only well-typed entries are compared here; the component contracts reject malformed ones.

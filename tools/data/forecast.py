@@ -1,7 +1,7 @@
 """Forecast a cached time-series dataset with exponential smoothing (ETS / Holt-Winters).
 
 The input is a view-bindable dataset already cached in this conversation (a ``cr_…`` id). The output is a new
-declared dataset that a ``line_chart`` binds by ``ref``: an ``actual`` series, a ``forecast`` series that starts
+declared dataset that a line ``chart`` binds by ``ref``: an ``actual`` series, a ``forecast`` series that starts
 at the last actual row, and ``lo<level>`` / ``hi<level>`` prediction-interval columns per level. A ``note``
 describes the model and its holdout accuracy, and the dataset endpoint shows it under the chart.
 """
@@ -420,7 +420,7 @@ def _forecast(
         "The grain is inferred from regular date spacing (hour, day, week or month). "
         "horizon may be at most 104 periods and at most the number of history periods; "
         "a longer request is rejected so you can explain or choose a valid horizon. "
-        "The result's summary includes view_tag: show that line_chart as-is, adjusting only title and formatting."
+        "The result's summary includes view_tag: show that line chart as-is, adjusting only title and formatting."
     ),
     tags=["forecast", "timeseries", "statistics", "dataset"],
     group="Data Processing",

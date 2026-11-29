@@ -50,13 +50,14 @@ def persisted(monkeypatch):
 @pytest.mark.asyncio
 async def test_layout_children_are_artifacts_but_owning_document_children_and_code_are_not(persisted):
     chart = {
+        "kind": "combo",
         "title": "Planet scores",
         "categories": ["Saturn", "Jupiter"],
         "series": [{"name": "Score", "type": "bar", "data": [42, 0]}],
     }
     chart_xml = "<chart data='" + json.dumps(chart) + "' />"
     video = {"videoId": "dQw4w9WgXcQ", "title": "Example"}
-    document = '<!DOCTYPE html><html><body><line_chart rows="[]" /></body></html>'
+    document = '<!DOCTYPE html><html><body><chart kind="line" rows="[]" /></body></html>'
     middleware = ArtifactMiddleware(
         conversation_id="conv_visual_layout",
         message_id="part_visual_layout",
@@ -90,10 +91,10 @@ async def test_chunked_view_opener_is_saved_only_when_complete_with_typed_snapsh
     middleware = ArtifactMiddleware(
         conversation_id="conv_visual_fragment",
         message_id="part_visual_fragment",
-        allowed_artifact_types=frozenset({"bar_chart"}),
+        allowed_artifact_types=frozenset({"chart"}),
     )
     xml = (
-        "<bar_chart rows='" + json.dumps(rows) + "' label_key='label' "
+        "<chart kind='bar' rows='" + json.dumps(rows) + "' label_key='label' "
         'series=\'[{"key":"value","label":"Score"}]\' horizontal=\'true\' />'
     )
     for piece in (xml[:24], xml[24:60], xml[60:-1]):
@@ -102,6 +103,8 @@ async def test_chunked_view_opener_is_saved_only_when_complete_with_typed_snapsh
     output = await middleware.process_chunk(xml[-1:]) + await middleware.flush()
     assert list(artifact_marker_ids(output)) == ["art_visual_0"]
     assert len(persisted) == 1
+    assert persisted[0].artifact_type == "chart"
+    assert persisted[0].content["kind"] == "bar"
     assert persisted[0].content["dataset"]["rows"] == rows
     assert persisted[0].content["horizontal"] is True
     assert "rows" not in persisted[0].content

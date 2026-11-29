@@ -198,12 +198,13 @@ async def test_forecast_without_bands_returns_repair_feedback_before_save_then_a
     from framework.models.executable import EventType
 
     current, storage, runtime = revision
-    current.artifact_type = "line_chart"
-    storage.catalog.return_value = [SimpleNamespace(id="chart-type", name="line_chart")]
+    current.artifact_type = "chart"
+    storage.catalog.return_value = [SimpleNamespace(id="chart-type", name="chart")]
     author = AuthoredArtifactContent(current.conversation_id)
     current.content = await author.prepare(
-        "line_chart",
+        "chart",
         {
+            "kind": "line",
             "rows": [{"year": "FY2026", "actual": 0.64}],
             "label_key": "year",
             "series": [{"key": "actual", "label": "Reported"}],
@@ -215,6 +216,7 @@ async def test_forecast_without_bands_returns_repair_feedback_before_save_then_a
         {"year": "FY2027E", "actual": None, "forecast": 0.74},
     ]
     content = {
+        "kind": "line",
         "rows": rows,
         "label_key": "year",
         "series": [

@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 import sys
 from typing import Annotated, ClassVar, Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictFloat, StrictInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    RootModel,
+    StrictFloat,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 from framework.artifacts.data_views import validate_view_spec
 from framework.artifacts.defaults import get_artifact_default
@@ -59,10 +70,13 @@ class DatasetViewContent(VisualModel):
     title: str | None = None
     dataset: VisualDataset
 
+    def view_name(self) -> str:
+        return self.view
+
     @model_validator(mode="after")
     def presentation(self) -> Self:
         validate_view_spec(
-            self.view,
+            self.view_name(),
             self.title,
             self.__pydantic_extra__,
             self.dataset.rows,
@@ -73,36 +87,24 @@ class DatasetViewContent(VisualModel):
         return self
 
 
-class LineChartContent(DatasetViewContent):
-    view = "line_chart"
+# A dataset ``chart`` kind draws the data view of the same name: ``bar`` is the ``bar_chart`` view.
+CHART_KIND_VIEWS: dict[str, str] = {
+    "line": "line_chart",
+    "bar": "bar_chart",
+    "donut": "donut_chart",
+    "scatter": "scatter_chart",
+    "bubble": "bubble_chart",
+    "heatmap": "heatmap_chart",
+    "waterfall": "waterfall_chart",
+    "beeswarm": "beeswarm_chart",
+}
 
 
-class BarChartContent(DatasetViewContent):
-    view = "bar_chart"
+class DatasetChartContent(DatasetViewContent):
+    kind: Literal["line", "bar", "donut", "scatter", "bubble", "heatmap", "waterfall", "beeswarm"]
 
-
-class DonutChartContent(DatasetViewContent):
-    view = "donut_chart"
-
-
-class ScatterChartContent(DatasetViewContent):
-    view = "scatter_chart"
-
-
-class BubbleChartContent(DatasetViewContent):
-    view = "bubble_chart"
-
-
-class HeatmapChartContent(DatasetViewContent):
-    view = "heatmap_chart"
-
-
-class WaterfallChartContent(DatasetViewContent):
-    view = "waterfall_chart"
-
-
-class BeeswarmChartContent(DatasetViewContent):
-    view = "beeswarm_chart"
+    def view_name(self) -> str:
+        return CHART_KIND_VIEWS[self.kind]
 
 
 class TableContent(DatasetViewContent):
@@ -125,7 +127,8 @@ class ChartSeries(VisualModel):
         return self
 
 
-class ChartContent(VisualModel):
+class CombinedChartContent(VisualModel):
+    kind: Literal["combo"]
     title: Annotated[str, Field(min_length=1, max_length=120)]
     unit: Annotated[str, Field(min_length=1, max_length=24)] | None = None
     categories: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(min_length=1, max_length=100)
@@ -161,6 +164,18 @@ class ChartContent(VisualModel):
         if len(json.dumps(self.model_dump(), ensure_ascii=False).encode()) > 65_536:
             raise ValueError("Combined chart content cannot exceed 64 KiB")
         return self
+
+
+class ChartContent(RootModel[Annotated[DatasetChartContent | CombinedChartContent, Field(discriminator="kind")]]):
+    """One ``chart`` artifact: ``combo`` is the combined chart; every other ``kind`` is a dataset view."""
+
+
+def dataset_view_name(artifact_type: str, content: Mapping[str, object]) -> str | None:
+    """The data view a dataset-bound artifact draws (``table``, ``metric`` or a dataset ``chart`` kind), else None."""
+    if artifact_type in {"table", "metric"}:
+        return artifact_type
+    kind = content.get("kind")
+    return CHART_KIND_VIEWS.get(kind) if artifact_type == "chart" and isinstance(kind, str) else None
 
 
 class SparklineContent(VisualModel):
@@ -253,16 +268,18 @@ class YouTubeVideoContent(VisualModel):
         return self
 
 
-def summarize_visual(kind: str, content: dict[str, object]) -> dict[str, object]:
+def summarize_visual(artifact_type: str, content: dict[str, object]) -> dict[str, object]:
     """Keep replay context compact; full values remain on the saved artifact."""
-    default = get_artifact_default(kind)
+    default = get_artifact_default(artifact_type)
     if default is None:
-        raise RuntimeError(f"Inline visual artifact {kind!r} is not registered")
+        raise RuntimeError(f"Inline visual artifact {artifact_type!r} is not registered")
     title = content.get("title")
     summary: dict[str, object] = {
-        "visual_type": kind,
+        "visual_type": artifact_type,
         "title": title if isinstance(title, str) and title.strip() else default.label,
     }
+    if isinstance(content.get("kind"), str):
+        summary["kind"] = content["kind"]
     dataset = content.get("dataset")
     if isinstance(dataset, dict):
         summary["total_rows"] = dataset["total_rows"]

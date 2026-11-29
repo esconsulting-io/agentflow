@@ -156,95 +156,6 @@ __all__ = ["MINIMAL_CONTENT_BY_TYPE"]
 # Complete saved inline visuals used by shared preview/response contract cases.
 MINIMAL_CONTENT_BY_TYPE.update(
     {
-        "line_chart": {
-            "title": "Revenue",
-            "label_key": "period",
-            "series": [{"key": "revenue", "label": "Revenue"}],
-            "dataset": {
-                "rows": [{"period": "Jan", "revenue": 10}, {"period": "Feb", "revenue": 12}],
-                "columns": [{"name": "period", "type_family": None}, {"name": "revenue", "type_family": None}],
-                "total_rows": 2,
-                "truncated": False,
-            },
-        },
-        "bar_chart": {
-            "label_key": "category",
-            "series": [{"key": "count", "label": "Count"}],
-            "dataset": {
-                "rows": [{"category": "A", "count": 3}],
-                "columns": [{"name": "category", "type_family": None}, {"name": "count", "type_family": None}],
-                "total_rows": 1,
-                "truncated": False,
-            },
-        },
-        "donut_chart": {
-            "label_key": "category",
-            "series": [{"key": "count", "label": "Count"}],
-            "dataset": {
-                "rows": [{"category": "A", "count": 3}],
-                "columns": [{"name": "category", "type_family": None}, {"name": "count", "type_family": None}],
-                "total_rows": 1,
-                "truncated": False,
-            },
-        },
-        "scatter_chart": {
-            "label_key": "x",
-            "series": [{"key": "y", "label": "Value"}],
-            "dataset": {
-                "rows": [{"x": 1, "y": 3}],
-                "columns": [{"name": "x", "type_family": None}, {"name": "y", "type_family": None}],
-                "total_rows": 1,
-                "truncated": False,
-            },
-        },
-        "bubble_chart": {
-            "label_key": "x",
-            "size_key": "size",
-            "series": [{"key": "y", "label": "Value"}],
-            "dataset": {
-                "rows": [{"x": 1, "y": 3, "size": 4}],
-                "columns": [
-                    {"name": "x", "type_family": None},
-                    {"name": "y", "type_family": None},
-                    {"name": "size", "type_family": None},
-                ],
-                "total_rows": 1,
-                "truncated": False,
-            },
-        },
-        "heatmap_chart": {
-            "label_key": "period",
-            "series": [{"key": "a", "label": "A"}],
-            "dataset": {
-                "rows": [{"period": "Jan", "a": 3}],
-                "columns": [{"name": "period", "type_family": None}, {"name": "a", "type_family": None}],
-                "total_rows": 1,
-                "truncated": False,
-            },
-        },
-        "waterfall_chart": {
-            "label_key": "step",
-            "value_key": "change",
-            "baseline": 10,
-            "baseline_label": "Start",
-            "total_label": "End",
-            "dataset": {
-                "rows": [{"step": "A", "change": 3}],
-                "columns": [{"name": "step", "type_family": None}, {"name": "change", "type_family": None}],
-                "total_rows": 1,
-                "truncated": False,
-            },
-        },
-        "beeswarm_chart": {
-            "label_key": "category",
-            "value_key": "value",
-            "dataset": {
-                "rows": [{"category": "A", "value": 3}],
-                "columns": [{"name": "category", "type_family": None}, {"name": "value", "type_family": None}],
-                "total_rows": 1,
-                "truncated": False,
-            },
-        },
         "table": {
             "row_key": "name",
             "columns": [{"key": "name", "label": "Name"}, {"key": "count", "label": "Count"}],
@@ -267,6 +178,7 @@ MINIMAL_CONTENT_BY_TYPE.update(
             },
         },
         "chart": {
+            "kind": "combo",
             "title": "Revenue and target",
             "categories": ["Jan", "Feb"],
             "series": [

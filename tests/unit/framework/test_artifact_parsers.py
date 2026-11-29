@@ -14,11 +14,12 @@ pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
 
 def test_self_closing_visual_reference_keeps_typed_attributes_and_quoted_tag_delimiters() -> None:
     parsed = parse_artifact_xml(
-        "bar_chart",
-        '<bar_chart ref="cr_0123456789ab" label_key="period" '
+        "chart",
+        '<chart kind="bar" ref="cr_0123456789ab" label_key="period" '
         'series=\'[{"key":"value","label":"A /> B"}]\' horizontal="false" />',
     )
     assert parsed == {
+        "kind": "bar",
         "ref": "cr_0123456789ab",
         "label_key": "period",
         "series": [{"key": "value", "label": "A /> B"}],

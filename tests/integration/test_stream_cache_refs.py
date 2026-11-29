@@ -160,14 +160,14 @@ async def test_view_ref_split_across_deltas_is_resolved_whole_and_never_leaked(c
 @pytest.mark.parametrize(
     ("tag", "chunks"),
     [
-        # Tokenizers split every chart tag name; ``<table`` is a single token.
-        ("line_chart", ["Trend", ":\n\n", "<", "line", "_chart", *_CACHE_REF_TOKENS]),
-        ("bar_chart", ["Trend", ":\n\n", "<", "bar", "_chart", *_CACHE_REF_TOKENS]),
-        ("donut_chart", ["Trend", ":\n\n", "<", "don", "ut", "_chart", *_CACHE_REF_TOKENS]),
+        # Tokenizers split tag names and attributes; ``<table`` is a single token.
+        ('chart kind="line"', ["Trend", ":\n\n", "<", "chart", " kind", '="', "line", '"', *_CACHE_REF_TOKENS]),
+        ('chart kind="bar"', ["Trend", ":\n\n", "<ch", "art kind", '="bar"', *_CACHE_REF_TOKENS]),
+        ('chart kind="donut"', ["Trend", ":\n\n", "<chart", ' kind="', "don", 'ut"', *_CACHE_REF_TOKENS]),
         ("metric", ["Trend", ":\n\n", "<", "met", "ric", *_CACHE_REF_TOKENS]),
         ("table", ["Trend", ":\n\n", "<table", *_CACHE_REF_TOKENS]),
     ],
-    ids=["line_chart", "bar_chart", "donut_chart", "metric", "table"],
+    ids=["line", "bar", "donut", "metric", "table"],
 )
 async def test_view_ref_is_held_across_real_token_boundaries(conversation_id, tag, chunks):
     middleware = _middleware(conversation_id)

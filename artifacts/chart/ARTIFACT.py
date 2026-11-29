@@ -6,14 +6,17 @@ from framework.artifacts.inline_visuals import ChartContent, summarize_visual
 
 @artifact(
     name="chart",
-    label="Combined chart",
+    label="Chart",
     icon="bar_chart",
     default_status="Ready",
     supports_streaming=False,
     display_mode="inline",
     auto_open="never",
     content_schema=ChartContent,
-    description="Combine named bar, line and area series on one category axis. Saved inline in the conversation.",
+    description=(
+        "A native chart: line, bar, donut, scatter, bubble, heatmap, waterfall or beeswarm over a dataset, or a combo "
+        "of bar, line and area series. Saved inline in the conversation."
+    ),
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

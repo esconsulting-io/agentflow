@@ -1712,9 +1712,10 @@ class ArtifactService:
 
         current_content = artifact.content if isinstance(artifact.content, dict) else {}
         current_state = artifact.state if isinstance(artifact.state, dict) else {}
-        from framework.artifacts.data_views import VIEW_COMPONENTS
+        from framework.artifacts.inline_visuals import dataset_view_name
 
-        if artifact.artifact_type in VIEW_COMPONENTS:
+        dataset_view = dataset_view_name(artifact.artifact_type, current_content) is not None
+        if dataset_view:
             # Bind this presentation edit to the snapshot that was actually checked above,
             # even when a caller did not supply an optimistic-lock token.
             if expected_updated_at is None:
@@ -1756,7 +1757,7 @@ class ArtifactService:
             current_state,
         )
         server_managed_content_keys = tuple(artifact_server_managed_content_keys(artifact.artifact_type))
-        if artifact.artifact_type in VIEW_COMPONENTS:
+        if dataset_view:
             # Preserve the actual locked row's snapshot if a tool rebinds while a user edits presentation.
             server_managed_content_keys += ("dataset",)
         if layered_map:

@@ -390,7 +390,7 @@ SERIES_REVENUE = 'series=\'[{"key":"revenue","label":"Revenue"}]\''
 
 
 def line_chart(cache_id: str) -> str:
-    return f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title="Weekly revenue 2025" />'
+    return f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} title="Weekly revenue 2025" />'
 
 
 # ---------------------------------------------------------------------------
@@ -720,13 +720,14 @@ async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persi
         # A ref-bound bar chart keeps the 2,000-row chart limit (only ref line charts lift it).
         emit(
             lambda cache_id: (
-                f'Daily sales:\n<bar_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />'
+                f'Daily sales:\n<chart kind="bar" ref="{cache_id}" label_key="period" '
+                f'group_key="region" {SERIES_REVENUE} />'
             )
         ),
         repair,
         emit(
             lambda cache_id: (
-                f'Weekly by region:\n<line_chart ref="{cache_id}" label_key="period" group_key="region" '
+                f'Weekly by region:\n<chart kind="line" ref="{cache_id}" label_key="period" group_key="region" '
                 f"{SERIES_REVENUE} />"
             )
         ),
@@ -759,17 +760,19 @@ async def test_unknown_field_and_chart_format_are_fed_back_before_any_view_is_sh
         conversation_id,
         "Plot the profit column.",
         fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {profit} />'),
+        emit(lambda cache_id: f'<chart kind="bar" ref="{cache_id}" label_key="period" {profit} />'),
         capture_then(
             emit(
-                lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} format="currency" />'
+                lambda cache_id: (
+                    f'<chart kind="bar" ref="{cache_id}" label_key="period" {SERIES_REVENUE} format="currency" />'
+                )
             )
         ),
         capture_then(
             emit(
                 lambda cache_id: (
                     "There is no profit column; revenue instead.\n"
-                    f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+                    f'<chart kind="bar" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
                 )
             )
         ),
@@ -795,7 +798,7 @@ async def test_adversarial_region_labels_stay_data(harness):
         fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
         emit(
             lambda cache_id: (
-                f'<bar_chart ref="{cache_id}" label_key="region" {SERIES_REVENUE} title="Revenue by region" />\n'
+                f'<chart kind="bar" ref="{cache_id}" label_key="region" {SERIES_REVENUE} title="Revenue by region" />\n'
                 f'<table ref="{cache_id}" />'
             )
         ),
@@ -819,14 +822,14 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
         conversation_id,
         "Plot monthly sales.",
         fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        emit(lambda cache_id: f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
     )
     cache_id = latest_cache_id(harness.llm.requests[-1])
     before = await harness.dataset(conversation_id, cache_id)
     (saved_line,) = [
         artifact
         for artifact in await ArtifactService.get_artifacts_by_conversation(conversation_id)
-        if artifact.artifact_type == "line_chart"
+        if artifact.artifact_type == "chart" and artifact.content["kind"] == "line"
     ]
     assert saved_line.content["dataset"]["rows"] == before["rows"]
     assert saved_line.content["dataset"]["columns"] == before["columns"]
@@ -873,10 +876,10 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
     assert await harness.dataset(conversation_id, cache_id) == before
     assert len(before["rows"]) == 24
 
-    bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+    bar = f'<chart kind="bar" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
     await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None))
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-    (saved_bar,) = [artifact for artifact in artifacts if artifact.artifact_type == "bar_chart"]
+    (saved_bar,) = [artifact for artifact in artifacts if artifact.content.get("kind") == "bar"]
     assert saved_bar.content["dataset"] == saved_line.content["dataset"]
     assert len(artifacts) == 2
     assert saved_line.id in await agent_text(conversation_id)
@@ -977,6 +980,7 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
                 "artifact_id": saved_line.id,
                 "expected_content_hash": read["content_hash"],
                 "content": {
+                    "kind": "line",
                     "title": "Revised",
                     "rows": [{"period": "Nov", "revenue": 0}],
                     "label_key": "period",
@@ -1005,7 +1009,13 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
     foreign = await harness.new_conversation()
     with pytest.raises(AuthoredArtifactValidationError, match="not a dataset issued"):
         await AuthoredArtifactContent(foreign).prepare(
-            "line_chart", {"ref": cache_id, "label_key": "period", "series": [{"key": "revenue", "label": "Revenue"}]}
+            "chart",
+            {
+                "kind": "line",
+                "ref": cache_id,
+                "label_key": "period",
+                "series": [{"key": "revenue", "label": "Revenue"}],
+            },
         )
     assert await ArtifactService.get_artifacts_by_conversation(foreign) == []
 
@@ -1021,7 +1031,7 @@ async def test_foreign_and_fabricated_cache_ids_never_resolve(harness, disposabl
         source,
         "Plot monthly sales.",
         fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        emit(lambda cache_id: f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
     )
     foreign_id = latest_cache_id(harness.llm.requests[-1])
     source_rows = (await harness.dataset(source, foreign_id))["rows"]
@@ -1039,7 +1049,7 @@ async def test_foreign_and_fabricated_cache_ids_never_resolve(harness, disposabl
         await harness.turn(
             target,
             f"Chart {ref}.",
-            lambda _m, ref=ref: (f'<line_chart ref="{ref}" label_key="period" {SERIES_REVENUE} />', None),
+            lambda _m, ref=ref: (f'<chart kind="line" ref="{ref}" label_key="period" {SERIES_REVENUE} />', None),
             explain,
         )
         await harness.dataset(target, ref, status=404)
@@ -1138,7 +1148,7 @@ async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness
         conversation_id,
         "Plot monthly sales.",
         fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        emit(lambda cache_id: f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
     )
     cache_id = latest_cache_id(harness.llm.requests[-1])
     await persist_as_pre_deploy_preview(conversation_id, cache_id)
@@ -1148,7 +1158,7 @@ async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness
         assert f"{cache_id} was stored truncated; its complete data is unavailable" in feedback
         return "I need to re-run the sales query to chart it again.", None
 
-    bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+    bar = f'<chart kind="bar" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
     await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None), re_run)
     assert bar not in await agent_text(conversation_id)
     assert "complete data is unavailable" in (await harness.dataset(conversation_id, cache_id, status=422))["detail"]
@@ -1166,7 +1176,7 @@ async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_respon
         conversation_id,
         "Plot monthly sales.",
         fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        emit(lambda cache_id: f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
     )
     cache_id = latest_cache_id(harness.llm.requests[-1])
     await durable_tool_response(conversation_id, cache_id)
@@ -1287,7 +1297,9 @@ async def test_dataset_violating_its_declared_schema_fails_the_tool_call(harness
 async def test_disabling_ref_expansion_does_not_bypass_artifact_assignment(harness):
     conversation_id = await harness.new_conversation()
     # Disabling cache-ref expansion never grants an unassigned artifact type.
-    tag = '<line_chart ref="cr_0123456789ab" label_key="period" series=\'[{"key":"profit","label":"Profit"}]\' />'
+    tag = (
+        '<chart kind="line" ref="cr_0123456789ab" label_key="period" series=\'[{"key":"profit","label":"Profit"}]\' />'
+    )
     middleware = ArtifactMiddleware(
         conversation_id,
         RealTestDataFactory.create_unique_id("msg"),
@@ -1297,7 +1309,7 @@ async def test_disabling_ref_expansion_does_not_bypass_artifact_assignment(harne
     chunks = ["Sub-agent result:\n", tag[:9], tag[9:40], tag[40:], "\nCache reference: cr_0123456789ab"]
     output = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
     assert "not enabled for this agent" in output
-    assert "<line_chart" not in output and "artifact-marker" not in output
+    assert "<chart" not in output and "artifact-marker" not in output
     assert middleware.generation_feedback is None
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
 
@@ -1308,11 +1320,11 @@ async def test_disabling_ref_expansion_does_not_bypass_artifact_assignment(harne
         expand_cache_refs=False,
         allowed_artifact_types=frozenset(),
     )
-    body = '<line_chart>{"title":"Denied","categories":["A"],"series":[{"name":"Sales","data":[1]}]}</line_chart>'
+    body = '<chart kind="line">{"title":"Denied","categories":["A"],"series":[{"name":"Sales","data":[1]}]}</chart>'
     legacy = '<calendar ref="cr_0123456789ab" />'
     output = await middleware.process_chunk(body + legacy) + await middleware.flush()
     assert "not enabled for this agent" in output
-    assert "<line_chart" not in output and "artifact-marker" not in output
+    assert "<chart" not in output and "artifact-marker" not in output
     assert legacy in output
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
 
@@ -1330,7 +1342,7 @@ async def test_angle_brackets_inside_quoted_attributes_parse_as_values(harness):
         cache_id = latest_cache_id(messages)
         tags.extend(
             [
-                f'<line_chart ref="{cache_id}" label_key="period" title="Weeks > $40k" '
+                f'<chart kind="line" ref="{cache_id}" label_key="period" title="Weeks > $40k" '
                 'series=\'[{"key":"revenue","label":"Revenue <USD>"}]\' />',
                 f'<table ref="{cache_id}" columns=\'[{{"key":"orders","label":"Orders <5 days>"}}]\' />',
             ]
@@ -1356,7 +1368,7 @@ async def test_unbalanced_quote_fails_closed_and_the_repaired_view_is_shown(harn
         feedback.append(next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content")))))
         cache_id = latest_cache_id(messages)
         return (
-            f'Q1 view:\n<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title=\'Q1&apos;s\' />',
+            f'Q1 view:\n<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} title=\'Q1&apos;s\' />',
             None,
         )
 
@@ -1366,7 +1378,8 @@ async def test_unbalanced_quote_fails_closed_and_the_repaired_view_is_shown(harn
         fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-03-31"),
         emit(
             lambda cache_id: (
-                f'Broken view:\n<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title=\'Q1\'s\' />'
+                f'Broken view:\n<chart kind="line" ref="{cache_id}" label_key="period" '
+                f"{SERIES_REVENUE} title='Q1's' />"
             )
         ),
         repair,
@@ -1384,11 +1397,11 @@ async def test_stream_ending_mid_view_tag_leaves_no_raw_text_in_message_or_histo
         conversation_id,
         "Plot weekly sales.",
         fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'Here it is:\n<line_chart ref="{cache_id}" label_key="per'),
+        emit(lambda cache_id: f'Here it is:\n<chart kind="line" ref="{cache_id}" label_key="per'),
         lambda _messages: ("The chart could not be drawn; weekly revenue totals 2510490.", None),
     )
     persisted = await agent_text(conversation_id)
-    assert "<line_chart" not in persisted and "Here it is" not in persisted
+    assert "<chart" not in persisted and "Here it is" not in persisted
     # A tag that never closed has no extent of its own, so the correcting call is asked to
     # rewrite without any quoted output.
     (pending,) = validation_results(harness.llm.requests[-1])
@@ -1399,21 +1412,21 @@ async def test_stream_ending_mid_view_tag_leaves_no_raw_text_in_message_or_histo
     # the rejected output quoted by its validation result, never as assistant text.
     replayed = [m for m in harness.llm.requests[-1] if m.get("role") != "system"]
     (result,) = [m for m in replayed if is_view_feedback(str(m.get("content")))]
-    assert "The <line_chart> tag never closed" in result["content"] and "label_key" not in result["content"]
+    assert "The <chart> tag never closed" in result["content"] and "label_key" not in result["content"]
     history = json.dumps([m for m in replayed if m is not result])
-    assert "<line_chart" not in history and 'label_key=\\"per' not in history
+    assert "<chart" not in history and 'label_key=\\"per' not in history
 
 
 async def test_view_tag_inside_a_fenced_code_block_is_literal_text(harness):
     conversation_id = await harness.new_conversation()
     example = (
         "Syntax example:\n```xml\n"
-        f'<line_chart ref="cr_0123456789ab" label_key="period" {SERIES_REVENUE} />\n'
+        f'<chart kind="line" ref="cr_0123456789ab" label_key="period" {SERIES_REVENUE} />\n'
         "<table>\n```\nDone."
     )
     await harness.turn(conversation_id, "Show the chart syntax.", lambda _m: (example, None))
     persisted = await agent_text(conversation_id)
-    assert '<line_chart ref="cr_0123456789ab"' in persisted and "<table>" in persisted
+    assert '<chart kind="line" ref="cr_0123456789ab"' in persisted and "<table>" in persisted
     assert not any(is_view_feedback(json.dumps(request)) for request in harness.llm.requests)
 
 
@@ -1425,13 +1438,13 @@ async def test_entity_quotes_inside_json_attributes_are_rejected_and_backslash_q
 
     def repair(messages):
         feedback.append(next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content")))))
-        return f'<bar_chart ref="{latest_cache_id(messages)}" label_key="period" {escaped} />', None
+        return f'<chart kind="bar" ref="{latest_cache_id(messages)}" label_key="period" {escaped} />', None
 
     await harness.turn(
         conversation_id,
         "Plot monthly sales.",
         fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {entity} />'),
+        emit(lambda cache_id: f'<chart kind="bar" ref="{cache_id}" label_key="period" {entity} />'),
         repair,
     )
     assert "series must be a complete JSON array" in feedback[0]
@@ -1443,7 +1456,7 @@ async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(har
     conversation_id = await harness.new_conversation()
     feedback: list[str] = []
     repaired = (
-        '<bar_chart title="Pipeline" rows=\'[{"label":"Open","value":12},{"label":"Won","value":8}]\' '
+        '<chart kind="bar" title="Pipeline" rows=\'[{"label":"Open","value":12},{"label":"Won","value":8}]\' '
         'series=\'[{"key":"value","label":"Deals"}]\' />'
     )
 
@@ -1454,7 +1467,7 @@ async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(har
     response = await harness.turn(
         conversation_id,
         "Chart the pipeline.",
-        lambda _m: ('Pipeline:\n<bar_chart title="Pipeline" label_key="stage" />', None),
+        lambda _m: ('Pipeline:\n<chart kind="bar" title="Pipeline" label_key="stage" />', None),
         repair,
     )
     assert "A visual needs rows or a conversation dataset ref" in feedback[0]
@@ -1770,19 +1783,23 @@ async def test_invented_attributes_and_rows_beside_ref_name_the_valid_attributes
         fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
         emit(
             lambda cache_id: (
-                f'<line_chart ref="{cache_id}" label_key="period" orientation="vertical" {SERIES_REVENUE} />'
+                f'<chart kind="line" ref="{cache_id}" label_key="period" orientation="vertical" {SERIES_REVENUE} />'
             )
         ),
         capture(
-            emit(lambda cache_id: f'<bar_chart ref="{cache_id}" rows=\'[]\' label_key="period" {SERIES_REVENUE} />')
+            emit(
+                lambda cache_id: (
+                    f'<chart kind="bar" ref="{cache_id}" rows=\'[]\' label_key="period" {SERIES_REVENUE} />'
+                )
+            )
         ),
-        capture(emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />')),
+        capture(emit(lambda cache_id: f'<chart kind="bar" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />')),
     )
-    assert "<line_chart> does not support orientation" in feedback[0]
+    assert '<chart kind="line"> does not support orientation' in feedback[0]
     assert "group_key, label_key, members, series" in feedback[0]
     assert "Use exactly one visual data source: rows or ref" in feedback[1]
     (saved,) = await saved_views(await agent_text(conversation_id))
-    assert saved.artifact_type == "bar_chart"
+    assert saved.artifact_type == "chart" and saved.content["kind"] == "bar"
 
 
 # ---------------------------------------------------------------------------
@@ -1846,10 +1863,11 @@ async def test_group_key_splits_long_rows_on_line_and_bar_for_ref_and_inline(har
         cache_id = latest_cache_id(messages)
         tags.extend(
             [
-                f'<line_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />',
-                f'<bar_chart ref="{cache_id}" label_key="period" group_key="region" stacked="true" {SERIES_REVENUE} />',
-                f'<line_chart rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
-                f'<bar_chart rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
+                f'<chart kind="line" ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />',
+                f'<chart kind="bar" ref="{cache_id}" label_key="period" group_key="region" '
+                f'stacked="true" {SERIES_REVENUE} />',
+                f'<chart kind="line" rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
+                f'<chart kind="bar" rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
             ]
         )
         return "\n".join(tags), None
@@ -1872,7 +1890,8 @@ async def test_repeated_labels_without_group_key_are_rejected_with_a_group_key_h
     def repair(messages):
         feedback.extend(_feedbacks(messages))
         return (
-            f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" group_key="region" {SERIES_REVENUE} />',
+            f'<chart kind="line" ref="{latest_cache_id(messages)}" label_key="period" '
+            f'group_key="region" {SERIES_REVENUE} />',
             None,
         )
 
@@ -1880,7 +1899,7 @@ async def test_repeated_labels_without_group_key_are_rejected_with_a_group_key_h
         conversation_id,
         "Plot monthly revenue by region.",
         fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31", group_by="region"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        emit(lambda cache_id: f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
         repair,
     )
     assert "repeated period value" in feedback[0] and "group_key" in feedback[0]
@@ -1896,17 +1915,24 @@ async def test_horizontal_is_a_bar_chart_option_only(harness):
     def repair(messages):
         nonlocal bar
         feedback.extend(_feedbacks(messages))
-        bar = f'<bar_chart ref="{latest_cache_id(messages)}" label_key="region" horizontal="true" {SERIES_REVENUE} />'
+        bar = (
+            f'<chart kind="bar" ref="{latest_cache_id(messages)}" label_key="region" '
+            f'horizontal="true" {SERIES_REVENUE} />'
+        )
         return bar, None
 
     await harness.turn(
         conversation_id,
         "Compare regions horizontally.",
         fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="region" horizontal="true" {SERIES_REVENUE} />'),
+        emit(
+            lambda cache_id: (
+                f'<chart kind="line" ref="{cache_id}" label_key="region" horizontal="true" {SERIES_REVENUE} />'
+            )
+        ),
         repair,
     )
-    assert "<line_chart> does not support horizontal" in feedback[0]
+    assert '<chart kind="line"> does not support horizontal' in feedback[0]
     await assert_saved_views(await agent_text(conversation_id), [bar])
 
 
@@ -1916,7 +1942,7 @@ async def test_profile_states_requested_and_covered_range_and_endpoint_lists_par
 
     def chart(messages):
         profiles.append(json.loads(tool_messages(messages)[-1])["summary"])
-        return f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" {SERIES_REVENUE} />', None
+        return f'<chart kind="line" ref="{latest_cache_id(messages)}" label_key="period" {SERIES_REVENUE} />', None
 
     await harness.turn(
         conversation_id,
@@ -1958,8 +1984,16 @@ async def test_bounded_view_repairs_end_with_a_persisted_public_explanation(harn
         conversation_id,
         "Bubble chart of region against revenue.",
         fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
-        emit(lambda cache_id: f'<bubble_chart ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'),
-        emit(lambda cache_id: f'<bubble_chart ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'),
+        emit(
+            lambda cache_id: (
+                f'<chart kind="bubble" ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'
+            )
+        ),
+        emit(
+            lambda cache_id: (
+                f'<chart kind="bubble" ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'
+            )
+        ),
         explain,
     )
     assert len(harness.llm.requests) == 4  # One fetch, two rejected attempts, then the public explanation.
@@ -1997,9 +2031,9 @@ async def test_same_unit_series_with_different_magnitudes_save_without_repair(ha
         source = f'ref="{latest_cache_id(messages)}"' if bound_by_ref else _rows_attribute(rows)
         tags.extend(
             [
-                f'<bar_chart {source} label_key="period" {series} stacked="true" '
+                f'<chart kind="bar" {source} label_key="period" {series} stacked="true" '
                 'value_format="currency" currency="USD" />',
-                f'<scatter_chart {source} label_key="month_index" {series} y_scale="log" />',
+                f'<chart kind="scatter" {source} label_key="month_index" {series} y_scale="log" />',
             ]
         )
         return "\n".join(tags), None
@@ -2026,7 +2060,7 @@ async def test_ref_line_chart_binds_a_long_hourly_series_and_the_endpoint_return
     tags: list[str] = []
 
     def chart(messages):
-        tags.append(f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" {SERIES_REVENUE} />')
+        tags.append(f'<chart kind="line" ref="{latest_cache_id(messages)}" label_key="period" {SERIES_REVENUE} />')
         return tags[-1], None
 
     await harness.turn(
@@ -2056,7 +2090,7 @@ async def test_ref_line_chart_with_group_key_binds_long_rows(harness):
 
     def chart(messages):
         cache_id = latest_cache_id(messages)
-        tags.append(f'<line_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />')
+        tags.append(f'<chart kind="line" ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />')
         return tags[-1], None
 
     await harness.turn(
@@ -2080,12 +2114,12 @@ async def test_inline_rows_over_the_chart_limit_are_rejected(harness):
 
     def repair(messages):
         feedback.extend(_feedbacks(messages))
-        return f"<line_chart rows='{small}' {value} />", None
+        return f"<chart kind='line' rows='{small}' {value} />", None
 
     await harness.turn(
         conversation_id,
         "Chart these points.",
-        lambda _m: (f"<line_chart rows='{rows}' {value} />", None),
+        lambda _m: (f"<chart kind='line' rows='{rows}' {value} />", None),
         repair,
     )
     assert "cannot contain more than 2000 rows" in feedback[0]
@@ -2110,9 +2144,9 @@ async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harn
         cache_id = latest_cache_id(messages)
         tags.extend(
             [
-                f'<line_chart ref="{cache_id}" label_key="period" value_format="currency" currency="USD" '
+                f'<chart kind="line" ref="{cache_id}" label_key="period" value_format="currency" currency="USD" '
                 f"{SERIES_REVENUE} />",
-                f'<bar_chart ref="{cache_id}" label_key="period" value_format="currency" currency="JPY" '
+                f'<chart kind="bar" ref="{cache_id}" label_key="period" value_format="currency" currency="JPY" '
                 f"{SERIES_REVENUE} />",
             ]
         )
@@ -2124,13 +2158,13 @@ async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harn
         fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
         emit(
             lambda cache_id: (
-                f'<line_chart ref="{cache_id}" label_key="period" value_format="currency" {SERIES_REVENUE} />'
+                f'<chart kind="line" ref="{cache_id}" label_key="period" value_format="currency" {SERIES_REVENUE} />'
             )
         ),
         capture(
             emit(
                 lambda cache_id: (
-                    f'<bar_chart ref="{cache_id}" label_key="period" value_format="currency" currency="XYZ" '
+                    f'<chart kind="bar" ref="{cache_id}" label_key="period" value_format="currency" currency="XYZ" '
                     f"{SERIES_REVENUE} />"
                 )
             )
@@ -2194,16 +2228,16 @@ async def test_waterfall_and_beeswarm_charts_save_snapshots_for_ref_and_inline(h
     def views(messages):
         tags.extend(
             [
-                f'<waterfall_chart ref="{totals[0]}" label_key="region" value_key="revenue" detail_key="period" '
+                f'<chart kind="waterfall" ref="{totals[0]}" label_key="region" value_key="revenue" detail_key="period" '
                 'baseline="-250.5" baseline_label="Carried over" baseline_note="FY2024" total_label="Year end" '
                 'total_note="FY2025" value_format="currency" currency="USD" title="Revenue build" />',
-                f'<beeswarm_chart ref="{latest_cache_id(messages)}" label_key="region" value_key="revenue" '
+                f'<chart kind="beeswarm" ref="{latest_cache_id(messages)}" label_key="region" value_key="revenue" '
                 'detail_key="order_id" x_label="Order value" value_format="currency" currency="USD" '
                 'title="Order values" />',
-                f"<waterfall_chart {_rows_attribute(steps)} "
+                f"<chart kind='waterfall' {_rows_attribute(steps)} "
                 'label_key="step" value_key="change" detail_key="detail" baseline="1200" '
                 'baseline_label="Opening balance" total_label="Closing balance" />',
-                f"<beeswarm_chart {_rows_attribute(points)} "
+                f"<chart kind='beeswarm' {_rows_attribute(points)} "
                 'label_key="team" value_key="days" color_key="share" color_low_label="Low" color_high_label="High" '
                 'color_label="Discount share" detail_key="note" />',
             ]
@@ -2238,7 +2272,7 @@ _WATERFALL_ATTRIBUTES: dict[str, str | None] = {
 
 def _waterfall(rows: list[dict[str, Any]] | None = None, **attributes: str | None) -> str:
     return _view_tag(
-        "waterfall_chart", _WATERFALL_STEPS if rows is None else rows, {**_WATERFALL_ATTRIBUTES, **attributes}
+        'chart kind="waterfall"', _WATERFALL_STEPS if rows is None else rows, {**_WATERFALL_ATTRIBUTES, **attributes}
     )
 
 
@@ -2278,7 +2312,7 @@ async def test_every_waterfall_rule_is_fed_back_and_the_boundary_chart_is_saved(
         (_waterfall(baseline_label=None), "WaterfallChart requires attributes: baseline_label"),
         (_waterfall(total_label=None), "WaterfallChart requires attributes: total_label"),
         (_waterfall(value_key=None), "WaterfallChart requires attributes: value_key"),
-        (_waterfall(label_key=None), "<waterfall_chart> needs label_key naming the dataset column"),
+        (_waterfall(label_key=None), '<chart kind="waterfall"> needs label_key naming the dataset column'),
         (_waterfall(baseline_label=""), "WaterfallChart.baseline_label must be 1 to 40 characters"),
         (_waterfall(baseline_label="b" * 41), "WaterfallChart.baseline_label must be 1 to 40 characters"),
         (_waterfall(total_label=""), "WaterfallChart.total_label must be 1 to 40 characters"),
@@ -2295,7 +2329,7 @@ async def test_every_waterfall_rule_is_fed_back_and_the_boundary_chart_is_saved(
         (_waterfall(value_format="currency"), 'WaterfallChart value_format="currency" requires currency'),
         (_waterfall(value_format="compact"), "WaterfallChart.value_format must be number, percent, or currency"),
         *[
-            (_waterfall(**{attribute: "[]"}), f"<waterfall_chart> does not support {attribute}")
+            (_waterfall(**{attribute: "[]"}), f'<chart kind="waterfall"> does not support {attribute}')
             for attribute in ("series", "group_key", "bands", "members", "annotations")
         ],
     ]
@@ -2321,7 +2355,7 @@ _BEESWARM_ATTRIBUTES: dict[str, str | None] = {
 
 def _beeswarm(rows: list[dict[str, Any]] | None = None, **attributes: str | None) -> str:
     return _view_tag(
-        "beeswarm_chart", _BEESWARM_POINTS if rows is None else rows, {**_BEESWARM_ATTRIBUTES, **attributes}
+        'chart kind="beeswarm"', _BEESWARM_POINTS if rows is None else rows, {**_BEESWARM_ATTRIBUTES, **attributes}
     )
 
 
@@ -2348,7 +2382,7 @@ async def test_every_beeswarm_rule_is_fed_back_and_the_boundary_chart_is_saved(h
             "BeeswarmChart row note must be a string of at most 80 characters or null",
         ),
         (_beeswarm(value_key=None), "BeeswarmChart requires attributes: value_key"),
-        (_beeswarm(label_key=None), "<beeswarm_chart> needs label_key naming the dataset column"),
+        (_beeswarm(label_key=None), '<chart kind="beeswarm"> needs label_key naming the dataset column'),
         (
             _beeswarm(color_low_label=None),
             "BeeswarmChart.color_key requires color_low_label, the names of the two ends of the color scale",
@@ -2378,7 +2412,7 @@ async def test_every_beeswarm_rule_is_fed_back_and_the_boundary_chart_is_saved(h
         (_beeswarm(color_key="tint"), "Unknown field 'tint'"),
         (_beeswarm(value_format="currency", currency="US"), "'US' is not an ISO 4217 currency code"),
         *[
-            (_beeswarm(**{attribute: "[]"}), f"<beeswarm_chart> does not support {attribute}")
+            (_beeswarm(**{attribute: "[]"}), f'<chart kind="beeswarm"> does not support {attribute}')
             for attribute in ("series", "group_key", "bands", "members", "annotations")
         ],
     ]
@@ -2403,14 +2437,14 @@ async def test_waterfall_and_beeswarm_row_ceilings_hold_for_ref_bound_datasets(h
 
     for view, attributes, over_limit, within_limit, expected in (
         (
-            "waterfall_chart",
+            'chart kind="waterfall"',
             waterfall,
             fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31", group_by="region"),
             refetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31", group_by="region"),
             "WaterfallChart.rows cannot contain more than 30 rows",
         ),
         (
-            "beeswarm_chart",
+            'chart kind="beeswarm"',
             beeswarm,
             fetch("get_sales_orders", start="2025-01-01", end="2025-12-31"),
             refetch("get_sales_orders", start="2025-01-01", end="2025-01-31"),
@@ -2434,8 +2468,8 @@ async def test_inline_beeswarm_accepts_6000_points_and_rejects_one_more(harness)
     attributes = {"label_key": "g", "value_key": "v"}
     feedback = await _fed_back_then_repaired(
         harness,
-        _view_tag("beeswarm_chart", points, attributes),
-        _view_tag("beeswarm_chart", points[:6000], attributes),
+        _view_tag('chart kind="beeswarm"', points, attributes),
+        _view_tag('chart kind="beeswarm"', points[:6000], attributes),
     )
     assert "BeeswarmChart.rows cannot contain more than 6000 rows" in feedback
 
@@ -2462,7 +2496,7 @@ async def test_weekly_forecast_end_to_end_with_bands_and_a_note(harness):
         summary = json.loads(tool_messages(messages)[-1])["summary"]
         notes.append(summary["note"])
         # The summary hands the agent a ready-to-use view tag bound to its own cache id; shown as-is.
-        assert summary["view_tag"].startswith(f'<line_chart ref="{latest_cache_id(messages)}"')
+        assert summary["view_tag"].startswith(f'<chart kind="line" ref="{latest_cache_id(messages)}"')
         assert summary["report_chart"]["ref"] == latest_cache_id(messages)
         tags.append(summary["view_tag"])
         return f"Forecast: {notes[-1]}\n{tags[-1]}", None
@@ -2543,7 +2577,7 @@ async def test_band_validation_failures_are_fed_back(harness, rows, bands, expec
         [{"key": "a", "label": "Actual", "role": "actual"}, {"key": "f", "label": "Forecast", "role": "forecast"}]
     )
     tag = (
-        f"<line_chart rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\" "
+        f"<chart kind='line' rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\" "
         f"series='{series}' bands='{json.dumps(bands, separators=(',', ':'))}' />"
     )
 
@@ -2576,7 +2610,7 @@ FORECAST_MEMBER_BANDS = html.escape(
 def member_chart(
     members: list[Any],
     *,
-    view: str = "line_chart",
+    view: str = 'chart kind="line"',
     rows: list[dict[str, Any]] = MEMBER_ROWS,
     series: list[dict[str, Any]] = MEMBER_SERIES,
     extra: str = "",
@@ -2606,8 +2640,8 @@ async def test_inline_line_chart_saves_its_members(harness):
     ("tag", "expected"),
     [
         (
-            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "Rows"}], view="bar_chart"),
-            "<bar_chart> does not support members",
+            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "Rows"}], view='chart kind="bar"'),
+            '<chart kind="bar"> does not support members',
         ),
         (
             member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "{{/label}}"}]),
@@ -2814,7 +2848,7 @@ async def test_forecast_columns_drawn_without_bands_are_fed_back_and_long_horizo
         fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
         too_long,
         valid,
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="date" {plain} />'),
+        emit(lambda cache_id: f'<chart kind="line" ref="{cache_id}" label_key="date" {plain} />'),
         hint,
     )
     assert "horizon 30 exceeds the limit of 24 months" in errors[0]
@@ -2836,7 +2870,7 @@ async def test_grouped_forecast_draws_bands_per_group_with_its_declared_currency
     def plain(messages):
         cache_id = latest_cache_id(messages)
         series = 'series=\'[{"key":"forecast","label":"Forecast"}]\''
-        return f'<line_chart ref="{cache_id}" label_key="date" group_key="group" {series} />', None
+        return f'<chart kind="line" ref="{cache_id}" label_key="date" group_key="group" {series} />', None
 
     def hinted(messages):
         feedback.extend(_feedbacks(messages))
@@ -2882,7 +2916,7 @@ async def test_ordinary_group_key_charts_keep_the_one_series_rule(harness):
     await harness.turn(
         conversation_id,
         "Plot won and lost deals by team.",
-        lambda _m: (f"<line_chart rows='{rows}' label_key=\"m\" group_key=\"team\" series='{both}' />", None),
+        lambda _m: (f"<chart kind='line' rows='{rows}' label_key=\"m\" group_key=\"team\" series='{both}' />", None),
         explain,
     )
     assert "group_key requires exactly one value series" in feedback[0]
@@ -2952,9 +2986,9 @@ async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(harn
         cache_id = latest_cache_id(messages)
         tags.extend(
             [
-                f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
-                f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
-                f"<bar_chart rows='{rows}' {deals} {categories} />",
+                f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
+                f'<chart kind="bar" ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
+                f"<chart kind='bar' rows='{rows}' {deals} {categories} />",
             ]
         )
         return "\n".join(tags), None
@@ -3011,7 +3045,7 @@ async def test_invalid_annotations_are_fed_back(harness, entries, expected):
         fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
         emit(
             lambda cache_id: (
-                f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {_annotations(entries)} />'
+                f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} {_annotations(entries)} />'
             )
         ),
         explain,
@@ -3034,7 +3068,7 @@ async def test_local_annotation_on_an_offset_time_axis_is_fed_back(harness):
     await harness.turn(
         conversation_id,
         "Chart daily revenue with the deploy marked.",
-        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"at\" {SERIES_REVENUE} {marker} />", None),
+        lambda _messages: (f"<chart kind='line' rows='{rows}' label_key=\"at\" {SERIES_REVENUE} {marker} />", None),
         explain,
     )
     assert "Chart annotation at '2025-06-03T00:00:00' needs a UTC offset like the at labels" in feedback[0]
@@ -3078,7 +3112,7 @@ async def test_malformed_categorical_annotations_and_rows_are_fed_back(harness, 
         conversation_id,
         "Chart deals by region with markers.",
         lambda _m: (
-            f"<bar_chart rows='{json.dumps(rows, separators=(',', ':'))}' {deals} {_annotations(entries)} />",
+            f"<chart kind='bar' rows='{json.dumps(rows, separators=(',', ':'))}' {deals} {_annotations(entries)} />",
             None,
         ),
         explain,
@@ -3090,7 +3124,7 @@ async def test_annotations_on_an_axis_at_the_start_of_the_calendar_render(harnes
     conversation_id = await harness.new_conversation()
     rows = json.dumps([{"day": f"0001-01-0{day}", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":"))
     marker = _annotations([{"type": "range", "from": "0001-01-01", "to": "0001-01-05", "label": "Launch week"}])
-    tag = f"<line_chart rows='{rows}' label_key=\"day\" {SERIES_REVENUE} {marker} />"
+    tag = f"<chart kind='line' rows='{rows}' label_key=\"day\" {SERIES_REVENUE} {marker} />"
     await harness.turn(conversation_id, "Chart revenue with launch week marked.", lambda _m: (tag, None))
     await assert_saved_views(await agent_text(conversation_id), [tag])
     assert not any(_feedbacks(request) for request in harness.llm.requests)
@@ -3115,7 +3149,7 @@ async def test_group_by_region_is_long_format_at_every_grain_and_charts_with_gro
     harness, grain, start, end, periods
 ):
     conversation_id = await harness.new_conversation()
-    chart = "bar_chart" if grain == "total" else "line_chart"
+    chart = 'chart kind="bar"' if grain == "total" else 'chart kind="line"'
     await harness.turn(
         conversation_id,
         f"Revenue by region per {grain}.",
@@ -3152,7 +3186,7 @@ async def test_profile_series_entries_paste_unchanged_into_series_for_hostile_co
             "orders": '{"key": "orders", "label": "Orders"}',
         }
         series = "[" + ",".join(series_entry(name) for name in names) + "]"
-        return f"<bar_chart rows='{rows_attr}' series='{series}' stacked=\"true\" />", None
+        return f"<chart kind='bar' rows='{rows_attr}' series='{series}' stacked=\"true\" />", None
 
     await harness.turn(
         conversation_id,
@@ -3921,7 +3955,7 @@ async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(harn
         conversation_id,
         "Plot monthly revenue for 2025.",
         fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        emit(lambda cache_id: f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
         explain,
     )
     assert "LineChart row label must be a nonempty string" in feedback[0]
@@ -3944,7 +3978,7 @@ async def test_inline_rows_with_an_integer_beyond_float_range_are_fed_back_for_r
     await harness.turn(
         conversation_id,
         "Chart this revenue and orders.",
-        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"month\" {both} />", None),
+        lambda _messages: (f"<chart kind='line' rows='{rows}' label_key=\"month\" {both} />", None),
         explain,
     )
     assert "LineChart series revenue must be a finite number" in feedback[0]
@@ -4069,7 +4103,7 @@ async def test_unhashable_series_roles_and_band_groups_are_fed_back(harness):
 
     def tag(series_items: list[dict[str, Any]], extra: str = "") -> str:
         return (
-            f"<line_chart rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\"{extra} "
+            f"<chart kind='line' rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\"{extra} "
             f"series='{json.dumps(series_items, separators=(',', ':'))}' bands='{bands}' />"
         )
 
@@ -4100,7 +4134,7 @@ async def test_forecast_view_with_a_non_string_series_key_is_fed_back(harness):
         "Forecast monthly revenue.",
         fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
         forecast_of(date_key="period", value_key="revenue", horizon=6),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="date" {malformed} />'),
+        emit(lambda cache_id: f'<chart kind="line" ref="{cache_id}" label_key="date" {malformed} />'),
         hinted,
     )
     assert "This dataset is a forecast" in feedback[0]
@@ -4169,7 +4203,7 @@ async def test_target_on_a_constant_series_follows_the_stated_flat_data_rule(har
 
     def tag(target: int) -> str:
         marker = _annotations([{"type": "target", "value": target, "label": "Goal"}])
-        return f"<line_chart rows='{rows}' {SERIES_REVENUE} {marker} />"
+        return f"<chart kind='line' rows='{rows}' {SERIES_REVENUE} {marker} />"
 
     def repair(messages):
         feedback.extend(_feedbacks(messages))
@@ -4316,8 +4350,13 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
             await resolve_datasets(conversation_id, cache_ids)
         with pytest.raises(AuthoredArtifactValidationError, match="not ready"):
             await AuthoredArtifactContent(conversation_id).prepare(
-                "line_chart",
-                {"ref": cache_ids[0], "label_key": "name", "series": [{"key": "value", "label": "Value"}]},
+                "chart",
+                {
+                    "kind": "line",
+                    "ref": cache_ids[0],
+                    "label_key": "name",
+                    "series": [{"key": "value", "label": "Value"}],
+                },
             )
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
     async with db.async_session_factory() as session:
@@ -4644,11 +4683,11 @@ def agent_calls(harness) -> list[dict[str, Any]]:
 
 
 def bad_chart(cache_id: str) -> str:
-    return f'Profit by month:\n<bar_chart ref="{cache_id}" label_key="period" {PROFIT} />'
+    return f'Profit by month:\n<chart kind="bar" ref="{cache_id}" label_key="period" {PROFIT} />'
 
 
 def good_chart(cache_id: str) -> str:
-    return f'Revenue by month:\n<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+    return f'Revenue by month:\n<chart kind="bar" ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
 
 
 async def test_invalid_inline_chart_returns_its_violation_as_a_message_and_the_corrected_chart_is_shown(harness):
@@ -4667,8 +4706,8 @@ async def test_invalid_inline_chart_returns_its_violation_as_a_message_and_the_c
     assert violation(result).startswith(
         "Artifact content is invalid. Fields to correct:\nUnknown field 'profit'; dataset columns"
     )
-    assert "A <bar_chart> you wrote failed server validation" in result["content"]
-    assert get_artifact_default("bar_chart").body not in result["content"]
+    assert "A <chart> you wrote failed server validation" in result["content"]
+    assert get_artifact_default("chart").body not in result["content"]
     # The rejected tag alone is quoted, exactly as written, between the delimiter lines the
     # server's own correction block names.
     rejected_tag = bad_chart(latest_cache_id(correction_request)).split("\n")[1]

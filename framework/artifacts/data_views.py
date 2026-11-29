@@ -47,6 +47,11 @@ _CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
 _NULL_GAP_CHARTS = frozenset({"line_chart", "bar_chart", "scatter_chart", "bubble_chart"})
 
 
+def _view_tag(view: str) -> str:
+    """The tag that authors a view, as validation messages name it: ``<chart kind="line">`` or ``<table>``."""
+    return f'<chart kind="{view.removesuffix("_chart")}">' if view in _CHARTS else f"<{view}>"
+
+
 def validate_inline_view(view: str, attribute_text: str) -> None:
     """Validate a view tag that carries its own JSON ``rows`` with the same contracts as a ref-bound view.
 
@@ -112,7 +117,7 @@ def parse_view_attributes(view: str, attribute_text: str) -> tuple[str | None, d
     if "rows" in attributes or "data" in attributes:
         raise ValueError(
             "Remove rows/data: a tag with ref takes every row from the dataset. Use exactly one data source. "
-            f"Valid attributes for <{view}> are ref, title, {', '.join(sorted(_view_attribute_names(view)))}."
+            f"Valid attributes for {_view_tag(view)} are ref, title, {', '.join(sorted(_view_attribute_names(view)))}."
         )
     return _typed_spec(attributes)
 
@@ -241,14 +246,16 @@ def validate_view_spec(
     unknown = sorted(spec.keys() - valid)
     if unknown:
         raise ValueError(
-            f"<{view}> does not support {', '.join(unknown)}. Its valid attributes are ref, title, "
+            f"{_view_tag(view)} does not support {', '.join(unknown)}. Its valid attributes are ref, title, "
             f"{', '.join(sorted(valid))}."
         )
     attributes = {key: _attribute(key, value) for key, value in spec.items()}
     names = dataset.column_names
     families = {column.name: column.type_family for column in dataset.columns}
     if view in _CHARTS and "label_key" not in spec and "label" not in families:
-        raise ValueError(f"<{view}> needs label_key naming the dataset column for its axis or slices; columns: {names}")
+        raise ValueError(
+            f"{_view_tag(view)} needs label_key naming the dataset column for its axis or slices; columns: {names}"
+        )
     for reference in _field_references(spec):
         if reference not in families:
             raise ValueError(f"Unknown field {reference!r}; dataset columns are {names}")
