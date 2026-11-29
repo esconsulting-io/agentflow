@@ -2,7 +2,8 @@
 
 AgentFlow supports OAuth 2.1 (authorization code + PKCE) for MCP servers. This guide is the contract
 for any client embedding the flow, whether a web UI, an SDK, or direct REST consumers. The backend owns discovery, PKCE, the token exchange on its own callback,
-storage, and refresh; the client opens the authorization URL and polls the flow status.
+storage, and refresh; the client opens the authorization URL, completes the flow from its own completion page as
+the signed-in user, and polls the flow status.
 
 ## Credential ownership
 
@@ -17,26 +18,44 @@ fallback between scopes.
 ```
 client                          agentflow                             third-party auth server
   |  POST .../oauth-flows         |                                         |
-  |------------------------------>|  discovery + DCR + PKCE + signed state  |
+  |  {completion_url}             |  discovery + DCR + PKCE + signed state  |
+  |------------------------------>|                                         |
   |  {authorization_url, flow_id} |                                         |
   |<------------------------------|                                         |
   |  open authorization_url (popup) -------------------------------------->|
   |                               |                       user consents     |
   |                               |  GET /mcp/oauth/callback <--------------|
-  |                               |  token exchange + tool projection       |
+  |  completion page <------------|  hands code + flow id to the app        |
+  |  POST .../oauth-flows/{flow_id}/complete {code}  (signed-in user)       |
+  |------------------------------>|  initiator check, token exchange,       |
+  |                               |  tool projection                        |
   |  GET .../oauth-flows/{flow_id} (poll)                                   |
   |------------------------------>|                                         |
   |  {status: completed}          |                                         |
   |<------------------------------|                                         |
 ```
 
-1. `POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows` (no body) as the connecting user. Returns
+1. `POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows` as the connecting user with
+   `{"completion_url": "https://app.example.com/mcp/oauth/complete"}`. The completion URL is an app page; its
+   origin must be in `MCP_OAUTH_COMPLETION_ORIGINS` (`422 mcp_oauth_completion_url_invalid` otherwise; `503
+   mcp_oauth_not_configured` when the setting is empty). Returns
    `201 {"authorization_url", "flow_id", "expires_at"}`; the flow lives 10 minutes. The server must be
    available (`409 mcp_server_unavailable` otherwise) and use OAuth (`409 mcp_server_not_oauth`).
 2. Open `authorization_url`. The provider redirects to AgentFlow's fixed callback
-   (`MCP_OAUTH_PUBLIC_CALLBACK_URL`, served at `GET /api/v1/mcp/oauth/callback`), which
-   exchanges the code server-side; the browser never handles it.
-3. Poll `GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}` until `status` is `completed`
+   (`MCP_OAUTH_PUBLIC_CALLBACK_URL`, served at `GET /api/v1/mcp/oauth/callback`). The callback is
+   unauthenticated and never accepts a grant. It hands `mcp_server_id`, `flow_id` and `code` to the app:
+   - when the callback window has an opener, it posts
+     `{"type": "agentflow.mcp_oauth.callback", "mcp_server_id", "flow_id", "code"}` to the opener, restricted to
+     the completion URL's origin, then closes;
+   - otherwise it navigates to `completion_url#mcp_server_id=…&flow_id=…&code=…`. The fragment is never sent to
+     servers or in referrers.
+3. The app, signed in, calls `POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete` with
+   `{"code"}`. AgentFlow accepts the grant only when the caller is the user who started the flow
+   (`403 permission_denied` otherwise, leaving the flow pending), consumes the state once
+   (`409 mcp_oauth_flow_not_pending` for a completed or failed flow), exchanges the code and returns
+   `{"status": "completed"}`. A failed exchange returns `422 mcp_oauth_failed` and fails the flow. A callback
+   opened by anyone other than the initiating user therefore cannot store a grant.
+4. Poll `GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}` until `status` is `completed`
    or `failed`. Only the initiating user can read the flow.
 
 Users can inspect their own grant via `GET /api/v1/mcp-servers/{mcp_server_id}/credentials/self`
@@ -61,11 +80,15 @@ Re-authorizing is running the flow again — it replaces the user's grant in pla
 
 ## Deployment configuration
 
-- `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` — comma-separated origins permitted as `redirect_uri`.
+- `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` — comma-separated origins permitted as the provider `redirect_uri`
+  (AgentFlow's own callback origin).
   Exact origins are supported, along with HTTPS single-label wildcards such as
   `https://*.preview.example.com`; that pattern matches `https://tenant.preview.example.com` but
   not the apex domain, nested subdomains, or origins with explicit ports. HTTPS is required except
   for exact `localhost`/`127.0.0.1`/`::1` origins. Empty = flow disabled (starting a flow returns 503).
+- `MCP_OAUTH_COMPLETION_ORIGINS` — comma-separated app origins whose completion pages may receive the
+  provider code from the callback, with the same exact/wildcard rules. Keep it to trusted app origins: a
+  page on a listed origin receives codes for flows started there. Empty = flow disabled (503).
 - CORS: client origins outside the default regex need `CORS_ALLOWED_ORIGINS` (exact CSV) or
   `CORS_ALLOWED_ORIGIN_REGEX` (full replacement). Apps that proxy AgentFlow through their own
   backend/worker (the `agentflow-chat` pattern) don't need CORS changes.

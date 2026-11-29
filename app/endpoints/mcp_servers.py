@@ -9,8 +9,10 @@ tools, so servers have no agent assignment routes. Errors are ``ApiError`` bodie
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import secrets
 from typing import Annotated, Literal, cast
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response, status
@@ -62,6 +64,7 @@ from framework.mcp.oauth_flow import (
     get_oauth_flow_status,
     mark_oauth_flow_completed,
     mark_oauth_flow_failed,
+    peek_oauth_completion_url,
     peek_oauth_state,
     start_authorization,
     tenant_from_direct_callback_state,
@@ -80,6 +83,8 @@ from framework.security.redaction import redact_text
 router = APIRouter(tags=["mcp-servers"])
 oauth_callback_router = APIRouter(tags=["mcp-oauth"])
 logger = get_logger()
+
+MCP_OAUTH_HANDOFF_MESSAGE_TYPE = "agentflow.mcp_oauth.callback"
 
 _MCP_ADMIN_MESSAGE = "Tenant admin permission required for MCP server changes."
 _MCP_ADMIN_MACHINE_SCOPES = ("tools:admin", "tools:*")
@@ -263,6 +268,23 @@ class McpOauthFlow(BaseModel):
 
 class McpOauthFlowStatus(BaseModel):
     status: Literal["pending", "completed", "failed"]
+
+
+class McpOauthFlowStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    completion_url: str = Field(
+        description=(
+            "App page that receives the authorization code from AgentFlow's callback and completes the flow as the "
+            "signed-in user. Its origin must be listed in MCP_OAUTH_COMPLETION_ORIGINS."
+        )
+    )
+
+
+class McpOauthFlowCompletion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, description="Authorization code the provider returned to the callback.")
 
 
 class McpDiscoveredTool(BaseModel):
@@ -1159,6 +1181,27 @@ def _oauth_redirect_uri() -> str:
     return redirect_uri
 
 
+def _oauth_completion_url(completion_url: str) -> str:
+    if not settings.MCP_OAUTH_COMPLETION_ORIGINS.strip():
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "mcp_oauth_not_configured",
+            "MCP OAuth completion origins are not configured; set MCP_OAUTH_COMPLETION_ORIGINS",
+        )
+    try:
+        validated = validate_redirect_uri(
+            completion_url,
+            allowed_origins_raw=settings.MCP_OAUTH_COMPLETION_ORIGINS,
+        )
+        if not local_development_features_enabled():
+            validated = validate_https_url(validated, field_name="completion_url")
+    except (McpOauthFlowError, ValueError) as exc:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_oauth_completion_url_invalid", redact_text(str(exc))
+        ) from exc
+    return validated
+
+
 @router.post(
     "/mcp-servers/{mcp_server_id}/oauth-flows",
     response_model=McpOauthFlow,
@@ -1166,8 +1209,14 @@ def _oauth_redirect_uri() -> str:
     summary="Start the caller's OAuth connection to the server",
     responses=api_error_responses(403, 404, 409, 422, 503),
 )
-async def start_mcp_oauth_flow(mcp_server_id: McpServerIdPath, current_user: CurrentUser) -> McpOauthFlow:
-    """Start a user-owned OAuth flow that completes on AgentFlow's own callback (``/mcp/oauth/callback``)."""
+async def start_mcp_oauth_flow(
+    mcp_server_id: McpServerIdPath, body: McpOauthFlowStart, current_user: CurrentUser
+) -> McpOauthFlow:
+    """Start a user-owned OAuth flow.
+
+    The provider redirects to AgentFlow's callback (``/mcp/oauth/callback``), which hands the code to
+    ``completion_url``; the app then completes the flow as the signed-in user.
+    """
     _require_user_principal(current_user, "User MCP OAuth flows require a user principal.")
     server = await _load_server(mcp_server_id)
     if not runtime_resource_is_enabled(
@@ -1189,12 +1238,14 @@ async def start_mcp_oauth_flow(mcp_server_id: McpServerIdPath, current_user: Cur
             {"mcp_server_id": server.id},
         )
     redirect_uri = _oauth_redirect_uri()
+    completion_url = _oauth_completion_url(body.completion_url)
     try:
         result = await start_authorization(
             server=server,
             credential_scope="user",
             user_id=current_user.user_id,
             redirect_uri=redirect_uri,
+            completion_url=completion_url,
             direct_callback_tenant=current_user.tenant_name,
         )
     except (McpOauthFlowError, McpServiceError) as exc:
@@ -1223,28 +1274,67 @@ async def get_mcp_oauth_flow(
     return McpOauthFlowStatus(status=binding.flow_status)
 
 
-def _oauth_callback_page(*, successful: bool) -> HTMLResponse:
-    title = "Connection complete" if successful else "Connection failed"
-    message = "This window will close automatically." if successful else "Return to chat and try connecting again."
-    script_nonce = secrets.token_urlsafe(16)
-    close_script = f"<script nonce='{script_nonce}'>window.close()</script>" if successful else ""
-    body = (
+def _oauth_page_headers(*, script_nonce: str | None) -> dict[str, str]:
+    content_security_policy = "default-src 'none'; frame-ancestors 'none'"
+    if script_nonce is not None:
+        content_security_policy += f"; script-src 'nonce-{script_nonce}'"
+    return {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": content_security_policy,
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+
+def _oauth_page_body(*, title: str, message: str, script: str = "") -> str:
+    return (
         "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' "
         "content='width=device-width,initial-scale=1'><title>" + title + "</title></head>"
-        "<body><main><h1>" + title + "</h1><p>" + message + "</p></main>" + close_script + "</body></html>"
+        "<body><main><h1>" + title + "</h1><p>" + message + "</p></main>" + script + "</body></html>"
     )
-    content_security_policy = "default-src 'none'; frame-ancestors 'none'"
-    if successful:
-        content_security_policy += f"; script-src 'nonce-{script_nonce}'"
+
+
+def _oauth_callback_failure_page() -> HTMLResponse:
     return HTMLResponse(
-        body,
-        status_code=200 if successful else 400,
-        headers={
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": content_security_policy,
-            "Referrer-Policy": "no-referrer",
-            "X-Content-Type-Options": "nosniff",
-        },
+        _oauth_page_body(title="Connection failed", message="Return to the app and try connecting again."),
+        status_code=400,
+        headers=_oauth_page_headers(script_nonce=None),
+    )
+
+
+def _oauth_handoff_page(*, completion_url: str, mcp_server_id: str, flow_id: str, code: str) -> HTMLResponse:
+    """Hand ``code`` and the flow id to the app, which completes the flow as the authenticated initiating user.
+
+    An opener receives a message restricted to the completion URL's origin; otherwise the page navigates to the
+    completion URL with the values in its fragment, which browsers never send to servers or in referrers.
+    """
+    handoff = {
+        "type": MCP_OAUTH_HANDOFF_MESSAGE_TYPE,
+        "mcp_server_id": mcp_server_id,
+        "flow_id": flow_id,
+        "code": code,
+    }
+    parsed_completion_url = urlsplit(completion_url)
+    target_origin = f"{parsed_completion_url.scheme}://{parsed_completion_url.netloc}"
+    redirect = completion_url + "#" + urlencode({k: v for k, v in handoff.items() if k != "type"})
+    data = (
+        json.dumps({"message": handoff, "origin": target_origin, "redirect": redirect})
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+    script_nonce = secrets.token_urlsafe(16)
+    script = (
+        f"<script nonce='{script_nonce}'>const d={data};"
+        "if(window.opener&&!window.opener.closed){window.opener.postMessage(d.message,d.origin);window.close();}"
+        "else{window.location.replace(d.redirect);}</script>"
+    )
+    return HTMLResponse(
+        _oauth_page_body(
+            title="Finishing connection", message="Returning to the app to finish connecting.", script=script
+        ),
+        status_code=200,
+        headers=_oauth_page_headers(script_nonce=script_nonce),
     )
 
 
@@ -1261,80 +1351,122 @@ async def complete_direct_mcp_oauth_callback(
 ) -> HTMLResponse:
     """The OAuth provider redirect target for MCP server connections.
 
-    Its URL is registered with OAuth providers and configured as ``MCP_OAUTH_PUBLIC_CALLBACK_URL``. The signed
-    one-time state is the sole callback authority.
+    Its URL is registered with OAuth providers and configured as ``MCP_OAUTH_PUBLIC_CALLBACK_URL``. The callback is
+    unauthenticated, so it never accepts a grant: it hands ``code`` and the flow id to the app's completion URL, and
+    ``POST /mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete`` accepts the grant only for the authenticated
+    user who started the flow.
     """
     tenant = tenant_from_direct_callback_state(state)
     if tenant is None:
-        return _oauth_callback_page(successful=False)
+        return _oauth_callback_failure_page()
     async with tenant_context(tenant):
         binding = await peek_oauth_state(state=state)
         if binding is None or binding.credential_scope != "user" or binding.user_id is None:
-            return _oauth_callback_page(successful=False)
+            return _oauth_callback_failure_page()
         if error is not None or not code:
             await mark_oauth_flow_failed(
                 state=state,
                 reason="provider_denied" if error else "invalid_callback",
                 only_unconsumed=True,
             )
-            return _oauth_callback_page(successful=False)
-        server = await McpService.get_server(binding.server_id)
-        if server is None or server.auth_type != "oauth":
+            return _oauth_callback_failure_page()
+        completion_url = await peek_oauth_completion_url(state=state)
+        if completion_url is None:
             await mark_oauth_flow_failed(state=state, reason="invalid_callback", only_unconsumed=True)
-            return _oauth_callback_page(successful=False)
-        completed_credential: McpCredentialRecord | None = None
-        try:
-            result = await exchange_authorization_pending_completion(
-                server=server,
-                credential_scope="user",
-                user_id=binding.user_id,
-                code=code,
-                state=state,
-                redirect_uri=binding.redirect_uri,
-                background_safe=False,
-            )
-            completed_credential = result.credential
-            headers = headers_for_credential(
-                result.credential,
-                credential_scope="user",
-                supports_async=False,
-                tenant_id=tenant,
-                tenant_context_header=server.tenant_context_header,
-                allow_pending_projection=True,
-            )
-            _, discovery = await _complete_user_oauth_projection(
-                state=state,
-                server=server,
-                credential=result.credential,
-                user_id=binding.user_id,
-                headers=headers,
-            )
-        except Exception:
-            logger.exception("MCP OAuth callback exchange failed")
-            if completed_credential is not None:
-                await _disable_failed_user_oauth_grant(
-                    server=server,
-                    credential=completed_credential,
-                )
-            try:
-                await mark_oauth_flow_failed(
-                    state=state,
-                    reason="exchange_failed",
-                    only_unconsumed=completed_credential is None,
-                )
-            except Exception:
-                logger.exception("Failed to persist terminal MCP OAuth flow failure")
-            return _oauth_callback_page(successful=False)
-        await _import_user_mcp_tools_best_effort(
-            server=server,
-            discovery=discovery,
-            user_id=binding.user_id,
+            return _oauth_callback_failure_page()
+    return _oauth_handoff_page(
+        completion_url=completion_url,
+        mcp_server_id=binding.server_id,
+        flow_id=state,
+        code=code,
+    )
+
+
+@router.post(
+    "/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete",
+    response_model=McpOauthFlowStatus,
+    summary="Complete the caller's OAuth connection with the provider's authorization code",
+    responses=api_error_responses(403, 404, 409, 422),
+)
+async def complete_mcp_oauth_flow(
+    mcp_server_id: McpServerIdPath,
+    flow_id: Annotated[str, Path(description="The flow id returned when the flow started")],
+    body: McpOauthFlowCompletion,
+    current_user: CurrentUser,
+) -> McpOauthFlowStatus:
+    """Accept the grant only when the authenticated caller is the user who started the flow."""
+    _require_user_principal(current_user, "MCP OAuth completion requires a user principal.")
+    server = await _load_server(mcp_server_id)
+    binding = await get_oauth_flow_status(state=flow_id)
+    if binding is None or binding.server_id != str(mcp_server_id):
+        raise ApiError(status.HTTP_404_NOT_FOUND, "mcp_oauth_flow_not_found", "MCP OAuth flow not found or expired.")
+    if binding.user_id != current_user.user_id or binding.credential_scope != "user":
+        raise _permission_denied("Only the initiating user can complete this MCP OAuth flow.")
+    if binding.flow_status != "pending":
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "mcp_oauth_flow_not_pending",
+            f"MCP OAuth flow is already {binding.flow_status}.",
+            {"status": binding.flow_status},
         )
+    if server.auth_type != "oauth":
+        await mark_oauth_flow_failed(state=flow_id, reason="invalid_callback", only_unconsumed=True)
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "mcp_server_not_oauth",
+            f"MCP server '{server.name}' does not use OAuth.",
+            {"mcp_server_id": server.id},
+        )
+    completed_credential: McpCredentialRecord | None = None
+    try:
+        result = await exchange_authorization_pending_completion(
+            server=server,
+            credential_scope="user",
+            user_id=current_user.user_id,
+            code=body.code,
+            state=flow_id,
+            redirect_uri=binding.redirect_uri,
+            background_safe=False,
+        )
+        completed_credential = result.credential
+        headers = headers_for_credential(
+            result.credential,
+            credential_scope="user",
+            supports_async=False,
+            tenant_id=current_user.tenant_name,
+            tenant_context_header=server.tenant_context_header,
+            allow_pending_projection=True,
+        )
+        _, discovery = await _complete_user_oauth_projection(
+            state=flow_id,
+            server=server,
+            credential=result.credential,
+            user_id=current_user.user_id,
+            headers=headers,
+        )
+    except Exception as exc:
+        logger.exception("MCP OAuth completion exchange failed")
+        if completed_credential is not None:
+            await _disable_failed_user_oauth_grant(server=server, credential=completed_credential)
         try:
-            _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth callback")
+            await mark_oauth_flow_failed(
+                state=flow_id,
+                reason="exchange_failed",
+                only_unconsumed=completed_credential is None,
+            )
         except Exception:
-            logger.exception("MCP OAuth completed but tool registry invalidation failed")
-        return _oauth_callback_page(successful=True)
+            logger.exception("Failed to persist terminal MCP OAuth flow failure")
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "mcp_oauth_failed",
+            "The MCP OAuth connection could not be completed. Start the connection again.",
+        ) from exc
+    await _import_user_mcp_tools_best_effort(server=server, discovery=discovery, user_id=current_user.user_id)
+    try:
+        _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth completion")
+    except Exception:
+        logger.exception("MCP OAuth completed but tool registry invalidation failed")
+    return McpOauthFlowStatus(status="completed")
 
 
 @router.post(

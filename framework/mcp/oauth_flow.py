@@ -595,17 +595,24 @@ async def start_authorization(
     credential_scope: CredentialScope,
     user_id: str | None,
     redirect_uri: str,
+    completion_url: str,
     direct_callback_tenant: str | None = None,
     client: httpx.AsyncClient | None = None,
     session: AsyncSession | None = None,
 ) -> StartAuthorizationResult:
-    """Begin the authorization-code flow: discover, resolve client, persist state, build URL."""
+    """Begin the authorization-code flow: discover, resolve client, persist state, build URL.
+
+    ``completion_url`` is the app page that receives ``code`` and ``state`` from the callback and completes the
+    flow as the authenticated initiating user.
+    """
     if server.auth_type != "oauth":
         raise _redacted("This MCP server does not use OAuth")
     if credential_scope != "user" or not isinstance(user_id, str) or user_id != user_id.strip() or not user_id:
         raise _redacted("MCP OAuth authorization must be bound to a user principal")
     if not isinstance(redirect_uri, str) or not redirect_uri:
         raise _redacted("redirect_uri must be a non-empty string")
+    if not isinstance(completion_url, str) or not completion_url:
+        raise _redacted("completion_url must be a non-empty string")
 
     client_setup_fingerprint = await _client_setup_fingerprint(server, session)
     owns_client = client is None
@@ -638,6 +645,7 @@ async def start_authorization(
             if discovered.grant_types_supported is not None
             else None,
             "client_setup_fingerprint": client_setup_fingerprint,
+            "completion_url": completion_url,
         }
     )
     if encrypted_payload is None:  # pragma: no cover - payload is never None here
@@ -744,6 +752,27 @@ async def _read_oauth_state_binding(
 async def peek_oauth_state(*, state: str, session: AsyncSession | None = None) -> OauthStateBinding | None:
     """Return an unconsumed, unexpired flow binding for exchange authorization."""
     return await _read_oauth_state_binding(state=state, include_consumed=False, session=session)
+
+
+async def peek_oauth_completion_url(*, state: str) -> str | None:
+    """Return the app completion URL of an unconsumed, unexpired flow."""
+    if not isinstance(state, str) or not state:
+        return None
+    now_naive = utc_now_naive()
+    async with (await get_database()).async_session_factory() as raw_session:
+        result = await cast(AsyncSession, raw_session).execute(
+            sa.select(McpOauthState).where(McpOauthState.state == state)
+        )
+        row: Any = result.scalar_one_or_none()
+    if row is None or row.expires_at <= now_naive or row.consumed_at is not None:
+        return None
+    payload = decrypt_mcp_credential_payload(row.encrypted_payload)
+    if not isinstance(payload, dict):
+        raise _redacted("MCP OAuth state payload is malformed")
+    completion_url = payload.get("completion_url")
+    if not isinstance(completion_url, str) or not completion_url:
+        return None
+    return completion_url
 
 
 @dataclass(frozen=True)

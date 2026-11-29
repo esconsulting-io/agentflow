@@ -317,6 +317,7 @@ async def test_connect_started_before_a_client_change_cannot_store_the_old_grant
             credential_scope="user",
             user_id="user-stale-connect",
             redirect_uri=redirect_uri,
+            completion_url="https://app.example.com/mcp/oauth/complete",
         )
     )
     try:

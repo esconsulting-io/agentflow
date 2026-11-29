@@ -720,6 +720,11 @@ class Settings(BaseSettings):
     # start endpoint returns 422 telling the operator to configure it.
     MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = ""
     MCP_OAUTH_PUBLIC_CALLBACK_URL: str = ""
+    # App origins whose pages may receive the provider code from the MCP OAuth
+    # callback and complete the flow as the signed-in user (comma-separated, same
+    # exact/wildcard rules as MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS). Empty disables
+    # starting flows (503 mcp_oauth_not_configured).
+    MCP_OAUTH_COMPLETION_ORIGINS: str = ""
 
     # Hosts that HTML canvases may load https:// images from (comma-separated
     # lowercase hostnames, e.g. "assets.example.com"). The canvas

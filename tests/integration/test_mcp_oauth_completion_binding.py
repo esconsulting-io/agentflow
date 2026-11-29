@@ -1,0 +1,302 @@
+"""MCP OAuth grants are accepted only for the authenticated user who started the flow.
+
+The provider callback is unauthenticated, so it only hands the code to the app; the app completes the flow
+with an authenticated request. A victim lured into authorizing an attacker's flow completes it as themselves,
+which the binding rejects, so the victim's grant never lands under the attacker.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+import os
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+import uuid
+
+from fastapi import FastAPI
+import httpx
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+
+from app.api_errors import ApiError, api_error_handler
+from app.endpoints import mcp_servers
+from config.settings import settings
+from framework.database.connection import get_database, set_current_tenant
+from framework.mcp.client import McpDiscoveryResult
+from framework.mcp.oauth_flow import _DiscoveredAuthorizationServer
+from framework.mcp.service import McpService
+from framework.utils.encryption import get_encryption_service
+from tests.fixtures.principals import authenticated_principal_fixture
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+
+TENANT = os.getenv("TENANT", "syncly")
+ISSUER = "https://auth.binding.example.com"
+CALLBACK_URL = "https://agentflow.binding.example.com/api/v1/mcp/oauth/callback"
+COMPLETION_URL = "https://app.binding.example.com/mcp/oauth/complete"
+
+
+@pytest.fixture(autouse=True)
+def _encryption_key(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    yield
+    get_encryption_service.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _tenant_context():
+    set_current_tenant(TENANT)
+    try:
+        yield
+    finally:
+        set_current_tenant(None)
+
+
+class _Provider:
+    """The OAuth provider's token endpoint; records every exchanged code."""
+
+    def __init__(self) -> None:
+        self.exchanged_codes: list[str] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == f"{ISSUER}/token"
+        form = parse_qs(request.content.decode())
+        self.exchanged_codes.append(form["code"][0])
+        return httpx.Response(
+            200,
+            json={"access_token": f"access-{form['code'][0]}", "token_type": "Bearer", "expires_in": 3600},
+        )
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
+    provider = _Provider()
+
+    async def discover(_server: Any, client: Any = None) -> _DiscoveredAuthorizationServer:
+        del client
+        return _DiscoveredAuthorizationServer(
+            authorization_server=ISSUER,
+            authorization_endpoint=f"{ISSUER}/authorize",
+            token_endpoint=f"{ISSUER}/token",
+            registration_endpoint=None,
+            token_endpoint_auth_methods_supported=("none",),
+            scopes_supported=("read",),
+        )
+
+    async def discover_mcp(endpoint_url: str, **_kwargs: Any) -> McpDiscoveryResult:
+        del endpoint_url
+        return McpDiscoveryResult(
+            server_name="binding", server_version=None, protocol_version="2025-06-18", tools=[], catalog_digest="0"
+        )
+
+    async def guarded(url: str, *, field_name: str) -> str:
+        del field_name
+        return url
+
+    monkeypatch.setattr("framework.mcp.oauth_flow.discover_authorization_server", discover)
+    monkeypatch.setattr("framework.mcp.oauth_flow._guarded_url", guarded)
+    monkeypatch.setattr(
+        "framework.mcp.oauth_flow._http_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)),
+    )
+    monkeypatch.setattr(McpService, "discover_url", discover_mcp)
+    monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", CALLBACK_URL)
+    monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "https://agentflow.binding.example.com")
+    monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "https://app.binding.example.com")
+    return provider
+
+
+@pytest_asyncio.fixture
+async def oauth_server() -> AsyncIterator[Any]:
+    suffix = uuid.uuid4().hex[:12]
+    server = await McpService.create_server(
+        name=f"binding_{suffix}",
+        display_name=f"Binding {suffix}",
+        endpoint_url=f"https://binding-{suffix}.example.com/mcp",
+        auth_type="oauth",
+        allowed_credential_scopes=("user",),
+        default_credential_scope="user",
+        oauth_issuer=ISSUER,
+        oauth_client_id="binding-client",
+        oauth_scopes="read",
+    )
+    try:
+        yield server
+    finally:
+        await McpService.delete_server(server.id)
+
+
+class _Browser:
+    """One signed-in user's app session against AgentFlow."""
+
+    def __init__(self, client: httpx.AsyncClient, user_id: str) -> None:
+        self.client = client
+        self.user_id = user_id
+
+
+def _app_for(principal: Any) -> FastAPI:
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(mcp_servers.router, prefix="/api/v1")
+    app.include_router(mcp_servers.oauth_callback_router, prefix="/api/v1")
+    app.dependency_overrides[mcp_servers.get_current_user] = lambda: principal
+    return app
+
+
+@pytest_asyncio.fixture
+async def browsers(provider: _Provider) -> AsyncIterator[dict[str, _Browser]]:
+    del provider
+    clients: dict[str, _Browser] = {}
+    opened: list[httpx.AsyncClient] = []
+    for name in ("initiator", "other"):
+        principal = authenticated_principal_fixture(
+            user_id=f"binding-{name}-{uuid.uuid4().hex[:8]}",
+            tenant_name=TENANT,
+        )
+        client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app_for(principal)), base_url="http://testserver/api/v1"
+        )
+        opened.append(client)
+        clients[name] = _Browser(client, principal.user_id)
+    try:
+        yield clients
+    finally:
+        for client in opened:
+            await client.aclose()
+
+
+async def _start(browser: _Browser, server_id: str) -> str:
+    response = await browser.client.post(
+        f"/mcp-servers/{server_id}/oauth-flows", json={"completion_url": COMPLETION_URL}
+    )
+    assert response.status_code == 201, response.text
+    flow = response.json()
+    authorize = urlsplit(flow["authorization_url"])
+    assert parse_qs(authorize.query)["redirect_uri"] == [CALLBACK_URL]
+    return flow["flow_id"]
+
+
+async def _provider_redirect(browser: _Browser, flow_id: str, code: str) -> httpx.Response:
+    return await browser.client.get("/mcp/oauth/callback", params={"state": flow_id, "code": code})
+
+
+async def _flow_status(browser: _Browser, server_id: str, flow_id: str) -> str:
+    response = await browser.client.get(f"/mcp-servers/{server_id}/oauth-flows/{flow_id}")
+    assert response.status_code == 200, response.text
+    return response.json()["status"]
+
+
+async def _oauth_credential_owners(server_id: str) -> list[tuple[str, str]]:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            sa.text("SELECT user_id, status FROM mcp_credentials WHERE server_id = :server_id ORDER BY user_id"),
+            {"server_id": server_id},
+        )
+        return [(row.user_id, row.status) for row in rows]
+
+
+async def test_callback_hands_code_to_the_app_and_initiator_completes(
+    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    initiator = browsers["initiator"]
+    flow_id = await _start(initiator, oauth_server.id)
+
+    callback = await _provider_redirect(initiator, flow_id, "code-happy")
+
+    assert callback.status_code == 200
+    assert "frame-ancestors 'none'" in callback.headers["content-security-policy"]
+    assert callback.headers["referrer-policy"] == "no-referrer"
+    assert COMPLETION_URL + "#" in callback.text
+    assert '"origin": "https://app.binding.example.com"' in callback.text
+    assert provider.exchanged_codes == []
+    assert await _oauth_credential_owners(oauth_server.id) == []
+    assert await _flow_status(initiator, oauth_server.id, flow_id) == "pending"
+
+    completed = await initiator.client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow_id}/complete", json={"code": "code-happy"}
+    )
+
+    assert completed.status_code == 200, completed.text
+    assert completed.json() == {"status": "completed"}
+    assert provider.exchanged_codes == ["code-happy"]
+    assert await _oauth_credential_owners(oauth_server.id) == [(initiator.user_id, "active")]
+    assert await _flow_status(initiator, oauth_server.id, flow_id) == "completed"
+
+
+async def test_a_different_signed_in_user_cannot_complete_the_flow(
+    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    """The attacker starts the flow; the victim authorizes it and lands in the app signed in as themselves."""
+    attacker, victim = browsers["initiator"], browsers["other"]
+    flow_id = await _start(attacker, oauth_server.id)
+    await _provider_redirect(victim, flow_id, "victim-code")
+
+    rejected = await victim.client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow_id}/complete", json={"code": "victim-code"}
+    )
+
+    assert rejected.status_code == 403, rejected.text
+    assert provider.exchanged_codes == []
+    assert await _oauth_credential_owners(oauth_server.id) == []
+    assert await _flow_status(attacker, oauth_server.id, flow_id) == "pending"
+
+
+async def test_a_completed_flow_cannot_be_completed_again(
+    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    initiator = browsers["initiator"]
+    flow_id = await _start(initiator, oauth_server.id)
+    complete_path = f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow_id}/complete"
+    first = await initiator.client.post(complete_path, json={"code": "code-once"})
+    assert first.status_code == 200, first.text
+
+    replay = await initiator.client.post(complete_path, json={"code": "code-twice"})
+    replayed_callback = await _provider_redirect(initiator, flow_id, "code-twice")
+
+    assert replay.status_code == 409, replay.text
+    assert replay.json()["code"] == "mcp_oauth_flow_not_pending"
+    assert replayed_callback.status_code == 400
+    assert provider.exchanged_codes == ["code-once"]
+    assert await _oauth_credential_owners(oauth_server.id) == [(initiator.user_id, "active")]
+
+
+async def test_completion_url_outside_the_allowlist_is_rejected(
+    oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    response = await browsers["initiator"].client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows",
+        json={"completion_url": "https://attacker.example.net/mcp/oauth/complete"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "mcp_oauth_completion_url_invalid"
+
+
+async def test_the_callback_origin_alone_does_not_admit_a_completion_url(
+    oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    """Provider redirect origins and app completion origins are separate allowlists."""
+    response = await browsers["initiator"].client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows",
+        json={"completion_url": "https://agentflow.binding.example.com/mcp/oauth/complete"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "mcp_oauth_completion_url_invalid"
+
+
+async def test_starting_a_flow_without_completion_origins_is_a_configuration_error(
+    monkeypatch: pytest.MonkeyPatch, oauth_server: Any, browsers: dict[str, _Browser]
+) -> None:
+    monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "")
+
+    response = await browsers["initiator"].client.post(
+        f"/mcp-servers/{oauth_server.id}/oauth-flows", json={"completion_url": COMPLETION_URL}
+    )
+
+    assert response.status_code == 503, response.text
+    assert response.json()["code"] == "mcp_oauth_not_configured"
+    assert "MCP_OAUTH_COMPLETION_ORIGINS" in response.json()["message"]

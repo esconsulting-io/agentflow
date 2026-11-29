@@ -564,6 +564,7 @@ async def test_start_authorization_persists_state_and_builds_url(configured_reso
             credential_scope="user",
             user_id="auth0|owner",
             redirect_uri=REDIRECT_URI,
+            completion_url="https://app.example.com/mcp/oauth/complete",
             client=client,
             session=session,
         )
@@ -610,6 +611,7 @@ async def test_start_authorization_rejects_tenant_owned_oauth_before_discovery()
             credential_scope="tenant",
             user_id=None,
             redirect_uri=REDIRECT_URI,
+            completion_url="https://app.example.com/mcp/oauth/complete",
         )
 
 

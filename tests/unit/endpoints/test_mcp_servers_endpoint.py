@@ -378,7 +378,10 @@ async def test_unavailable_mcp_server_cannot_start_oauth(monkeypatch: pytest.Mon
     start = AsyncMock()
     monkeypatch.setattr(mcp_endpoint_module, "start_authorization", start)
     async with _client(principal) as client:
-        response = await client.post(f"/api/v1/mcp-servers/{server.id}/oauth-flows")
+        response = await client.post(
+            f"/api/v1/mcp-servers/{server.id}/oauth-flows",
+            json={"completion_url": "https://app.example.com/mcp/oauth/complete"},
+        )
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "mcp_server_unavailable"
     start.assert_not_awaited()
@@ -415,7 +418,10 @@ async def test_runtime_scope_denial_blocks_oauth_start(monkeypatch: pytest.Monke
     start = AsyncMock()
     monkeypatch.setattr(mcp_endpoint_module, "start_authorization", start)
     async with _client(principal) as client:
-        response = await client.post(f"/api/v1/mcp-servers/{server.id}/oauth-flows")
+        response = await client.post(
+            f"/api/v1/mcp-servers/{server.id}/oauth-flows",
+            json={"completion_url": "https://app.example.com/mcp/oauth/complete"},
+        )
     assert response.status_code == 403, response.text
     assert response.json()["code"] == "permission_denied"
     start.assert_not_awaited()
@@ -456,9 +462,17 @@ async def test_direct_oauth_start_binds_bridge_principal_and_agentflow_callback(
         "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS",
         "https://agentflow.example.com",
     )
+    monkeypatch.setattr(
+        mcp_endpoint_module.settings,
+        "MCP_OAUTH_COMPLETION_ORIGINS",
+        "https://app.example.com",
+    )
 
     async with _client(principal) as client:
-        response = await client.post(f"/api/v1/mcp-servers/{server.id}/oauth-flows")
+        response = await client.post(
+            f"/api/v1/mcp-servers/{server.id}/oauth-flows",
+            json={"completion_url": "https://app.example.com/mcp/oauth/complete"},
+        )
 
     assert response.status_code == 201, response.text
     assert response.json()["flow_id"] == "agentflow.nonce.signature"
@@ -466,6 +480,7 @@ async def test_direct_oauth_start_binds_bridge_principal_and_agentflow_callback(
     assert captured["user_id"] == principal.user_id
     assert captured["direct_callback_tenant"] == principal.tenant_name
     assert captured["redirect_uri"] == "https://agentflow.example.com/api/v1/mcp/oauth/callback"
+    assert captured["completion_url"] == "https://app.example.com/mcp/oauth/complete"
 
 
 def test_pending_projection_is_not_exposed_as_a_public_credential_status() -> None:
@@ -507,107 +522,6 @@ async def test_direct_oauth_poll_is_visible_only_to_initiating_user(monkeypatch:
         intruder_response = await client.get(f"/api/v1/mcp-servers/{server.id}/oauth-flows/flow-1")
     assert intruder_response.status_code == 403
     assert intruder_response.json()["code"] == "permission_denied"
-
-
-async def test_direct_oauth_callback_exchanges_server_side_without_bridge_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = _server(
-        auth_type="oauth",
-        allowed_credential_scopes=("user",),
-        default_credential_scope="user",
-    )
-    credential = McpCredentialRecord(
-        id=str(uuid.uuid4()),
-        server_id=server.id,
-        credential_scope="user",
-        user_id=canonical_test_user_id("auth0|owner"),
-        auth_type="oauth",
-        encrypted_payload="encrypted",
-        status="active",
-        oauth_grant_id=str(uuid.uuid4()),
-    )
-    exchanged: dict[str, Any] = {}
-    projected: dict[str, Any] = {}
-    provisioned: dict[str, Any] = {}
-    completed: list[str] = []
-    discovery = McpDiscoveryResult(
-        server_name="retail_demo",
-        server_version="1.0.0",
-        protocol_version="2025-11-25",
-        tools=[],
-        catalog_digest="a" * 64,
-    )
-
-    @asynccontextmanager
-    async def _tenant_context(tenant: str) -> AsyncIterator[None]:
-        assert tenant == "agentflow"
-        yield
-
-    async def _peek(*, state: str) -> Any:
-        assert state == "signed-state"
-        return SimpleNamespace(
-            server_id=server.id,
-            credential_scope="user",
-            user_id=credential.user_id,
-            redirect_uri="http://test/api/v1/mcp/oauth/callback",
-        )
-
-    async def _get_server(server_id: str) -> McpServerRecord:
-        assert server_id == server.id
-        return server
-
-    async def _complete(**kwargs: Any) -> Any:
-        exchanged.update(kwargs)
-        return SimpleNamespace(credential=credential)
-
-    async def _complete_projection(
-        **kwargs: Any,
-    ) -> tuple[McpCredentialRecord, McpDiscoveryResult]:
-        projected.update(kwargs)
-        completed.append(kwargs["state"])
-        return credential, discovery
-
-    async def _provision(**kwargs: Any) -> None:
-        provisioned.update(kwargs)
-
-    monkeypatch.setattr(mcp_endpoint_module, "tenant_from_direct_callback_state", lambda _state: "agentflow")
-    monkeypatch.setattr(mcp_endpoint_module, "tenant_context", _tenant_context)
-    monkeypatch.setattr(mcp_endpoint_module, "peek_oauth_state", _peek)
-    monkeypatch.setattr(McpService, "get_server", _get_server)
-    monkeypatch.setattr(mcp_endpoint_module, "exchange_authorization_pending_completion", _complete)
-    monkeypatch.setattr(mcp_endpoint_module, "_complete_user_oauth_projection", _complete_projection)
-    monkeypatch.setattr(mcp_endpoint_module, "_import_user_mcp_tools_best_effort", _provision)
-    monkeypatch.setattr(mcp_endpoint_module, "headers_for_credential", lambda *_args, **_kwargs: {})
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get(
-            "/api/v1/mcp/oauth/callback",
-            params={"state": "signed-state", "code": "provider-code"},
-        )
-
-    assert response.status_code == 200, response.text
-    assert "window.close()" in response.text
-    assert "This window will close automatically." in response.text
-    assert "script-src 'nonce-" in response.headers["content-security-policy"]
-    assert exchanged["credential_scope"] == "user"
-    assert exchanged["user_id"] == credential.user_id
-    assert exchanged["code"] == "provider-code"
-    assert exchanged["background_safe"] is False
-    assert projected == {
-        "state": "signed-state",
-        "server": server,
-        "credential": credential,
-        "user_id": credential.user_id,
-        "headers": {},
-    }
-    assert completed == ["signed-state"]
-    assert provisioned == {
-        "server": server,
-        "discovery": discovery,
-        "user_id": credential.user_id,
-    }
 
 
 async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomically(
