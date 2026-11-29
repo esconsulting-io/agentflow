@@ -89,6 +89,13 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     assert models_response.status_code == 200
     options_ids = {item["id"] for item in options_response.json()["agentflow_catalog_models"]}
     models_ids = {item["id"] for item in models_response.json()}
+    restored_openrouter_ids = {
+        "openrouter/nvidia/nemotron-3.5-lightning",
+        "openrouter/qwen/qwen3.5-122b-a10b",
+        "openrouter/qwen/qwen3.5-397b-a17b",
+    }
+    assert restored_openrouter_ids <= options_ids
+    assert restored_openrouter_ids <= models_ids
     current_release_ids = {
         "openai/gpt-6-astra",
         "openai/gpt-6.1-sol",
@@ -127,7 +134,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
 
     tenant_policy = TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset({"openai", "anthropic", "google", "xai"}),
+        configured_providers=frozenset({"openai", "anthropic", "google", "xai", "openrouter"}),
         allowed_models=frozenset(expected_invocable_ids),
         # Existing tenants use their saved selection, independent of new defaults.
         enabled_models=frozenset({"openai/gpt-5.4"}),
@@ -143,7 +150,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         mode="platform",
         configured_providers=tenant_policy.configured_providers,
         allowed_models=tenant_policy.allowed_models,
-        enabled_models=frozenset(current_release_ids),
+        enabled_models=frozenset(current_release_ids | restored_openrouter_ids),
     )
     tenant_service.get_model_configuration_snapshot.return_value = (
         [],
@@ -152,7 +159,9 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     )
     enabled_response = client.get("/api/v1/models")
     assert enabled_response.status_code == 200
-    assert {item["id"] for item in enabled_response.json() if item["available"]} == current_release_ids
+    assert {item["id"] for item in enabled_response.json() if item["available"]} == (
+        current_release_ids | restored_openrouter_ids
+    )
     assert options_ids == expected_visible_ids
     assert {
         item["id"] for item in options_response.json()["agentflow_catalog_models"] if item["category"] == "embedding"

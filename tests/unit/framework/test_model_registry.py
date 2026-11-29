@@ -522,6 +522,7 @@ def test_static_catalog_digest_and_pi_provenance_are_verifiable() -> None:
 
 # OpenRouter's GET /api/v1/models as published on 2026-09-27 (reasoning metadata and per-token pricing).
 _OPENROUTER_FIXTURE = Path(__file__).parents[2] / "fixtures" / "openrouter_catalog_models_20260927.json"
+_OPENROUTER_RESTORED_FIXTURE = Path(__file__).parents[2] / "fixtures" / "openrouter_catalog_models_20261128.json"
 # OpenRouter publishes exact per-token decimals and the catalog stores their exact x1000 shift; the slack only
 # absorbs a non-terminating price (e.g. Gemini 3.5 Flash cache writes, $1/12 per million tokens) written shorter.
 _OPENROUTER_PRICE_TOLERANCE = Decimal("0.001")
@@ -595,7 +596,11 @@ def test_curated_openrouter_reasoning_matches_openrouter_published_metadata() ->
     Qwen 3.7 Max, MiniMax M3) unsupported, so evals and chat refused their reasoning controls, and
     overclaimed selectable efforts on the mandatory-reasoning Qwen3 235B thinking route.
     """
-    published = {entry["id"]: entry for entry in json.loads(_OPENROUTER_FIXTURE.read_text())["data"]}
+    published = {
+        entry["id"]: entry
+        for fixture in (_OPENROUTER_FIXTURE, _OPENROUTER_RESTORED_FIXTURE)
+        for entry in json.loads(fixture.read_text())["data"]
+    }
     curated = [model_id for model_id in get_supported_model_ids() if model_id.startswith("openrouter/")]
 
     def published_reasoning(model_id: str) -> ReasoningCapabilities:
@@ -617,7 +622,11 @@ def test_curated_openrouter_prices_match_openrouter_published_pricing() -> None:
     caps, was ~2.4x too small; it also omitted the long-context tiers of Gemini 3.1 Pro, GPT-5.4 and Grok 4.3 and
     kept Nemotron 3 Nano after OpenRouter delisted it.
     """
-    published = {entry["id"]: entry["pricing"] for entry in json.loads(_OPENROUTER_FIXTURE.read_text())["data"]}
+    published = {
+        entry["id"]: entry["pricing"]
+        for fixture in (_OPENROUTER_FIXTURE, _OPENROUTER_RESTORED_FIXTURE)
+        for entry in json.loads(fixture.read_text())["data"]
+    }
     curated = [model_id for model_id in get_supported_model_ids() if model_id.startswith("openrouter/")]
 
     Prices = tuple[RateTable, dict[int, RateTable]]  # (standard, long-context tables by OpenRouter's min_prompt_tokens)
