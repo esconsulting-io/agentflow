@@ -78,15 +78,14 @@ UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS = 16_000
 
 
 class HistoryBudgetExceeded(RuntimeError):
-    """The recent tail can't be fit under ``max_history_tokens``.
+    """History that compaction must keep or summarize does not fit its token budget.
 
-    Two flavors:
-    - ``message_tokens > 0``: a single message alone exceeds the per-message
-      budget. Typically a tool returned more data than fits.
-    - ``message_tokens == 0``: the tail collapsed to empty (every surviving
-      message was an orphaned tool row that we had to drop). The caller should
-      surface as a terminal user-facing error so the operator knows to ask for
-      a smaller query, paginate, or use a model with a larger context window.
+    Raised when pinned unconsumed receipts cannot fit beside the request prefix
+    and the handoff, or when a summarizer prompt (one turn, or the fixed part of
+    a chunk) exceeds the summary prompt budget. ``message_tokens`` is the
+    measured size and ``budget_tokens`` the budget it exceeds. Callers surface it
+    as a terminal user-facing error so the user can ask for a smaller query,
+    paginate, or use a model with a larger context window.
     """
 
     def __init__(self, *, message_tokens: int, budget_tokens: int, model: str):
@@ -1511,9 +1510,9 @@ class ConversationMemoryManager:
         show what the agent believes about the compacted-away past instead of
         only a count.
 
-        ``trigger_reason`` distinguishes the path that caused this compaction
-        (proactive ``context_usage_threshold``, ``reactive_context_exceeded``,
-        manual user request, or ``None`` for the local window default).
+        ``trigger_reason`` names the path that caused this compaction:
+        ``context_budget`` for the pre-request check, ``manual`` for a user
+        request, or ``None`` when the caller records no reason.
         """
         try:
             scope = parent_call_id or "root"

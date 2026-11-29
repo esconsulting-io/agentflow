@@ -8994,9 +8994,9 @@ class LiteLLMService:
         show_reasoning: bool | None = None,
     ) -> Any:
         """
-        Create a response via litellm.aresponses() for native chaining providers.
+        Create a response via litellm.aresponses() for Responses-transport models.
 
-        Providers without server-side response chaining dispatch through
+        Models whose catalog transport is not Responses dispatch through
         create_chat_completion so their native chat-completion adapters stay in
         control. OpenRouter is intentionally chat-only in v1.
 

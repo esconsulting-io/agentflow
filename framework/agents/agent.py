@@ -974,8 +974,8 @@ class Agent(PromptMixin, Executable):
             style: Default response structure for this agent
             verbosity: Default response length/detail level for this agent
             max_turns: Maximum conversation turns before stopping
-            keep_messages: Recent-tail size kept after compaction (also used by
-                the reactive ContextWindowExceededError recovery path)
+            keep_messages: Maximum number of recent user messages a compaction
+                handoff carries verbatim
             enable_metrics: Persist execution metrics for this agent.
             **config_overrides: Additional configuration overrides
         """
@@ -1507,7 +1507,7 @@ class Agent(PromptMixin, Executable):
         return self._sub_agent_ids.copy()
 
     def _scoped_agent_state_key(self, context: ExecutionContext) -> str | None:
-        """Metadata scope key for sub-agent response chaining and checkpoints."""
+        """Metadata scope key for sub-agent checkpoints and scoped history state."""
         if not context.conversation_id or not context.parent_call_id:
             return None
         identity = self._db_agent_id or self.config.id or self.name

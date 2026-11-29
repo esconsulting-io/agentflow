@@ -1,6 +1,6 @@
 """
-Tests for LiteLLMService.create_response() -- aresponses() for native chaining providers,
-chat-completions fallback providers, stream adapters, and reasoning capture.
+Tests for LiteLLMService.create_response() -- aresponses() for Responses-transport models,
+chat-completions transport models, stream adapters, and reasoning capture.
 """
 
 from contextlib import contextmanager
@@ -1329,7 +1329,7 @@ class TestStreamAdapter:
 
 
 # ---------------------------------------------------------------------------
-# create_response() -- native chaining providers use aresponses(); others use chat completions
+# create_response() -- Responses-transport models use aresponses(); others use chat completions
 # ---------------------------------------------------------------------------
 
 
@@ -2544,8 +2544,7 @@ class TestCreateResponse:
     async def test_stream_open_context_window_surfaces_typed_litellm_error(self):
         """A provider context-window error on the stream-open path must
         propagate as the typed litellm ``ContextWindowExceededError`` so the
-        agent's reactive history-trimming recovery (which catches that exact
-        type) can engage instead of a hard failure.
+        error classifier gives the user its context-window guidance.
         """
         service = LiteLLMService(enable_cost_tracking=False)
 

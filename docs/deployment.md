@@ -479,7 +479,7 @@ records are D5 and D7 in `docs/context-ledger-decisions.md`.
 `MemoryCheckpointFingerprint` (summary model, prompt version, compaction
 adapter, compaction mode, retention policy, schema version). Checkpoints
 written by an older image have no fingerprint field, so it loads as `None` and
-`is_memory_checkpoint_compatible` rejects them. Two costs follow, both scoped
+that revision's checkpoint compatibility check rejects them. Two costs follow, both scoped
 to conversations that had already compacted before the deploy:
 
 - Every request for such a conversation loses the windowed-parts fast path.
@@ -496,9 +496,9 @@ to conversations that had already compacted before the deploy:
 
 The rebuild is chunked to the summarizer prompt budget; each chunk is one
 summarizer call bounded by `HISTORY_SUMMARY_TIMEOUT_SECONDS` (default `30`).
-A chunk that times out fails the whole summarization for that turn: the turn
-degrades to the recent tail plus a dropped-history notice, no checkpoint is
-written, and the next compaction retries the rebuild. Raise the timeout only
+A chunk that times out fails the whole summarization: the request fails with
+the timeout, no checkpoint is written, and the next request that crosses the
+compaction threshold retries the rebuild. Raise the timeout only
 if the wave shows repeated timeouts on long conversations; the retry is
 otherwise self-correcting. Once one compatible checkpoint persists, that
 conversation returns to the incremental summary and windowed-parts paths.

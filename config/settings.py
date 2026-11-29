@@ -715,9 +715,9 @@ class Settings(BaseSettings):
 
     # MCP OAuth — exact-origin allowlist for interactive authorization redirect
     # URIs (comma-separated, e.g. "https://app.example.com,https://admin.example.com").
-    # The MCP OAuth start endpoint rejects any redirect_uri whose origin is not
-    # an exact member of this list. Empty (the default) disables the flow and the
-    # start endpoint returns 422 telling the operator to configure it.
+    # The MCP OAuth start endpoint requires MCP_OAUTH_PUBLIC_CALLBACK_URL's origin
+    # to be an exact member of this list. Empty (the default) disables the flow:
+    # the start endpoint returns 503 mcp_oauth_not_configured.
     MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = ""
     MCP_OAUTH_PUBLIC_CALLBACK_URL: str = ""
     # App origins whose pages may receive the provider code from the MCP OAuth

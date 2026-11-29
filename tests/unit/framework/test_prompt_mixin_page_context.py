@@ -1414,8 +1414,8 @@ def test_injection_targets_appended_user_turn_without_reresolving_invariants():
 def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
     """ADV-5 P1-D regression.
 
-    Compaction / reactive recovery (tool_executor reassigns
-    ``context.conversation_history``) can replace the working list with
+    Compaction (which reassigns ``context.conversation_history``) can
+    replace the working list with
     ``front + [summary] + recent``. A *different* user message with content
     identical to an earlier turn ("yes" / "ok" / "continue") can then land at
     the index the earlier target occupied. A memoized ``target_index`` +

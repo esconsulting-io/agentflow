@@ -127,7 +127,7 @@ class AgentConfig(BaseAgentInfo):
     exclude_prompt_block_ids: tuple[str, ...] = ()
 
     # Memory management configuration
-    keep_messages: int = 5  # Recent-tail size kept after compaction
+    keep_messages: int = 5  # Recent user messages a compaction handoff carries verbatim
 
     # Strict schema enforcement to catch invalid keys at validation time.
     model_config = ConfigDict(extra="forbid", from_attributes=True)

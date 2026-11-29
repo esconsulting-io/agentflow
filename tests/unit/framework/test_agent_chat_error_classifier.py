@@ -517,7 +517,7 @@ _EXPECTED_CONTEXT_WINDOW_MESSAGE = (
 
 def test_context_window_errors_carry_an_actionable_user_message() -> None:
     """Item 6: both the agent's own ``HistoryBudgetExceeded`` and a
-    post-recovery provider ``ContextWindowExceededError`` get the same
+    provider ``ContextWindowExceededError`` get the same
     actionable guidance, removing the asymmetry where only the former had a
     friendly message.
     """

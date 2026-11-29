@@ -1013,7 +1013,7 @@ class PromptMixin:
         run would miss the prompt cache on it.
 
         Both targets are re-derived every turn rather than memoized, because
-        compaction / reactive recovery can replace ``conversation_history``
+        compaction can replace ``conversation_history``
         wholesale, so a remembered index could point at a different
         same-content turn.
         """

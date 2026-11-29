@@ -111,8 +111,7 @@ RESPONSES_API_REQUIRED_ERROR_TYPE = "ResponsesAPIRequiredError"
 # Error types whose root cause is "the request no longer fits the model's
 # context window." ``HistoryBudgetExceeded`` is the agent's own pre-flight
 # trim giving up; ``ContextWindowExceededError`` is the provider rejecting an
-# oversized request — including the second rejection after the reactive
-# recovery retry, which otherwise reaches the user as a raw provider string.
+# oversized request, which otherwise reaches the user as a raw provider string.
 # Both deserve the same actionable guidance.
 _CONTEXT_WINDOW_ERROR_TYPES = {
     "HistoryBudgetExceeded",

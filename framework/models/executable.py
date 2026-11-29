@@ -1413,9 +1413,9 @@ class Executable(ABC):
             )
             # The classifier owns the user-facing wording for the error
             # categories it can phrase actionably (e.g. context-window
-            # overflow). Prefer it over the raw provider string so a
-            # post-recovery ContextWindowExceededError reaches the user with
-            # the same guidance the inline HistoryBudgetExceeded path emits.
+            # overflow). Prefer it over the raw provider string so a provider
+            # ContextWindowExceededError reaches the user with the same
+            # guidance the inline HistoryBudgetExceeded path emits.
             classifier_user_message = error_classification.pop("user_message", None)
             if isinstance(classifier_user_message, str) and classifier_user_message:
                 safe_error_message = classifier_user_message
