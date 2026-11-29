@@ -32,10 +32,14 @@ from framework.agents.message_seq import message_seq
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.database.connection import get_async_session
-from framework.llm.litellm_service import _litellm_token_counter, _preserve_reasoning_content_for_dispatch
+from framework.llm.litellm_service import (
+    REASONING_PROVENANCE_KEY,
+    ReasoningReplayScope,
+    _litellm_token_counter,
+    reasoning_artifacts_replay_to,
+)
 from framework.llm.model_registry import get_model_context_window, get_model_spec, model_max_output_tokens
 from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
@@ -150,23 +154,38 @@ class OutboundContextBudgetExceeded(_ContextPolicyError):
         )
 
 
-def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, Any]:
+_REASONING_MESSAGE_KEYS = ("thinking_blocks", "reasoning_items", "reasoning_content", REASONING_PROVENANCE_KEY)
+
+
+def _replayed_artifact_kind(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> str:
+    """The reasoning artifact kind ``message`` replays in a request with ``replay_scope``.
+
+    The dispatch fence's own predicate decides it, so an artifact the fence withholds (another model, provider
+    account or, for a prefix-bound model, tool set) is priced at nothing. Without a scope nothing replays.
+    """
+    if replay_scope is None or not reasoning_artifacts_replay_to(
+        message,
+        target_model=replay_scope.model,
+        provider_account=replay_scope.provider_account,
+        tools_digest=replay_scope.tools_digest,
+    ):
+        return "none"
+    spec = get_model_spec(replay_scope.model)
+    return spec.reasoning_artifact if spec is not None else "none"
+
+
+def _message_for_token_count(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> dict[str, Any]:
     """Render provider-visible reasoning payloads for LiteLLM's token counter.
 
-    Invariant: the counted copy prices exactly the provider-visible payload —
-    no more, no less. Reasoning that dispatch replays as content is rendered
-    here as countable blocks, and the raw ``reasoning_content`` string is
-    dropped in the same pass because dispatch drops it too
-    (``_strip_internal_message_keys``). The one case that keeps the raw field on
-    the wire is decided by ``_preserve_reasoning_content_for_dispatch``, the
-    same predicate dispatch itself calls — so the branch that renders it as a
-    countable block cannot drift out of step with the branch that sends it, and
-    its reasoning is priced exactly once.
+    The counted copy prices the reasoning dispatch replays to ``model``: signed
+    thinking blocks and plaintext tool-turn reasoning as text, encrypted items at
+    their billed size (``_encrypted_reasoning_billed_tokens``). Every other
+    reasoning representation is dropped, as dispatch drops it.
     """
     message = render_child_notice_message(message)
-    provider = extract_provider(model, default=None)
+    kind = _replayed_artifact_kind(message, replay_scope)
     reasoning_blocks: list[dict[str, Any]] = []
-    if provider == "anthropic":
+    if kind == "signed_block":
         for block in message.get("thinking_blocks") or []:
             if not isinstance(block, dict):
                 continue
@@ -174,28 +193,19 @@ def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, A
                 reasoning_blocks.append(block)
             elif block.get("type") == "redacted_thinking":
                 reasoning_blocks.append({"type": "thinking", "thinking": str(block.get("data") or "")})
-    elif _replays_encrypted_items(model):
-        payload = message.get("reasoning_items")
-        if isinstance(payload, dict) and payload.get("model") == model and "reasoning_tokens" not in payload:
-            for item in payload.get("items") or []:
-                if isinstance(item, dict) and isinstance(item.get("encrypted_content"), str):
-                    reasoning_blocks.append({"type": "text", "text": item["encrypted_content"]})
-    elif _preserve_reasoning_content_for_dispatch(message, model):
+    elif (
+        kind == "plaintext"
+        and message.get("role") == MessageRole.ASSISTANT
+        and message.get("tool_calls")
+        and isinstance(message.get("reasoning_content"), str)
+    ):
         reasoning_blocks.append({"type": "text", "text": message["reasoning_content"]})
-    if not reasoning_blocks:
-        # Encrypted items with a recorded billed size are priced by
-        # ``_encrypted_reasoning_billed_tokens``; the counted copy never carries them.
-        if isinstance(message.get("reasoning_content"), str) or "reasoning_items" in message:
-            stripped = dict(message)
-            stripped.pop("reasoning_content", None)
-            stripped.pop("reasoning_items", None)
-            return stripped
+    if not any(key in message for key in _REASONING_MESSAGE_KEYS):
         return message
 
-    counted = dict(message)
-    counted.pop("thinking_blocks", None)
-    counted.pop("reasoning_items", None)
-    counted.pop("reasoning_content", None)
+    counted = {key: value for key, value in message.items() if key not in _REASONING_MESSAGE_KEYS}
+    if not reasoning_blocks:
+        return counted
     content = message.get("content")
     if isinstance(content, list):
         content_parts = list(content)
@@ -207,55 +217,27 @@ def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, A
     return counted
 
 
-def _without_unsent_reasoning_items(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop the encrypted reasoning items dispatch does not send.
-
-    Responses input replays persisted ``reasoning_items`` only on assistant
-    turns after the last user-role message (``_messages_to_responses_input``);
-    earlier ones stay stored but never reach the provider, so they are not
-    counted.
-    """
-    last_user_index = max(
-        (index for index, message in enumerate(messages) if normalize_role(message.get("role")) == "user"),
-        default=-1,
-    )
-    return [
-        {key: value for key, value in message.items() if key != "reasoning_items"}
-        if index < last_user_index and "reasoning_items" in message
-        else message
-        for index, message in enumerate(messages)
-    ]
-
-
-def _replays_encrypted_items(model: str) -> bool:
-    spec = get_model_spec(model)
-    return spec is not None and spec.reasoning_artifact == "encrypted_item"
-
-
-def _encrypted_reasoning_billed_tokens(message: dict[str, Any], model: str) -> int:
+def _encrypted_reasoning_billed_tokens(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> int:
     """Billed size of the encrypted reasoning a message replays to ``model``.
 
     A replayed encrypted item is billed at the reasoning tokens that produced
-    it, which is far below its ciphertext length, so the recorded count prices
-    it. Items stored without a recorded count are priced by their ciphertext in
-    ``_message_for_token_count``.
+    it, which is far below its ciphertext length.
     """
-    payload = message.get("reasoning_items")
-    if (
-        not isinstance(payload, dict)
-        or payload.get("model") != model
-        or "reasoning_tokens" not in payload
-        or not _replays_encrypted_items(model)
-    ):
+    if _replayed_artifact_kind(message, replay_scope) != "encrypted_item" or not message.get("reasoning_items"):
         return 0
-    tokens = payload["reasoning_tokens"]
+    tokens = message["reasoning_items"].get("reasoning_tokens")
     if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
-        raise ValueError(f"Stored encrypted reasoning has an invalid reasoning_tokens value: {tokens!r}")
+        raise ValueError(f"Encrypted reasoning has an invalid reasoning_tokens value: {tokens!r}")
     return tokens
 
 
-def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
+def _count_message_tokens(
+    messages: list[dict[str, Any]], model: str, replay_scope: ReasoningReplayScope | None = None
+) -> int:
     """Estimate token count for ``messages`` using LiteLLM's token counter.
+
+    ``replay_scope`` is the request the messages are sent in; its reasoning artifacts are priced only when the
+    dispatch fence would send them. Messages measured outside a request carry no replayed reasoning.
 
     Synchronous tiktoken encoding. Callers on the event loop must offload this
     via ``asyncio.to_thread`` — see ``count_message_tokens``.
@@ -264,10 +246,12 @@ def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
     return (
         _litellm_token_counter(
             model=model,
-            messages=[without_attachment_images(_message_for_token_count(message, model)) for message in messages],
+            messages=[
+                without_attachment_images(_message_for_token_count(message, replay_scope)) for message in messages
+            ],
         )
         + IMAGE_TOKEN_ESTIMATE * count_attachment_images(messages)
-        + sum(_encrypted_reasoning_billed_tokens(message, model) for message in messages)
+        + sum(_encrypted_reasoning_billed_tokens(message, replay_scope) for message in messages)
     )
 
 
@@ -280,7 +264,9 @@ async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> in
     return await asyncio.to_thread(_count_message_tokens, messages, model)
 
 
-def _token_count_memo_key(message: dict[str, Any], model: str) -> TokenCountMemoKey:
+def _token_count_memo_key(
+    message: dict[str, Any], model: str, replay_scope: ReasoningReplayScope | None
+) -> TokenCountMemoKey:
     """Key a per-message token count by model and the digest of its COUNTED form.
 
     The digest covers ``_message_for_token_count(message, model)`` — the exact
@@ -307,7 +293,10 @@ def _token_count_memo_key(message: dict[str, Any], model: str) -> TokenCountMemo
     return (
         model,
         canonical_json_hash(
-            [_message_for_token_count(message, model), _encrypted_reasoning_billed_tokens(message, model)],
+            [
+                _message_for_token_count(message, replay_scope),
+                _encrypted_reasoning_billed_tokens(message, replay_scope),
+            ],
             coerce_unserializable=True,
         ),
     )
@@ -319,6 +308,7 @@ def _per_message_token_counts(
     memo: "OrderedDict[TokenCountMemoKey, int]",
     memo_max_entries: int,
     memo_lock: "threading.Lock",
+    replay_scope: ReasoningReplayScope | None,
 ) -> list[int]:
     """Tokenize each message once, reusing prior counts via a stable memo key.
 
@@ -349,14 +339,14 @@ def _per_message_token_counts(
     """
     counts: list[int] = []
     for msg in messages:
-        key = _token_count_memo_key(msg, model)
+        key = _token_count_memo_key(msg, model, replay_scope)
         with memo_lock:
             cached = memo.get(key)
             if cached is not None:
                 memo.move_to_end(key)
                 counts.append(cached)
                 continue
-        tokens = _count_message_tokens([msg], model)
+        tokens = _count_message_tokens([msg], model, replay_scope)
         counts.append(tokens)
         with memo_lock:
             while len(memo) >= memo_max_entries:
@@ -690,7 +680,9 @@ class ConversationMemoryManager:
             lambda: _litellm_token_counter(model=model, messages=[], tools=tools) - self._base_template_tokens(model),
         )
 
-    def _history_tokens(self, messages: list[dict[str, Any]], model: str) -> int:
+    def _history_tokens(
+        self, messages: list[dict[str, Any]], model: str, replay_scope: ReasoningReplayScope | None = None
+    ) -> int:
         """Bulk-equivalent history count, served from the per-message memo.
 
         Every one-message count carries the chat-template base charge, so a
@@ -704,11 +696,12 @@ class ConversationMemoryManager:
         if not messages:
             return base
         counts = _per_message_token_counts(
-            _without_unsent_reasoning_items(messages),
+            messages,
             model,
             self._token_count_memo,
             self.MAX_TOKEN_MEMO_ENTRIES,
             self._token_memo_lock,
+            replay_scope,
         )
         return sum(counts) - base * (len(messages) - 1)
 
@@ -732,19 +725,33 @@ class ConversationMemoryManager:
             max_result_tokens=max_result_tokens,
         )
 
-    async def count_history_tokens(self, messages: list[dict[str, Any]], *, model: str) -> int:
+    async def count_history_tokens(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        replay_scope: ReasoningReplayScope | None = None,
+    ) -> int:
         """Count ``messages`` as LiteLLM would in one call, reusing the memo.
 
         Drop-in for ``count_message_tokens`` on the manager's hot paths (the
         turn-start system-prefix measurement, the final pre-dispatch guard).
         One thread hop for the whole list.
         """
-        return await asyncio.to_thread(self._history_tokens, messages, model)
+        if replay_scope is not None and replay_scope.model != model:
+            raise ValueError(f"Replay scope for {replay_scope.model!r} cannot price a request to {model!r}")
+        return await asyncio.to_thread(self._history_tokens, messages, model, replay_scope)
 
-    async def count_sent_history_tokens(self, messages: list[dict[str, Any]], *, model: str) -> int:
+    async def count_sent_history_tokens(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        replay_scope: ReasoningReplayScope | None = None,
+    ) -> int:
         """Count ``messages`` as ``model`` receives them, after fitting each tool result to its budget."""
         return await self.count_history_tokens(
-            await self.fit_tool_messages_to_model(messages, model=model), model=model
+            await self.fit_tool_messages_to_model(messages, model=model), model=model, replay_scope=replay_scope
         )
 
     async def count_outbound_context_tokens(
@@ -753,10 +760,16 @@ class ConversationMemoryManager:
         *,
         tools: list[dict[str, Any]] | None,
         model: str,
+        replay_scope: ReasoningReplayScope | None,
     ) -> int:
-        """Count assembled provider input while reusing stable message counts."""
+        """Count assembled provider input while reusing stable message counts.
+
+        ``replay_scope`` is the request's model, provider account and tool set
+        (``reasoning_replay_scope``); reasoning artifacts the dispatch fence
+        withholds from that request are not counted.
+        """
         message_tokens, tools_delta = await asyncio.gather(
-            self.count_history_tokens(messages, model=model),
+            self.count_history_tokens(messages, model=model, replay_scope=replay_scope),
             asyncio.to_thread(self._tools_schema_delta_tokens, tools, model),
         )
         return message_tokens + tools_delta

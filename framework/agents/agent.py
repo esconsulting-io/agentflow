@@ -42,9 +42,11 @@ from framework.agents.conversation_memory import (
     SummaryRequest,
 )
 from framework.agents.history_rebuilder import (
+    REASONING_ARTIFACT_KEY,
     REASONING_PROVENANCE_KEY,
     build_sub_agent_scoped_history,
     history_contains_interrupted_tool_turn,
+    reasoning_artifact_for_message,
     rebuild as _rebuild_conversation_history,
     resolve_user_turn_started_at,
     stamp_user_message,
@@ -136,6 +138,7 @@ from framework.llm.litellm_service import (
     ResponsesPreOutputEOFError,
     _chunk_has_model_payload,
     fold_thinking_delta,
+    reasoning_replay_scope,
     split_gemini_thought_signature,
 )
 from framework.llm.model_registry import (
@@ -2195,7 +2198,7 @@ class Agent(PromptMixin, Executable):
                     system_messages=summary_system_messages,
                     tools=tools,
                     prefix_tokens=await self.memory_manager.count_outbound_context_tokens(
-                        summary_system_messages, tools=tools, model=effective_model
+                        summary_system_messages, tools=tools, model=effective_model, replay_scope=None
                     ),
                 ),
                 conversation_id=context.conversation_id,
@@ -2233,12 +2236,20 @@ class Agent(PromptMixin, Executable):
             model_context_window, policy_limit_tokens = self.memory_manager.config.compaction_limit_for(effective_model)
             output_reserve = create_response_kwargs["max_tokens"]
             available_tokens = policy_limit_tokens - output_reserve
+            # Reasoning artifacts are priced only when the dispatch fence would send them to this request's model,
+            # provider account and tool set; a history without any has nothing to fence.
+            replay_scope = (
+                await reasoning_replay_scope(effective_model, tools=tools)
+                if any(REASONING_PROVENANCE_KEY in message for message in working_messages)
+                else None
+            )
 
             async def _projected_request_tokens() -> int:
                 return await self.memory_manager.count_outbound_context_tokens(
                     working_messages,
                     tools=tools,
                     model=effective_model,
+                    replay_scope=replay_scope,
                 )
 
             projected_tokens = await _projected_request_tokens()
@@ -2983,6 +2994,7 @@ class Agent(PromptMixin, Executable):
                         reasoning_summary=reasoning_summary,
                         thinking_blocks=thinking_blocks_buffer or None,
                         reasoning_items=response_metadata.get("reasoning_items") or None,
+                        reasoning_provenance=response_metadata.get("_reasoning_provenance"),
                         finish_reason=finish_reason,
                         streamed_artifact_ids=(
                             artifact_middleware_ref.streamed_artifact_ids if artifact_middleware_ref is not None else []
@@ -3235,6 +3247,7 @@ class Agent(PromptMixin, Executable):
         reasoning_buffer = ""
         turn_thinking_blocks: list[dict[str, Any]] | None = None
         turn_reasoning_items: dict[str, Any] | None = None
+        turn_reasoning_provenance: dict[str, Any] | None = None
         turn_streamed_artifact_ids: list[str] = []
         turn_artifact_publications: tuple[ArtifactData, ...] = ()
         turn_stream_diagnostics: dict[str, Any] | None = None
@@ -3517,6 +3530,7 @@ class Agent(PromptMixin, Executable):
                         turn_reasoning = payload.reasoning_summary or reasoning_buffer
                         turn_thinking_blocks = payload.thinking_blocks
                         turn_reasoning_items = payload.reasoning_items
+                        turn_reasoning_provenance = payload.reasoning_provenance
                         turn_finish_reason = payload.finish_reason
                         turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
                         turn_artifact_publications = payload.artifact_publications
@@ -3795,6 +3809,7 @@ class Agent(PromptMixin, Executable):
                 citation_invocation=turn_citations,
                 thinking_blocks=turn_thinking_blocks,
                 reasoning_items=turn_reasoning_items,
+                reasoning_provenance=turn_reasoning_provenance,
                 streamed_artifact_ids=turn_streamed_artifact_ids,
                 artifact_publications=turn_artifact_publications,
                 stream_diagnostics=turn_stream_diagnostics,
@@ -5864,9 +5879,7 @@ class Agent(PromptMixin, Executable):
                     content=turn_result.content,
                     reasoning_content=turn_result.reasoning,
                     thinking_blocks=turn_result.thinking_blocks,
-                    reasoning_provenance=(
-                        self._signed_reasoning_provenance(context) if turn_result.thinking_blocks else None
-                    ),
+                    reasoning_provenance=turn_result.reasoning_provenance,
                     reasoning_items=turn_result.reasoning_items,
                     params=run_state.params,
                     request_context=run_state.request_context,
@@ -5926,21 +5939,6 @@ class Agent(PromptMixin, Executable):
                 result={"tool_call_count": tool_call_count, "forwarded_event_count": forwarded_event_count},
             )
         )
-
-    @staticmethod
-    def _signed_reasoning_provenance(context: ExecutionContext) -> dict[str, str]:
-        """Name the model whose signature these reasoning blocks carry.
-
-        The model is the whole fence: the provider is derivable from it, and the
-        only transport that can replay Anthropic blocks is chat completions
-        (``RESPONSE_CHAINING_PROVIDERS`` is OpenAI/xAI-only). Rows written before
-        this trimming carry ``provider``/``transport`` too; the dispatch fence
-        reads ``model`` alone, so both shapes replay identically.
-        """
-        effective_model = context.active_model
-        if not isinstance(effective_model, str) or not effective_model.strip():
-            raise RuntimeError("Cannot persist signed reasoning without the effective model")
-        return {"model": effective_model}
 
     async def _publish_turn_artifacts(self, context: ExecutionContext, turn_result: ChatTurnResult) -> None:
         if not turn_result.artifact_publications:
@@ -7049,25 +7047,18 @@ class Agent(PromptMixin, Executable):
                 CITATION_CONTENT_FORMAT_KEY: "json",
             }
 
-        # Anthropic extended-thinking blocks are signed by the provider and
-        # MUST be replayed verbatim on chained calls; persist them on the
-        # assistant text row so ``build_sub_agent_scoped_history`` can replay
-        # them when this row is loaded for a re-invocation.
-        if turn_result.thinking_blocks:
-            if extra_metadata is None:
-                extra_metadata = {}
-            extra_metadata["thinking_blocks"] = turn_result.thinking_blocks
-            extra_metadata[REASONING_PROVENANCE_KEY] = self._signed_reasoning_provenance(context)
-
-        # OpenAI encrypted reasoning items are replayed next to the turn that
-        # produced them. A tool-calling turn persists them on its first
-        # tool_request row, but a tool-LESS final turn has no such row — persist
-        # them on the assistant text row so the rebuild can re-attach them
-        # (matching what the live path carried on the in-memory turn).
-        if turn_result.reasoning_items:
-            if extra_metadata is None:
-                extra_metadata = {}
-            extra_metadata["reasoning_items"] = turn_result.reasoning_items
+        # A tool-calling turn stores its reasoning artifact on its first
+        # tool_request row; a tool-LESS turn has no such row, so its artifact is
+        # stored on the assistant text row for the rebuild to re-attach.
+        text_turn_artifact = reasoning_artifact_for_message(
+            {
+                "thinking_blocks": turn_result.thinking_blocks,
+                "reasoning_items": turn_result.reasoning_items,
+                REASONING_PROVENANCE_KEY: turn_result.reasoning_provenance,
+            }
+        )
+        if text_turn_artifact is not None:
+            extra_metadata = {**(extra_metadata or {}), REASONING_ARTIFACT_KEY: text_turn_artifact}
 
         async def _enqueue_text_segment(part_id: str, *, terminal_stream_state: bool = False) -> None:
             """Persist the segment via the idempotent outbox keyed on ``part_id``.

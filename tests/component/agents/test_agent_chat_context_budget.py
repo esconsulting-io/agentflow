@@ -31,6 +31,7 @@ from framework.agents.conversation_memory import (
 from framework.agents.message_seq import SEQ_KEY
 from framework.llm.litellm_service import (
     LiteLLMService,
+    ReasoningReplayScope,
 )
 from framework.llm.model_registry import get_model_spec
 from framework.models.executable import ExecutionContext
@@ -49,6 +50,14 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _scope(model: str) -> ReasoningReplayScope:
+    return ReasoningReplayScope(model=model, provider_account="scope-1", tools_digest="d")
+
+
+def _provenance(model: str) -> dict:
+    return {"model": model, "account": "scope-1", "tools_digest": "d"}
+
+
 @pytest.mark.asyncio
 async def test_outbound_context_budget_counts_provider_visible_reasoning() -> None:
     """The final guard must include reasoning payloads LiteLLM otherwise ignores."""
@@ -59,16 +68,15 @@ async def test_outbound_context_budget_counts_provider_visible_reasoning() -> No
             "role": "assistant",
             "content": "answer",
             "thinking_blocks": [{"type": "thinking", "thinking": "think " * 2_000, "signature": "signed"}],
+            "reasoning_provenance": _provenance("anthropic/claude-sonnet-4-5-20250929"),
         }
     ]
     openai = [
         {
             "role": "assistant",
             "content": "answer",
-            "reasoning_items": {
-                "model": "openai/gpt-5.4",
-                "items": [{"encrypted_content": "encrypted " * 2_000}],
-            },
+            "reasoning_items": {"items": [{"encrypted_content": "encrypted " * 2_000}], "reasoning_tokens": 500},
+            "reasoning_provenance": _provenance("openai/gpt-5.4"),
         }
     ]
     deepseek = [
@@ -83,6 +91,7 @@ async def test_outbound_context_budget_counts_provider_visible_reasoning() -> No
                     "function": {"name": "lookup", "arguments": "{}"},
                 }
             ],
+            "reasoning_provenance": _provenance("openrouter/deepseek/deepseek-v4-pro"),
         }
     ]
 
@@ -90,26 +99,39 @@ async def test_outbound_context_budget_counts_provider_visible_reasoning() -> No
         plain,
         tools=None,
         model="anthropic/claude-sonnet-4-5-20250929",
+        replay_scope=_scope("anthropic/claude-sonnet-4-5-20250929"),
     )
     anthropic_tokens = await manager.count_outbound_context_tokens(
         anthropic,
         tools=None,
         model="anthropic/claude-sonnet-4-5-20250929",
+        replay_scope=_scope("anthropic/claude-sonnet-4-5-20250929"),
     )
-    openai_tokens = await manager.count_outbound_context_tokens(openai, tools=None, model="openai/gpt-5.4")
+    openai_tokens = await manager.count_outbound_context_tokens(
+        openai, tools=None, model="openai/gpt-5.4", replay_scope=_scope("openai/gpt-5.4")
+    )
     deepseek_plain_tokens = await manager.count_outbound_context_tokens(
         plain,
         tools=None,
         model="openrouter/deepseek/deepseek-v4-pro",
+        replay_scope=_scope("openrouter/deepseek/deepseek-v4-pro"),
     )
     deepseek_tokens = await manager.count_outbound_context_tokens(
         deepseek,
         tools=None,
         model="openrouter/deepseek/deepseek-v4-pro",
+        replay_scope=_scope("openrouter/deepseek/deepseek-v4-pro"),
     )
 
     assert anthropic_tokens > plain_tokens
-    assert openai_tokens > plain_tokens
+    # Encrypted reasoning is priced at its billed reasoning tokens, not its ciphertext.
+    assert (
+        openai_tokens
+        - await manager.count_outbound_context_tokens(
+            plain, tools=None, model="openai/gpt-5.4", replay_scope=_scope("openai/gpt-5.4")
+        )
+        == 500
+    )
     assert deepseek_tokens > deepseek_plain_tokens
 
 
@@ -128,6 +150,7 @@ async def test_outbound_context_budget_prices_reasoning_exactly_once() -> None:
             "role": "assistant",
             "content": "answer",
             "thinking_blocks": [{"type": "thinking", "thinking": reasoning, "signature": "signed"}],
+            "reasoning_provenance": _provenance(anthropic_model),
         }
     ]
     blocks_and_raw_field = [dict(blocks_only[0], reasoning_content=reasoning)]
@@ -142,6 +165,7 @@ async def test_outbound_context_budget_prices_reasoning_exactly_once() -> None:
             "content": "I will look that up.",
             "reasoning_content": reasoning,
             "tool_calls": tool_calls,
+            "reasoning_provenance": _provenance(deepseek_model),
         }
     ]
     # The same payload DeepSeek actually receives: reasoning replayed once.
@@ -154,20 +178,26 @@ async def test_outbound_context_budget_prices_reasoning_exactly_once() -> None:
     ]
     deepseek_without_reasoning = [{"role": "assistant", "content": "I will look that up.", "tool_calls": tool_calls}]
 
-    blocks_only_tokens = await manager.count_outbound_context_tokens(blocks_only, tools=None, model=anthropic_model)
+    blocks_only_tokens = await manager.count_outbound_context_tokens(
+        blocks_only, tools=None, model=anthropic_model, replay_scope=_scope(anthropic_model)
+    )
     blocks_and_raw_field_tokens = await manager.count_outbound_context_tokens(
-        blocks_and_raw_field, tools=None, model=anthropic_model
+        blocks_and_raw_field, tools=None, model=anthropic_model, replay_scope=_scope(anthropic_model)
     )
-    plain_tokens = await manager.count_outbound_context_tokens(plain, tools=None, model=anthropic_model)
+    plain_tokens = await manager.count_outbound_context_tokens(
+        plain, tools=None, model=anthropic_model, replay_scope=_scope(anthropic_model)
+    )
     plain_with_raw_field_tokens = await manager.count_outbound_context_tokens(
-        plain_with_raw_field, tools=None, model=anthropic_model
+        plain_with_raw_field, tools=None, model=anthropic_model, replay_scope=_scope(anthropic_model)
     )
-    deepseek_tokens = await manager.count_outbound_context_tokens(deepseek_tool_turn, tools=None, model=deepseek_model)
+    deepseek_tokens = await manager.count_outbound_context_tokens(
+        deepseek_tool_turn, tools=None, model=deepseek_model, replay_scope=_scope(deepseek_model)
+    )
     deepseek_dispatched_tokens = await manager.count_outbound_context_tokens(
-        deepseek_dispatched_shape, tools=None, model=deepseek_model
+        deepseek_dispatched_shape, tools=None, model=deepseek_model, replay_scope=_scope(deepseek_model)
     )
     deepseek_without_reasoning_tokens = await manager.count_outbound_context_tokens(
-        deepseek_without_reasoning, tools=None, model=deepseek_model
+        deepseek_without_reasoning, tools=None, model=deepseek_model, replay_scope=_scope(deepseek_model)
     )
 
     # Anthropic: the raw field is stripped at dispatch, so it must not be priced.
@@ -328,7 +358,8 @@ async def test_parallel_tool_results_survive_compaction(
                 message is results[index] for index, message in enumerate(context.conversation_history[-result_count:])
             )
             assert (
-                await manager.count_outbound_context_tokens(sent, tools=None, model=model) + 20
+                await manager.count_outbound_context_tokens(sent, tools=None, model=model, replay_scope=_scope(model))
+                + 20
                 <= (manager.config.compaction_limit_for(model)[1])
             )
             assert store[context.conversation_id]["covered_until_seq"] < history[-result_count - 1][SEQ_KEY]
@@ -578,33 +609,6 @@ async def test_compacting_a_chained_request_drops_the_response_chain(monkeypatch
     assert "summary-1" in request.await_args.kwargs["messages"][1]["content"]
 
 
-@pytest.mark.asyncio
-async def test_outbound_count_omits_reasoning_items_dispatch_does_not_replay() -> None:
-    """Encrypted reasoning before the last user message is stored but never sent, so it is not counted."""
-    manager = ConversationMemoryManager()
-    model = "openai/gpt-5.4"
-    reasoning = {"model": model, "items": [{"id": "rs_1", "encrypted_content": "encrypted " * 2_000}]}
-    earlier = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "answer", "reasoning_items": reasoning},
-        {"role": "user", "content": "second"},
-    ]
-    in_flight = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "answer"},
-        {"role": "user", "content": "second"},
-        {"role": "assistant", "content": "working", "reasoning_items": reasoning},
-    ]
-    plain = [{key: value for key, value in message.items() if key != "reasoning_items"} for message in in_flight]
-
-    assert await manager.count_outbound_context_tokens(earlier, tools=None, model=model) == (
-        await manager.count_outbound_context_tokens(plain[:3], tools=None, model=model)
-    )
-    assert await manager.count_outbound_context_tokens(in_flight, tools=None, model=model) > (
-        await manager.count_outbound_context_tokens(plain, tools=None, model=model) + 1_000
-    )
-
-
 def _long_turn(index: int) -> list[dict[str, Any]]:
     """One user turn with a tool call that writes an artifact, then a reply."""
     call_id = f"call_turn_{index:02d}"
@@ -787,14 +791,102 @@ async def test_recorded_encrypted_reasoning_is_counted_once_at_its_billed_size(p
             "role": "assistant",
             "content": "answer",
             "reasoning_items": {
-                "model": payload_model,
                 "items": [{"id": "rs_1", "encrypted_content": "x" * 23_144}],
                 "reasoning_tokens": 258,
             },
+            "reasoning_provenance": _provenance(payload_model),
         }
     ]
 
-    plain_tokens = await manager.count_outbound_context_tokens(plain, tools=None, model="openai/gpt-5.4")
-    recorded_tokens = await manager.count_outbound_context_tokens(recorded, tools=None, model="openai/gpt-5.4")
+    plain_tokens = await manager.count_outbound_context_tokens(
+        plain, tools=None, model="openai/gpt-5.4", replay_scope=_scope("openai/gpt-5.4")
+    )
+    recorded_tokens = await manager.count_outbound_context_tokens(
+        recorded, tools=None, model="openai/gpt-5.4", replay_scope=_scope("openai/gpt-5.4")
+    )
 
     assert recorded_tokens - plain_tokens == billed
+
+
+@pytest.mark.asyncio
+async def test_every_turns_encrypted_reasoning_is_counted_at_its_billed_size() -> None:
+    """Dispatch replays every turn's encrypted items, earlier user turns included, so each is priced once."""
+    manager = ConversationMemoryManager()
+    model = "openai/gpt-5.4"
+
+    def tool_turn(call_id: str, tokens: int) -> list[dict]:
+        return [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": call_id, "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                "reasoning_items": {
+                    "items": [{"id": f"rs_{call_id}", "encrypted_content": "x" * 20_000, "next_call_id": call_id}],
+                    "reasoning_tokens": tokens,
+                },
+                "reasoning_provenance": _provenance(model),
+            },
+            {"role": "tool", "tool_call_id": call_id, "content": "ok"},
+        ]
+
+    with_reasoning = [
+        {"role": "user", "content": "first"},
+        *tool_turn("call_1", 120),
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "second"},
+        *tool_turn("call_2", 80),
+    ]
+    without_reasoning = [
+        {key: value for key, value in message.items() if key not in {"reasoning_items", "reasoning_provenance"}}
+        for message in with_reasoning
+    ]
+
+    counted = await manager.count_outbound_context_tokens(
+        with_reasoning, tools=None, model=model, replay_scope=_scope(model)
+    )
+    plain = await manager.count_outbound_context_tokens(
+        without_reasoning, tools=None, model=model, replay_scope=_scope(model)
+    )
+
+    assert counted - plain == 120 + 80
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "provenance", "message_key", "artifact"),
+    [
+        (
+            "openai/gpt-5.4",
+            {"model": "openai/gpt-5.4", "account": "other-scope", "tools_digest": "d"},
+            "reasoning_items",
+            {"items": [{"id": "rs_1", "encrypted_content": "x" * 20_000}], "reasoning_tokens": 500},
+        ),
+        (
+            "anthropic/claude-fable-5-2",
+            {"model": "anthropic/claude-fable-5-2", "account": "scope-1", "tools_digest": "tools-before"},
+            "thinking_blocks",
+            [{"type": "thinking", "thinking": "think " * 2_000, "signature": "sig"}],
+        ),
+    ],
+)
+async def test_reasoning_the_dispatch_fence_withholds_counts_nothing(model, provenance, message_key, artifact) -> None:
+    """Another account's encrypted items, or Fable 5.2 thinking from another tool set, are neither sent nor counted."""
+    from framework.llm.litellm_service import _fence_reasoning_artifacts
+
+    manager = ConversationMemoryManager()
+    scope = ReasoningReplayScope(model=model, provider_account="scope-1", tools_digest="d")
+    plain = {"role": "assistant", "content": "answer"}
+    carrying = {**plain, message_key: artifact, "reasoning_provenance": provenance}
+
+    counted = await manager.count_outbound_context_tokens([carrying], tools=None, model=model, replay_scope=scope)
+    assert counted == await manager.count_outbound_context_tokens([plain], tools=None, model=model, replay_scope=scope)
+
+    dispatched = dict(carrying)
+    _fence_reasoning_artifacts(
+        dispatched,
+        target_model=model,
+        provider_account=scope.provider_account,
+        tools_digest=scope.tools_digest,
+        response_metadata={},
+    )
+    assert message_key not in dispatched

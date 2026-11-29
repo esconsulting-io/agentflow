@@ -24,7 +24,7 @@ async def test_count_outbound_context_tokens_reuses_history_and_counts_tools(mon
     """The final guard must price non-history provider payload without recounting history."""
     counted: list[dict] = []
 
-    def _count_provider_payload(messages: list[dict], model: str) -> int:  # noqa: ARG001
+    def _count_provider_payload(messages: list[dict], model: str, _replay_scope=None) -> int:  # noqa: ARG001
         counted.extend(messages)
         total = 0
         for message in messages:
@@ -57,11 +57,13 @@ async def test_count_outbound_context_tokens_reuses_history_and_counts_tools(mon
         first_messages,
         tools=tools,
         model="openai/gpt-5.4",
+        replay_scope=None,
     )
     second_total = await manager.count_outbound_context_tokens(
         second_messages,
         tools=tools,
         model="openai/gpt-5.4",
+        replay_scope=None,
     )
 
     assert first_total == second_total
@@ -121,7 +123,7 @@ async def test_per_message_token_counts_concurrent_threads_shared_memo_under_evi
     monkeypatch.setattr(
         conv_memory,
         "_count_message_tokens",
-        lambda messages, _model: sum(len(message.get("content") or "") for message in messages),
+        lambda messages, _model, _replay_scope=None: sum(len(message.get("content") or "") for message in messages),
     )
     # Stable persisted seq values exercise both the hit and eviction paths.
     base_messages = [{"role": "user", "content": f"m{i}-" + ("x" * (i + 1)), SEQ_KEY: i + 1} for i in range(40)]
@@ -149,6 +151,7 @@ async def test_per_message_token_counts_concurrent_threads_shared_memo_under_evi
                     shared_memo,
                     memo_max_entries,
                     memo_lock,
+                    None,
                 )
                 with results_lock:
                     results.append(counts)

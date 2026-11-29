@@ -857,10 +857,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M22-reasoning-provenance-fence",
         "framework/llm/litellm_service.py",
-        '        and provenance.get("model") == target_model\n    ):',
-        "        and True\n    ):",
-        "Signed reasoning blocks persisted under a different Anthropic model replay into the current one, "
-        "which the provider rejects as an invalid signature.",
+        '        or provenance.get("model") != target_model\n',
+        "        or False\n",
+        "Reasoning artifacts stored under a different model replay into the current one, which the provider "
+        "rejects as an invalid signature or ciphertext.",
         (
             "tests/component/llm/test_litellm_service_core.py::"
             "test_chat_boundary_fences_persisted_anthropic_thinking_blocks",

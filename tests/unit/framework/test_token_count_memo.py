@@ -149,11 +149,13 @@ async def test_memoized_totals_match_fresh_and_bulk_counts_for_every_message_sha
     messages = shape_matrix()
 
     warm_manager = ConversationMemoryManager()
-    first = await warm_manager.count_outbound_context_tokens(messages, tools=TOOLS, model=model)
+    first = await warm_manager.count_outbound_context_tokens(messages, tools=TOOLS, model=model, replay_scope=None)
     second = await warm_manager.count_outbound_context_tokens(
-        [dict(message) for message in messages], tools=list(TOOLS), model=model
+        [dict(message) for message in messages], tools=list(TOOLS), model=model, replay_scope=None
     )
-    fresh = await ConversationMemoryManager().count_outbound_context_tokens(messages, tools=TOOLS, model=model)
+    fresh = await ConversationMemoryManager().count_outbound_context_tokens(
+        messages, tools=TOOLS, model=model, replay_scope=None
+    )
 
     assert first == second, "a warm memo changed the total for identical history"
     assert first == fresh, "an empty memo and a warm memo disagreed"
@@ -216,20 +218,24 @@ async def test_second_guard_pass_over_unchanged_history_tokenizes_nothing(tokeni
     messages = shape_matrix()
     manager = ConversationMemoryManager()
 
-    first = await manager.count_outbound_context_tokens(messages, tools=TOOLS, model=ANTHROPIC_MODEL)
+    first = await manager.count_outbound_context_tokens(messages, tools=TOOLS, model=ANTHROPIC_MODEL, replay_scope=None)
     assert len(tokenizer_calls.per_message) == len(messages)
     assert tokenizer_calls.tools_delta == 1
     assert tokenizer_calls.base == 1
 
     tokenizer_calls.reset()
     rebuilt = [dict(message) for message in messages]
-    second = await manager.count_outbound_context_tokens(rebuilt, tools=list(TOOLS), model=ANTHROPIC_MODEL)
+    second = await manager.count_outbound_context_tokens(
+        rebuilt, tools=list(TOOLS), model=ANTHROPIC_MODEL, replay_scope=None
+    )
     assert tokenizer_calls.total == 0, "warm guard pass re-entered the tokenizer"
     assert second == first
 
     tokenizer_calls.reset()
     grown = [*rebuilt, {"role": "user", "content": "one more turn", SEQ_KEY: 8}]
-    third = await manager.count_outbound_context_tokens(grown, tools=list(TOOLS), model=ANTHROPIC_MODEL)
+    third = await manager.count_outbound_context_tokens(
+        grown, tools=list(TOOLS), model=ANTHROPIC_MODEL, replay_scope=None
+    )
     assert [message[SEQ_KEY] for message in tokenizer_calls.per_message] == [8]
     assert tokenizer_calls.total == 1
     assert third > second
@@ -244,18 +250,20 @@ async def test_changing_one_message_recounts_only_that_message(tokenizer_calls):
     """
     messages = shape_matrix()
     manager = ConversationMemoryManager()
-    before = await manager.count_outbound_context_tokens(messages, tools=TOOLS, model=ANTHROPIC_MODEL)
+    before = await manager.count_outbound_context_tokens(
+        messages, tools=TOOLS, model=ANTHROPIC_MODEL, replay_scope=None
+    )
 
     evicted = [dict(message) for message in messages]
     evicted[4] = {**evicted[4], "content": _build_stub("lookup_shipment", "toolu_000004")}
 
     tokenizer_calls.reset()
-    after = await manager.count_outbound_context_tokens(evicted, tools=TOOLS, model=ANTHROPIC_MODEL)
+    after = await manager.count_outbound_context_tokens(evicted, tools=TOOLS, model=ANTHROPIC_MODEL, replay_scope=None)
     assert [message[SEQ_KEY] for message in tokenizer_calls.per_message] == [5]
     assert tokenizer_calls.total == 1
     assert after < before
     assert after == await ConversationMemoryManager().count_outbound_context_tokens(
-        evicted, tools=TOOLS, model=ANTHROPIC_MODEL
+        evicted, tools=TOOLS, model=ANTHROPIC_MODEL, replay_scope=None
     )
 
 
@@ -271,9 +279,11 @@ async def test_memo_eviction_keeps_totals_exact():
 
     for _ in range(2):
         for messages in conversations:
-            total = await manager.count_outbound_context_tokens(messages, tools=None, model=ANTHROPIC_MODEL)
+            total = await manager.count_outbound_context_tokens(
+                messages, tools=None, model=ANTHROPIC_MODEL, replay_scope=None
+            )
             expected = await ConversationMemoryManager().count_outbound_context_tokens(
-                messages, tools=None, model=ANTHROPIC_MODEL
+                messages, tools=None, model=ANTHROPIC_MODEL, replay_scope=None
             )
             assert total == expected
             assert len(manager._token_count_memo) <= manager.MAX_TOKEN_MEMO_ENTRIES
@@ -295,11 +305,15 @@ async def test_the_memo_is_scoped_to_the_exact_model() -> None:
     manager = ConversationMemoryManager()
     messages = shape_matrix()
 
-    anthropic_total = await manager.count_outbound_context_tokens(messages, tools=TOOLS, model=ANTHROPIC_MODEL)
-    openai_total = await manager.count_outbound_context_tokens(messages, tools=TOOLS, model=OPENAI_MODEL)
+    anthropic_total = await manager.count_outbound_context_tokens(
+        messages, tools=TOOLS, model=ANTHROPIC_MODEL, replay_scope=None
+    )
+    openai_total = await manager.count_outbound_context_tokens(
+        messages, tools=TOOLS, model=OPENAI_MODEL, replay_scope=None
+    )
 
     assert anthropic_total != openai_total
     assert openai_total == await ConversationMemoryManager().count_outbound_context_tokens(
-        messages, tools=TOOLS, model=OPENAI_MODEL
+        messages, tools=TOOLS, model=OPENAI_MODEL, replay_scope=None
     )
     assert {model for model, _digest in manager._token_count_memo} == {ANTHROPIC_MODEL, OPENAI_MODEL}

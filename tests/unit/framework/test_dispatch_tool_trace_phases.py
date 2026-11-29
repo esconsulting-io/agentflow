@@ -405,7 +405,7 @@ async def test_tool_result_finalize_phase_closes_on_cancellation(monkeypatch):
         expected_tools=1,
         params=LLMCallOverrides(),
         request_context=None,
-        turn_reasoning_items=None,
+        turn_reasoning_artifact=None,
         turn_reasoning_anchor_call_id=None,
         trace_parent_call_id=DISPATCH_PARENT_CALL_ID,
     )

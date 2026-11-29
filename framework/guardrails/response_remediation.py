@@ -265,7 +265,7 @@ async def replace_published_answer(
             text("""
                 UPDATE conversation_parts
                 SET content = :replacement,
-                    extra_metadata = (extra_metadata - '_citation_authority' - 'thinking_blocks' - 'reasoning_items')
+                    extra_metadata = (extra_metadata - '_citation_authority' - 'reasoning_artifact')
                         || CAST(:metadata AS jsonb)
                 WHERE conversation_id = :conversation_id AND root_call_id = :root_call_id
                   AND seq = :seq AND part_type = 'agent_text' AND parent_call_id IS NULL

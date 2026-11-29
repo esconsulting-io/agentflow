@@ -1,10 +1,10 @@
-"""ToolExecutor persists per-call Gemini thought signatures.
+"""ToolExecutor stores a turn's Gemini thought signatures as its reasoning artifact.
 
 The agent stream loop splits LiteLLM's id-embedded Gemini thought signature
-onto each tool call's ``provider_specific_fields``. ToolExecutor must write
-it to that call's tool_request row (``extra_metadata["thought_signature"]``)
-so history rebuilds can replay it, and the in-memory assistant message must
-carry the same tool_calls so the run's next Gemini request resends it.
+onto each tool call's ``provider_specific_fields``. ToolExecutor stores every
+call's signature in the reasoning artifact on the turn's first tool_request
+row, so history rebuilds can replay them, and the in-memory assistant message
+carries the same tool_calls so the run's next Gemini request resends them.
 """
 
 import json
@@ -73,8 +73,11 @@ class _FakeToolManager:
         return False
 
 
+PROVENANCE = {"model": "gemini/gemini-3.5-flash", "account": "scope-1", "tools_digest": "d"}
+
+
 @pytest.mark.asyncio
-async def test_thought_signature_persisted_per_tool_request_row_and_kept_in_memory():
+async def test_thought_signatures_stored_on_the_turn_anchor_and_kept_in_memory():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
         memory_manager=_FakeMemoryManager(),
@@ -107,11 +110,15 @@ async def test_thought_signature_persisted_per_tool_request_row_and_kept_in_memo
         ) as start_mock,
         patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_1")),
     ):
-        async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
+        async for _ in executor.execute(
+            tool_calls=tool_calls, context=context, content="hi", reasoning_provenance=PROVENANCE
+        ):
             pass
 
     extra_by_call_id = {call.kwargs["call_id"]: call.kwargs["extra_metadata"] for call in start_mock.await_args_list}
-    assert extra_by_call_id["tool_call_signed"] == {"thought_signature": SIGNATURE}
+    assert extra_by_call_id["tool_call_signed"] == {
+        "reasoning_artifact": {"provenance": PROVENANCE, "thought_signatures": {"tool_call_signed": SIGNATURE}}
+    }
     assert extra_by_call_id["tool_call_bare"] is None
 
     # The in-memory assistant message carries the same tool_calls dicts, so

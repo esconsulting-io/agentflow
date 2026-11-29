@@ -27,9 +27,10 @@ from openai import AsyncOpenAI
 import pytest
 
 from framework.llm.litellm_service import (
+    REASONING_PROVENANCE_KEY,
     ProviderCostReceiptMissingError,
+    _fence_reasoning_artifacts,
     _preflight_litellm_params,
-    _preserve_reasoning_content_for_dispatch,
     _strip_internal_message_keys,
 )
 from framework.llm.model_registry import (
@@ -118,33 +119,53 @@ def _local_charge_plan(model: str):
     )
 
 
-def test_deepseek_v4_tool_turn_preserves_reasoning_content_for_replay():
-    """DeepSeek V4 rejects a tool continuation that drops its prior CoT."""
-    message = {
+def _deepseek_tool_turn(provenance_model: str) -> dict:
+    return {
         "role": "assistant",
         "content": "I will look that up.",
         "reasoning_content": "Need to call the lookup tool.",
         "tool_calls": [{"id": "call_1"}],
+        REASONING_PROVENANCE_KEY: {"model": provenance_model, "account": "scope-1", "tools_digest": "d"},
     }
 
-    assert _preserve_reasoning_content_for_dispatch(message, "openrouter/deepseek/deepseek-v4-pro") is True
-    _strip_internal_message_keys(
-        message,
-        keep_reasoning_content=_preserve_reasoning_content_for_dispatch(
-            message,
-            "openrouter/deepseek/deepseek-v4-pro",
-        ),
+
+def test_deepseek_v4_tool_turn_replays_its_own_reasoning_content():
+    """DeepSeek V4 rejects a tool continuation that drops its prior CoT."""
+    model = "openrouter/deepseek/deepseek-v4-pro"
+    message = _deepseek_tool_turn(model)
+    keep = _fence_reasoning_artifacts(
+        message, target_model=model, provider_account="scope-1", tools_digest="d", response_metadata={}
     )
+    _strip_internal_message_keys(message, keep_reasoning_content=keep)
+    assert keep is True
     assert message["reasoning_content"] == "Need to call the lookup tool."
+    assert REASONING_PROVENANCE_KEY not in message
 
-    non_tool_message = {
-        "role": "assistant",
-        "content": "answer",
-        "reasoning_content": "private transcript",
-    }
-    assert _preserve_reasoning_content_for_dispatch(non_tool_message, "openrouter/deepseek/deepseek-v4-pro") is False
-    _strip_internal_message_keys(non_tool_message)
-    assert "reasoning_content" not in non_tool_message
+    non_tool_message = {"role": "assistant", "content": "answer", "reasoning_content": "private transcript"}
+    assert (
+        _fence_reasoning_artifacts(
+            non_tool_message, target_model=model, provider_account="scope-1", tools_digest="d", response_metadata={}
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    ("provenance_model", "account"),
+    [("anthropic/claude-sonnet-4-6", "scope-1"), ("openrouter/deepseek/deepseek-v4-pro", "scope-2")],
+)
+def test_deepseek_never_receives_another_model_or_account_reasoning(provenance_model, account):
+    message = _deepseek_tool_turn(provenance_model)
+    keep = _fence_reasoning_artifacts(
+        message,
+        target_model="openrouter/deepseek/deepseek-v4-pro",
+        provider_account=account,
+        tools_digest="d",
+        response_metadata={},
+    )
+    _strip_internal_message_keys(message, keep_reasoning_content=keep)
+    assert keep is False
+    assert "reasoning_content" not in message
 
 
 def test_user_turn_send_time_sidecar_never_reaches_the_provider():
@@ -291,19 +312,10 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service):
 @pytest.mark.parametrize(
     ("provenance", "expect_blocks", "expected_suppressed"),
     [
-        ({"model": "anthropic/claude-sonnet-4-6"}, True, 0),
-        ({"model": "anthropic/claude-3-7-sonnet-20250219"}, False, 1),
-        # Rows written before the dict was trimmed still carry provider/transport.
-        (
-            {
-                "provider": "anthropic",
-                "model": "anthropic/claude-sonnet-4-6",
-                "transport": "chat",
-            },
-            True,
-            0,
-        ),
-        ({"status": "legacy_missing"}, False, 1),
+        ({"model": "anthropic/claude-sonnet-4-6", "account": "billing-scope-test", "tools_digest": "d"}, True, 0),
+        # Another model's signature, or the same model on another provider account, never crosses.
+        ({"model": "anthropic/claude-opus-4-8", "account": "billing-scope-test", "tools_digest": "d"}, False, 1),
+        ({"model": "anthropic/claude-sonnet-4-6", "account": "other-scope", "tools_digest": "d"}, False, 1),
         # No marker at all: every message carrying signed blocks states its
         # provenance, live or rebuilt, so an absent marker is untrusted.
         (None, False, 1),
@@ -312,7 +324,7 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service):
 async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(
     service, provenance, expect_blocks, expected_suppressed
 ):
-    """Only exact persisted provenance may cross the Anthropic dispatch boundary."""
+    """Signed blocks cross the dispatch boundary only to the model and provider account that produced them."""
     from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 
     fake_response = SimpleNamespace(
@@ -4532,3 +4544,19 @@ async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provi
     assert recorded["input_tokens"] == 100
     assert recorded["output_tokens"] == 20
     assert recorded["provider_dispatch_attempt"].attempt_id == "dispatch-guardrail"
+
+
+@pytest.mark.parametrize(("stored_digest", "kept"), [("tools-now", True), ("tools-before", False)])
+def test_prefix_binding_model_never_receives_reasoning_from_another_tool_set(stored_digest, kept):
+    """Claude Fable 5.2 rejects (400) earlier thinking produced under a different tool set."""
+    model = "anthropic/claude-fable-5-2"
+    message = {
+        "role": "assistant",
+        "content": "answer",
+        "thinking_blocks": [{"type": "thinking", "thinking": "plan", "signature": "sig"}],
+        REASONING_PROVENANCE_KEY: {"model": model, "account": "scope-1", "tools_digest": stored_digest},
+    }
+    _fence_reasoning_artifacts(
+        message, target_model=model, provider_account="scope-1", tools_digest="tools-now", response_metadata={}
+    )
+    assert ("thinking_blocks" in message) is kept

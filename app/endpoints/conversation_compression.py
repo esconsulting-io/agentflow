@@ -156,7 +156,7 @@ async def compress_conversation_history(
                             model=resolved_model.model,
                             system_messages=system_messages,
                             prefix_tokens=await memory_manager.count_outbound_context_tokens(
-                                system_messages, tools=None, model=resolved_model.model
+                                system_messages, tools=None, model=resolved_model.model, replay_scope=None
                             ),
                         ),
                         conversation_id=conversation_id,

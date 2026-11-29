@@ -15,8 +15,10 @@ from pydantic import BaseModel, ValidationError
 
 from framework.agents._models import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.agents.history_rebuilder import (
+    REASONING_ARTIFACT_KEY,
     REASONING_PROVENANCE_KEY,
     get_sub_agent_scoped_history_cached,
+    reasoning_artifact_for_message,
     serialize_tool_call_arguments,
 )
 from framework.agents.hydration_retention import evict_tool_results_for_compaction
@@ -531,11 +533,9 @@ class _ToolCallBatch:
     expected_tools: int
     params: LLMCallOverrides
     request_context: RuntimeContext | None
-    turn_reasoning_items: dict[str, Any] | None
+    turn_reasoning_artifact: dict[str, Any] | None
     turn_reasoning_anchor_call_id: str | None
     citation_invocation: CitationInvocation | None = None
-    turn_thinking_blocks: list[dict[str, Any]] | None = None
-    turn_reasoning_provenance: dict[str, str] | None = None
     assistant_tool_turn_index: int = 0
     trace_parent_call_id: str | None = None
     # The first execution-row write that failed in this batch. The batch raises it once every task has settled.
@@ -1465,7 +1465,6 @@ async def _emit_non_blocking_start(
 
 def _tool_request_extra_metadata(
     batch: _ToolCallBatch,
-    tool_call: dict[str, Any],
     tool_call_id: str,
     saved_mock: EvaluationToolMock | None,
     filled_arguments: dict[str, Any],
@@ -1476,34 +1475,18 @@ def _tool_request_extra_metadata(
     call; ``filled_arguments`` records the locked and default values the call ran with for people reading its
     input.
     """
-    # The turn's encrypted reasoning payload rides on the first
-    # tool_request row so history rebuilds can re-attach it to
-    # the reconstructed assistant tool turn.
+    # The turn's reasoning artifact rides on its first tool_request row so
+    # history rebuilds can re-attach it to the reconstructed assistant tool turn.
     request_extra_metadata: dict[str, Any] | None = (
         {"mocked": True, "tool_id": saved_mock.tool_id, "contract_hash": saved_mock.contract_hash}
         if saved_mock is not None
         else None
     )
-    if batch.turn_reasoning_items is not None and tool_call_id == batch.turn_reasoning_anchor_call_id:
+    if batch.turn_reasoning_artifact is not None and tool_call_id == batch.turn_reasoning_anchor_call_id:
         request_extra_metadata = {
             **(request_extra_metadata or {}),
-            "reasoning_items": batch.turn_reasoning_items,
+            REASONING_ARTIFACT_KEY: batch.turn_reasoning_artifact,
         }
-    if batch.turn_thinking_blocks and tool_call_id == batch.turn_reasoning_anchor_call_id:
-        if request_extra_metadata is None:
-            request_extra_metadata = {}
-        request_extra_metadata["thinking_blocks"] = batch.turn_thinking_blocks
-        request_extra_metadata[REASONING_PROVENANCE_KEY] = batch.turn_reasoning_provenance
-    # This call's Gemini thought signature (split out of the
-    # LiteLLM-encoded tool call id by the agent stream loop).
-    # Persisted per tool_request row so history rebuilds can
-    # replay it on the reconstructed tool_calls entry.
-    provider_fields = tool_call.get("provider_specific_fields")
-    thought_signature = provider_fields.get("thought_signature") if isinstance(provider_fields, dict) else None
-    if isinstance(thought_signature, str) and thought_signature:
-        if request_extra_metadata is None:
-            request_extra_metadata = {}
-        request_extra_metadata["thought_signature"] = thought_signature
     if filled_arguments:
         request_extra_metadata = {**(request_extra_metadata or {}), FILLED_ARGUMENTS_KEY: filled_arguments}
     return request_extra_metadata
@@ -1699,7 +1682,7 @@ class ToolExecutor:
         content: str = "",
         reasoning_content: str = "",
         thinking_blocks: list[dict[str, Any]] | None = None,
-        reasoning_provenance: dict[str, str] | None = None,
+        reasoning_provenance: dict[str, Any] | None = None,
         reasoning_items: dict[str, Any] | None = None,
         params: LLMCallOverrides = LLMCallOverrides(),
         request_context: RuntimeContext | None = None,
@@ -1846,10 +1829,11 @@ class ToolExecutor:
             )
             for tool_call in tool_calls
         ]
-        # ``thinking_blocks`` are Anthropic extended-thinking blocks with
-        # cryptographic signatures — Anthropic REJECTS the next request
-        # unless they're replayed verbatim. ``reasoning_content`` is the
-        # text concatenation kept for UI/transcript rendering only.
+        # The turn's reasoning artifact (signed ``thinking_blocks``, encrypted
+        # ``reasoning_items`` or per-call Gemini thought signatures) replays
+        # verbatim to the model and provider account named by its provenance.
+        # ``reasoning_content`` is the readable text; only plaintext-reasoning
+        # models receive it back.
         assistant_msg: dict[str, Any] = {
             "role": MessageRole.ASSISTANT,
             "tool_calls": tool_calls,
@@ -1859,22 +1843,13 @@ class ToolExecutor:
         if reasoning_content:
             assistant_msg["reasoning_content"] = reasoning_content
         if thinking_blocks:
-            if reasoning_provenance is None:
-                raise RuntimeError("Signed reasoning blocks require exact provider provenance")
             assistant_msg["thinking_blocks"] = thinking_blocks
-            # The dispatch fence trusts no message implicitly: a live same-turn
-            # message states which model signed these blocks exactly like a
-            # rebuilt one does, so a later turn on a different model drops them.
-            assistant_msg[REASONING_PROVENANCE_KEY] = reasoning_provenance
-        # OpenAI encrypted reasoning payload for this turn. Carried on the
-        # in-memory assistant message so a mid-run non-chained Responses
-        # request (stale previous_response_id fallback) replays reasoning
-        # items next to this turn's function_call items, and persisted on the
-        # turn's first tool_request row so DB rebuilds round-trip it.
-        turn_reasoning_items = reasoning_items or None
-        turn_reasoning_anchor_call_id = tool_calls[0].get("id") if reasoning_items or thinking_blocks else None
         if reasoning_items:
             assistant_msg["reasoning_items"] = reasoning_items
+        if reasoning_provenance is not None:
+            assistant_msg[REASONING_PROVENANCE_KEY] = reasoning_provenance
+        turn_reasoning_artifact = reasoning_artifact_for_message(assistant_msg)
+        turn_reasoning_anchor_call_id = tool_calls[0].get("id") if turn_reasoning_artifact is not None else None
         if context.citation_invocation is not None:
             assistant_msg[CITATION_SOURCE_HINT_KEY] = response_source_hint(context.citation_invocation.authority)
         assistant_tool_turn_index = len(context.conversation_history)
@@ -1892,11 +1867,9 @@ class ToolExecutor:
             expected_tools=len(tool_calls),
             params=turn_params,
             request_context=request_context,
-            turn_reasoning_items=turn_reasoning_items,
+            turn_reasoning_artifact=turn_reasoning_artifact,
             turn_reasoning_anchor_call_id=turn_reasoning_anchor_call_id,
             citation_invocation=context.citation_invocation,
-            turn_thinking_blocks=thinking_blocks,
-            turn_reasoning_provenance=reasoning_provenance,
             trace_parent_call_id=trace_parent_call_id,
             unavailable_sub_agent_ids=unavailable_sub_agent_ids,
             turn_budget_checkpoint=turn_budget_checkpoint,
@@ -3722,7 +3695,7 @@ class ToolExecutor:
                     batch.tool_request_part_seqs[tool_call_id] = tool_request_seq
                     part_type = _request_part_type_for_dispatch(is_sub_agent)
                     request_extra_metadata = _tool_request_extra_metadata(
-                        batch, tool_call, tool_call_id, saved_mock, filled_arguments
+                        batch, tool_call_id, saved_mock, filled_arguments
                     )
                     execution_started_at = utc_now_aware()
                     _start_part_coro = asyncio.create_task(

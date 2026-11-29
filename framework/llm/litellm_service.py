@@ -85,6 +85,7 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_TOTAL,
     REDIS_URL,
 )
+from framework.artifacts.json_contract import canonical_json_hash
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot, snapshot_provider_rate_card
 from framework.billing.bedrock_billing_dimensions import (
@@ -400,11 +401,13 @@ class ResponseMetadata(TypedDict, total=False):
       ``response.completed`` output items when the request asked for
       ``include=["reasoning.encrypted_content"]``, or from a model that returns
       it unasked (xAI ``grok-4.7``). Shape:
-      ``{"model": <target_model>, "items": [{"id", "encrypted_content",
-      "summary", "next_call_id"}], "reasoning_tokens": <billed reasoning
-      tokens of the response>}``. The agent persists this alongside the
-      turn so a later non-chained rebuild can replay reasoning items next to
-      their function_call items (see ``_messages_to_responses_input``).
+      ``{"items": [{"id", "encrypted_content", "summary", "next_call_id"}],
+      "reasoning_tokens": <billed reasoning tokens of the response>}``. The
+      agent stores it as the turn's reasoning artifact so every later
+      full-history request replays the items next to their function_call
+      items (see ``_messages_to_responses_input``).
+    - ``_reasoning_provenance`` (output): the model, provider account and
+      tool-set digest the response's reasoning artifacts are bound to.
     - ``reasoning_blocks_replay_suppressed`` (output): count of messages whose
       signed reasoning blocks were withheld because their provenance did not
       name this exact target model.
@@ -429,6 +432,7 @@ class ResponseMetadata(TypedDict, total=False):
     service_tier: str
     reasoning_summary: str
     reasoning_items: dict[str, Any]
+    _reasoning_provenance: dict[str, str | None]
     reasoning_blocks_replay_suppressed: int
     _usage: dict[str, int]
     _provider_cost_receipt: ProviderCostReceipt
@@ -4825,13 +4829,6 @@ def fold_thinking_delta(
 _JSON_OBJECT_INSTRUCTION = "Return exactly one JSON object."
 
 
-def _is_gemini_model(model_name: str | None) -> bool:
-    """Return True when the model routes through LiteLLM's Gemini provider."""
-    if not isinstance(model_name, str):
-        return False
-    return extract_provider(model_name, default=None) == "gemini"
-
-
 def _validate_tool_support(model_name: str, tools: list[dict[str, Any]] | None) -> None:
     if not tools:
         return
@@ -4859,20 +4856,8 @@ _OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT: frozenset[str] = frozenset(
 )
 _LOGGED_UNSUPPORTED_PARAMS: set[tuple[str, str, str]] = set()
 
-_REASONING_PROVENANCE_KEY = "reasoning_provenance"
+REASONING_PROVENANCE_KEY = "reasoning_provenance"
 _REASONING_REPLAY_SUPPRESSED_METRIC = "reasoning_blocks_replay_suppressed"
-
-
-def _preserve_reasoning_content_for_dispatch(message: dict[str, Any], model: str) -> bool:
-    """Keep chain-of-thought on assistant tool-call turns for models whose provider requires its replay."""
-    spec = get_model_spec(model)
-    return (
-        spec is not None
-        and spec.reasoning_artifact == "plaintext"
-        and message.get("role") == MessageRole.ASSISTANT
-        and bool(message.get("tool_calls"))
-        and isinstance(message.get("reasoning_content"), str)
-    )
 
 
 def _record_sampling_param_omission(
@@ -4987,7 +4972,7 @@ def _strip_internal_message_keys(
         message.pop("reasoning_content", None)
     # Persisted Anthropic reasoning provenance is an AgentFlow replay fence,
     # never a provider field. The thinking blocks gate consumes it first.
-    message.pop(_REASONING_PROVENANCE_KEY, None)
+    message.pop(REASONING_PROVENANCE_KEY, None)
     # Internal marker for the request-scoped runtime-context message. Prompt-cache
     # placement needs to see it so the message is not mistaken for stable
     # history, but provider dispatch must never receive it.
@@ -4995,45 +4980,128 @@ def _strip_internal_message_keys(
         message.pop(ACTIVE_TURN_RUNTIME_CONTEXT_KEY, None)
 
 
-def _prepare_reasoning_blocks_for_dispatch(
+def _message_carries_provider_payload(message: dict[str, Any]) -> bool:
+    """Whether a prepared message sends anything; an assistant message needs content, calls or reasoning."""
+    return message.get("role") != "assistant" or any(
+        message.get(key) for key in ("content", "tool_calls", "thinking_blocks", "reasoning_items", "reasoning_content")
+    )
+
+
+@dataclass(frozen=True)
+class ReasoningReplayScope:
+    """The model, provider account and tool set of one request, as the reasoning-artifact fence sees it."""
+
+    model: str
+    provider_account: str | None
+    tools_digest: str
+
+
+async def reasoning_replay_scope(
+    model: str, *, tools: list[dict[str, Any]] | None, tenant_id: str | None = None
+) -> ReasoningReplayScope:
+    """The scope a request to ``model`` with ``tools`` dispatches under: the account its credentials bill."""
+    credentials = await _resolve_cached_litellm_credentials(
+        tenant_id if tenant_id is not None else get_tenant_id(), target_model=model
+    )
+    return ReasoningReplayScope(
+        model=model,
+        provider_account=getattr(credentials, "billing_scope_id", None),
+        tools_digest=reasoning_tools_digest(tools),
+    )
+
+
+def reasoning_tools_digest(tools: list[dict[str, Any]] | None) -> str:
+    """Digest of the tool set a request carries, recorded with the reasoning it produces."""
+    return canonical_json_hash(tools or [], coerce_unserializable=True)
+
+
+def reasoning_provenance(
+    *, model: str, provider_account: str | None, tools: list[dict[str, Any]] | None
+) -> dict[str, str | None]:
+    """The model, provider account and tool set a response's reasoning artifacts are bound to."""
+    return {"model": model, "account": provider_account, "tools_digest": reasoning_tools_digest(tools)}
+
+
+def _message_thought_signatures(message: dict[str, Any]) -> bool:
+    return any(
+        isinstance(call, dict)
+        and isinstance(call.get("provider_specific_fields"), dict)
+        and "thought_signature" in call["provider_specific_fields"]
+        for call in message.get("tool_calls") or []
+    )
+
+
+def reasoning_artifacts_replay_to(
+    message: dict[str, Any], *, target_model: str, provider_account: str | None, tools_digest: str | None
+) -> bool:
+    """Whether ``message``'s reasoning artifacts may be sent to ``target_model`` on ``provider_account``.
+
+    Artifacts replay verbatim only to the model and provider account that produced them: encrypted
+    items and signatures fail to decrypt or are dropped anywhere else. A model whose provider rejects
+    earlier reasoning produced under a different tool set receives none produced under another one.
+    """
+    provenance = message.get(REASONING_PROVENANCE_KEY)
+    if (
+        not isinstance(provenance, dict)
+        or provenance.get("model") != target_model
+        or provenance.get("account") != provider_account
+    ):
+        return False
+    spec = get_model_spec(target_model)
+    if spec is None or spec.reasoning_artifact == "none":
+        return False
+    return not (spec.rejects_prefix_change and provenance.get("tools_digest") != tools_digest)
+
+
+def _fence_reasoning_artifacts(
     message: dict[str, Any],
     *,
     target_model: str,
+    provider_account: str | None,
+    tools_digest: str | None,
     response_metadata: dict[str, Any],
-) -> None:
-    """Fence signed reasoning blocks to the exact model that produced them.
+) -> bool:
+    """Drop the reasoning artifacts ``target_model`` must not receive; return whether plaintext reasoning replays.
 
-    Anthropic's signature is bound to the emitting model, so replaying blocks
-    anywhere else is rejected. Every message carrying blocks states its
-    provenance — the live same-turn message stamps it in ``ToolExecutor`` and
-    rebuilt history stamps it (or the explicit legacy-missing marker) in
-    ``history_rebuilder`` — so an absent or non-matching marker means the blocks
-    did not come from this model, and they are dropped.
+    The artifact a target receives is the one its catalog ``reasoning_artifact`` names; every other
+    representation is removed. Rebuilt history replays every stored artifact, across user turns.
     """
-    thinking_blocks = message.get("thinking_blocks")
-    if not isinstance(thinking_blocks, list) or not thinking_blocks:
-        return
-
-    provenance = message.get(_REASONING_PROVENANCE_KEY)
-    if (
-        extract_provider(target_model, default=None) == "anthropic"
-        and isinstance(provenance, dict)
-        and provenance.get("model") == target_model
-    ):
-        return
-
-    message.pop("thinking_blocks", None)
-    message.pop(_REASONING_PROVENANCE_KEY, None)
-    prior_count = response_metadata.get(_REASONING_REPLAY_SUPPRESSED_METRIC, 0)
-    if not isinstance(prior_count, int):
-        prior_count = 0
-    response_metadata[_REASONING_REPLAY_SUPPRESSED_METRIC] = prior_count + 1
-    if prior_count == 0:
-        logger.warning(
-            "Suppressed signed reasoning blocks before provider dispatch",
-            event="llm.reasoning_blocks_replay_suppressed",
-            data={"count": 1, "target_model": target_model},
-        )
+    carries_artifact = bool(message.get("thinking_blocks") or message.get("reasoning_items")) or (
+        _message_thought_signatures(message)
+    )
+    spec = get_model_spec(target_model)
+    kind = spec.reasoning_artifact if spec is not None else "none"
+    replays = reasoning_artifacts_replay_to(
+        message, target_model=target_model, provider_account=provider_account, tools_digest=tools_digest
+    )
+    suppressed = False
+    if not (replays and kind == "signed_block") and message.get("thinking_blocks"):
+        message.pop("thinking_blocks", None)
+        suppressed = True
+    if not (replays and kind == "encrypted_item") and message.get("reasoning_items"):
+        message.pop("reasoning_items", None)
+        suppressed = True
+    if not (replays and kind == "thought_signature") and _message_thought_signatures(message):
+        message["tool_calls"] = _tool_calls_without_thought_signatures(message["tool_calls"])
+        suppressed = True
+    if carries_artifact and suppressed:
+        prior_count = response_metadata.get(_REASONING_REPLAY_SUPPRESSED_METRIC, 0)
+        if not isinstance(prior_count, int):
+            prior_count = 0
+        response_metadata[_REASONING_REPLAY_SUPPRESSED_METRIC] = prior_count + 1
+        if prior_count == 0:
+            logger.warning(
+                "Suppressed reasoning artifacts produced by another model or provider account",
+                event="llm.reasoning_blocks_replay_suppressed",
+                data={"count": 1, "target_model": target_model},
+            )
+    return (
+        replays
+        and kind == "plaintext"
+        and message.get("role") == MessageRole.ASSISTANT
+        and bool(message.get("tool_calls"))
+        and isinstance(message.get("reasoning_content"), str)
+    )
 
 
 def _strip_runtime_context_marker(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -6953,8 +7021,7 @@ class LiteLLMService:
                     break
             working_messages.insert(insertion_index, {"role": "system", "content": _JSON_OBJECT_INSTRUCTION})
 
-        target_is_gemini = _is_gemini_model(target_model)
-        normalized_messages: list[dict[str, Any]] = []
+        prepared_messages: list[dict[str, Any]] = []
         for i, msg in enumerate(working_messages):
             if not isinstance(msg, dict):
                 raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
@@ -6972,34 +7039,48 @@ class LiteLLMService:
             if role != "user":
                 nm.pop("name", None)
             prepare_message_content(nm)
-            _prepare_reasoning_blocks_for_dispatch(
+            prepared_messages.append(nm)
+        if not any(_message_carries_provider_payload(nm) for nm in prepared_messages):
+            raise ValueError("LLM request contains no messages with a provider payload")
+
+        with _diagnostic_span(
+            response_metadata,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+            "credential_capacity_reservation",
+            "Credential/capacity reservation",
+        ) as governance_span:
+            credential_params = await _resolve_cached_litellm_credentials(
+                tenant_id,
+                target_model=target_model,
+                response_metadata=response_metadata,
+            )
+            if governance_span is not None:
+                governance_span["result"] = {
+                    "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
+                }
+        provider_account = getattr(credential_params, "billing_scope_id", None)
+        tools_digest = reasoning_tools_digest(tools)
+        response_metadata["_reasoning_provenance"] = reasoning_provenance(
+            model=target_model, provider_account=provider_account, tools=tools
+        )
+        normalized_messages: list[dict[str, Any]] = []
+        for nm in prepared_messages:
+            replays_plaintext_reasoning = _fence_reasoning_artifacts(
                 nm,
                 target_model=target_model,
+                provider_account=provider_account,
+                tools_digest=tools_digest,
                 response_metadata=response_metadata,
             )
             _strip_internal_message_keys(
                 nm,
                 keep_runtime_context_marker=True,
-                keep_reasoning_content=_preserve_reasoning_content_for_dispatch(nm, target_model),
+                keep_reasoning_content=replays_plaintext_reasoning,
             )
-            # Responses-API-only replay payload (OpenAI encrypted reasoning).
-            # History rebuilt from a conversation that previously ran on an
-            # OpenAI model can carry it into this path after a model switch;
-            # chat-completions providers must never see it.
+            # Encrypted items are Responses input items; Chat Completions has no field for them.
             nm.pop("reasoning_items", None)
-            # Gemini thought signatures ride on tool_calls entries as
-            # ``provider_specific_fields.thought_signature``; LiteLLM folds
-            # them back into ``functionCall`` parts for Gemini targets. Every
-            # other provider must never see the field — after a model switch,
-            # history rebuilt from a Gemini conversation still carries it.
-            if not target_is_gemini and isinstance(nm.get("tool_calls"), list):
-                nm["tool_calls"] = _tool_calls_without_thought_signatures(nm["tool_calls"])
-            if role == "assistant" and not any(
-                nm.get(key) for key in ("content", "tool_calls", "thinking_blocks", "reasoning_content")
-            ):
-                continue
-            normalized_messages.append(nm)
-
+            if _message_carries_provider_payload(nm):
+                normalized_messages.append(nm)
         if not normalized_messages:
             raise ValueError("LLM request contains no messages with a provider payload")
 
@@ -7282,21 +7363,6 @@ class LiteLLMService:
 
         sampling_params_omission_reason = ",".join(sampling_omission_reasons) if sampling_omission_reasons else None
 
-        with _diagnostic_span(
-            response_metadata,
-            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            "credential_capacity_reservation",
-            "Credential/capacity reservation",
-        ) as governance_span:
-            credential_params = await _resolve_cached_litellm_credentials(
-                tenant_id,
-                target_model=target_model,
-                response_metadata=response_metadata,
-            )
-            if governance_span is not None:
-                governance_span["result"] = {
-                    "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
-                }
         litellm_params.update(credential_params.params)
         if response_format is not None and extract_provider(target_model, default=None) == OPENROUTER_PROVIDER_ID:
             # OpenRouter otherwise permits routing to endpoints that ignore response_format.
@@ -8335,18 +8401,15 @@ class LiteLLMService:
         return converted
 
     @staticmethod
-    def _replayable_reasoning_by_anchor(msg: dict, model: str | None) -> dict[str | None, list[dict[str, Any]]]:
-        """Group an assistant message's persisted reasoning items by anchor.
+    def _replayable_reasoning_by_anchor(msg: dict) -> dict[str | None, list[dict[str, Any]]]:
+        """Group an assistant message's encrypted reasoning items by anchor.
 
         Returns ``next_call_id -> [reasoning input items]`` (``None`` anchor
-        = the assistant message itself / start of turn). Empty when the
-        message carries no payload or the payload was produced by a
-        different model — encrypted blobs only decrypt on the model that
-        generated them, so a mid-conversation model switch must skip replay
-        (valid input; mild quality degradation, same as today).
+        = the assistant message itself / start of turn). The dispatch fence has
+        already removed items another model or provider account produced.
         """
         payload = msg.get("reasoning_items")
-        if not isinstance(payload, dict) or payload.get("model") != model:
+        if not isinstance(payload, dict):
             return {}
         grouped: dict[str | None, list[dict[str, Any]]] = {}
         for entry in payload.get("items") or []:
@@ -8380,14 +8443,11 @@ class LiteLLMService:
 
         Reasoning replay: assistant turns carry an optional
         ``reasoning_items`` payload (captured via
-        ``include=["reasoning.encrypted_content"]`` and persisted per tool
-        turn). It is replayed only for turns AFTER the last user message —
-        the in-flight tool loop — matching what server-side
-        ``previous_response_id`` chaining keeps in context (OpenAI discards
-        prior-turn reasoning between user turns), and bounding the token
-        cost of the blobs. Each reasoning item is inserted immediately
-        before its original following item (anchor), which the Responses
-        API enforces.
+        ``include=["reasoning.encrypted_content"]`` and persisted per turn).
+        Every turn's items are replayed verbatim, earlier user turns included,
+        so the request prefix matches the one the provider cached. Each
+        reasoning item is inserted immediately before its original following
+        item (anchor), which the Responses API enforces.
 
         Orphan repair: a ``function_call`` item with no matching
         ``function_call_output`` anywhere in the history is a provider 400.
@@ -8396,19 +8456,15 @@ class LiteLLMService:
         mid-interruption — synthesize a cancelled output rather than failing
         the whole conversation.
         """
-        last_user_index = -1
         tool_output_call_ids: set[str] = set()
-        for index, msg in enumerate(messages):
-            msg_role = msg.get("role")
-            if msg_role == "user":
-                last_user_index = index
-            elif msg_role == "tool":
+        for msg in messages:
+            if msg.get("role") == "tool":
                 tool_call_id = msg.get("tool_call_id")
                 if isinstance(tool_call_id, str) and tool_call_id.strip():
                     tool_output_call_ids.add(tool_call_id)
 
         items: list[Any] = []
-        for index, msg in enumerate(messages):
+        for msg in messages:
             role = msg.get("role")
             content = msg.get("content", "")
 
@@ -8437,11 +8493,9 @@ class LiteLLMService:
                 # Replay only when the turn emits at least one item of its
                 # own — a reasoning item with nothing of its turn after it
                 # trips the Responses API "required following item" check.
-                replay_reasoning = index > last_user_index and bool(
-                    (content is not None and content != "") or msg.get("tool_calls")
-                )
+                replay_reasoning = bool((content is not None and content != "") or msg.get("tool_calls"))
                 reasoning_by_anchor: dict[str | None, list[dict[str, Any]]] = (
-                    LiteLLMService._replayable_reasoning_by_anchor(msg, model) if replay_reasoning else {}
+                    LiteLLMService._replayable_reasoning_by_anchor(msg) if replay_reasoning else {}
                 )
                 items.extend(reasoning_by_anchor.pop(None, []))
                 if content is not None and content != "":
@@ -8616,7 +8670,6 @@ class LiteLLMService:
             # A replayed item is billed at the reasoning tokens that produced
             # it, not at its ciphertext length; the context counter prices it so.
             response_metadata["reasoning_items"] = {
-                "model": model,
                 "items": reasoning_items,
                 "reasoning_tokens": _extract_reasoning_tokens(usage),
             }
@@ -9184,6 +9237,55 @@ class LiteLLMService:
 
         previous_response_id = response_metadata.get("previous_response_id")
 
+        prepared_messages: list[dict[str, Any]] = []
+        for i, msg in enumerate(messages):
+            if not isinstance(msg, dict):
+                raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
+
+            raw_role = msg.get("role")
+            if not raw_role:
+                raise ValueError(f"Message {i} missing required 'role' field: {msg}")
+
+            if type(raw_role) is not str and not isinstance(raw_role, MessageRole):
+                allowed_roles = ", ".join(role.value for role in MessageRole)
+                raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}")
+
+            try:
+                role = MessageRole(raw_role).value
+            except (TypeError, ValueError):
+                allowed_roles = ", ".join(role.value for role in MessageRole)
+                raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}") from None
+
+            normalized_message = dict(msg)
+            normalized_message["role"] = role
+            if role != "user" and "name" in normalized_message:
+                normalized_message.pop("name", None)
+            prepare_message_content(normalized_message)
+            prepared_messages.append(normalized_message)
+        if not any(_message_carries_provider_payload(message) for message in prepared_messages):
+            raise ValueError("LLM request contains no messages with a provider payload")
+
+        with _diagnostic_span(
+            response_metadata,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+            "credential_capacity_reservation",
+            "Credential/capacity reservation",
+        ) as governance_span:
+            credential_params = await _resolve_cached_litellm_credentials(
+                tenant_id,
+                target_model=target_model,
+                response_metadata=response_metadata,
+            )
+            if governance_span is not None:
+                governance_span["result"] = {
+                    "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
+                }
+        provider_account = getattr(credential_params, "billing_scope_id", None)
+        tools_digest = reasoning_tools_digest(tools)
+        response_metadata["_reasoning_provenance"] = reasoning_provenance(
+            model=target_model, provider_account=provider_account, tools=tools
+        )
+
         with _diagnostic_span(
             response_metadata,
             _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -9192,41 +9294,17 @@ class LiteLLMService:
             input_data={"message_count": len(messages), "tool_count": len(tools or [])},
         ) as conversion_span:
             normalized_messages: list[dict[str, Any]] = []
-            for i, msg in enumerate(messages):
-                if not isinstance(msg, dict):
-                    raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
-
-                raw_role = msg.get("role")
-                if not raw_role:
-                    raise ValueError(f"Message {i} missing required 'role' field: {msg}")
-
-                if type(raw_role) is not str and not isinstance(raw_role, MessageRole):
-                    allowed_roles = ", ".join(role.value for role in MessageRole)
-                    raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}")
-
-                try:
-                    role = MessageRole(raw_role).value
-                except (TypeError, ValueError):
-                    allowed_roles = ", ".join(role.value for role in MessageRole)
-                    raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}") from None
-
-                normalized_message = dict(msg)
-                normalized_message["role"] = role
-                if role != "user" and "name" in normalized_message:
-                    normalized_message.pop("name", None)
-                prepare_message_content(normalized_message)
-                _prepare_reasoning_blocks_for_dispatch(
+            for normalized_message in prepared_messages:
+                _fence_reasoning_artifacts(
                     normalized_message,
                     target_model=target_model,
+                    provider_account=provider_account,
+                    tools_digest=tools_digest,
                     response_metadata=response_metadata,
                 )
                 _strip_internal_message_keys(normalized_message, keep_runtime_context_marker=True)
-                if role == "assistant" and not any(
-                    normalized_message.get(key)
-                    for key in ("content", "tool_calls", "thinking_blocks", "reasoning_items")
-                ):
-                    continue
-                normalized_messages.append(normalized_message)
+                if _message_carries_provider_payload(normalized_message):
+                    normalized_messages.append(normalized_message)
 
             if not normalized_messages:
                 raise ValueError("LLM request contains no messages with a provider payload")
@@ -9441,21 +9519,6 @@ class LiteLLMService:
                     "reasoning_disabled_reason": reasoning_disabled_reason,
                 }
 
-        with _diagnostic_span(
-            response_metadata,
-            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            "credential_capacity_reservation",
-            "Credential/capacity reservation",
-        ) as governance_span:
-            credential_params = await _resolve_cached_litellm_credentials(
-                tenant_id,
-                target_model=target_model,
-                response_metadata=response_metadata,
-            )
-            if governance_span is not None:
-                governance_span["result"] = {
-                    "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
-                }
         params.update(credential_params.params)
         if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
             params["prompt_cache_key"] = prompt_cache_key

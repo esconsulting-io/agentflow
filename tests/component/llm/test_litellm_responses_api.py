@@ -4119,14 +4119,13 @@ class TestCreateResponseLLMObs:
 
 def _reasoning_payload(
     *,
-    model: str = "openai/gpt-5.4",
     item_id: str = "rs_1",
     encrypted_content: str = "ENCRYPTED_BLOB",
     next_call_id: str | None = "call_1",
     summary: list | None = None,
 ) -> dict:
     return {
-        "model": model,
+        "reasoning_tokens": 0,
         "items": [
             {
                 "id": item_id,
@@ -4196,7 +4195,6 @@ class TestEncryptedReasoningCapture:
         )
         assert metadata["response_id"] == "resp_1"
         assert metadata["reasoning_items"] == {
-            "model": "openai/gpt-5.4",
             "reasoning_tokens": 21,
             "items": [
                 {
@@ -4281,10 +4279,8 @@ class TestEncryptedReasoningReplay:
             "function_call_output",
         ]
 
-    def test_not_replayed_for_turns_before_last_user_message(self):
-        # Server-side chaining discards prior-turn reasoning between user
-        # turns; the full rebuild mirrors that (and bounds blob token cost)
-        # by replaying only the in-flight tool loop.
+    def test_replayed_for_every_earlier_turn(self):
+        # Every turn's items replay, so a new user turn keeps the prefix the provider cached.
         result = LiteLLMService._messages_to_responses_input(
             [
                 {"role": "user", "content": "check"},
@@ -4299,25 +4295,7 @@ class TestEncryptedReasoningReplay:
             ],
             model="openai/gpt-5.4",
         )
-        assert all(item.get("type") != "reasoning" for item in result)
-
-    def test_not_replayed_on_model_mismatch(self):
-        # Encrypted blobs only decrypt on the model that produced them; a
-        # mid-conversation model switch must skip replay rather than 400.
-        result = LiteLLMService._messages_to_responses_input(
-            [
-                {"role": "user", "content": "check"},
-                {
-                    "role": "assistant",
-                    "content": "",
-                    "reasoning_items": _reasoning_payload(model="openai/gpt-5.4"),
-                    "tool_calls": [_tool_call("call_1")],
-                },
-                {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
-            ],
-            model="openai/gpt-5.5",
-        )
-        assert all(item.get("type") != "reasoning" for item in result)
+        assert [item["id"] for item in result if item.get("type") == "reasoning"] == ["rs_1"]
 
     def test_dangling_anchor_dropped(self):
         # The anchor function_call no longer exists in the turn — replaying
@@ -4339,9 +4317,18 @@ class TestEncryptedReasoningReplay:
         assert all(item.get("type") != "reasoning" for item in result)
 
     @pytest.mark.asyncio
-    async def test_full_rebuild_replays_reasoning_and_requests_include(self):
-        """Non-chained OpenAI request: include is set and the in-flight tool
-        loop's reasoning items are replayed in the converted input."""
+    @pytest.mark.parametrize(
+        ("provenance", "replayed"),
+        [
+            ({"model": "openai/gpt-5.4", "account": "scope-1", "tools_digest": "d"}, True),
+            # Encrypted items only decrypt for the model and provider account that produced them.
+            ({"model": "openai/gpt-5.5", "account": "scope-1", "tools_digest": "d"}, False),
+            ({"model": "openai/gpt-5.4", "account": "scope-2", "tools_digest": "d"}, False),
+            (None, False),
+        ],
+    )
+    async def test_full_rebuild_replays_only_the_same_model_and_account_reasoning(self, provenance, replayed):
+        """Full-history OpenAI request: include is set and stored reasoning is replayed only to its producer."""
         service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
@@ -4350,29 +4337,41 @@ class TestEncryptedReasoningReplay:
                 response=SimpleNamespace(id="resp_new", output=[]),
             )
 
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+        assistant_turn = {
+            "role": "assistant",
+            "content": "",
+            "reasoning_items": _reasoning_payload(),
+            "tool_calls": [_tool_call("call_1")],
+        }
+        if provenance is not None:
+            assistant_turn["reasoning_provenance"] = provenance
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch(
+                "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+                new=AsyncMock(
+                    return_value=SimpleNamespace(params={}, billing_scope_id="scope-1", credential_version_id=None)
+                ),
+            ),
+        ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
 
+            response_metadata: dict = {}
             stream = await service.create_response(
                 messages=[
                     {"role": "user", "content": "check the weather"},
-                    {
-                        "role": "assistant",
-                        "content": "",
-                        "reasoning_items": _reasoning_payload(),
-                        "tool_calls": [_tool_call("call_1")],
-                    },
+                    assistant_turn,
                     {"role": "tool", "tool_call_id": "call_1", "content": '{"temp": 72}'},
                 ],
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
                 tools=[_tool_definition()],
-                response_metadata={},
+                response_metadata=response_metadata,
             )
             async for _ in stream:
                 pass
@@ -4381,16 +4380,13 @@ class TestEncryptedReasoningReplay:
             assert call_kwargs["include"] == ["reasoning.encrypted_content"]
             assert "previous_response_id" not in call_kwargs
             reasoning_items = [item for item in call_kwargs["input"] if item.get("type") == "reasoning"]
-            assert reasoning_items == [
-                {
-                    "type": "reasoning",
-                    "id": "rs_1",
-                    "summary": [],
-                    "encrypted_content": "ENCRYPTED_BLOB",
-                }
-            ]
-            item_types = [item.get("type") or item.get("role") for item in call_kwargs["input"]]
-            assert item_types.index("reasoning") + 1 == item_types.index("function_call")
+            assert reasoning_items == (
+                [{"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "ENCRYPTED_BLOB"}]
+                if replayed
+                else []
+            )
+            assert response_metadata["_reasoning_provenance"]["account"] == "scope-1"
+            assert response_metadata["_reasoning_provenance"]["model"] == "openai/gpt-5.4"
 
     @pytest.mark.asyncio
     async def test_chained_request_does_not_replay_reasoning(self):

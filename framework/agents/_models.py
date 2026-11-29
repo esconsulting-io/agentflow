@@ -55,6 +55,9 @@ class ChatTurnResult:
     # function_call items when a non-chained Responses request rebuilds the
     # in-flight tool loop. Persisted on the turn's first tool_request row.
     reasoning_items: dict[str, Any] | None = None
+    # The model, provider account and tool set this turn's reasoning artifacts
+    # are bound to (``ResponseMetadata["_reasoning_provenance"]``).
+    reasoning_provenance: dict[str, Any] | None = None
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
     artifact_publications: tuple["ArtifactData", ...] = ()
     # Compact provider/adapter counters retained when a turn has no visible
@@ -83,6 +86,7 @@ class ChatTurnPayload:
     reasoning_summary: str | None
     thinking_blocks: list[dict[str, Any]] | None
     reasoning_items: dict[str, Any] | None
+    reasoning_provenance: dict[str, Any] | None = None
     finish_reason: str | None = None
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
     artifact_publications: tuple["ArtifactData", ...] = ()

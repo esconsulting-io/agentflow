@@ -31,6 +31,8 @@ from framework.database.base import (
     split_compare_variant_root_call_id,
 )
 from framework.database.connection import resolved_tenant_name
+from framework.llm.litellm_service import REASONING_PROVENANCE_KEY
+from framework.llm.model_registry import get_model_spec
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole, normalize_role
 from framework.prompts.context_aggregation import (
@@ -87,11 +89,15 @@ def _citation_tool_hint(part: Any) -> dict[str, Any] | None:
     )
 
 
-REASONING_PROVENANCE_KEY = "reasoning_provenance"
-# Persisted signed blocks written before provenance was introduced cannot be
-# safely replayed after a provider/model switch. Keep that state explicit on
-# rebuilt messages so the LLM boundary can fail closed without guessing.
-REASONING_PROVENANCE_LEGACY_MISSING = {"status": "legacy_missing"}
+# A model turn's reasoning artifact, stored verbatim on the part that anchors the
+# assistant message: the turn's first tool_request row, or its agent_text row
+# when the turn called no tool. Shape: ``{"provenance": {"model", "account",
+# "tools_digest"}}`` plus the artifact the model returned -- ``thinking_blocks``
+# (signed blocks), ``reasoning_items`` (encrypted items with their billed
+# ``reasoning_tokens``) or ``thought_signatures`` (tool call id -> signature). A
+# plaintext-reasoning model's artifact carries the provenance alone; its text is
+# the turn's ``agent_reasoning`` rows.
+REASONING_ARTIFACT_KEY = "reasoning_artifact"
 
 _HIDDEN_COMPACTION_EVENT_BLOCKS = frozenset({"history_compacted"})
 _SYSTEM_EVENT_INNER_BLOCK_RE = re.compile(r"\A<system_events>\s*<([A-Za-z_][\w.-]*)(?:\s[^>]*)?>", re.DOTALL)
@@ -912,20 +918,15 @@ def _delta_window_splits_compare_group(parts: list[Any]) -> bool:
 class _TextSegment:
     """One ``agent_text`` row's contribution to the rebuilt history.
 
-    Each row is a distinct provider turn, so its signed ``thinking_blocks`` and
-    the reasoning rows that preceded it stay bound to it instead of being merged
+    Each row is a distinct provider turn, so its reasoning artifact and the
+    reasoning rows that preceded it stay bound to it instead of being merged
     across turns.
     """
 
     content: str | None
     seq: int | None
-    thinking_blocks: list[dict[str, Any]] | None
-    reasoning_provenance: dict[str, Any] | None
+    reasoning_artifact: dict[str, Any] | None
     reasoning: str | None
-    # OpenAI encrypted reasoning payload persisted on the agent_text row of a
-    # tool-LESS turn (``_complete_or_record_turn_text``). ``None`` when the row
-    # carried none, mirroring how a tool turn reads it off its tool_request row.
-    reasoning_items: dict[str, Any] | None = None
     citation_source: dict[str, Any] | None = None
 
 
@@ -1105,10 +1106,8 @@ class _HistoryRebuilder:
                         _TextSegment(
                             content=cur.content or None,
                             seq=cur.seq if isinstance(cur.seq, int) else None,
-                            thinking_blocks=_thinking_blocks_from_part(cur),
-                            reasoning_provenance=_reasoning_provenance_from_part(cur),
+                            reasoning_artifact=_reasoning_artifact_from_part(cur),
                             reasoning="\n\n".join(pending_reasoning) if pending_reasoning else None,
-                            reasoning_items=_reasoning_items_from_part(cur),
                             citation_source=_citation_response_hint(cur),
                         )
                     )
@@ -1167,8 +1166,7 @@ class _HistoryRebuilder:
                 last.content if last is not None else None,
                 seq_hint=seq_hint,
                 reasoning_content=reasoning_content,
-                thinking_blocks=last.thinking_blocks if last is not None else None,
-                reasoning_provenance=last.reasoning_provenance if last is not None else None,
+                reasoning_artifact=last.reasoning_artifact if last is not None else None,
                 citation_source=last.citation_source if last is not None else None,
             )
             return
@@ -1178,10 +1176,8 @@ class _HistoryRebuilder:
                 _TextSegment(
                     content=last.content,
                     seq=last.seq,
-                    thinking_blocks=last.thinking_blocks,
-                    reasoning_provenance=last.reasoning_provenance,
+                    reasoning_artifact=last.reasoning_artifact,
                     reasoning=reasoning_content,
-                    reasoning_items=last.reasoning_items,
                     citation_source=last.citation_source,
                 )
             )
@@ -1190,13 +1186,7 @@ class _HistoryRebuilder:
             # final turn that emitted only reasoning). Emit it so the reasoning
             # round-trips instead of vanishing.
             msg: dict[str, Any] = {"role": MessageRole.ASSISTANT}
-            _attach_assistant_reasoning(
-                msg,
-                reasoning_content=reasoning_content,
-                thinking_blocks=None,
-                reasoning_provenance=None,
-                reasoning_items=None,
-            )
+            _attach_assistant_reasoning(msg, reasoning_content=reasoning_content, reasoning_artifact=None)
             self._append(msg, None)
 
     def _emit_standalone_segment(self, seg: _TextSegment) -> None:
@@ -1205,18 +1195,12 @@ class _HistoryRebuilder:
         Rows with neither content, reasoning, nor signed thinking blocks carry
         nothing the LLM needs and are skipped.
         """
-        if not seg.content and not seg.reasoning and not seg.thinking_blocks and not seg.reasoning_items:
+        if not seg.content and not seg.reasoning and not seg.reasoning_artifact:
             return
         msg: dict[str, Any] = {"role": MessageRole.ASSISTANT}
         if seg.content and seg.content.strip():
             msg["content"] = seg.content
-        _attach_assistant_reasoning(
-            msg,
-            reasoning_content=seg.reasoning,
-            thinking_blocks=seg.thinking_blocks,
-            reasoning_provenance=seg.reasoning_provenance,
-            reasoning_items=seg.reasoning_items,
-        )
+        _attach_assistant_reasoning(msg, reasoning_content=seg.reasoning, reasoning_artifact=seg.reasoning_artifact)
         if seg.citation_source is not None:
             msg[CITATION_SOURCE_HINT_KEY] = seg.citation_source
         self._append(msg, seg.seq)
@@ -1425,9 +1409,6 @@ class _HistoryRebuilder:
                     else "{}",
                 },
             }
-            thought_signature = _thought_signature_from_part(tp)
-            if thought_signature:
-                tool_call["provider_specific_fields"] = {"thought_signature": thought_signature}
             tool_calls.append(tool_call)
         return tool_calls
 
@@ -1527,25 +1508,19 @@ class _HistoryRebuilder:
         *,
         seq_hint: int | None = None,
         reasoning_content: str | None = None,
-        thinking_blocks: list[dict[str, Any]] | None = None,
-        reasoning_provenance: dict[str, Any] | None = None,
+        reasoning_artifact: dict[str, Any] | None = None,
         citation_source: dict[str, Any] | None = None,
     ) -> None:
         tool_parts = _dedupe_tool_request_parts(tool_parts)
-        if thinking_blocks is None:
-            thinking_blocks = _thinking_blocks_from_tool_parts(tool_parts)
-        if reasoning_provenance is None:
-            reasoning_provenance = _reasoning_provenance_from_tool_parts(tool_parts)
+        tool_artifact = _reasoning_artifact_from_parts(tool_parts)
+        if tool_artifact is not None:
+            reasoning_artifact = tool_artifact
         tool_calls = self._build_tool_calls(tool_parts)
         if not tool_calls:
             if content:
                 msg: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": content}
                 _attach_assistant_reasoning(
-                    msg,
-                    reasoning_content=reasoning_content,
-                    thinking_blocks=thinking_blocks,
-                    reasoning_provenance=reasoning_provenance,
-                    reasoning_items=None,
+                    msg, reasoning_content=reasoning_content, reasoning_artifact=reasoning_artifact
                 )
                 if citation_source is not None:
                     msg[CITATION_SOURCE_HINT_KEY] = citation_source
@@ -1557,13 +1532,7 @@ class _HistoryRebuilder:
         }
         if content:
             msg["content"] = content
-        _attach_assistant_reasoning(
-            msg,
-            reasoning_content=reasoning_content,
-            thinking_blocks=thinking_blocks,
-            reasoning_provenance=reasoning_provenance,
-            reasoning_items=_reasoning_items_from_tool_parts(tool_parts),
-        )
+        _attach_assistant_reasoning(msg, reasoning_content=reasoning_content, reasoning_artifact=reasoning_artifact)
         if citation_source is not None:
             msg[CITATION_SOURCE_HINT_KEY] = citation_source
         self._append(msg, seq_hint)
@@ -1646,123 +1615,89 @@ def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
     return deduped
 
 
-def _thinking_blocks_from_part(part: Any) -> list[dict[str, Any]] | None:
-    """Read Anthropic signed extended-thinking blocks off a persisted part.
-
-    Text turns store them on the assistant row; tool-only turns store them on
-    their first request row. Rebuilders re-attach them to the assistant
-    message so Anthropic accepts the chained request (it rejects a turn whose
-    signed thinking blocks aren't replayed verbatim).
-    """
+def _reasoning_artifact_from_part(part: Any) -> dict[str, Any] | None:
+    """Read the reasoning artifact stored on a part that anchors an assistant message."""
     extra = getattr(part, "extra_metadata", None)
     if not isinstance(extra, dict):
         return None
-    blocks = extra.get("thinking_blocks")
-    return blocks if isinstance(blocks, list) and blocks else None
-
-
-def _reasoning_provenance_from_part(part: Any) -> dict[str, Any] | None:
-    """Read signed-block provenance, preserving an explicit legacy-missing state."""
-    blocks = _thinking_blocks_from_part(part)
-    if blocks is None:
+    artifact = extra.get(REASONING_ARTIFACT_KEY)
+    if artifact is None:
         return None
-    extra = getattr(part, "extra_metadata", None)
-    provenance = extra.get(REASONING_PROVENANCE_KEY) if isinstance(extra, dict) else None
-    if isinstance(provenance, dict):
-        return dict(provenance)
-    return dict(REASONING_PROVENANCE_LEGACY_MISSING)
+    if not isinstance(artifact, dict) or not isinstance(artifact.get("provenance"), dict):
+        raise ValueError(f"Stored reasoning artifact on part {getattr(part, 'id', '?')} has no provenance")
+    return artifact
 
 
-def _thinking_blocks_from_tool_parts(tool_parts: list[Any]) -> list[dict[str, Any]] | None:
-    """Return the signed blocks persisted on the first tool request carrying them."""
-    for part in tool_parts:
-        blocks = _thinking_blocks_from_part(part)
-        if blocks is not None:
-            return blocks
+def _reasoning_artifact_from_parts(parts: list[Any]) -> dict[str, Any] | None:
+    """The artifact of a tool-calling turn, stored on the first of its request rows that carries one."""
+    for part in parts:
+        artifact = _reasoning_artifact_from_part(part)
+        if artifact is not None:
+            return artifact
     return None
 
 
-def _reasoning_provenance_from_tool_parts(tool_parts: list[Any]) -> dict[str, Any] | None:
-    """Return provenance from the first tool request carrying signed blocks."""
-    for part in tool_parts:
-        provenance = _reasoning_provenance_from_part(part)
-        if provenance is not None:
-            return provenance
-    return None
+def reasoning_artifact_for_message(message: dict[str, Any]) -> dict[str, Any] | None:
+    """The reasoning artifact to store for a live assistant message, or ``None`` when it carries none.
+
+    The inverse of ``_attach_assistant_reasoning``. A plaintext-reasoning model's tool-calling turn stores
+    its provenance alone, so its ``agent_reasoning`` text replays to the same model and account only.
+    """
+    artifact: dict[str, Any] = {}
+    if message.get("thinking_blocks"):
+        artifact["thinking_blocks"] = message["thinking_blocks"]
+    if message.get("reasoning_items"):
+        artifact["reasoning_items"] = message["reasoning_items"]
+    signatures = {
+        call["id"]: call["provider_specific_fields"]["thought_signature"]
+        for call in message.get("tool_calls") or []
+        if isinstance(call.get("provider_specific_fields"), dict)
+        and isinstance(call["provider_specific_fields"].get("thought_signature"), str)
+    }
+    if signatures:
+        artifact["thought_signatures"] = signatures
+    provenance = message.get(REASONING_PROVENANCE_KEY)
+    if not artifact:
+        spec = get_model_spec(provenance["model"]) if isinstance(provenance, dict) else None
+        if not (
+            spec is not None
+            and spec.reasoning_artifact == "plaintext"
+            and message.get("tool_calls")
+            and message.get("reasoning_content")
+        ):
+            return None
+    if not isinstance(provenance, dict):
+        raise RuntimeError("Reasoning artifacts require the provenance of the response that produced them")
+    return {"provenance": dict(provenance), **artifact}
 
 
 def _attach_assistant_reasoning(
     msg: dict[str, Any],
     *,
     reasoning_content: str | None,
-    thinking_blocks: list[dict[str, Any]] | None,
-    reasoning_provenance: dict[str, Any] | None,
-    reasoning_items: dict[str, Any] | None,
+    reasoning_artifact: dict[str, Any] | None,
 ) -> None:
-    """Attach the turn's reasoning metadata to a rebuilt assistant message.
+    """Attach a turn's readable reasoning and stored reasoning artifact to a rebuilt assistant message.
 
-    One source of truth for what a reconstructed assistant turn carries, used
-    by both the root and sub-agent rebuilders so they round-trip the same
-    provider-specific reasoning the live path puts on the in-memory assistant
-    message (tool_executor.py:541-558): the Anthropic-signed ``thinking_blocks``,
-    the ``reasoning_content`` text, and the OpenAI encrypted ``reasoning_items``
-    payload. Gemini ``thought_signature`` rides per tool_call, not here.
+    The one place the root and sub-agent rebuilders turn a stored artifact back into the message keys the
+    live path carries (``ToolExecutor`` builds the same shape): the provenance, the signed
+    ``thinking_blocks``, the encrypted ``reasoning_items`` payload and each tool call's Gemini
+    ``thought_signature``. Dispatch decides which of them the target model receives.
     """
     if reasoning_content:
         msg["reasoning_content"] = reasoning_content
-    if thinking_blocks:
-        msg["thinking_blocks"] = thinking_blocks
-        if reasoning_provenance is not None:
-            msg[REASONING_PROVENANCE_KEY] = dict(reasoning_provenance)
-    if reasoning_items is not None:
-        msg["reasoning_items"] = reasoning_items
-
-
-def _reasoning_items_from_part(part: Any) -> dict[str, Any] | None:
-    """Read the OpenAI encrypted reasoning payload persisted on one part.
-
-    A tool-calling turn writes ``reasoning_items`` on its first tool_request
-    row; a tool-LESS final turn writes it on its ``agent_text`` row (via
-    ``_complete_or_record_turn_text``). Both round-trip the same payload so
-    ``_messages_to_responses_input`` can replay reasoning items when the
-    conversation is rebuilt without ``previous_response_id``.
-    """
-    extra = getattr(part, "extra_metadata", None)
-    if not isinstance(extra, dict):
-        return None
-    payload = extra.get("reasoning_items")
-    return payload if isinstance(payload, dict) and payload else None
-
-
-def _reasoning_items_from_tool_parts(tool_parts: list[Any]) -> dict[str, Any] | None:
-    """Read the turn's persisted OpenAI encrypted reasoning payload.
-
-    ``ToolExecutor`` writes it on the turn's first tool_request row
-    (``extra_metadata["reasoning_items"]``); re-attach it to the rebuilt
-    assistant message so ``_messages_to_responses_input`` can replay
-    reasoning items when the in-flight tool loop is rebuilt without
-    ``previous_response_id``.
-    """
-    for part in tool_parts:
-        payload = _reasoning_items_from_part(part)
-        if payload is not None:
-            return payload
-    return None
-
-
-def _thought_signature_from_part(part: Any) -> str | None:
-    """Read the persisted Gemini thought signature off a tool_request row.
-
-    ``ToolExecutor`` writes it per row (``extra_metadata["thought_signature"]``);
-    rebuilders re-attach it as ``provider_specific_fields`` on the rebuilt
-    tool_calls entry — the input field LiteLLM folds back into the Gemini
-    ``functionCall`` part on replay.
-    """
-    extra = getattr(part, "extra_metadata", None)
-    if not isinstance(extra, dict):
-        return None
-    signature = extra.get("thought_signature")
-    return signature if isinstance(signature, str) and signature else None
+    if reasoning_artifact is None:
+        return
+    msg[REASONING_PROVENANCE_KEY] = dict(reasoning_artifact["provenance"])
+    if reasoning_artifact.get("thinking_blocks"):
+        msg["thinking_blocks"] = reasoning_artifact["thinking_blocks"]
+    if reasoning_artifact.get("reasoning_items"):
+        msg["reasoning_items"] = reasoning_artifact["reasoning_items"]
+    signatures = reasoning_artifact.get("thought_signatures") or {}
+    for tool_call in msg.get("tool_calls") or []:
+        signature = signatures.get(tool_call.get("id"))
+        if isinstance(signature, str) and signature:
+            tool_call["provider_specific_fields"] = {"thought_signature": signature}
 
 
 def tool_call_from_request_part(part: Any, response: Any | None) -> dict[str, Any] | None:
@@ -1794,9 +1729,6 @@ def tool_call_from_request_part(part: Any, response: Any | None) -> dict[str, An
             "arguments": arguments_json,
         },
     }
-    thought_signature = _thought_signature_from_part(part)
-    if thought_signature:
-        tool_call["provider_specific_fields"] = {"thought_signature": thought_signature}
     return tool_call
 
 
@@ -1943,15 +1875,10 @@ def build_sub_agent_scoped_history(
                 deduped_tool_calls.append((tool_call, request_seq))
             pending_tool_calls = deduped_tool_calls
             assistant_msg["tool_calls"] = [tool_call for tool_call, _seq in pending_tool_calls]
-            # OpenAI encrypted reasoning payload and Anthropic signed blocks
-            # persisted on the iteration's first tool_request row.
-            _attach_assistant_reasoning(
-                assistant_msg,
-                reasoning_content=None,
-                thinking_blocks=_thinking_blocks_from_tool_parts(pending_tool_parts),
-                reasoning_provenance=_reasoning_provenance_from_tool_parts(pending_tool_parts),
-                reasoning_items=_reasoning_items_from_tool_parts(pending_tool_parts),
-            )
+            # The iteration's reasoning artifact is stored on its first tool_request row.
+            tool_artifact = _reasoning_artifact_from_parts(pending_tool_parts)
+            if tool_artifact is not None:
+                _attach_assistant_reasoning(assistant_msg, reasoning_content=None, reasoning_artifact=tool_artifact)
         assistant_seq = (
             pending_assistant_seq
             if pending_assistant_seq is not None
@@ -2041,17 +1968,13 @@ def build_sub_agent_scoped_history(
             part_seq = getattr(part, "seq", None)
             pending_assistant_seq = part_seq if isinstance(part_seq, int) else None
             # Reasoning rows persisted before this agent_text belong to this
-            # iteration; Anthropic signed thinking blocks ride on the text row's
-            # ``extra_metadata``. A tool-LESS final turn also persists its OpenAI
-            # ``reasoning_items`` on this row (a tool turn instead carries them on
-            # its first tool_request row, re-attached in ``_flush_assistant``).
-            # Attach all three now and clear the reasoning buffer.
+            # iteration. A tool-LESS turn stores its reasoning artifact on this
+            # row (a tool turn stores it on its first tool_request row, attached
+            # in ``_flush_assistant``).
             _attach_assistant_reasoning(
                 pending_assistant,
                 reasoning_content=pending_reasoning,
-                thinking_blocks=_thinking_blocks_from_part(part),
-                reasoning_provenance=_reasoning_provenance_from_part(part),
-                reasoning_items=_reasoning_items_from_part(part),
+                reasoning_artifact=_reasoning_artifact_from_part(part),
             )
             pending_reasoning = None
             continue
@@ -2068,11 +1991,7 @@ def build_sub_agent_scoped_history(
             if pending_assistant is None and pending_reasoning:
                 pending_assistant = {"role": "assistant"}
                 _attach_assistant_reasoning(
-                    pending_assistant,
-                    reasoning_content=pending_reasoning,
-                    thinking_blocks=None,
-                    reasoning_provenance=None,
-                    reasoning_items=None,
+                    pending_assistant, reasoning_content=pending_reasoning, reasoning_artifact=None
                 )
                 pending_reasoning = None
             responses = responses_by_call_id.get(part.call_id or "")
@@ -2094,13 +2013,7 @@ def build_sub_agent_scoped_history(
     if pending_reasoning:
         _flush_assistant()
         pending_assistant = {"role": "assistant"}
-        _attach_assistant_reasoning(
-            pending_assistant,
-            reasoning_content=pending_reasoning,
-            thinking_blocks=None,
-            reasoning_provenance=None,
-            reasoning_items=None,
-        )
+        _attach_assistant_reasoning(pending_assistant, reasoning_content=pending_reasoning, reasoning_artifact=None)
     _flush_assistant()
     return history
 

@@ -15,7 +15,6 @@ import pytest
 
 from framework.agents.history_rebuilder import (
     REASONING_PROVENANCE_KEY,
-    REASONING_PROVENANCE_LEGACY_MISSING,
     build_sub_agent_scoped_history,
 )
 from framework.agents.hydration_retention import stale_tool_results
@@ -73,6 +72,19 @@ def _system_event_part(seq: int, content: str, *, show_in_timeline: bool = True)
     )
 
 
+_PROVENANCE = {"model": "anthropic/claude-sonnet-4-6", "account": "scope-1", "tools_digest": "digest-1"}
+
+
+def _artifact(*, provenance: dict | None = None, **payload) -> dict:
+    """The ``extra_metadata`` a reasoning-artifact anchor row carries."""
+    return {
+        "reasoning_artifact": {
+            "provenance": provenance or _PROVENANCE,
+            **{key: value for key, value in payload.items() if value},
+        }
+    }
+
+
 def _agent_text_part(
     seq: int,
     content: str,
@@ -85,12 +97,10 @@ def _agent_text_part(
     extra: dict = {}
     if final:
         extra["final_response"] = True
-    if thinking_blocks:
-        extra["thinking_blocks"] = thinking_blocks
-    if reasoning_provenance is not None:
-        extra[REASONING_PROVENANCE_KEY] = reasoning_provenance
-    if reasoning_items:
-        extra["reasoning_items"] = reasoning_items
+    if thinking_blocks or reasoning_items:
+        extra.update(
+            _artifact(provenance=reasoning_provenance, thinking_blocks=thinking_blocks, reasoning_items=reasoning_items)
+        )
     return ConversationPartData(
         id=f"agent_text_{seq}",
         conversation_id=CONV,
@@ -427,7 +437,7 @@ def test_rebuild_carries_reasoning_items_only_when_the_row_persisted_them(persis
     first tool_request row re-attaches to the rebuilt assistant tool turn so
     a non-chained Responses request can replay it — and the field stays absent
     when the row carried none, rather than appearing empty."""
-    extra_metadata = {"reasoning_items": persisted_items} if persisted_items is not None else None
+    extra_metadata = _artifact(reasoning_items=persisted_items) if persisted_items is not None else None
     parts = [
         _user_part(1, "look this up"),
         _agent_text_part(2, ""),
@@ -465,7 +475,7 @@ def test_main_rebuilder_carries_reasoning_items_only_when_the_row_persisted_them
         output_data={"hits": 1},
         error_info=None,
         status="completed",
-        extra_metadata={"reasoning_items": persisted_items} if persisted_items is not None else {},
+        extra_metadata=_artifact(reasoning_items=persisted_items) if persisted_items is not None else {},
     )
     rb = _HistoryRebuilder(conversation_id="conv_main", parent_call_id=None, all_parts=[])
     rb._append_assistant_tool_turn([tool_part], None)
@@ -493,7 +503,7 @@ def test_rebuild_restores_thought_signatures_per_tool_call():
             call_id="tc_1",
             tool_name="search",
             args={"q": "x"},
-            extra_metadata={"thought_signature": "sig_1"},
+            extra_metadata=_artifact(thought_signatures={"tc_1": "sig_1"}),
         ),
         _tool_request_part(4, call_id="tc_2", tool_name="fetch", args={"url": "y"}),
         _tool_response_part(5, call_id="tc_1", tool_name="search", output={"hits": 1}),
@@ -529,7 +539,7 @@ def test_main_rebuilder_restores_thought_signatures_per_tool_call():
 
     rb = _HistoryRebuilder(conversation_id="conv_main", parent_call_id=None, all_parts=[])
     rb._append_assistant_tool_turn(
-        [_part("tc_1", {"thought_signature": "sig_1"}), _part("tc_2", {})],
+        [_part("tc_1", _artifact(thought_signatures={"tc_1": "sig_1"})), _part("tc_2", {})],
         None,
     )
     tool_calls = rb._history[0]["tool_calls"]
@@ -607,12 +617,10 @@ def _root_agent_text_part(
     extra: dict = {}
     if final:
         extra["final_response"] = True
-    if thinking_blocks:
-        extra["thinking_blocks"] = thinking_blocks
-    if reasoning_provenance is not None:
-        extra[REASONING_PROVENANCE_KEY] = reasoning_provenance
-    if reasoning_items:
-        extra["reasoning_items"] = reasoning_items
+    if thinking_blocks or reasoning_items:
+        extra.update(
+            _artifact(provenance=reasoning_provenance, thinking_blocks=thinking_blocks, reasoning_items=reasoning_items)
+        )
     return ConversationPartData(
         id=f"root_agent_text_{seq}",
         conversation_id=CONV,
@@ -783,16 +791,17 @@ def test_root_rebuilder_round_trips_all_reasoning_on_interrupted_tool_turn():
     parts = [
         _root_user_part(1, "look it up"),
         _root_agent_reasoning_part(2, "I should search first"),
-        _root_agent_text_part(3, "Let me search", thinking_blocks=blocks),
+        _root_agent_text_part(3, "Let me search"),
         _root_tool_request_part(
             4,
             call_id="tc_1",
             tool_name="search",
             args={"q": "x"},
-            extra_metadata={
-                "reasoning_items": _REASONING_ITEMS_PAYLOAD,
-                "thought_signature": "sig_gemini",
-            },
+            extra_metadata=_artifact(
+                thinking_blocks=blocks,
+                reasoning_items=_REASONING_ITEMS_PAYLOAD,
+                thought_signatures={"tc_1": "sig_gemini"},
+            ),
         ),
         _root_tool_response_part(5, call_id="tc_1", tool_name="search", output={"hits": 1}),
         _root_agent_text_part(6, "found it", final=True),
@@ -812,7 +821,7 @@ def test_root_rebuilder_round_trips_all_reasoning_on_interrupted_tool_turn():
 def test_root_and_sub_agent_rebuilders_restore_signed_blocks_from_tool_only_turn():
     """A tool-only provider turn persists signed blocks on its request row."""
     blocks = [{"type": "thinking", "thinking": "deciding", "signature": "sig_tool_only"}]
-    metadata = {"thinking_blocks": blocks}
+    metadata = _artifact(thinking_blocks=blocks)
     root_parts = [
         _root_user_part(1, "look it up"),
         _root_tool_request_part(
@@ -853,7 +862,7 @@ def test_root_and_sub_agent_rebuilders_carry_reasoning_provenance_for_signed_blo
         "model": "anthropic/claude-sonnet-4-6",
         "transport": "chat",
     }
-    metadata = {"thinking_blocks": blocks, REASONING_PROVENANCE_KEY: provenance}
+    metadata = _artifact(provenance=provenance, thinking_blocks=blocks)
     root_parts = [
         _root_user_part(1, "look it up"),
         _root_tool_request_part(
@@ -884,8 +893,8 @@ def test_root_and_sub_agent_rebuilders_carry_reasoning_provenance_for_signed_blo
     assert sub_assistant[REASONING_PROVENANCE_KEY] == provenance
 
 
-def test_rebuilders_mark_legacy_signed_blocks_as_missing_provenance():
-    """Pre-provenance rows must not silently become replayable signed history."""
+def test_rebuilders_read_only_the_stored_reasoning_artifact():
+    """Reasoning is read from ``reasoning_artifact`` alone; migration 0389 rewrote the earlier keys."""
     blocks = [{"type": "thinking", "thinking": "old", "signature": "sig_old"}]
     root_parts = [
         _root_user_part(1, "look it up"),
@@ -899,14 +908,15 @@ def test_rebuilders_mark_legacy_signed_blocks_as_missing_provenance():
     ]
     sub_parts = [
         _user_part(1, "look it up"),
-        _agent_text_part(2, "answer", thinking_blocks=blocks),
+        _agent_text_part(2, "answer").model_copy(update={"extra_metadata": {"thinking_blocks": blocks}}),
     ]
 
     root_assistant = _rebuild_root(root_parts)[1]
     sub_assistant = build_sub_agent_scoped_history(sub_parts)[1]
 
-    assert root_assistant[REASONING_PROVENANCE_KEY] == REASONING_PROVENANCE_LEGACY_MISSING
-    assert sub_assistant[REASONING_PROVENANCE_KEY] == REASONING_PROVENANCE_LEGACY_MISSING
+    for assistant in (root_assistant, sub_assistant):
+        assert "thinking_blocks" not in assistant
+        assert REASONING_PROVENANCE_KEY not in assistant
 
 
 def test_root_rebuilder_round_trips_thinking_blocks_on_final_text_turn():

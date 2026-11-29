@@ -227,6 +227,7 @@ def _history_with_signature() -> list[dict]:
                     "provider_specific_fields": {"thought_signature": SIGNATURE},
                 }
             ],
+            "reasoning_provenance": {"model": "gemini/gemini-3.5-flash", "account": None, "tools_digest": "d"},
         },
         {"role": "tool", "tool_call_id": "call_abc123", "name": "get_weather", "content": '{"temp": 72}'},
     ]

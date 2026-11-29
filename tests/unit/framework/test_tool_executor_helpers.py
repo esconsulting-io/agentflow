@@ -1315,7 +1315,7 @@ def test_tool_call_batch_default_fields_are_mutable_and_independent():
         expected_tools=3,
         params=LLMCallOverrides(),
         request_context=None,
-        turn_reasoning_items=None,
+        turn_reasoning_artifact=None,
         turn_reasoning_anchor_call_id=None,
     )
 
@@ -1334,7 +1334,7 @@ def test_tool_call_batch_default_fields_are_mutable_and_independent():
         expected_tools=3,
         params=LLMCallOverrides(),
         request_context=None,
-        turn_reasoning_items=None,
+        turn_reasoning_artifact=None,
         turn_reasoning_anchor_call_id=None,
     )
     assert fresh.tool_results == {}
@@ -2154,7 +2154,7 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
         expected_tools=1,
         params=LLMCallOverrides(),
         request_context=request_context,
-        turn_reasoning_items=None,
+        turn_reasoning_artifact=None,
         turn_reasoning_anchor_call_id=None,
     )
 
@@ -2258,8 +2258,7 @@ async def test_tool_request_persists_signed_reasoning_with_exact_provenance(monk
         pass
 
     assert start_execution_part.await_args.kwargs["extra_metadata"] == {
-        "thinking_blocks": blocks,
-        "reasoning_provenance": provenance,
+        "reasoning_artifact": {"provenance": provenance, "thinking_blocks": blocks},
     }
     # The live same-turn message states its provenance too, so the dispatch
     # fence never has to trust an unmarked message.
