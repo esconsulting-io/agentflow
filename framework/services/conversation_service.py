@@ -1599,6 +1599,20 @@ class ConversationService:
 
         changed = True
         async with db.async_session_factory() as session:
+            if kind == "needs_reply" and run_id is not None:
+                # Lock the run before its question marker, as cancellation does.
+                run_status = await session.scalar(
+                    text(
+                        """
+                        SELECT status FROM conversation_runs
+                        WHERE id = :run_id AND conversation_id = :conversation_id
+                        FOR UPDATE
+                        """
+                    ),
+                    {"run_id": run_id, "conversation_id": conversation_id},
+                )
+                if run_status == "cancelled" and marker_state == "active":
+                    return
             result = await session.execute(stmt, params)
             mappings = getattr(result, "mappings", None)
             if callable(mappings):

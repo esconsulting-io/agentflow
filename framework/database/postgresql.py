@@ -2145,6 +2145,21 @@ class PostgreSQLDatabase(
             if row is None:
                 await session.rollback()
                 return None
+            if status == "cancelled":
+                await session.execute(
+                    text(
+                        """
+                        UPDATE conversation_markers
+                        SET state = 'resolved', resolved_at = :now, updated_at = :now
+                        WHERE conversation_id = :conversation_id
+                          AND kind = 'needs_reply'
+                          AND state = 'active'
+                          AND source_type = 'question_request'
+                          AND value ->> 'run_id' = :run_id
+                        """
+                    ),
+                    {"conversation_id": row.conversation_id, "run_id": run_id, "now": now},
+                )
             await consume_receipts_in_session(
                 session,
                 conversation_id=str(row.conversation_id),

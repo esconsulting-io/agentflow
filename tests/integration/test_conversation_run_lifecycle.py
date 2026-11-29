@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from importlib import import_module
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.orm import Session
 
 from framework.database.connection import get_database
+from framework.models.executable import Event, EventType
+from framework.services.agent_chat_runtime import record_conversation_run_event_markers
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import canonical_test_user_id
@@ -969,3 +975,99 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         await drain_background_tasks(timeout=30)
         if observed:
             await (await get_database()).delete_conversation(observed[0][0].conversation_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["answered", "skipped", "cancelled"])
+async def test_closing_a_question_clears_its_reply_marker(run_row, outcome: str) -> None:
+    run_id, conversation_id = run_row
+    other_run = await ConversationService.create_run(conversation_id=conversation_id, user_id=_TEST_USER_ID)
+    question_id = RealTestDataFactory.create_unique_id("question")
+    other_question_id = RealTestDataFactory.create_unique_id("other-question")
+    call_id = RealTestDataFactory.create_unique_id("question-call")
+    goal = await ConversationService.create_marker(
+        conversation_id=conversation_id,
+        kind="needs_reply",
+        source_type="goal",
+        source_id=RealTestDataFactory.create_unique_id("goal"),
+        value={"run_id": run_id},
+    )
+
+    async def project(event: Event, target_run_id: str) -> None:
+        await record_conversation_run_event_markers(
+            event=event, conversation_id=conversation_id, user_id=_TEST_USER_ID, run_id=target_run_id
+        )
+
+    async def active_sources() -> set[str | None]:
+        markers = await ConversationService.list_markers(
+            conversation_id, user_id=_TEST_USER_ID, kind="needs_reply", state="active"
+        )
+        return {marker.source_id for marker in markers}
+
+    required = Event(EventType.QUESTION_REQUIRED, call_id=call_id, content={"id": question_id}, seq=1)
+    await project(required, run_id)
+    await project(
+        Event(EventType.QUESTION_REQUIRED, call_id=call_id, content={"id": other_question_id}, seq=1), other_run.id
+    )
+    assert await active_sources() == {question_id, other_question_id, goal.source_id}
+
+    if outcome == "cancelled":
+        await ConversationService.finalize_run(run_id, status="cancelled")
+    else:
+        await project(
+            Event(
+                EventType.QUESTION_ANSWERED,
+                call_id=call_id,
+                content={"id": question_id, "answers": {} if outcome == "skipped" else {"day": "monday"}},
+                seq=2,
+            ),
+            run_id,
+        )
+
+    assert await active_sources() == {other_question_id, goal.source_id}
+    if outcome == "cancelled":
+        await project(required, run_id)
+        assert await active_sources() == {other_question_id, goal.source_id}
+
+
+@pytest.mark.asyncio
+async def test_marker_repair_keeps_questions_from_live_runs(run_row) -> None:
+    run_id, conversation_id = run_row
+    other_run = await ConversationService.create_run(
+        conversation_id=conversation_id, user_id=_TEST_USER_ID, status="waiting_for_user"
+    )
+    await ConversationService.finalize_run(run_id, status="cancelled")
+    stale_question = await ConversationService.create_marker(
+        conversation_id=conversation_id,
+        kind="needs_reply",
+        source_type="question_request",
+        source_id=RealTestDataFactory.create_unique_id("question"),
+        value={"run_id": run_id},
+    )
+    live_question = await ConversationService.create_marker(
+        conversation_id=conversation_id,
+        kind="needs_reply",
+        source_type="question_request",
+        source_id=RealTestDataFactory.create_unique_id("question"),
+        value={"run_id": other_run.id},
+    )
+    migration = import_module("migrations.versions.0392_repair_stopped_question_markers")
+
+    def apply_repair(session: Session) -> None:
+        with Operations.context(MigrationContext.configure(session.connection())):
+            migration.upgrade()
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.run_sync(apply_repair)
+        await session.commit()
+
+    active = await ConversationService.list_markers(
+        conversation_id, user_id=_TEST_USER_ID, kind="needs_reply", state="active"
+    )
+    assert [marker.id for marker in active] == [live_question.id]
+    resolved = await ConversationService.get_marker(stale_question.id)
+    assert resolved is not None
+    assert resolved.state == "resolved"
+    assert resolved.resolved_at == resolved.updated_at
+    assert resolved.updated_at >= stale_question.updated_at
