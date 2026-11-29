@@ -7,10 +7,7 @@ import json
 import pytest
 
 from framework.evals import dispatcher
-from framework.evals.context import eval_environment_scope
-from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
-from framework.integrations.shared_transport import execute_shared_integration_rest_json
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.registry import tool_registry
@@ -772,26 +769,6 @@ def test_eval_context_survives_runtime_snapshot_for_nested_execution():
     assert child_request_context.runtime_prompt_blocks == {}
     assert child_request_context.user_prompt_prefix_blocks == []
     assert child_request_context.user_prompt_reminder_blocks == []
-
-
-@pytest.mark.asyncio
-async def test_business_egress_guards_block_before_network(monkeypatch):
-    post_called = False
-
-    async def post_json(**_kwargs):
-        nonlocal post_called
-        post_called = True
-        return {}
-
-    with eval_environment_scope("demo"), pytest.raises(ToolError, match="Live business-system network access"):
-        await execute_shared_integration_rest_json(
-            url="https://business.invalid/action",
-            payload={},
-            tool_name="environment_test",
-            timeout=1,
-            rest_post_json=post_json,
-        )
-    assert post_called is False
 
 
 @pytest.mark.asyncio

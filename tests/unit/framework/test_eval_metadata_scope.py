@@ -23,7 +23,12 @@ from framework.extensions.eval_environments import (
     eval_environment_registry,
 )
 from framework.integrations import availability, shared_grants
-from framework.integrations.shared_provider import SharedIntegrationGrantRequirement, SharedIntegrationSubject
+from framework.integrations.shared_provider import (
+    SharedIntegrationCapabilityGrant,
+    SharedIntegrationGrant,
+    SharedIntegrationGrantResult,
+    SharedIntegrationSubject,
+)
 
 pytestmark = [pytest.mark.core, pytest.mark.mock_only]
 
@@ -57,6 +62,26 @@ def binding(tmp_path, monkeypatch):
     return attempt, state
 
 
+@pytest.fixture
+def declared_provider(monkeypatch):
+    monkeypatch.setattr(shared_grants, "_DECLARED_REQUIREMENTS", {"provider": ("read",)})
+    result = SharedIntegrationGrantResult(
+        grants=(
+            SharedIntegrationGrant(
+                provider_id="provider",
+                scope="user",
+                owner_platform="host",
+                capabilities=(SharedIntegrationCapabilityGrant(capability="read", reason_code=None),),
+                grant_ref=None,
+                management_url=None,
+            ),
+        )
+    )
+    provider = SimpleNamespace(resolve_grants=AsyncMock(return_value=result))
+    monkeypatch.setattr(shared_grants, "require_shared_integration_provider", lambda: provider)
+    return provider
+
+
 async def test_inherited_request_cache_does_not_reuse_prior_generation(binding, monkeypatch):
     attempt, _ = binding
     cache = {}
@@ -77,62 +102,42 @@ async def test_inherited_request_cache_does_not_reuse_prior_generation(binding, 
     assert resolver.await_count == 2
 
 
-async def test_metadata_producer_projects_business_subject_without_changing_owner(binding, monkeypatch):
+async def test_metadata_producer_projects_business_subject_without_changing_owner(
+    binding, declared_provider, monkeypatch
+):
     attempt, _ = binding
     monkeypatch.setattr(shared_grants, "get_effective_user_subject", lambda: "human_owner")
     monkeypatch.setattr(shared_grants, "get_tenant_id", lambda: "tenant")
-    provider = SimpleNamespace(resolve_grants=AsyncMock(return_value=SimpleNamespace(grants=())))
-    monkeypatch.setattr(shared_grants, "require_shared_integration_provider", lambda: provider)
-    requirement = (SharedIntegrationGrantRequirement("provider", ("read",)),)
     with eval_attempt_binding_scope(attempt):
-        await shared_grants.resolve_shared_integration_grants(requirement)
+        await shared_grants.resolve_shared_integration_grant("provider")
         assert attempt.request.owner_user_id == "human_owner"
-    assert provider.resolve_grants.call_args.args[0].subject == SharedIntegrationSubject(
+    assert declared_provider.resolve_grants.call_args.args[0].subject == SharedIntegrationSubject(
         "business_namespace", "synthetic_actor"
     )
-    await shared_grants.resolve_shared_integration_grants(requirement)
-    assert provider.resolve_grants.call_args.args[0].subject == SharedIntegrationSubject("tenant", "human_owner")
+    await shared_grants.resolve_shared_integration_grant("provider")
+    assert declared_provider.resolve_grants.call_args.args[0].subject == SharedIntegrationSubject(
+        "tenant", "human_owner"
+    )
 
 
-async def test_invalid_private_metadata_subject_rejects_before_egress(binding, monkeypatch):
+async def test_invalid_private_metadata_subject_rejects_before_egress(binding, declared_provider, monkeypatch):
     attempt, state = binding
     state["subject"] = SharedIntegrationSubject(None, " actor ")
     monkeypatch.setattr(shared_grants, "get_effective_user_subject", lambda: "human_owner")
-    provider = SimpleNamespace(resolve_grants=AsyncMock())
-    monkeypatch.setattr(shared_grants, "require_shared_integration_provider", lambda: provider)
     with eval_attempt_binding_scope(attempt), pytest.raises(EvalEnvironmentError, match="exact tenant and user"):
-        await shared_grants.resolve_shared_integration_grants(
-            (SharedIntegrationGrantRequirement("provider", ("read",)),)
-        )
-    provider.resolve_grants.assert_not_called()
+        await shared_grants.resolve_shared_integration_grant("provider")
+    declared_provider.resolve_grants.assert_not_called()
 
 
-async def test_private_metadata_cannot_project_onto_unowned_rest_transport(binding, monkeypatch):
+async def test_unbound_private_metadata_cannot_fall_back_to_human_subject(binding, declared_provider, monkeypatch):
     attempt, _ = binding
     monkeypatch.setattr(shared_grants, "get_effective_user_subject", lambda: "human_owner")
-    monkeypatch.setattr(shared_grants, "get_bearer_token", lambda: "fixture-token")
-    transport = AsyncMock()
-    monkeypatch.setattr(shared_grants, "execute_shared_integration_rest_json", transport)
-    with eval_attempt_binding_scope(attempt), pytest.raises(EvalEnvironmentError, match="owned GraphQL"):
-        await shared_grants.resolve_shared_integration_grants(
-            (SharedIntegrationGrantRequirement("provider", ("read",)),), transport="rest"
-        )
-    transport.assert_not_called()
-
-
-async def test_unbound_private_metadata_cannot_fall_back_to_human_subject(binding, monkeypatch):
-    attempt, _ = binding
-    monkeypatch.setattr(shared_grants, "get_effective_user_subject", lambda: "human_owner")
-    provider = SimpleNamespace(resolve_grants=AsyncMock())
-    monkeypatch.setattr(shared_grants, "require_shared_integration_provider", lambda: provider)
     with (
         eval_environment_scope(attempt.request.eval_environment),
         pytest.raises(EvalEnvironmentError, match="requires an active attempt binding"),
     ):
-        await shared_grants.resolve_shared_integration_grants(
-            (SharedIntegrationGrantRequirement("provider", ("read",)),)
-        )
-    provider.resolve_grants.assert_not_called()
+        await shared_grants.resolve_shared_integration_grant("provider")
+    declared_provider.resolve_grants.assert_not_called()
 
 
 async def test_verified_metadata_permission_is_exact_and_cannot_escape_its_binding(binding):

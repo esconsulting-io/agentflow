@@ -1,16 +1,18 @@
 """Shared integration grant availability client.
 
-This module consumes the cross-platform, non-secret availability contract exposed
-by participating platforms.
+Host-backed integrations declare their provider capabilities once at
+composition. The first grant lookup in a request resolves every declared
+requirement for that requester in one provider call; later lookups in the same
+request read that answer. The cache lives in the request-scoped cache and is
+keyed by tenant and requester, so it never crosses users or requests.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
-from typing import Any
+import threading
 
-from framework.context.tool_context import get_bearer_token, get_effective_user_subject, get_tenant_id
+from framework.context.tool_context import get_effective_user_subject, get_tenant_id
 from framework.evals.attempt import verify_eval_attempt
 from framework.evals.context import active_eval_attempt
 from framework.extensions.eval_environments import (
@@ -18,54 +20,78 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentError,
     eval_environment_registry,
 )
+from framework.integrations.availability import resolve_request_cached_integration_availability
 from framework.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationConsumer,
     SharedIntegrationGrant,
+    SharedIntegrationGrantReason,
     SharedIntegrationGrantRequest,
     SharedIntegrationGrantRequirement,
     SharedIntegrationSubject,
-    parse_shared_integration_grant_result,
     require_shared_integration_provider,
-)
-from framework.integrations.shared_transport import (
-    SHARED_INTEGRATION_REST_AVAILABILITY_PATH,
-    RestPostJsonFn,
-    SharedIntegrationTransport,
-    execute_shared_integration_rest_json,
-    resolve_shared_integration_rest_url,
-    validate_shared_integration_transport,
+    validate_shared_integration_grant_result,
 )
 
+_REQUIREMENTS_LOCK = threading.Lock()
+_DECLARED_REQUIREMENTS: dict[str, tuple[str, ...]] = {}
 
-async def resolve_shared_integration_grants(
-    requirements: Iterable[SharedIntegrationGrantRequirement],
+
+def register_shared_integration_requirement(requirement: SharedIntegrationGrantRequirement) -> None:
+    """Declare host capabilities that grant lookups resolve together; repeated declarations merge."""
+    validated = _validate_requirement(requirement)
+    with _REQUIREMENTS_LOCK:
+        existing = _DECLARED_REQUIREMENTS.get(validated.provider_id, ())
+        _DECLARED_REQUIREMENTS[validated.provider_id] = tuple(dict.fromkeys((*existing, *validated.capabilities)))
+
+
+def declared_shared_integration_requirements() -> tuple[SharedIntegrationGrantRequirement, ...]:
+    """Every declared requirement in a stable provider order."""
+    with _REQUIREMENTS_LOCK:
+        return tuple(
+            SharedIntegrationGrantRequirement(provider_id=provider_id, capabilities=capabilities)
+            for provider_id, capabilities in sorted(_DECLARED_REQUIREMENTS.items())
+        )
+
+
+async def resolve_shared_integration_grant(
+    provider_id: str,
     *,
     tenant_id: str | None = None,
-    consumer_platform: str = "agentflow",
-    consumer_surface: str = "tool_catalog",
-    transport: SharedIntegrationTransport = "graphql",
-    rest_base_url: str | None = None,
-    rest_post_json: RestPostJsonFn | None = None,
-) -> tuple[SharedIntegrationGrant, ...]:
-    """Resolve non-secret integration availability from a participating platform."""
-    validated_requirements = tuple(_validate_requirement(requirement) for requirement in requirements)
-    if not validated_requirements:
-        return ()
+) -> SharedIntegrationGrant | None:
+    """The requester's host grant for one declared provider, or ``None`` without a human requester.
+
+    Raises when ``provider_id`` was never declared, when no provider is
+    registered, or when its answer does not cover the declared requirements.
+    """
+    requirements = declared_shared_integration_requirements()
+    if not any(requirement.provider_id == provider_id for requirement in requirements):
+        raise ValueError(f"shared integration provider {provider_id!r} has no declared requirement")
 
     user_subject = get_effective_user_subject()
-    if user_subject is None or (transport == "rest" and get_bearer_token() is None):
-        return ()
-
-    await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
+    if user_subject is None:
+        return None
     effective_tenant_id = tenant_id if tenant_id is not None else get_tenant_id()
-    subject = SharedIntegrationSubject(tenant_id=effective_tenant_id, user_id=user_subject)
+
+    grants = await resolve_request_cached_integration_availability(
+        ("shared_integration_grants", effective_tenant_id or "", user_subject),
+        lambda: _resolve_declared_grants(requirements, tenant_id=effective_tenant_id, user_subject=user_subject),
+    )
+    return next(grant for grant in grants if grant.provider_id == provider_id)
+
+
+async def _resolve_declared_grants(
+    requirements: tuple[SharedIntegrationGrantRequirement, ...],
+    *,
+    tenant_id: str | None,
+    user_subject: str,
+) -> tuple[SharedIntegrationGrant, ...]:
+    await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
+    subject = SharedIntegrationSubject(tenant_id=tenant_id, user_id=user_subject)
     binding = active_eval_attempt()
     if binding is not None:
         resolver = eval_environment_registry.require(binding.request.eval_environment).resolve_metadata_subject
         if resolver is not None:
-            if transport != "graphql":
-                raise EvalEnvironmentError("eval metadata subject projection requires the owned GraphQL transport")
             async with asyncio.timeout(30):
                 subject = await resolver(binding.request, binding.resources)
             if not isinstance(subject, SharedIntegrationSubject) or any(
@@ -74,49 +100,12 @@ async def resolve_shared_integration_grants(
             ):
                 raise EvalEnvironmentError("eval metadata resolver must return an exact tenant and user subject")
     request = SharedIntegrationGrantRequest(
-        requirements=validated_requirements,
-        consumer=SharedIntegrationConsumer(platform=consumer_platform, surface=consumer_surface),
+        requirements=requirements,
+        consumer=SharedIntegrationConsumer(platform="agentflow", surface="tool_catalog"),
         subject=subject,
     )
-
-    transport = validate_shared_integration_transport(transport)
-    if transport == "graphql":
-        return (await require_shared_integration_provider().resolve_grants(request)).grants
-
-    rest_url = resolve_shared_integration_rest_url(
-        rest_base_url,
-        SHARED_INTEGRATION_REST_AVAILABILITY_PATH,
-        tool_name="integration_availability",
-    )
-    payload = await execute_shared_integration_rest_json(
-        url=rest_url,
-        payload=_grant_request_payload(request),
-        tool_name="integration_availability",
-        timeout=5.0,
-        rest_post_json=rest_post_json,
-    )
-    return parse_shared_integration_grant_result(payload).grants
-
-
-def _grant_request_payload(request: SharedIntegrationGrantRequest) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "requirements": [
-            {"providerId": requirement.provider_id, "capabilities": list(requirement.capabilities)}
-            for requirement in request.requirements
-        ],
-        "consumer": {"platform": request.consumer.platform, "surface": request.consumer.surface},
-    }
-    subject = {
-        key: value
-        for key, value in (
-            ("tenantId", request.subject.tenant_id),
-            ("userId", request.subject.user_id),
-        )
-        if value
-    }
-    if subject:
-        payload["subject"] = subject
-    return payload
+    result = await require_shared_integration_provider().resolve_grants(request)
+    return validate_shared_integration_grant_result(request, result).grants
 
 
 def _validate_requirement(requirement: SharedIntegrationGrantRequirement) -> SharedIntegrationGrantRequirement:
@@ -140,6 +129,9 @@ def _validate_requirement(requirement: SharedIntegrationGrantRequirement) -> Sha
 __all__ = [
     "SharedIntegrationCapabilityGrant",
     "SharedIntegrationGrant",
+    "SharedIntegrationGrantReason",
     "SharedIntegrationGrantRequirement",
-    "resolve_shared_integration_grants",
+    "declared_shared_integration_requirements",
+    "register_shared_integration_requirement",
+    "resolve_shared_integration_grant",
 ]

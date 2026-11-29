@@ -12,7 +12,7 @@ from framework.context.tool_context import ensure_request_cache, get_auth_princi
 from framework.evals.context import eval_environment_scope, eval_environment_tool_catalog_scope, guard_business_egress
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
-from framework.integrations import availability
+from framework.integrations import availability, shared_provider
 from framework.integrations.availability import (
     IntegrationAvailability,
     agent_available_for_integrations,
@@ -25,13 +25,21 @@ from framework.integrations.availability import (
     resolve_required_integration_api_key,
 )
 from framework.integrations.manifests import INTEGRATION_MANIFESTS
-from framework.integrations.shared_grants import SharedIntegrationCapabilityGrant, SharedIntegrationGrant
+from framework.integrations.shared_provider import (
+    SharedIntegrationCapabilityGrant,
+    SharedIntegrationGrant,
+    SharedIntegrationGrantReason,
+    SharedIntegrationGrantRequest,
+    SharedIntegrationGrantResult,
+    SharedIntegrationProviderRegistry,
+)
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
     IntegrationFieldStatus,
     IntegrationStatus,
 )
 from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -122,33 +130,39 @@ def _install_shared_slack_availability(
     )
     requested_capabilities: list[tuple[str, ...]] = []
 
-    async def resolve_shared_grants(requirements, **_kwargs):
-        requirement = tuple(requirements)[0]
-        requested_capabilities.append(requirement.capabilities)
-        capability_grants = tuple(
-            SharedIntegrationCapabilityGrant(
-                capability=capability,
-                available=capability in available_capabilities,
-                reason_code=None if capability in available_capabilities else "missing_scope",
-            )
-            for capability in requirement.capabilities
-        )
-        return (
-            SharedIntegrationGrant(
-                provider_id="slack",
-                scope="user",
-                owner_platform="contoso",
-                available=all(capability.available for capability in capability_grants),
-                capabilities=capability_grants,
-                grant_ref="contoso:integration:123",
-                management_url=None,
-                reason_code=None if all(capability.available for capability in capability_grants) else "missing_scope",
-            ),
-        )
+    class _Host:
+        async def execute_action(self, request):
+            raise AssertionError("availability never executes actions")
 
-    monkeypatch.setattr(
-        "framework.services.slack_integration_service.resolve_shared_integration_grants",
-        resolve_shared_grants,
+        async def resolve_grants(self, request: SharedIntegrationGrantRequest) -> SharedIntegrationGrantResult:
+            (requirement,) = request.requirements
+            requested_capabilities.append(requirement.capabilities)
+            return SharedIntegrationGrantResult(
+                grants=(
+                    SharedIntegrationGrant(
+                        provider_id="slack",
+                        scope="user",
+                        owner_platform="contoso",
+                        capabilities=tuple(
+                            SharedIntegrationCapabilityGrant(
+                                capability=capability,
+                                reason_code=None
+                                if capability in available_capabilities
+                                else SharedIntegrationGrantReason.SCOPE_MISSING,
+                            )
+                            for capability in requirement.capabilities
+                        ),
+                        grant_ref="contoso:integration:123",
+                        management_url=None,
+                    ),
+                )
+            )
+
+    registry = SharedIntegrationProviderRegistry()
+    registry.register(_Host())
+    monkeypatch.setattr(shared_provider, "shared_integration_provider_registry", registry)
+    set_auth_principal(
+        authenticated_principal_fixture(user_id=canonical_test_user_id("user-1"), tenant_name="tenant-a")
     )
     return slack_service, requested_capabilities
 
@@ -464,7 +478,7 @@ async def test_tool_availability_snapshot_returns_per_capability_details(
     assert search_dependency.available is False
     assert search_dependency.source == "shared"
     assert search_dependency.missing_capabilities == ("message_search",)
-    assert search_dependency.reason_code == "missing_scope"
+    assert search_dependency.reason_code == "scope_missing"
 
 
 async def test_tool_availability_snapshot_loads_external_status_once_per_request(

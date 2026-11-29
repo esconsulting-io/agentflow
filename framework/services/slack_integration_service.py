@@ -39,10 +39,10 @@ from framework.identity.principal import parse_canonical_principal_id
 from framework.integrations.availability import IntegrationAvailability
 from framework.integrations.manifests import INTEGRATION_SPECS
 from framework.integrations.shared_grants import (
-    SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
     SharedIntegrationGrantRequirement,
-    resolve_shared_integration_grants,
+    register_shared_integration_requirement,
+    resolve_shared_integration_grant,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
@@ -62,6 +62,12 @@ SLACK_APP_INTEGRATION_ID = "slack_agent"
 DEFAULT_SLACK_BOT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "agentflow:slack:default")
 SLACK_SHARED_PROVIDER_ID = "slack"
 SLACK_SHARED_BASE_CAPABILITIES = ("channels_read", "users_read", "message_send")
+register_shared_integration_requirement(
+    SharedIntegrationGrantRequirement(
+        provider_id=SLACK_SHARED_PROVIDER_ID,
+        capabilities=INTEGRATION_SPECS[SLACK_APP_INTEGRATION_ID].capabilities,
+    )
+)
 SLACK_CLIENT_ID_FIELD = "client_id"
 SLACK_CLIENT_SECRET_FIELD = "client_secret"
 SLACK_SIGNING_SECRET_FIELD = "signing_secret"
@@ -80,7 +86,7 @@ class SlackIntegrationAvailabilitySnapshot:
     """One native/shared Slack availability read projected onto agent and tool gates."""
 
     native_availability: IntegrationAvailability
-    shared_grants: tuple[SharedIntegrationGrant, ...] = ()
+    shared_grant: SharedIntegrationGrant | None = None
     lookup_error: str | None = None
 
     def for_integration(self) -> IntegrationAvailability:
@@ -95,20 +101,10 @@ class SlackIntegrationAvailabilitySnapshot:
                 reason=self.lookup_error,
             )
 
-        slack_grant = next(
-            (grant for grant in self.shared_grants if grant.provider_id == SLACK_SHARED_PROVIDER_ID),
-            None,
-        )
-        capabilities = (
-            {capability.capability: capability for capability in slack_grant.capabilities}
-            if slack_grant is not None
-            else {}
-        )
-        base_capabilities_available = all(
-            capability in capabilities and capabilities[capability].available
-            for capability in SLACK_SHARED_BASE_CAPABILITIES
-        )
-        if slack_grant is not None and base_capabilities_available:
+        slack_grant = self.shared_grant
+        if slack_grant is not None and all(
+            slack_grant.capability(capability).available for capability in SLACK_SHARED_BASE_CAPABILITIES
+        ):
             return IntegrationAvailability(
                 integration_id=SLACK_APP_INTEGRATION_ID,
                 configured=True,
@@ -146,36 +142,30 @@ class SlackIntegrationAvailabilitySnapshot:
                 reason=self.native_availability.reason,
             )
 
-        slack_grant, capability_grant = _shared_slack_grant_for_capability(
-            self.shared_grants,
-            dependency.capability,
-        )
-        if capability_grant is not None and capability_grant.available:
+        slack_grant = self.shared_grant
+        if slack_grant is None:
+            return _slack_dependency_availability(
+                dependency,
+                configured=False,
+                source=self.native_availability.source,
+                reason=self.native_availability.reason,
+            )
+        reason_code = slack_grant.capability(dependency.capability).reason_code
+        if reason_code is None:
             return _slack_dependency_availability(
                 dependency,
                 configured=True,
                 source="shared",
                 reason=f"Slack is available through {slack_grant.owner_platform}.",
             )
-
-        reason_code = (
-            capability_grant.reason_code
-            if capability_grant is not None
-            else slack_grant.reason_code
-            if slack_grant is not None
-            else None
-        )
-        owner_platform = slack_grant.owner_platform if slack_grant is not None else None
-        reason = (
-            f"Slack capability {dependency.capability!r} is unavailable through {owner_platform}: {reason_code}."
-            if owner_platform and reason_code
-            else self.native_availability.reason
-        )
         return _slack_dependency_availability(
             dependency,
             configured=False,
-            source="shared" if slack_grant is not None else self.native_availability.source,
-            reason=reason,
+            source="shared",
+            reason=(
+                f"Slack capability {dependency.capability!r} is unavailable through "
+                f"{slack_grant.owner_platform}: {reason_code}."
+            ),
             reason_code=reason_code,
         )
 
@@ -1639,17 +1629,6 @@ async def resolve_workspace_slack_bot_id(*, tenant_id: str, slack_team_id: str) 
     return bot_id
 
 
-def _shared_slack_grant_for_capability(
-    grants: tuple[SharedIntegrationGrant, ...],
-    capability: str,
-) -> tuple[SharedIntegrationGrant | None, SharedIntegrationCapabilityGrant | None]:
-    slack_grant = next((grant for grant in grants if grant.provider_id == SLACK_SHARED_PROVIDER_ID), None)
-    if slack_grant is None:
-        return None, None
-    capability_grant = next((grant for grant in slack_grant.capabilities if grant.capability == capability), None)
-    return slack_grant, capability_grant
-
-
 def _slack_dependency_availability(
     dependency: ToolIntegrationDependency,
     *,
@@ -1726,31 +1705,17 @@ async def _resolve_native_slack_integration_availability(tenant_id: str | None) 
     )
 
 
-async def resolve_slack_availability_snapshot(
-    tenant_id: str | None,
-    capabilities: Iterable[str],
-) -> SlackIntegrationAvailabilitySnapshot:
-    """Resolve native Slack once, then all requested shared capabilities in one call."""
-    requested_capabilities = tuple(dict.fromkeys(capabilities))
+async def resolve_slack_availability_snapshot(tenant_id: str | None) -> SlackIntegrationAvailabilitySnapshot:
+    """Resolve native Slack once, then the requester's shared Slack grant from the turn's batched host answer."""
     native_availability: IntegrationAvailability | None = None
     try:
         native_availability = await _resolve_native_slack_integration_availability(tenant_id)
-        if native_availability.configured or not tenant_id or not requested_capabilities:
+        if native_availability.configured or not tenant_id:
             return SlackIntegrationAvailabilitySnapshot(native_availability=native_availability)
 
-        shared_grants = await resolve_shared_integration_grants(
-            (
-                SharedIntegrationGrantRequirement(
-                    provider_id=SLACK_SHARED_PROVIDER_ID,
-                    capabilities=requested_capabilities,
-                ),
-            ),
-            tenant_id=tenant_id,
-            consumer_surface="slack_tool_catalog",
-        )
         return SlackIntegrationAvailabilitySnapshot(
             native_availability=native_availability,
-            shared_grants=shared_grants,
+            shared_grant=await resolve_shared_integration_grant(SLACK_SHARED_PROVIDER_ID, tenant_id=tenant_id),
         )
     except Exception as exc:  # noqa: BLE001 - availability gates should fail closed and redact diagnostics.
         reason = redact_text(str(exc), max_chars=500) or "Slack integration availability could not be resolved."

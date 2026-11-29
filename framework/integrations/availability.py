@@ -315,10 +315,7 @@ async def _get_slack_availability_snapshot(
     user_subject = get_effective_user_subject()
     return await resolve_request_cached_integration_availability(
         ("slack_snapshot", tenant_id or "", user_subject or ""),
-        lambda: resolve_slack_availability_snapshot(
-            tenant_id,
-            INTEGRATION_SPECS["slack_agent"].capabilities,
-        ),
+        lambda: resolve_slack_availability_snapshot(tenant_id),
     )
 
 

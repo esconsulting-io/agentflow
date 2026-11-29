@@ -4,12 +4,9 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.extensions import register_shared_integration_provider
-from framework.integrations import shared_provider
+from framework.integrations import shared_grants, shared_provider
 from framework.integrations.shared_actions import execute_shared_integration_action
-from framework.integrations.shared_grants import (
-    SharedIntegrationGrantRequirement,
-    resolve_shared_integration_grants,
-)
+from framework.integrations.shared_grants import resolve_shared_integration_grant
 from framework.integrations.shared_provider import (
     DuplicateSharedIntegrationProviderError,
     SharedIntegrationActionRequest,
@@ -102,6 +99,7 @@ async def test_graphql_grants_fail_before_remote_io_when_provider_is_absent(
         "shared_integration_provider_registry",
         SharedIntegrationProviderRegistry(),
     )
+    monkeypatch.setattr(shared_grants, "_DECLARED_REQUIREMENTS", {"slack": ("channels_read",)})
     set_full_context_fixture(
         bearer_token="token",
         tenant_id="tenant-a",
@@ -109,8 +107,6 @@ async def test_graphql_grants_fail_before_remote_io_when_provider_is_absent(
     )
     try:
         with pytest.raises(SharedIntegrationProviderUnavailableError):
-            await resolve_shared_integration_grants(
-                (SharedIntegrationGrantRequirement(provider_id="slack", capabilities=("channels_read",)),)
-            )
+            await resolve_shared_integration_grant("slack")
     finally:
         clear_context()

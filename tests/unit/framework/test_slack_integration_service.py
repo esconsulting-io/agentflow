@@ -9,7 +9,11 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from framework.database.base import CONVERSATION_ORIGIN_TYPES, SLACK_THREAD_ORIGIN_TYPE
-from framework.integrations.shared_grants import SharedIntegrationCapabilityGrant, SharedIntegrationGrant
+from framework.integrations.shared_grants import (
+    SharedIntegrationCapabilityGrant,
+    SharedIntegrationGrant,
+    SharedIntegrationGrantReason,
+)
 from framework.services.conversation_service import ConversationService
 from framework.services.slack_integration_service import (
     SlackAppNotConfiguredError,
@@ -151,30 +155,23 @@ async def test_slack_availability_uses_shared_grant_when_native_app_credentials_
         lambda: service,
     )
 
-    async def fake_resolve_shared_integration_grants(*_args, **_kwargs):
-        return (
-            SharedIntegrationGrant(
-                provider_id="slack",
-                scope="user",
-                owner_platform="contoso",
-                available=True,
-                capabilities=tuple(
-                    SharedIntegrationCapabilityGrant(
-                        capability=capability,
-                        available=True,
-                        reason_code=None,
-                    )
-                    for capability in ("channels_read", "users_read", "message_send")
-                ),
-                grant_ref="contoso:integration:123",
-                management_url=None,
-                reason_code=None,
+    async def fake_resolve_shared_integration_grant(provider_id, *, tenant_id):
+        assert (provider_id, tenant_id) == ("slack", "tenant-a")
+        return SharedIntegrationGrant(
+            provider_id="slack",
+            scope="user",
+            owner_platform="contoso",
+            capabilities=tuple(
+                SharedIntegrationCapabilityGrant(capability=capability, reason_code=None)
+                for capability in ("channels_read", "users_read", "message_send")
             ),
+            grant_ref="contoso:integration:123",
+            management_url=None,
         )
 
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.resolve_shared_integration_grants",
-        fake_resolve_shared_integration_grants,
+        "framework.services.slack_integration_service.resolve_shared_integration_grant",
+        fake_resolve_shared_integration_grant,
     )
 
     availability = await resolve_slack_integration_availability("tenant-a")
@@ -197,35 +194,27 @@ async def test_slack_dependency_availability_projects_exact_shared_capability(
         "framework.services.slack_integration_service.get_slack_integration_service",
         lambda: service,
     )
-    captured_capabilities = []
 
-    async def fake_resolve_shared_integration_grants(requirements, **_kwargs):
-        requirement = tuple(requirements)[0]
-        captured_capabilities.append(requirement.capabilities)
-        capability_grants = tuple(
-            SharedIntegrationCapabilityGrant(
-                capability=capability,
-                available=capability == "message_send",
-                reason_code=None if capability == "message_send" else "missing_scope",
-            )
-            for capability in requirement.capabilities
-        )
-        return (
-            SharedIntegrationGrant(
-                provider_id="slack",
-                scope="user",
-                owner_platform="contoso",
-                available=False,
-                capabilities=capability_grants,
-                grant_ref="contoso:integration:123",
-                management_url=None,
-                reason_code="missing_scope",
+    async def fake_resolve_shared_integration_grant(provider_id, *, tenant_id):
+        assert (provider_id, tenant_id) == ("slack", "tenant-a")
+        return SharedIntegrationGrant(
+            provider_id="slack",
+            scope="user",
+            owner_platform="contoso",
+            capabilities=tuple(
+                SharedIntegrationCapabilityGrant(
+                    capability=capability,
+                    reason_code=None if capability == "message_send" else SharedIntegrationGrantReason.SCOPE_MISSING,
+                )
+                for capability in ("message_send", "message_search")
             ),
+            grant_ref="contoso:integration:123",
+            management_url=None,
         )
 
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.resolve_shared_integration_grants",
-        fake_resolve_shared_integration_grants,
+        "framework.services.slack_integration_service.resolve_shared_integration_grant",
+        fake_resolve_shared_integration_grant,
     )
 
     send_availability = await resolve_slack_dependency_availability(
@@ -237,18 +226,6 @@ async def test_slack_dependency_availability_projects_exact_shared_capability(
         ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
     )
 
-    assert captured_capabilities == [
-        (
-            "channels_read",
-            "users_read",
-            "message_history",
-            "message_search",
-            "message_send",
-            "reactions_write",
-            "users_read_email",
-            "im_write",
-        )
-    ]
     assert send_availability.available is True
     assert send_availability.configured is True
     assert send_availability.source == "shared"
@@ -258,7 +235,7 @@ async def test_slack_dependency_availability_projects_exact_shared_capability(
     assert search_availability.configured is False
     assert search_availability.source == "shared"
     assert search_availability.missing_capabilities == ("message_search",)
-    assert search_availability.reason_code == "missing_scope"
+    assert search_availability.reason_code == "scope_missing"
     assert "message_search" in (search_availability.reason or "")
 
 
