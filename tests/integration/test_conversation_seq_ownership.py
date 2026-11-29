@@ -10,8 +10,8 @@ The contracts pinned here:
 
 - a dispatching parent never writes inside a child's reserved block, whether
   siblings are dispatched in one batch or in separate turns;
-- ``message_sub_agent(send_and_wait)`` receives the reply a child writes after
-  consuming the parent's message inline in ``message_parent(send_and_wait)``;
+- ``message_agent`` with a task recipient receives the reply a child writes after
+  consuming the parent's message inline in its own parent-recipient call;
 - a child's reply orders after the parent message it answers, whether the
   message was consumed inline or injected at a turn boundary;
 - a duplicate part seq fails loudly instead of being silently re-sequenced.
@@ -161,10 +161,18 @@ def _assert_children_own_their_blocks(parts: list[ConversationPartData], child_c
         assert intruders == [], f"rows written inside child {child_call_id}'s block: {intruders}"
 
 
-def _tool_output(parts: list[ConversationPartData], tool_name: str) -> list[dict[str, Any]]:
-    requests = {
-        part.call_id: part for part in parts if part.part_type == "tool_request" and part.tool_name == tool_name
+def _task_message_requests(parts: list[ConversationPartData]) -> dict[str, ConversationPartData]:
+    return {
+        part.call_id: part
+        for part in parts
+        if part.part_type == "tool_request"
+        and part.tool_name == "message_agent"
+        and part.input_data["recipient"]["type"] == "task"
     }
+
+
+def _task_message_outputs(parts: list[ConversationPartData]) -> list[dict[str, Any]]:
+    requests = _task_message_requests(parts)
     return [
         part.output_data
         for part in parts
@@ -227,23 +235,30 @@ def _inline_reply_script(
             positions = {marker: task.rfind(f"{marker}: ask the parent") for marker in _COLORS}
             child = max(positions, key=lambda marker: positions[marker])
             if positions[child] < 0:
-                reply = json.loads(results["message_parent"])["reply"]
+                reply = json.loads(results["message_agent"])["reply"]
                 return [f"done: {reply['content']}" if reply is not None else "no reply from the parent"]
             return [
                 ToolUse(
-                    "message_parent",
-                    {"message": f"Which color for {child}?", "mode": "send_and_wait", "timeout_seconds": 90},
+                    "message_agent",
+                    {
+                        "recipient": {"type": "parent"},
+                        "message": f"Which color for {child}?",
+                        "mode": "send_and_wait",
+                        "timeout_seconds": 90,
+                    },
                 )
             ]
         planned = dispatch(call)
         if planned is not None:
             return planned
         answered = {
-            block["input"]["task_id"]
+            block["input"]["recipient"]["task_id"]
             for message in call.messages
             if message["role"] == "assistant" and isinstance(message["content"], list)
             for block in message["content"]
-            if block.get("type") == "tool_use" and block.get("name") == "message_sub_agent"
+            if block.get("type") == "tool_use"
+            and block.get("name") == "message_agent"
+            and block["input"]["recipient"]["type"] == "task"
         }
         prompt = "\n".join(block_text(message["content"]) for message in call.messages if message["role"] == "user")
         notices = re.findall(r"<sub_agent_message\b[^>]*>.*?</sub_agent_message>", prompt, flags=re.DOTALL)
@@ -256,9 +271,9 @@ def _inline_reply_script(
             assert task_id is not None, notice
             if task_id.group(1) not in answered:
                 replies[task_id.group(1)] = ToolUse(
-                    "message_sub_agent",
+                    "message_agent",
                     {
-                        "task_id": task_id.group(1),
+                        "recipient": {"type": "task", "task_id": task_id.group(1)},
                         "message": _COLORS[child],
                         "mode": "send_and_wait",
                         "timeout_seconds": 90,
@@ -276,11 +291,7 @@ def _inline_reply_script(
 
 
 def _assert_inline_replies(parts: list[ConversationPartData], child_call_ids: list[str]) -> None:
-    requests = {
-        part.call_id: part
-        for part in parts
-        if part.part_type == "tool_request" and part.tool_name == "message_sub_agent"
-    }
+    requests = _task_message_requests(parts)
     for response in parts:
         if response.part_type == "tool_response" and response.call_id in requests:
             assert (
@@ -297,8 +308,7 @@ def _assert_inline_replies(parts: list[ConversationPartData], child_call_ids: li
                 max_depth=8,
             )
     replies = [
-        output["reply"]["content"] if output["reply"] is not None else None
-        for output in _tool_output(parts, "message_sub_agent")
+        output["reply"]["content"] if output["reply"] is not None else None for output in _task_message_outputs(parts)
     ]
     assert sorted(replies) == sorted(f"done: {_COLORS[marker]}" for marker in _COLORS)
     for child_call_id in child_call_ids:
@@ -339,9 +349,7 @@ async def test_parallel_children_receive_inline_replies_in_owned_blocks(seq_harn
     harness = await seq_harness(_inline_reply_script(dispatch))
     await harness.root_turn("START")
     await harness.wait_for(lambda parts: _completed_children(parts, 3), "three completed children")
-    await harness.wait_for(
-        lambda parts: len(_tool_output(parts, "message_sub_agent")) == 3, "three answered parent messages"
-    )
+    await harness.wait_for(lambda parts: len(_task_message_outputs(parts)) == 3, "three answered parent messages")
     await drain_background_tasks()
 
     parts = await harness.parts()
@@ -379,9 +387,7 @@ async def test_children_dispatched_in_separate_turns_keep_disjoint_blocks(seq_ha
     harness = await seq_harness(_inline_reply_script(dispatch))
     await harness.root_turn("START")
     await harness.wait_for(lambda parts: _completed_children(parts, 3), "three completed children")
-    await harness.wait_for(
-        lambda parts: len(_tool_output(parts, "message_sub_agent")) == 3, "three answered parent messages"
-    )
+    await harness.wait_for(lambda parts: len(_task_message_outputs(parts)) == 3, "three answered parent messages")
     await drain_background_tasks()
 
     parts = await harness.parts()
@@ -408,15 +414,19 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
                 return ["finished"]
             if "use red" in call.last_user_text():
                 return ["done: red"]
-            if "message_parent" in results:
+            if "message_agent" in results:
                 # Hold the child's next model call until the parent's message
                 # is persisted, so the following turn boundary injects it.
                 await asyncio.wait_for(parent_message_sent.wait(), _SETTLE_TIMEOUT_SECONDS)
                 return [ToolUse("search_current_conversation", {"query": "seq test"})]
             if "search_current_conversation" in results:
                 return ["no guidance arrived"]
-            return [ToolUse("message_parent", {"message": "Starting the task.", "mode": "send"})]
-        if "message_sub_agent" in results:
+            return [
+                ToolUse(
+                    "message_agent", {"recipient": {"type": "parent"}, "message": "Starting the task.", "mode": "send"}
+                )
+            ]
+        if "message_agent" in results:
             parent_message_sent.set()
             return ["sent"]
         if results:
@@ -425,7 +435,12 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
         if "<sub_agent_message" in prompt:
             task_id = TASK_ID_RE.search(prompt)
             assert task_id is not None, prompt
-            return [ToolUse("message_sub_agent", {"task_id": task_id.group(1), "message": "use red", "mode": "send"})]
+            return [
+                ToolUse(
+                    "message_agent",
+                    {"recipient": {"type": "task", "task_id": task_id.group(1)}, "message": "use red", "mode": "send"},
+                )
+            ]
         if "START" in prompt:
             return [ToolUse("ResearchAgent", {"message": "CHILD_B: start, then follow guidance", "blocking": False})]
         return ["ack"]

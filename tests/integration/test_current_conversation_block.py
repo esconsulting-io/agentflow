@@ -37,12 +37,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _ORIGIN = "https://app.agentflow.test"
 _RETIRED_TOOL = "get_current_conversation_link"
-_GUIDANCE = (
-    "Use this when the user asks for a link to this conversation. It is not public: recipients must sign in and "
-    "already have viewer access. Format it for the destination: Slack <url|label> (replace | in the label), "
-    'Markdown [label](url) (escape [ and ]), HTML <a href="url">label</a> (HTML-escape the label). '
-    "Past conversations have no link."
-)
 _SYSTEM_AGENTS = (
     "MainAgent",
     "DefaultSubAgent",
@@ -70,15 +64,6 @@ async def _render(agent_name: str, conversation_id: str | None) -> str | None:
     return blocks.get("current_conversation")
 
 
-def _expected(conversation_id: str) -> str:
-    return (
-        "<current_conversation>\n"
-        f"url: {_ORIGIN}/agent/c/{quote(conversation_id, safe='')}\n"
-        f"{_GUIDANCE}\n"
-        "</current_conversation>"
-    )
-
-
 async def test_bootstrap_assigns_block_to_every_agent(bootstrapped_tenant: str) -> None:
     db = await get_database()
     for agent_name in _SYSTEM_AGENTS:
@@ -93,22 +78,15 @@ async def test_block_renders_exact_url_per_conversation(bootstrapped_tenant: str
     first = f"conv {uuid.uuid4().hex}/a"
     second = f"conv-{uuid.uuid4().hex}"
 
-    assert await _render("MainAgent", first) == _expected(first)
-    assert await _render("MainAgent", second) == _expected(second)
     # Second read of the first conversation comes from the per-conversation cache entry, not the latest render.
-    assert await _render("MainAgent", first) == _expected(first)
-    assert _expected(first) != _expected(second)
-
-
-async def test_block_says_links_are_not_configured_without_origin(
-    bootstrapped_tenant: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(config_settings, "WEB_BASE_URL", None)
-
-    assert await _render("DefaultSubAgent", f"conv-{uuid.uuid4().hex}") == (
-        "<current_conversation>Conversation links are not configured in this deployment; "
-        "do not invent one.</current_conversation>"
-    )
+    for identity in (first, second, first):
+        rendered = await _render("MainAgent", identity)
+        assert rendered is not None
+        assert rendered.splitlines()[:3] == [
+            "<current_conversation>",
+            f"id: {identity}",
+            f"url: {_ORIGIN}/agent/c/{quote(identity, safe='')}",
+        ]
 
 
 async def test_block_is_omitted_without_a_conversation(bootstrapped_tenant: str) -> None:

@@ -1869,7 +1869,7 @@ class TestCreateResponse:
 
     @pytest.mark.asyncio
     async def test_non_stream_response_uses_the_shared_handler_selected_after_governance(self):
-        """Credential/capacity waits must not leave the provider call holding a stale handler."""
+        """One credential lookup selects the current handler for one provider request."""
         service = LiteLLMService(enable_cost_tracking=False)
         stale_handler = object()
         current_handler = {"value": stale_handler}
@@ -1889,8 +1889,8 @@ class TestCreateResponse:
             mocked_non_stream_responses(fake_result) as mock_litellm,
             patch(
                 "framework.llm.litellm_service._resolve_cached_litellm_credentials",
-                new=resolve_credentials,
-            ),
+                new=AsyncMock(side_effect=resolve_credentials),
+            ) as credential_lookup,
             patch(
                 "framework.llm.litellm_service._install_shared_http_client_for_request",
                 side_effect=lambda *_args, **_kwargs: current_handler["value"],
@@ -1904,6 +1904,8 @@ class TestCreateResponse:
                 response_metadata={},
             )
 
+        credential_lookup.assert_awaited_once()
+        mock_litellm.aresponses.assert_awaited_once()
         assert mock_litellm.aresponses.call_args.kwargs["client"] is replacement_handler
 
     @pytest.mark.asyncio

@@ -99,6 +99,7 @@ class ToolClientContext:
     interactive: bool = True
     automated: bool = False
     origin_type: str | None = None
+    agent_message_chain_id: str | None = None
     goal_mode_active: bool = False
     goal_unattended: bool = False
     goal_autonomy: GoalAutonomy | None = None
@@ -184,6 +185,7 @@ class ToolRuntimeSnapshot:
             interactive_client=self.client.interactive,
             automated=self.client.automated,
             origin_type=self.client.origin_type,
+            agent_message_chain_id=self.client.agent_message_chain_id,
             eval_environment=self.client.eval_environment,
             eval_tool_mocks=copy.deepcopy(self.client.eval_tool_mocks),
             goal_mode_active=self.client.goal_mode_active,
@@ -212,6 +214,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "interactive_client",
         "automated",
         "origin_type",
+        "agent_message_chain_id",
         "eval_environment",
         "eval_tool_mocks",
         "goal_mode_active",
@@ -290,6 +293,7 @@ def _project_request_context(
             ),
             automated=request.automated,
             origin_type=request.origin_type,
+            agent_message_chain_id=request.agent_message_chain_id,
             eval_environment=request.eval_environment,
             eval_tool_mocks=copy.deepcopy(request.eval_tool_mocks),
             goal_mode_active=request.goal_mode_active,

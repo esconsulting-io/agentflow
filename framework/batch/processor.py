@@ -23,6 +23,7 @@ import aiohttp
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.agent_request_options import validate_selected_tools
 from framework.agents._models import resolve_sub_agent_tool_overrides
 from framework.agents.sub_agent_model_choice import (
     end_event_run_metadata,
@@ -2024,6 +2025,7 @@ async def process_async_job(
         return
     if operation in {
         CHILD_MESSAGE_WAKE_OPERATION,
+        "agent_message_wake",
         SUBTREE_CANCELLATION_OPERATION,
         "goal_check_now",
         "goal_continuation_follow_up",
@@ -2038,7 +2040,10 @@ async def process_async_job(
     agent_id = request_payload.get("agent_id")
     resolved_agent_id: str | None = None
     conversation: ConversationData | None = None
-    if isinstance(agent_id, str) and agent_id:
+    if operation == SUBTREE_CANCELLATION_OPERATION:
+        # A retained Stop drains recorded work and must outlive deletion of its agent.
+        resolved_agent_id = None
+    elif isinstance(agent_id, str) and agent_id:
         if agent_id != agent_id.strip():
             raise ValueError("agent_id cannot include leading or trailing whitespace")
         resolved_agent_id = agent_id
@@ -2098,6 +2103,22 @@ async def process_async_job(
                     job_id=job_id,
                     goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
                     expected_goal_version=expected_goal_version,
+                )
+            return
+        if operation == "agent_message_wake":
+            from framework.services.agent_message_service import AgentMessageDelivery, process_agent_message_job
+
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="agent message job")
+            request = AgentMessageDelivery.model_validate(
+                {
+                    key: value
+                    for key, value in request_payload.items()
+                    if key not in {"operation", "model_policy_overlay", "runtime_scope_snapshot", "budget_context"}
+                }
+            )
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_agent_message_job(
+                    job_id=job_id, request=request, tenant_id=resolved_tenant_id, user_id=resolved_user_id
                 )
             return
         if operation == CHILD_MESSAGE_WAKE_OPERATION:
@@ -2255,6 +2276,7 @@ async def process_async_job(
                     parent_call_id=parent_call_id,
                     root_call_id=root_call_id,
                     scoped_history=scoped_history,
+                    selected_tools=validate_selected_tools(request_payload.get("selected_tools")),
                     depth=depth,
                     initial_seq=request_payload.get("initial_seq"),
                     seq_block_end=request_payload.get("seq_block_end"),
@@ -2296,6 +2318,9 @@ async def process_async_job(
 
         if operation == "tool_async":
             overlay = require_runtime_model_policy_overlay(request_payload, owner="tool job")
+            executing_agent_id = request_payload.get("executing_agent_id")
+            if executing_agent_id is not None:
+                executing_agent_id = require_non_empty_str(executing_agent_id, "executing_agent_id")
             runtime_snapshot = ToolRuntimeSnapshot.from_payload(request_payload.get("tool_runtime"))
             tool_obj = parent_agent.tool_manager.get_tool(tool_name)
             if tool_obj is None:
@@ -2312,6 +2337,7 @@ async def process_async_job(
                 await process_tool_job(
                     job_id=job_id,
                     tool_obj=tool_obj,
+                    executing_agent_id=executing_agent_id,
                     raw_args=raw_args,
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
@@ -4033,6 +4059,7 @@ async def process_sub_agent_job(
     root_call_id: str | None,
     scoped_history: list[dict[str, Any]],
     depth: int,
+    selected_tools: list[str] | None = None,
     initial_seq: int | None = None,
     seq_block_end: int | None = None,
     model: str | None = None,
@@ -4079,6 +4106,7 @@ async def process_sub_agent_job(
             "message_id": message_id,
             "conversation_history": scoped_history,
             "depth": depth,
+            "selected_tools": selected_tools,
             "initial_seq": initial_seq,
             "seq_block_end": seq_block_end,
             "model": model,
@@ -4190,6 +4218,7 @@ async def process_tool_job(
     persist_trace_phases: bool = False,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     tool_assignment_agent_id: str | None = None,
+    executing_agent_id: str | None = None,
     expected_tool_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
@@ -4212,7 +4241,7 @@ async def process_tool_job(
                 root_call_id=root_call_id,
                 conversation_id=conversation_id,
                 message_id=message_id,
-                agent_id=tool_assignment_agent_id,
+                agent_id=executing_agent_id if executing_agent_id is not None else tool_assignment_agent_id,
                 cancellation_token=cancellation_token,
                 request_context=runtime_snapshot.to_request_context(),
             ),

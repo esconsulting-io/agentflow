@@ -151,7 +151,7 @@ _CANCELLED_SUB_AGENT_RESULT_GUIDANCE = (
     "This notice establishes the cancelled terminal status, not a complete inventory of earlier work. "
     "Completed tool effects may remain; cancellation does not undo them. "
     "Before reporting effects or closing the assignment, inspect this original task_id with "
-    "get_sub_agent_progress when available and reconcile its retained activity. "
+    "get_agent_progress when available and reconcile its retained activity. "
     "If that activity cannot be inspected, disclose the coverage limit instead of claiming a complete "
     "effects inventory. Use recorded results and tool contracts; do not infer zero effects from a "
     "missing terminal result or an incomplete activity excerpt. "

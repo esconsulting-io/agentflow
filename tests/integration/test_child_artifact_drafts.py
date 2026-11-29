@@ -566,6 +566,14 @@ async def test_an_approval_requested_by_a_child_stays_visible(calls: Calls) -> N
 async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholder(
     calls: Calls, bootstrapped_tenant: str
 ) -> None:
+    await ExecutionService.record_agent_text_segment(
+        call_id=calls.root.agent_call_id,
+        conversation_id=calls.conversation_id,
+        parent_call_id=None,
+        root_call_id=calls.root.agent_call_id,
+        content="Inspecting the delegated drafts.",
+        seq=0,
+    )
     draft = await _create_report(calls.child)
     tool_call = f"call_tool_{uuid.uuid4().hex[:12]}"
     result = {"saved": True, "artifact_ids": [draft.id], "artifact_type": "report", "preview": {"text": _SECRET}}
@@ -594,6 +602,14 @@ async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholde
         output_data=result,
         extra_metadata={CACHED_TOOL_RESULT_KEY: {"summary": result}},
     )
+    await ExecutionService.complete_execution_part(
+        build_execution_part_id(calls.conversation_id, calls.grandchild.agent_call_id),
+        output_data={"result": "Ordinary child answer", "artifact_ids": []},
+    )
+    await ExecutionService.complete_execution_part(
+        build_execution_part_id(calls.conversation_id, calls.child.agent_call_id),
+        output_data={"result": "Private result", "artifact_ids": [draft.id]},
+    )
 
     snapshot = await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER)
 
@@ -602,6 +618,16 @@ async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholde
     assert draft.id not in serialized
     assert '"type": "artifact_draft"' in serialized
     assert '"label": "Report"' in serialized
+    ends = {
+        event["call_id"]: event["content"]
+        for message in snapshot["messages"]
+        for event in message.get("unifiedEvents", [])
+        if event["type"] == "end"
+    }
+    assert ends[calls.child.agent_call_id] == {
+        "result": {"type": "artifact_draft", "artifact_type": None, "label": None}
+    }
+    assert ends[calls.grandchild.agent_call_id]["result"] == "Ordinary child answer"
 
     withholder = LiveDraftWithholder()
     with artifact_authoring_scope(calls.child):

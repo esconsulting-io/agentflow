@@ -23,6 +23,7 @@ from framework.observability.tracing import start_span
 from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import active_tool_authority
+from framework.tools.catalog import AGENT_MESSAGE_TOOL_NAME
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import cancel_and_drain
 
@@ -585,8 +586,8 @@ class AgentFactory:
         Most sub-agents are safe to share within one build tree. A default
         worker that exposes the dispatching parent's tool scope is not: the
         instance under ``ResearchAgent`` must not carry ``MainAgent``'s tools.
-        For those marked classes, build a shallow runtime sibling with the same
-        DB identity and copy only plain-tool entries from the parent.
+        For those marked classes, build a runtime sibling with the same DB identity:
+        inherit plain tools while retaining its own coordination policies and children.
         """
         if not getattr(type(sub_agent), "_inherit_parent_tools", False):
             return sub_agent
@@ -613,37 +614,40 @@ class AgentFactory:
         scoped._id = sub_agent.id
         scoped._registered_knowledge_bases = list(sub_agent._registered_knowledge_bases)
         scoped._ensure_initialized()
+        scoped._sub_agent_ids = list(sub_agent._sub_agent_ids)
+        for child in sub_agent.sub_agents.values():
+            if child.name not in scoped.sub_agents:
+                scoped.register_sub_agent(child)
         cls._copy_parent_plain_tools(parent_agent, scoped)
-        cls._register_own_background_only_tools(sub_agent, scoped)
+        cls._register_own_execution_tools(sub_agent, scoped)
         return scoped
 
     @staticmethod
-    def _register_own_background_only_tools(sub_agent: Agent, scoped: Agent) -> None:
-        """Add the worker's own assignments of background-only tools on top of the parent's scope.
+    def _owns_execution_tool(tool: Tool) -> bool:
+        """Keep coordination bound to the executing agent when other tools are inherited."""
+        return (
+            tool.name == AGENT_MESSAGE_TOOL_NAME
+            or getattr(tool, "requires_sub_agents", False)
+            or getattr(tool, "requires_background_run", False)
+        )
 
-        ``message_parent`` only works in a background run of the worker itself,
-        so it never belongs to the parent's scope. The worker's own active rows
-        (``sub_agent`` was built from them) grant it, with the tool's fixed and
-        system-value arguments, and the executor rechecks those names against
-        the worker's own agent id.
-        """
+    @classmethod
+    def _register_own_execution_tools(cls, sub_agent: Agent, scoped: Agent) -> None:
+        """Keep the worker's own coordination grants and policies instead of the parent's."""
         own_names: set[str] = set()
         for tool in sub_agent.tool_manager.get_filtered_tools(format="objects"):
-            if tool.role != ExecutionType.TOOL or not getattr(tool, "requires_background_run", False):
+            if tool.role != ExecutionType.TOOL or not cls._owns_execution_tool(tool):
                 continue
-            scoped.register_tool(tool)
-            scoped.tool_manager.set_locked_arguments(tool.name, sub_agent.tool_manager.get_locked_arguments(tool.name))
+            cls._copy_tool_registration(sub_agent, scoped, tool)
             own_names.add(tool.name)
         scoped._own_assignment_tool_names = frozenset(own_names)
 
-    @staticmethod
-    def _copy_parent_plain_tools(parent_agent: Agent, sub_agent: Agent) -> None:
+    @classmethod
+    def _copy_parent_plain_tools(cls, parent_agent: Agent, sub_agent: Agent) -> None:
         for tool in parent_agent.tool_manager.get_filtered_tools(format="objects"):
             if tool.role != ExecutionType.TOOL:
                 continue
-            # A background-only tool acts on its holder's own background run;
-            # the parent's assignment never grants it to the worker.
-            if getattr(tool, "requires_background_run", False):
+            if cls._owns_execution_tool(tool):
                 continue
             if sub_agent.tool_manager.has_tool_id(tool.id):
                 continue
@@ -651,20 +655,18 @@ class AgentFactory:
                 logger.warning(f"Skipping inherited tool '{tool.name}' for '{sub_agent.name}': name already registered")
                 continue
 
-            sub_agent.register_tool(tool)
-            if parent_agent.tool_manager.has_approval_override(tool.name):
-                sub_agent.tool_manager.set_approval_override(
-                    tool.name,
-                    parent_agent.tool_manager.get_approval_override(tool.name),
-                )
-            if parent_agent.tool_manager.has_execution_timeout_override(tool.name):
-                sub_agent.tool_manager.set_execution_timeout_override(
-                    tool.name,
-                    parent_agent.tool_manager.get_execution_timeout_override(tool.name),
-                )
-            sub_agent.tool_manager.set_locked_arguments(
-                tool.name, parent_agent.tool_manager.get_locked_arguments(tool.name)
+            cls._copy_tool_registration(parent_agent, sub_agent, tool)
+
+    @staticmethod
+    def _copy_tool_registration(source: Agent, target: Agent, tool: Tool) -> None:
+        target.register_tool(tool)
+        if source.tool_manager.has_approval_override(tool.name):
+            target.tool_manager.set_approval_override(tool.name, source.tool_manager.get_approval_override(tool.name))
+        if source.tool_manager.has_execution_timeout_override(tool.name):
+            target.tool_manager.set_execution_timeout_override(
+                tool.name, source.tool_manager.get_execution_timeout_override(tool.name)
             )
+        target.tool_manager.set_locked_arguments(tool.name, source.tool_manager.get_locked_arguments(tool.name))
 
     @classmethod
     def list_implementations(cls) -> dict[str, type[Agent]]:

@@ -685,6 +685,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(bac
         memory_manager=_FakeMemoryManager(),
         agent_name="MainAgent",
         agent_id="agent_db_1",
+        sub_agent_parent_id="executing-child-id",
     )
     context = ExecutionContext(
         call_id="agent_root_2",
@@ -724,6 +725,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(bac
     assert metadata.config["tool_auth"] == "service"
     assert metadata.config["tool_supports_async"] is True
     assert metadata.config["agent_id"] == "agent_db_1"
+    assert metadata.config["executing_agent_id"] == "executing-child-id"
     assert metadata.config["tool_call_id"] == "tool_call_2"
     assert metadata.config["raw_args"] == '{"blocking": false, "query": "test"}'
     assert "verbosity" not in metadata.config

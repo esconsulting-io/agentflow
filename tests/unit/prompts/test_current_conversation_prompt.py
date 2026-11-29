@@ -29,6 +29,7 @@ async def test_tenant_origin_uses_authenticated_context(monkeypatch: pytest.Monk
 
     rendered = await current_conversation.render()
 
+    assert "id: conv-tenant-link\n" in rendered
     assert f"url: https://{tenant}.app.example.test/agent/c/conv-tenant-link\n" in rendered
 
 
@@ -47,3 +48,12 @@ def test_plain_origin_is_used_without_tenant_context(monkeypatch: pytest.MonkeyP
         current_conversation.conversation_url("https://app.example.test", "conv-test", tenant_id=None)
         == "https://app.example.test/agent/c/conv-test"
     )
+
+
+@pytest.mark.asyncio
+async def test_chat_identity_is_available_without_a_web_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(current_conversation.settings, "WEB_BASE_URL", None)
+    set_conversation_id("conv-watcher-recipient")
+    rendered = await current_conversation.render()
+    assert "id: conv-watcher-recipient\n" in rendered
+    assert "url:" not in rendered

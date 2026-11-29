@@ -1,6 +1,7 @@
 """Teams channel replies reuse the saved chat visible to the linked owner."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
@@ -157,9 +158,13 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
             request_payload=first.model_dump(mode="json"),
         )
         assert len(delivered) == 1
-        # Advance the deferred job deterministically after the earlier turn completes.
+        # Database and worker clocks may differ slightly; make the deferred job unambiguously due.
         async with (await get_database()).async_session_factory() as session:
-            await session.execute(sa.update(BatchJob).where(BatchJob.id == reply_id).values(run_after=sa.func.now()))
+            await session.execute(
+                sa.update(BatchJob)
+                .where(BatchJob.id == reply_id)
+                .values(run_after=datetime(2000, 1, 1, tzinfo=timezone.utc))
+            )
             await session.commit()
         await process_teams_turn_job(
             job_id=reply_id,

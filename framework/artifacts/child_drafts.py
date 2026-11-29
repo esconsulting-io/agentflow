@@ -172,10 +172,12 @@ def withhold_artifact_drafts(value: Any, draft_ids: frozenset[str], *, historica
             or isinstance(value.get("artifact_id"), str)
             or (isinstance(artifact_ids, list) and any(isinstance(item, str) for item in artifact_ids))
         ):
-            return artifact_draft_placeholder(value.get("artifact_type"))
+            placeholder = artifact_draft_placeholder(value.get("artifact_type"))
+            return {"result": placeholder} if "result" in value else placeholder
         is_draft_reference, artifact_type = _draft_reference_type(value, draft_ids)
         if is_draft_reference:
-            return artifact_draft_placeholder(artifact_type)
+            placeholder = artifact_draft_placeholder(artifact_type)
+            return {"result": placeholder} if "result" in value else placeholder
         return {
             key: withhold_artifact_drafts(item, draft_ids, historical_snapshots=historical_snapshots)
             for key, item in value.items()

@@ -269,7 +269,6 @@ async def test_fence_bounds_only_its_own_lock_wait_and_aborted_writes_roll_back(
 
 
 async def test_existing_tenant_migration_and_independent_tenant_credentials(turn, processing_tenant):
-    a = await owner(*turn)
     other = RealTestDataFactory.create_unique_id("independent")
     async with get_async_session() as session, session.begin():
         await session.execute(
@@ -332,6 +331,10 @@ async def test_existing_tenant_migration_and_independent_tenant_credentials(turn
                 ).one()
                 assert tuple(historical) == (None, None)
                 assert await session.scalar(sa.text("SELECT count(*) FROM conversation_root_turn_leases")) == 0
+            # Provisioning and historical upgrades are not lease-held work. Acquire
+            # both owners now so setup time cannot expire the first tenant's owner.
+            async with tenant_context(processing_tenant):
+                a = await owner(*turn)
             b = await owner(*turn)
             assert b.generation == a.generation
             # Even coincidentally identical credentials cannot cross the tenant boundary.

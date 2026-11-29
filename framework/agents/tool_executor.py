@@ -1513,6 +1513,7 @@ class ToolExecutor:
         own_assignment_tool_names: frozenset[str] = frozenset(),
         own_tool_fingerprints: dict[str, str] | None = None,
         runtime_tool_fingerprints: dict[str, str] | None = None,
+        inherited_tool_names: frozenset[str] | None = None,
     ):
         self.tool_manager = tool_manager
         self.memory_manager = memory_manager
@@ -1529,8 +1530,8 @@ class ToolExecutor:
         self.expected_sub_agent_fingerprints = expected_sub_agent_fingerprints
         self.agent_state_scope_key = agent_state_scope_key
         self.allowed_tool_names = allowed_tool_names
-        # A tool-inheriting worker also holds its own assignments of the
-        # background-only tools; those names are checked against its own id.
+        self.inherited_tool_names = inherited_tool_names
+        # A tool-inheriting worker's coordination assignments are checked against its own id.
         if own_assignment_tool_names and own_assignment_agent_id is None:
             raise ValueError("own_assignment_tool_names requires own_assignment_agent_id")
         self.own_assignment_agent_id = own_assignment_agent_id
@@ -1652,6 +1653,8 @@ class ToolExecutor:
         if tool_obj is None:
             raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
         if getattr(tool_obj, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY:
+            if retired_error := retired_tool_error(tool_name):
+                raise retired_error
             raise ValueError(f"Tool '{tool_name}' is only available through direct tool execution")
         from framework.execution.scoped_runtime import (
             executable_is_enabled_by_runtime_decisions,
@@ -2439,7 +2442,7 @@ class ToolExecutor:
         config_payload = {
             "operation": operation,
             "mode": "non_blocking",
-            "agent_id": self.agent_id,
+            "agent_id": self.sub_agent_parent_id if operation == "sub_agent_async" else self.agent_id,
             "conversation_id": context.conversation_id,
             "message_id": context.message_id,
             "tool_call_id": tool_call_id,
@@ -2465,6 +2468,7 @@ class ToolExecutor:
                 }
             )
         else:
+            config_payload["executing_agent_id"] = self.sub_agent_parent_id
             config_payload["tool_runtime"] = ToolRuntimeSnapshot.from_request_context(
                 batch.request_context
             ).to_payload()
@@ -2963,6 +2967,19 @@ class ToolExecutor:
         # its own configuration; the parent run's model and reasoning never reach it.
         # The parent run's explicit sampling overrides remain available to it.
         tool_overrides = resolve_sub_agent_tool_overrides(tool_args, sub_agent_control_field_names)
+        # Narrow inherited tools, preserving the worker's separately authorized background capabilities.
+        selected_tools = (
+            sorted(
+                self.inherited_tool_names.intersection(sub_agent.tool_manager.tools)
+                | {
+                    name
+                    for name in sub_agent._own_assignment_tool_names
+                    if getattr(sub_agent.tool_manager.get_tool(name), "requires_background_run", False)
+                }
+            )
+            if self.inherited_tool_names is not None and getattr(type(sub_agent), "_inherit_parent_tools", False)
+            else None
+        )
         sa_voice_override = tool_overrides.voice
         sa_style_override = tool_overrides.style
         sa_verbosity_override = tool_overrides.verbosity
@@ -2996,6 +3013,7 @@ class ToolExecutor:
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,
             "request_context": child_context,
+            "selected_tools": selected_tools,
             "cancellation_token": context.cancellation_token,
             "persist_trace_phases": context.persist_trace_phases,
             "execution_started_at": execution_started_at,
@@ -3017,6 +3035,7 @@ class ToolExecutor:
         )
         dispatch_extra_config = {
             "request_context": dispatch_request_context.to_payload(),
+            "selected_tools": selected_tools,
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
             "seq_block_end": child_seq_block_end,
@@ -3084,7 +3103,7 @@ class ToolExecutor:
             conversation_id=context.conversation_id,
             message_id=context.message_id,
             conversation_history=context.conversation_history,
-            agent_id=self.agent_id,
+            agent_id=self.sub_agent_parent_id,
             tenant_id=context.tenant_id,
             user_id=context.user_id,
             cancellation_token=context.cancellation_token,

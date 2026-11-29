@@ -154,7 +154,8 @@ class _ContextCapturingToolSubAgent(SubAgent):
             tool_manager=self.tool_manager,
             memory_manager=self.memory_manager,
             agent_name=self.name,
-            agent_id=self._db_agent_id,
+            agent_id=self._tool_assignment_agent_id or self._db_agent_id,
+            sub_agent_parent_id=self._db_agent_id,
             allowed_tool_names={"capture_child_agent_context"},
         )
         tool_calls = [
@@ -365,7 +366,7 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper():
+async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper(monkeypatch):
     clear_context()
     set_full_context_fixture(
         bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-a"), agent_id="parent-agent-id"
@@ -377,6 +378,9 @@ async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper():
     master.config.id = "parent-agent-id"
     master._db_agent_id = "parent-agent-id"
     sub = _ContextCapturingToolSubAgent(name="ContextDispatchSub")
+    sub._tool_assignment_agent_id = "parent-agent-id"
+    authority = AsyncMock()
+    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", authority)
     master.register_sub_agent(sub)
 
     tool_calls = [
@@ -418,6 +422,7 @@ async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper():
     assert any(event.type == EventType.END and event.call_id == "tc_context_dispatch_1" for event in events)
     assert _ContextCapturingToolSubAgent.seen_do_agent_id == "child-agent-id"
     assert _ContextCapturingToolSubAgent.seen_tool_agent_id == "child-agent-id"
+    assert {call.args[1] for call in authority.await_args_list} == {"parent-agent-id"}
 
 
 @pytest.mark.asyncio

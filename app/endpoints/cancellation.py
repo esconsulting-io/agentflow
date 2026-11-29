@@ -253,7 +253,9 @@ async def _record_user_cancellation_event(
 
 
 async def get_cancellation_principal(
-    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_principal: Annotated[
+        AuthenticatedPrincipal, Security(get_current_principal, scopes=[MACHINE_CANCELLATIONS_SCOPE])
+    ],
 ) -> AuthenticatedPrincipal:
     """Authenticate cancellation APIs, including scoped M2M delegated-user calls."""
     require_user_or_scoped_machine_principal(

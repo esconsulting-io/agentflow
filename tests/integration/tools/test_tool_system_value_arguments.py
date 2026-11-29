@@ -743,7 +743,7 @@ async def test_worker_background_tools_agent_lab_and_prompt_preview_use_the_agen
     worker.register_tool(background_only)
     locks = configured_locked_arguments(background_only, {"bound_arguments": {"user_id": "current_user_id"}})
     worker.tool_manager.set_locked_arguments(background_only.name, locks)
-    AgentFactory._register_own_background_only_tools(worker, scoped)
+    AgentFactory._register_own_execution_tools(worker, scoped)
     assert scoped.tool_manager.get_locked_arguments(background_only.name) == locks
     (scoped_definition,) = [
         definition

@@ -3567,6 +3567,19 @@ class BatchJob(Base):
                 "AND metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')"
             ),
         ),
+        Index(
+            "idx_batch_jobs_agent_message_source",
+            sa.text("(metadata->'config'->>'source_conversation_id')"),
+            sa.text("(metadata->'config'->>'source_call_id')"),
+            postgresql_where=sa.text("metadata->>'operation' = 'agent_message_wake'"),
+        ),
+        Index(
+            "idx_batch_jobs_pending_agent_message",
+            sa.text("(metadata->'config'->>'conversation_id')"),
+            postgresql_where=sa.text(
+                "metadata->>'operation' = 'agent_message_wake' AND status IN ('queued', 'processing')"
+            ),
+        ),
         CheckConstraint("failed_attempts >= 0", name="ck_batch_jobs_failed_attempts_non_negative"),
         CheckConstraint("claim_generation >= 0", name="ck_batch_jobs_claim_generation_non_negative"),
         CheckConstraint(

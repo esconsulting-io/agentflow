@@ -25,7 +25,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.utils.validation import require_non_empty_str
 
 CHILD_MESSAGE_WAKE_OPERATION = "child_message_wake"
-_SUB_AGENT_MESSAGING_TOOL = "message_sub_agent"
+_SUB_AGENT_MESSAGING_TOOL = "message_agent"
 logger = get_logger()
 
 
@@ -299,12 +299,15 @@ async def _reply_instruction(*, job_id: str, agent_id: str, child_terminal: bool
     if wants_reply:
         return (
             "The sub-agent requested a reply when it sent this message. Call "
-            f"message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision if the task still "
+            f"message_agent(recipient={{'type': 'task', 'task_id': {job_id!r}}}, message=...) "
+            "with your answer or decision if the task still "
             "accepts messages. If it has already finished, treat this as a delayed notification instead of claiming "
             "it remains blocked."
         )
     return (
-        "Take it into account. Reply with message_sub_agent(task_id=...) only if the task is still active and "
+        "Take it into account. Reply with "
+        "message_agent(recipient={'type': 'task', 'task_id': ...}, message=...) "
+        "only if the task is still active and "
         "needs guidance."
     )
 
@@ -321,9 +324,10 @@ def manager_child_message_notice(
         attrs={"sender": sender, "task_id": job_id, "call_id": child_call_id},
     )
     request = (
-        f"The sub-agent requested a reply: answer with message_sub_agent(task_id={job_id!r}, message=...)."
+        "The sub-agent requested a reply: answer with "
+        f"message_agent(recipient={{'type': 'task', 'task_id': {job_id!r}}}, message=...)."
         if wants_reply
-        else "The sub-agent sent a progress message; reply with message_sub_agent only if it needs guidance."
+        else "The sub-agent sent a progress message; reply with message_agent only if it needs guidance."
     )
     return f"{child_message}\n\n{request}"
 
@@ -386,6 +390,7 @@ async def wake_parent_with_child_message(
     raw_scope = request.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
     knowledge_base_scope = KnowledgeBaseScopeProjection.from_payload(raw_scope) if raw_scope is not None else None
     state_reminder: str | None = None
+    agent_message_chain_id: str | None = None
 
     async def prepare_run_kwargs() -> dict[str, Any]:
         # An active goal's context carries the child's KB authority as its fallback.
@@ -401,6 +406,7 @@ async def wake_parent_with_child_message(
                 memory_enabled=await load_follow_up_memory_enabled(conversation_id, user_id),
             )
         )
+        request_context.agent_message_chain_id = agent_message_chain_id
         request_context.add_user_prompt_blocks(
             reminders=[named_context_block("child_message_state", require_non_empty_str(state_reminder, "state"))]
         )
@@ -408,8 +414,11 @@ async def wake_parent_with_child_message(
         return {"request_context": request_context}
 
     async def prepare_prompt() -> str | None:
-        nonlocal state_reminder
+        nonlocal state_reminder, agent_message_chain_id
         source, saved = await _load_wake_source(ownership, request, tenant_id=tenant_id, user_id=user_id)
+        agent_message_chain_id = RuntimeContext.from_payload(
+            source.metadata["config"]["request_context"]
+        ).agent_message_chain_id
         if saved.replaced_at is not None:
             return None
         state_reminder = await _reply_instruction(

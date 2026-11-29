@@ -1104,13 +1104,26 @@ class TimelineBuilder:
 
         ts_ms = self._to_timestamp_ms(user_part.started_at, user_part.completed_at)
 
-        if bool(user_extra.get("ui_hidden")):
+        # Use this turn's persisted request, not the conversation's origin: a chat can mix human and automated turns.
+        run = self._runs_by_message_id.get(user_part.id)
+        accepted = run.metadata.get("accepted_request") if run is not None else None
+        request = accepted.get("request") if isinstance(accepted, dict) else None
+        automated = isinstance(request, dict) and request.get("automated") is True
+        if bool(user_extra.get("ui_hidden")) or automated:
             # A fully-hidden seed (e.g. an interim child→parent wake) produces no
             # timeline row at all — it must not surface even as an event chip.
             if bool(user_extra.get("fully_hidden")):
                 return {"_hide_user": True}
-            trigger_type = str(user_extra.get("trigger_type") or "background_follow_up")
-            trigger_display = str(user_extra.get("trigger_display") or "System event")
+            trigger_type = str(
+                user_extra.get("trigger_type") or ("automation_run" if automated else "background_follow_up")
+            )
+            origin_metadata = request.get("origin_metadata") if isinstance(request, dict) else None
+            automated_display = origin_metadata.get("trigger_display") if isinstance(origin_metadata, dict) else None
+            trigger_display = (
+                user_extra.get("trigger_display")
+                or (automated_display if isinstance(automated_display, str) and automated_display else None)
+                or ("Automation triggered" if automated else "System event")
+            )
             metadata: dict[str, Any] = {
                 "ui_hidden": True,
                 "trigger_type": trigger_type,
@@ -1140,7 +1153,6 @@ class TimelineBuilder:
         retrieval_mode = user_extra.get("retrieval_mode")
         if retrieval_mode in RETRIEVAL_MODES:
             msg["metadata"]["retrieval_mode"] = retrieval_mode
-        run = self._runs_by_message_id.get(user_part.id)
         if run is not None:
             guardrail_review = guardrail_review_from_run_metadata(run.metadata)
             if guardrail_review is not None:

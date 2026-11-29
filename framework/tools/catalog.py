@@ -21,6 +21,7 @@ TOOL_SOURCE_VALUES = frozenset(
 )
 
 SKILL_LOADER_TOOL_NAME = "load_skill"
+AGENT_MESSAGE_TOOL_NAME = "message_agent"
 ARTIFACT_LOADER_TOOL_NAME = "load_artifact_spec"
 # Inline content tags are the authoring path; this tool is granted only to capabilities that need a new
 # artifact's id within the same turn, to saved templates, and to runs whose structured output bypasses inline tags.
@@ -45,6 +46,7 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "move_wiki",
         "read_artifact",
         "read_conversation",
+        AGENT_MESSAGE_TOOL_NAME,
         "recall_memory",
         "save_as_file",
         "save_memory",
@@ -75,7 +77,9 @@ TOOL_COMPANIONS: dict[str, tuple[str, ...]] = {
     "save_as_file": (ARTIFACT_CREATOR_TOOL_NAME,),
     "retrieval": ("read_kb_document",),
 }
-GOAL_RUNTIME_TOOL_NAMES = GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}
+# Event discovery is a shared read-only capability, not goal state. Goal waits
+# include it at runtime; other workflows can assign it independently.
+GOAL_RUNTIME_TOOL_NAMES = (GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}) | {"search_workflow_events"}
 RUN_RESOURCE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     "retrieval": ("Run knowledge bases",),
     "read_kb_document": ("Run knowledge bases",),
@@ -87,9 +91,9 @@ RUN_RESOURCE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
 
 RESOURCE_REQUIRED_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     **BASELINE_TOOL_LABELS,
-    "message_sub_agent": ("Sub-agents",),
-    "get_sub_agent_progress": ("Sub-agents",),
-    "stop_sub_agent": ("Sub-agents",),
+    AGENT_MESSAGE_TOOL_NAME: ("Agent collaboration",),
+    "get_agent_progress": ("Sub-agents",),
+    "stop_agent": ("Sub-agents",),
     "message_parent": ("Parent agents",),
     "wait_for_event": ("Parent agents",),
     **dict.fromkeys(KB_CAPABILITY_TOOL_NAMES, ("Knowledge bases",)),

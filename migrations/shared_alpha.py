@@ -90,15 +90,25 @@ def reconciled_steps(
             _verify(frozen)
         applied = _applied_revisions(script, heads)
         equivalents = {a: b for pair in _MANIFEST["equivalent_pairs"] for a, b in (pair, pair[::-1])}
-        for step in original(heads, migration_context):
+        steps = list(original(heads, migration_context))
+        # Reject the entire unsafe path before an earlier autocommit migration can change the database.
+        for step in steps:
+            if isinstance(step, RevisionStep) and not step.is_upgrade:
+                revision_id = step.revision.revision
+                if revision_id == "0374_shared_alpha":
+                    raise RuntimeError(
+                        "A shared alpha cannot be downgraded into divergent histories; "
+                        "restore a verified backup instead"
+                    )
+                if revision_id in _MANIFEST["legacy_revisions"] or revision_id in equivalents:
+                    raise RuntimeError("The reconciled alpha histories cannot be split by downgrading shared schema")
+        for step in steps:
             if not isinstance(step, RevisionStep):
                 yield step
                 continue
             revision = step.revision
             revision_id = revision.revision
             if not step.is_upgrade:
-                if revision_id in _MANIFEST["legacy_revisions"] or revision_id in equivalents:
-                    raise RuntimeError("The reconciled alpha histories cannot be split by downgrading shared schema")
                 yield step
                 continue
             counterpart_id = equivalents.get(revision_id)

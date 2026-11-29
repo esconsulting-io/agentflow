@@ -456,6 +456,7 @@ async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
     payload = {
         "operation": "tool_async",
         "agent_id": "agent_db_1",
+        "executing_agent_id": "executing_child_1",
         "background_auth_mode": "internal_proxy",
         "conversation_id": "conv_1",
         "tool_call_id": "tool_call_1",
@@ -483,6 +484,8 @@ async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
 
     kwargs = process_tool_job_mock.await_args.kwargs
     assert kwargs["expected_tool_fingerprints"] == {}
+    assert kwargs["tool_assignment_agent_id"] == "assignment_agent_1"
+    assert kwargs["executing_agent_id"] == "executing_child_1"
 
 
 @pytest.mark.asyncio
@@ -680,6 +683,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
     process_tool_job_mock.assert_awaited_once_with(
         job_id="job_tool_1",
         tool_obj=tool_obj,
+        executing_agent_id=None,
         raw_args='{"query":"test","blocking":false}',
         tool_call_id="tool_call_1",
         tool_name="search_web",
@@ -985,6 +989,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "root_call_id": "root_2",
         "raw_args": '{"message":"find meetings","blocking":false}',
         "scoped_history": scoped_history,
+        "selected_tools": ["search_web"] if continuation else [],
         "depth": 2,
         "initial_seq": 77,
         "seq_block_end": 65613,
@@ -1061,6 +1066,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         parent_call_id="parent_2",
         root_call_id="root_2",
         scoped_history=scoped_history,
+        selected_tools=["search_web"] if continuation else [],
         depth=2,
         initial_seq=77,
         seq_block_end=65613,
@@ -1130,7 +1136,17 @@ async def test_process_async_job_rejects_empty_sub_agent_raw_args():
 
 
 @pytest.mark.asyncio
-async def test_process_async_job_rejects_non_bool_sub_agent_skip_initial_pending_flag():
+@pytest.mark.parametrize(
+    ("invalid_controls", "error"),
+    [
+        ({"skip_initial_pending_injection_check": "true"}, "skip_initial_pending_injection_check must be a boolean"),
+        ({"selected_tools": "search_web"}, "'selected_tools' must be a list"),
+        ({"selected_tools": {"search_web": True}}, "'selected_tools' must be a list"),
+        ({"selected_tools": ["search_web", "search_web"]}, "'selected_tools' contains duplicate value 'search_web'"),
+    ],
+    ids=["bad-pending-flag", "string-selection", "object-selection", "duplicate-selection"],
+)
+async def test_process_async_job_rejects_invalid_sub_agent_controls(invalid_controls, error):
     sub_agent = _sub_agent_entry()
     agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
     payload = {
@@ -1145,7 +1161,7 @@ async def test_process_async_job_rejects_non_bool_sub_agent_skip_initial_pending
         "root_call_id": "root_2",
         "raw_args": '{"message":"find meetings","blocking":false}',
         "depth": 1,
-        "skip_initial_pending_injection_check": "true",
+        **invalid_controls,
     }
 
     with (
@@ -1154,7 +1170,7 @@ async def test_process_async_job_rejects_non_bool_sub_agent_skip_initial_pending
         patch("framework.batch.processor.set_full_context"),
         patch("framework.batch.processor.clear_context"),
         patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
-        pytest.raises(ValueError, match="skip_initial_pending_injection_check must be a boolean"),
+        pytest.raises(ValueError, match=error),
     ):
         await _process_unrestricted_async_job(
             job_id="job_bad_sub_agent_bool",

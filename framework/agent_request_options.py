@@ -48,6 +48,8 @@ def validate_optional_id_list(
 
 def validate_selected_tools(value: list[str] | None, field_name: str = "selected_tools") -> list[str] | None:
     """Validate the exact three-state per-run tool-selection contract."""
+    if value is not None and not isinstance(value, list):
+        raise ValueError(f"'{field_name}' must be a list")
     selected_tools = validate_optional_id_list(
         value,
         field_name,

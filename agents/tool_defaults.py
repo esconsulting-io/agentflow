@@ -11,7 +11,7 @@ Internal execution agents with narrower contracts declare their exact tools inst
 Capability-required tools are not listed here: the resource dependency graph
 (``framework/services/agent_tool_requirements.py``) grants baseline conversation,
 attachment and mention tools to every agent, sub-agent controls to parents,
-``message_parent`` to children, KB/skill/artifact loaders to their consumers,
+``message_agent`` to collaborating agents, KB/skill/artifact loaders to their consumers,
 ``create_artifact`` to holders of a capability that needs an artifact id mid-turn,
 and goal runtime tools to active goal runs.
 """
@@ -30,6 +30,7 @@ _DEFAULT_AGENT_TOOLS = frozenset(
         "load_wiki",
         "move_wiki",
         "read_conversation",
+        "message_agent",
         "read_artifact",
         "interact_artifact",
         "update_artifact",

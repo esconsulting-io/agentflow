@@ -83,8 +83,9 @@ def interim_wake_slot() -> asyncio.Semaphore:
     return _interim_wake_semaphore
 
 
-def _conversation_wake_key(tenant_id: str, conversation_id: str) -> str:
-    return f"agentflow_conversation_wake_budget:{redis_key_segment(tenant_id)}:{conversation_id}"
+def _conversation_wake_key(tenant_id: str, conversation_id: str, chain_id: str | None = None) -> str:
+    key = f"agentflow_conversation_wake_budget:{redis_key_segment(tenant_id)}:{conversation_id}"
+    return key if chain_id is None else f"{key}:chain:{redis_key_segment(chain_id)}"
 
 
 # Process-local fallback counters keyed by the same composite key as the Redis
@@ -101,16 +102,19 @@ def _bump_local_wake_count(key: str) -> int:
     return total
 
 
-async def increment_conversation_wake_count(*, tenant_id: str, conversation_id: str) -> int:
+async def increment_conversation_wake_count(
+    *, tenant_id: str, conversation_id: str, chain_id: str | None = None
+) -> int:
     """Atomically bump the per-conversation aggregate wake counter and return the new total.
 
     Bounds total interim child->parent wakes on one conversation regardless of how
     many distinct children exist. Uses the shared Redis ``INCR`` (with an
     ``EXPIRE`` so the key doesn't live forever) when available so the count is
     correct across workers, falling back to an LRU-bounded process-local counter
-    otherwise.
+    otherwise. Chat-addressed updates supply their causal chain so independent
+    schedule/event activations do not consume each other's loop budget.
     """
-    key = _conversation_wake_key(tenant_id, conversation_id)
+    key = _conversation_wake_key(tenant_id, conversation_id, chain_id)
     redis_client = await get_shared_redis()
     if redis_client is not None:
         try:
@@ -123,9 +127,11 @@ async def increment_conversation_wake_count(*, tenant_id: str, conversation_id: 
     return _bump_local_wake_count(key)
 
 
-async def decrement_conversation_wake_count(*, tenant_id: str, conversation_id: str) -> None:
+async def decrement_conversation_wake_count(
+    *, tenant_id: str, conversation_id: str, chain_id: str | None = None
+) -> None:
     """Return one reserved wake that was rejected or never published."""
-    key = _conversation_wake_key(tenant_id, conversation_id)
+    key = _conversation_wake_key(tenant_id, conversation_id, chain_id)
     redis_client = await get_shared_redis()
     if redis_client is not None:
         try:

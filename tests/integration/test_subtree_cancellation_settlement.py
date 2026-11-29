@@ -30,7 +30,7 @@ from framework.cancellation import (
     register_call,
     wait_for_call_inactive,
 )
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, get_database
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.utils import redis_pool
 from tests.integration.conftest import CompletionIntent
@@ -117,6 +117,26 @@ async def test_settlement_waits_for_a_lingering_call_and_defers_one_that_never_s
     await make_runnable(job_id)
     await run_job(state, job_id)
     assert (await job_row(job_id)).status == "completed"
+
+
+async def test_queued_stop_outlives_deletion_of_its_agent(completion_intent):
+    state = completion_intent
+    manager_call, manager_job = await background_child(state)
+    _child_call, child_job = await background_child(state, parent_call_id=manager_call, depth=2)
+    async with get_async_session() as session, session.begin():
+        job_id, _payload = await subtree_cancellation.enqueue_subtree_cancellation_job_in_session(
+            session,
+            tenant_id=state.tenant,
+            user_id=state.owner,
+            conversation_id=state.cid,
+            parent_call_id=manager_call,
+        )
+
+    await (await get_database()).delete_agent(state.agent_id)
+    await run_job(state, job_id)
+
+    assert (await job_row(job_id)).status == "completed"
+    assert await statuses(manager_job, child_job) == {manager_job: "processing", child_job: "cancelled"}
 
 
 async def test_redis_outage_defers_background_stop_and_leaves_foreground_calls_running(completion_intent, monkeypatch):

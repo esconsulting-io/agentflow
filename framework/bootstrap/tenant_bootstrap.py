@@ -562,6 +562,9 @@ async def _sync_resource_catalog(db: PostgreSQLDatabase, tenant: str) -> tuple[i
     skills, artifacts = await _upsert_resource_defaults(db)
     await _grant_default_resources(db, skills, artifacts)
     await sync_agent_tool_requirements(db)
+    from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals
+
+    await converge_agent_control_approvals()
     # The tool step snapshotted assignments before these requirement grants were written.
     await tool_registry.reload_tenant_assignments(db)
     invalidate_tenant_prompt_block_cache(tenant)

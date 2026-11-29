@@ -104,6 +104,8 @@ class RuntimeContext:
     # children, so background-only tools are offered in exactly that run.
     background_task_id: str | None = None
     origin_type: str | None = None
+    # A received agent update retains its causal wake budget through tools and delegated work.
+    agent_message_chain_id: str | None = None
     eval_environment: str | None = None
     eval_tool_mocks: list[dict[str, Any]] = field(default_factory=list)
     prompt_block_overrides: dict[str, PromptBlockDefinition] = field(default_factory=dict)
@@ -173,6 +175,7 @@ class RuntimeContext:
         self.interactive_client = _optional_bool(self.interactive_client, "interactive_client")
         self.background_task_id = _optional_string(self.background_task_id, "background_task_id")
         self.origin_type = _optional_string(self.origin_type, "origin_type")
+        self.agent_message_chain_id = _optional_string(self.agent_message_chain_id, "agent_message_chain_id")
         self.eval_environment = _optional_string(self.eval_environment, "eval_environment")
         from framework.evals.tool_behavior import EvaluationToolMock
 
@@ -327,6 +330,7 @@ class RuntimeContext:
             payload["interactive_client"] = context.interactive_client
         _set_optional(payload, "background_task_id", context.background_task_id)
         _set_optional(payload, "origin_type", context.origin_type)
+        _set_optional(payload, "agent_message_chain_id", context.agent_message_chain_id)
         _set_optional(payload, "eval_environment", context.eval_environment)
         if context.eval_tool_mocks:
             payload["eval_tool_mocks"] = context.eval_tool_mocks

@@ -11,6 +11,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.registry import tool_registry
 import tools.attachments.view_file  # noqa: F401
 import tools.basic.attachment_tools  # noqa: F401
+import tools.conversations.message_agent  # noqa: F401
 import tools.internal.ask_question  # noqa: F401
 import tools.internal.background_sub_agents  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
@@ -18,7 +19,7 @@ import tools.knowledge.read_kb_document  # noqa: F401
 
 pytestmark = [pytest.mark.unit, pytest.mark.core]
 
-_SUB_AGENT_CONTROLS = {"message_sub_agent", "get_sub_agent_progress", "stop_sub_agent"}
+_SUB_AGENT_CONTROLS = {"get_agent_progress", "stop_agent"}
 
 
 class _Worker(SubAgent):
@@ -45,10 +46,14 @@ def _offered(agent: Agent, mode: AgentInvocationMode, *, interactive_client: boo
     return agent._tool_names_from_definitions(definitions)
 
 
-def test_sub_agent_controls_are_offered_only_to_agents_with_sub_agents() -> None:
-    """The controls only act on background tasks this agent's own sub-agents run."""
-    assert _offered(_agent(with_sub_agent=True), AgentInvocationMode.DIRECT) >= _SUB_AGENT_CONTROLS
-    assert not _SUB_AGENT_CONTROLS & _offered(_agent(with_sub_agent=False), AgentInvocationMode.DIRECT)
+def test_task_controls_require_children_but_chat_messaging_does_not() -> None:
+    """Task controls need owned children; chat-to-chat messages need no sub-agent relationship."""
+    for with_sub_agent in (False, True):
+        agent = _agent(with_sub_agent=with_sub_agent)
+        agent.register_tool(tool_registry.get_tool("message_agent"))
+        offered = _offered(agent, AgentInvocationMode.DIRECT)
+        assert "message_agent" in offered
+        assert offered & _SUB_AGENT_CONTROLS == (_SUB_AGENT_CONTROLS if with_sub_agent else set())
 
 
 @pytest.mark.parametrize("interactive_client", [True, False])

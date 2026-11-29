@@ -5,11 +5,15 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from framework.extensions.contributions import extension_contribution_registry
+from framework.tools.retired import REPLAY_ONLY_TOOL_NAMES
 
 
 def is_tool_exposed_in_catalog(tool_name: str) -> bool:
     """Return whether a tool may appear in client configuration surfaces."""
-    return tool_name not in extension_contribution_registry.hidden_catalog_tool_names()
+    return (
+        tool_name not in REPLAY_ONLY_TOOL_NAMES
+        and tool_name not in extension_contribution_registry.hidden_catalog_tool_names()
+    )
 
 
 def is_artifact_exposed_in_catalog(artifact_name: str) -> bool:
@@ -19,13 +23,13 @@ def is_artifact_exposed_in_catalog(artifact_name: str) -> bool:
 
 def exposed_tool_names(tool_names: Iterable[str]) -> frozenset[str]:
     """Filter tool names without consulting persistence or changing runtime availability."""
-    hidden = extension_contribution_registry.hidden_catalog_tool_names()
+    hidden = REPLAY_ONLY_TOOL_NAMES | extension_contribution_registry.hidden_catalog_tool_names()
     return frozenset(name for name in tool_names if name not in hidden)
 
 
 def exposed_tool_name_count(tool_names: Iterable[str]) -> int:
     """Count catalog-visible tool names, keeping duplicates the caller passed in."""
-    hidden = extension_contribution_registry.hidden_catalog_tool_names()
+    hidden = REPLAY_ONLY_TOOL_NAMES | extension_contribution_registry.hidden_catalog_tool_names()
     return sum(1 for name in tool_names if name not in hidden)
 
 

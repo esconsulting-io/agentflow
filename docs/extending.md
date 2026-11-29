@@ -377,7 +377,7 @@ bundled-agent defaults; restricted authoring agents retain their explicit manife
 the conversation tools (`get_cached_result`, `search_current_conversation`,
 `search_past_conversations`, `read_conversation`), attachment tools (`search_attachments`,
 `search_attachment_text`, `read_attachment`), mention refresh (`get_mention_context`), resource loaders and skill dependencies,
-parent controls for active children, `message_parent` for active parents, MCP resource
+parent controls for active children, `message_agent` for active parent/child relationships, MCP resource
 listing/reading when MCP tools are assigned, and `update_plan` when optional `planning` is assigned. Parent
 messaging is offered only during noninteractive delegated runs. Catalog responses expose
 possible requirement labels through `required_for`; assignment responses expose actual
@@ -402,6 +402,9 @@ are active Standard definitions only, with tenant approval/timeout policy and ex
 The executor revalidates the agent and catalog policy under the normal execution-start locks, including
 after approval waits. A disabled or changed tool fails closed. Explicit `selected_tools` and signed
 resource restrictions remain enforced; a run requiring an excluded automatic tool is rejected clearly.
+An explicit selection also bounds a worker's inherited callable names. Coordination retains the executing worker's
+own assignments, policies and child relationships; its background-only grants keep their existing runtime visibility.
+Independently configured specialists retain their own catalogs.
 MCP resource readers also recheck the live source tool assignment immediately before the protocol request,
 so retaining a reader or a stale resolved tool set cannot retain access to an unassigned server.
 
@@ -425,7 +428,7 @@ independent attachment policies. New source tools need an explicit disposition b
 | Skills/artifacts | `load_skill`, `load_artifact_spec` | Assigned resource or authorized run resource scope; skills also declare their tool requirements. |
 | Authored artifacts | `read_artifact`, `update_artifact`, `interact_artifact` | Optional; `read_artifact` and `update_artifact` are preselected for new agents. Artifacts are authored with their inline content tag. |
 | Artifact creation by id | `create_artifact` | Required by `save_as_file`, by artifact types that accept attachments, and by saved custom templates; added to active goal runs and runs with a `response_format`. Not preselected or a bundled default. |
-| Delegation | `message_sub_agent`, `get_sub_agent_progress`, `stop_sub_agent`, `message_parent`, `wait_for_event` | Active relationship requirements, with existing invocation visibility. |
+| Delegation | `message_agent`, `get_agent_progress`, `stop_agent`, `wait_for_event` | Active relationship requirements, with existing invocation visibility. |
 | MCP resources | `list_mcp_resources`, `read_mcp_resource` | Assigned MCP source; run-visible MCP tools and current source authority gate actual access. |
 | Planning | `planning`, `update_plan` | Planning is optional and not preselected for new agents. Selecting it includes its Plan output, playbook, and managed updater. |
 | Goal entry/reopen | `start_goal`, `reopen_goal` | Optional explicit assignments; excluded from new-agent and bundled defaults. The app starts/reopens goals through the conversation API. |

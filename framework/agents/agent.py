@@ -1032,7 +1032,7 @@ class Agent(PromptMixin, Executable):
         self._db_agent_id: str | None = None
         self._tool_assignment_agent_id: str | None = None
         self._tool_assignment_policy_fingerprints: dict[str, str] | None = None
-        # Background-only tools a tool-inheriting worker holds through its own
+        # Coordination tools a tool-inheriting worker holds through its own
         # assignment rows; they are rechecked against ``_db_agent_id``.
         self._own_assignment_tool_names: frozenset[str] = frozenset()
         # Run-only Standard tool candidates bound by ``with_runtime_tool_catalog``;
@@ -4527,6 +4527,7 @@ class Agent(PromptMixin, Executable):
             expected_sub_agent_fingerprints=self._active_sub_agent_fingerprints,
             agent_state_scope_key=scoped_state_key,
             allowed_tool_names=allowed_tool_names,
+            inherited_tool_names=frozenset(allowed_tool_names) if selected_tools is not None else None,
             own_assignment_agent_id=self._db_agent_id if self._own_assignment_tool_names else None,
             own_assignment_tool_names=self._own_assignment_tool_names,
             own_tool_fingerprints=self._active_tool_policy_fingerprints,

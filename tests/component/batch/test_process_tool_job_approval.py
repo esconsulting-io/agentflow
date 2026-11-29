@@ -28,6 +28,7 @@ def mocked_worker_persistence():
 
 class ApprovalThenSuccessTool:
     async def run(self, **kwargs):  # type: ignore[override]
+        self.runtime = kwargs["runtime"]
         call_id = kwargs["call_id"]
         parent_call_id = kwargs.get("parent_call_id")
         root_call_id = kwargs.get("root_call_id")
@@ -76,6 +77,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments(mocked
         await process_tool_job(
             job_id="tool_t1",
             tool_obj=tool,
+            executing_agent_id="executing-child-id",
             raw_args='{"to":"x@example.com","blocking":false}',
             tool_call_id="t1",
             tool_name="sendEmail",
@@ -86,6 +88,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments(mocked
             runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True, memory_policy=None),
         )
 
+    assert tool.runtime.identity.agent_id == "executing-child-id"
     calls = record_event.await_args_list
     assert calls, "Expected approval/completion timeline persistence calls"
     has_approval_segment = any(

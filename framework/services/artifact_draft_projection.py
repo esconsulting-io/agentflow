@@ -77,7 +77,7 @@ async def load_artifact_privacy_context(
                max(jsonb_path_query_first(payloads, '$.**.artifact_type ? (@.type() == "string")') #>> '{{}}')
         FROM selected
         WHERE jsonb_path_exists(payloads,
-            '$.** ? (exists(@.artifact_id) || exists(@.artifact_ids) ||
+            '$.** ? (exists(@.artifact_id) || exists(@.artifact_ids[*]) ||
                       (exists(@.artifact_type) && (exists(@.id) || exists(@.content))))')
         GROUP BY call_id
         UNION ALL
@@ -133,7 +133,14 @@ def withhold_drafts_from_parts(
         if part.part_type not in {"tool_response", "sub_agent_response"}:
             continue
         if part.extra_metadata.get(ARTIFACT_PRIVATE_RESULT_METADATA_KEY) is True:
-            fields["output_data"] = artifact_draft_placeholder(None)
+            placeholder = artifact_draft_placeholder(None)
+            fields["output_data"] = (
+                {"result": placeholder}
+                if part.part_type == "sub_agent_response"
+                and isinstance(part.output_data, dict)
+                and "result" in part.output_data
+                else placeholder
+            )
             if part.content is not None:
                 fields["content"] = None
         if ARTIFACT_PRIVATE_RESULT_METADATA_KEY in fields["extra_metadata"]:

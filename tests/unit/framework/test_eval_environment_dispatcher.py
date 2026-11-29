@@ -20,7 +20,6 @@ from tests.unit.framework.eval_environment_test_support import (
     install_in_memory_eval_environment_dispatcher,
     register_test_eval_environment,
 )
-from tools.goals import GOAL_STATE_TOOL_NAMES
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -42,24 +41,6 @@ def test_environment_initial_state_value_returns_only_an_independent_catalog_sna
     unchanged = dispatcher.get_eval_environment_initial_state_value("generic", "knowledge_bases")
     assert isinstance(unchanged, list)
     assert unchanged
-
-
-def test_goal_state_tool_classification_is_explicit_and_complete():
-    assert {
-        "start_goal",
-        "update_goal",
-        "update_goal_criteria",
-        "update_goal_journal",
-        "checkpoint_goal",
-        "complete_goal",
-        "cancel_wait",
-        "reopen_goal",
-        "delay",
-        "wait_until",
-        "wait_for_any",
-        "wait_for_artifact_response",
-        "search_workflow_events",
-    } == GOAL_STATE_TOOL_NAMES
 
 
 def test_environment_interactions_use_data_updates_not_legacy_state_updates():

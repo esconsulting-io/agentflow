@@ -1,10 +1,10 @@
-"""Live journey: the parent answers a background child with ``message_sub_agent(send_and_wait)`` and gets its reply.
+"""Live journey: the parent uses ``message_agent`` with send_and_wait and gets its child's reply.
 
 Requires a running AgentFlow API with a real LLM, ``WORKER_MODE=both`` and ``INTERNAL_API_TOKEN``. The server is
 ``AGENTFLOW_E2E_BASE_URL`` (default ``http://localhost:8000``). Requests authenticate with
 ``AGENTFLOW_E2E_BEARER_TOKEN`` when set; otherwise the server must run with ``DEV_AUTH_BYPASS=true``.
 
-The child is blocked in ``message_parent(send_and_wait)`` when the parent's message arrives, so it consumes the
+The child is blocked in its parent-recipient send_and_wait when the parent's message arrives, so it consumes the
 message inline and keeps writing. Its answer reaches the parent's wait only if it is written after the parent's
 message in conversation order.
 """
@@ -28,11 +28,12 @@ _TURN_TIMEOUT_SECONDS = 240.0
 _SETTLE_TIMEOUT_SECONDS = 300.0
 
 _PROMPT = (
-    "Start ResearchAgent as a background task (blocking=false) with exactly this task: "
-    "'Do not research anything. Call message_parent with mode send_and_wait and the message "
+    "Start DefaultSubAgent as a background task (blocking=false) with exactly this task: "
+    "'Do not research anything. Call message_agent with recipient={type: parent}, mode send_and_wait and the message "
     '"Which color should I use?". When the parent answers, reply with exactly: done: <the color>.\' '
     "Then stop and wait. When the sub-agent asks you which color to use, answer it with "
-    "message_sub_agent using mode send_and_wait and the message 'blue'."
+    "message_agent with recipient={type: task, task_id: the delegated task ID}, "
+    "mode send_and_wait and the message 'blue'."
 )
 
 
@@ -83,34 +84,37 @@ async def _tool_results(client: httpx.AsyncClient, conversation_id: str, tool_na
     timeline = await client.get(f"{_BASE_URL}/api/v1/conversations/{conversation_id}/timeline", headers=_headers())
     assert timeline.status_code == 200, timeline.text[:500]
     starts: dict[str, Any] = {}
-    calls: list[dict[str, Any]] = []
+    calls: dict[str, dict[str, Any]] = {}
     for message in timeline.json()["messages"]:
         for event in message.get("unifiedEvents", []):
             if event.get("call_name") == tool_name and event["type"] == "start":
-                starts[event["call_id"]] = _json_object(event["content"].get("input")) or {}
+                starts[event["call_id"]] = _json_object(event["content"]["input"])
             elif event["type"] == "end" and event["call_id"] in starts:
-                calls.append({"input": starts[event["call_id"]], "result": _json_object(event["content"])})
-    return calls
+                calls[event["call_id"]] = {
+                    "input": starts[event["call_id"]],
+                    "result": _json_object(event["content"]["result"]),
+                }
+    return list(calls.values())
 
 
-async def test_parent_send_and_wait_receives_the_reply_of_a_child_blocked_in_message_parent() -> None:
+async def test_parent_send_and_wait_receives_the_reply_of_a_waiting_child() -> None:
     """Fails when the child's answer to an inline-consumed parent message is invisible to the parent's wait."""
     async with httpx.AsyncClient(timeout=httpx.Timeout(_TURN_TIMEOUT_SECONDS, connect=10.0)) as client:
         try:
             conversation_id = await _start_conversation(client, _PROMPT)
         except httpx.ConnectError:
-            pytest.fail(f"message_sub_agent E2E requires a running AgentFlow API at {_BASE_URL}")
+            pytest.fail(f"Agent messaging E2E requires a running AgentFlow API at {_BASE_URL}")
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _SETTLE_TIMEOUT_SECONDS
         waits: list[dict[str, Any]] = []
         while not waits:
-            assert loop.time() < deadline, "the parent never answered the child with message_sub_agent(send_and_wait)"
+            assert loop.time() < deadline, "the parent never answered the child with message_agent(send_and_wait)"
             await asyncio.sleep(3)
             waits = [
                 call
-                for call in await _tool_results(client, conversation_id, "message_sub_agent")
-                if call["input"].get("mode") == "send_and_wait"
+                for call in await _tool_results(client, conversation_id, "message_agent")
+                if call["input"]["recipient"]["type"] == "task" and call["input"].get("mode") == "send_and_wait"
             ]
 
     (wait,) = waits

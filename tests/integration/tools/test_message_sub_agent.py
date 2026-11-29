@@ -60,8 +60,12 @@ class HeldChild:
         if "use red" in text and "done: red" not in text:
             if self.fail_after_message:
                 return ProviderError("scripted provider rejection")
-            if self.heads_up and "message_parent" not in call.last_tool_results():
-                return [ToolUse("message_parent", {"message": "Heads up: checking the palette."})]
+            if self.heads_up and "message_agent" not in call.last_tool_results():
+                return [
+                    ToolUse(
+                        "message_agent", {"recipient": {"type": "parent"}, "message": "Heads up: checking the palette."}
+                    )
+                ]
             return ["done: red"]
         if not call.last_tool_results():
             await asyncio.wait_for(self.first_call.wait(), SETTLE_TIMEOUT_SECONDS)
@@ -96,7 +100,9 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
         scope_call_id = await harness.call_id_of(task_id)
 
         async with harness.parent_turn() as runtime:
-            sent = await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "use red"}, runtime)
+            sent = await harness.run_tool(
+                "message_agent", {"recipient": {"type": "task", "task_id": task_id}, "message": "use red"}, runtime
+            )
         assert sent.ok() == {"sent": True, "task_id": task_id, "status": "running", "note": _SEND_NOTE}
         assert _parent_messages(await harness.parts(), scope_call_id) == ["use red"]
         (saved,) = [
@@ -113,7 +119,11 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
 
         parts_before = len(await harness.parts())
         by_label = (
-            await harness.run_tool("message_sub_agent", {"task_id": "ResearchAgent", "message": "x"}, harness.runtime())
+            await harness.run_tool(
+                "message_agent",
+                {"recipient": {"type": "task", "task_id": "ResearchAgent"}, "message": "x"},
+                harness.runtime(),
+            )
         ).failed("TASK_NOT_FOUND")
         assert by_label["error_info"]["details"] == {
             "requested_task_id": "ResearchAgent",
@@ -124,7 +134,11 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
         assert task_id in by_label["error_message"]
         deferred = [await harness.queue_deferred_child() for _ in range(6)]
         truncated_error = (
-            await harness.run_tool("message_sub_agent", {"task_id": "ResearchAgent", "message": "x"}, harness.runtime())
+            await harness.run_tool(
+                "message_agent",
+                {"recipient": {"type": "task", "task_id": "ResearchAgent"}, "message": "x"},
+                harness.runtime(),
+            )
         ).failed("TASK_NOT_FOUND")
         truncated = truncated_error["error_info"]["details"]
         assert truncated["available_tasks_total"] == 7
@@ -142,7 +156,9 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
         before_foreign_messages = _parent_messages(await harness.parts(), scope_call_id)
         for caller, runtime in foreign_runtimes.items():
             error = (
-                await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "leak"}, runtime)
+                await harness.run_tool(
+                    "message_agent", {"recipient": {"type": "task", "task_id": task_id}, "message": "leak"}, runtime
+                )
             ).failed("TASK_NOT_FOUND")
             assert error["error_info"]["details"]["available_tasks"] == [], caller
             assert error["error_message"].startswith(f"Background task not found: '{task_id}'."), caller
@@ -150,10 +166,12 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
 
         missing = (
             await harness.run_tool(
-                "message_sub_agent", {"task_id": task_id, "message": "x"}, harness.runtime(conversation_id=None)
+                "message_agent",
+                {"recipient": {"type": "task", "task_id": task_id}, "message": "x"},
+                harness.runtime(conversation_id=None),
             )
         ).failed("MISSING_CONTEXT")
-        assert missing["error_message"] == "message_sub_agent requires an authenticated user, agent and conversation."
+        assert missing["error_message"] == "message_agent requires an authenticated user, agent and conversation."
 
         for bad_arguments in (
             {"task_id": task_id, "message": "   "},
@@ -175,7 +193,11 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
         # A finished attempt continues once, as a new task with its saved history.
         async with harness.parent_turn() as parent_runtime:
             continued = (
-                await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "again"}, parent_runtime)
+                await harness.run_tool(
+                    "message_agent",
+                    {"recipient": {"type": "task", "task_id": task_id}, "message": "again"},
+                    parent_runtime,
+                )
             ).ok()
         successor_id = continued["task_id"]
         assert successor_id != task_id
@@ -196,7 +218,9 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
 
         parts_after = len(await harness.parts())
         finished = (
-            await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "twice"}, parent_runtime)
+            await harness.run_tool(
+                "message_agent", {"recipient": {"type": "task", "task_id": task_id}, "message": "twice"}, parent_runtime
+            )
         ).failed("TASK_NOT_RUNNING")
         assert finished["error_message"] == (
             f"This attempt already has a continuation; nothing was sent. Send your message to task_id={successor_id}."
@@ -220,8 +244,13 @@ async def test_send_and_wait_returns_the_bounded_labelled_reply(children) -> Non
         async with harness.parent_turn() as runtime, asyncio.TaskGroup() as tasks:
             wait = tasks.create_task(
                 harness.run_tool(
-                    "message_sub_agent",
-                    {"task_id": task_id, "message": "use red", "mode": "send_and_wait", "timeout_seconds": 90},
+                    "message_agent",
+                    {
+                        "recipient": {"type": "task", "task_id": task_id},
+                        "message": "use red",
+                        "mode": "send_and_wait",
+                        "timeout_seconds": 90,
+                    },
                     runtime,
                 )
             )
@@ -257,8 +286,13 @@ async def test_a_wait_without_a_reply_says_why(children) -> None:
 
         async with harness.parent_turn() as runtime, asyncio.TaskGroup() as tasks:
             timed_out = await harness.run_tool(
-                "message_sub_agent",
-                {"task_id": task_id, "message": "use red", "mode": "send_and_wait", "timeout_seconds": 1},
+                "message_agent",
+                {
+                    "recipient": {"type": "task", "task_id": task_id},
+                    "message": "use red",
+                    "mode": "send_and_wait",
+                    "timeout_seconds": 1,
+                },
                 runtime,
             )
             assert timed_out.ok() == {
@@ -274,15 +308,20 @@ async def test_a_wait_without_a_reply_says_why(children) -> None:
 
             wait = tasks.create_task(
                 harness.run_tool(
-                    "message_sub_agent",
-                    {"task_id": task_id, "message": "still there?", "mode": "send_and_wait", "timeout_seconds": 90},
+                    "message_agent",
+                    {
+                        "recipient": {"type": "task", "task_id": task_id},
+                        "message": "still there?",
+                        "mode": "send_and_wait",
+                        "timeout_seconds": 90,
+                    },
                     runtime,
                 )
             )
             stop_runtime = replace(
                 runtime, execution=replace(runtime.execution, call_id=f"call_test_{uuid4().hex[:12]}")
             )
-            stopped = await harness.run_tool("stop_sub_agent", {"task_id": task_id}, stop_runtime)
+            stopped = await harness.run_tool("stop_agent", {"task_id": task_id}, stop_runtime)
             assert stopped.ok()["stopped"] is True
             cancelled = await asyncio.wait_for(wait, SETTLE_TIMEOUT_SECONDS)
             assert cancelled.ok() == {
@@ -298,7 +337,9 @@ async def test_a_wait_without_a_reply_says_why(children) -> None:
         stopped_messages = _parent_messages(await harness.parts(), scope_call_id)
         (
             await harness.run_tool(
-                "message_sub_agent", {"task_id": task_id, "message": "after Stop"}, harness.runtime()
+                "message_agent",
+                {"recipient": {"type": "task", "task_id": task_id}, "message": "after Stop"},
+                harness.runtime(),
             )
         ).failed("TASK_NOT_RUNNING")
         assert _parent_messages(await harness.parts(), scope_call_id) == stopped_messages
@@ -317,8 +358,13 @@ async def test_a_child_that_fails_during_the_wait_reports_task_failed_with_the_e
         async with harness.parent_turn() as runtime, asyncio.TaskGroup() as tasks:
             wait = tasks.create_task(
                 harness.run_tool(
-                    "message_sub_agent",
-                    {"task_id": task_id, "message": "use red", "mode": "send_and_wait", "timeout_seconds": 90},
+                    "message_agent",
+                    {
+                        "recipient": {"type": "task", "task_id": task_id},
+                        "message": "use red",
+                        "mode": "send_and_wait",
+                        "timeout_seconds": 90,
+                    },
                     runtime,
                 )
             )

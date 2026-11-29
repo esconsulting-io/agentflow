@@ -57,7 +57,7 @@ class TestRegisteredToolContracts:
     _SNAKE_CASE_PARAMETER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
     _DISALLOWED_TOOL_NAME_PREFIXES = ("fetch_",)
     _REMOVED_TOOL_NAME_ALIASES = {
-        "fetch_sub_agent_progress": "get_sub_agent_progress",
+        "fetch_sub_agent_progress": "get_agent_progress",
     }
     _STALE_PARAMETER_ALIASES = {
         "addAttendeeEmails",

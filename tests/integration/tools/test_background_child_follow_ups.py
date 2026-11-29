@@ -103,7 +103,7 @@ async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(
             return ["noted"]
         if call.last_tool_results() or call.follows_own_reply:
             return ["finished"]
-        return [ToolUse("message_parent", {"message": "Interim finding."})]
+        return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "Interim finding."})]
 
     harness: BackgroundChildren = await children(script)
     try:
@@ -158,7 +158,7 @@ async def test_a_completion_follow_up_runs_while_the_interim_wake_cap_is_full(
         if call.last_tool_results() or call.follows_own_reply:
             return ["finished"]
         if "Child X reports." in call.all_text():
-            return [ToolUse("message_parent", {"message": "X interim."})]
+            return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "X interim."})]
         return ["finished"]
 
     harness: BackgroundChildren = await children(script)
@@ -209,16 +209,20 @@ async def test_queued_wakes_of_one_chat_hold_one_interim_permit(children, monkey
         text = call.all_text()
         if "Child X reports twice." in text:
             # The child's own messages are tool inputs, which its later requests carry only as tool_use blocks.
-            sent = list(call._tool_names_by_id().values()).count("message_parent")
+            sent = list(call._tool_names_by_id().values()).count("message_agent")
             if sent >= 2:
                 return ["finished"]
             if sent:
                 # A later saved message may join the active wake's input. Publish it
                 # only after the first request is held, so this case tests queued permits.
                 await first_wake_started.wait()
-            return [ToolUse("message_parent", {"message": "X second." if sent else "X first."})]
+            return [
+                ToolUse(
+                    "message_agent", {"recipient": {"type": "parent"}, "message": "X second." if sent else "X first."}
+                )
+            ]
         if "Child Y reports." in text and not call.last_tool_results():
-            return [ToolUse("message_parent", {"message": "Y only."})]
+            return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "Y only."})]
         return ["finished"]
 
     harness: BackgroundChildren = await children(script)

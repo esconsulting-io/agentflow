@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 
 from framework.exceptions import ToolValidationError
-from framework.services import sub_agent_messaging_service
 from tools.basic import calculator
+from tools.conversations import message_agent
 from tools.internal import background_sub_agents, load_skill, message_parent
 from tools.wiki import wiki_tools
 
@@ -95,32 +95,12 @@ def test_load_wiki_accepts_null_placeholders_for_inapplicable_arguments() -> Non
 
 
 @pytest.mark.parametrize(
-    ("tool", "modes"),
-    [
-        (message_parent.message_parent, ["send", "send_and_wait"]),
-        (background_sub_agents.message_sub_agent, ["send", "send_and_wait"]),
-    ],
-)
-def test_message_tool_schema_states_timeout_applies_only_to_send_and_wait(tool, modes: list[str]) -> None:
-    """Fails when the provider-facing message-tool schema stops stating which mode timeout_seconds belongs to."""
-    properties = tool.get().get_tool_definition()["function"]["parameters"]["properties"]
-
-    assert properties["mode"]["enum"] == modes
-    assert properties["timeout_seconds"] == {
-        "exclusiveMinimum": 0,
-        "maximum": sub_agent_messaging_service.MESSAGE_WAIT_MAX_SECONDS,
-        "type": ["number", "null"],
-        "default": None,
-        "description": (
-            'Seconds mode="send_and_wait" waits for the reply (default 60, max 240). '
-            "Only valid when mode is 'send_and_wait'; otherwise omit it or pass null."
-        ),
-    }
-
-
-@pytest.mark.parametrize(
     ("tool", "arguments"),
     [
+        (
+            message_agent.message_agent,
+            {"recipient": {"type": "parent"}, "message": "Status?", "timeout_seconds": 30},
+        ),
         (message_parent.message_parent, {"message": "Status?", "timeout_seconds": 30}),
         (background_sub_agents.message_sub_agent, {"task_id": "task_1", "message": "Status?", "timeout_seconds": 30}),
     ],

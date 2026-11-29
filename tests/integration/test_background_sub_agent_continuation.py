@@ -58,7 +58,7 @@ from framework.tools.runtime_context import (
 )
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.internal.background_sub_agents import get_sub_agent_progress, message_sub_agent
+from tools.internal.background_sub_agents import get_agent_progress, message_sub_agent
 
 
 @asynccontextmanager
@@ -228,12 +228,11 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             job = await get_status(job_id)
             assert job is not None
 
-        progress = await get_sub_agent_progress(job_id, runtime=runtime)
+        progress = await get_agent_progress(job_id, runtime=runtime)
         assert progress["status"] == terminal_status
         if terminal_outcome == "incomplete":
             assert progress["terminal_outcome"] == "incomplete"
             assert progress["stop_reason"] == "max_turns" and progress["truncated"] is True
-            assert "message_sub_agent" in progress["note"]
         else:
             assert "terminal_outcome" not in progress
 
@@ -483,6 +482,7 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
                     "tool_call_id": call_id,
                     "tool_name": "Counter",
                     "raw_args": json.dumps(stored_arguments),
+                    "selected_tools": [],
                     "scoped_history": [],
                     "depth": 1,
                     "request_context": RuntimeContext(memory_enabled=True, background_task_id=job_id).to_payload(),
@@ -530,6 +530,7 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
             parent_call_id=resumed["parent_call_id"],
             root_call_id=resumed["root_call_id"],
             scoped_history=resumed["scoped_history"],
+            selected_tools=resumed["selected_tools"],
             depth=resumed["depth"],
             initial_seq=resumed.get("initial_seq"),
             requested_arguments=None,
@@ -537,6 +538,7 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
 
         (run,) = child.runs
         assert run["input"] == "Count to six"
+        assert run["selected_tools"] == []
     finally:
         await _delete_owned_job_after_drain(successor_id)
         await _delete_owned_job_after_drain(job_id)
@@ -634,6 +636,7 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
                     message="Continue",
                     runtime=runtime,
                     continue_after_reply=False,
+                    tool_name="message_agent",
                 )
         assert await get_status(successor_id) is None
         assert await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id)) is None

@@ -458,6 +458,30 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
             await session.commit()
 
 
+async def test_event_discovery_is_assignable_without_enabling_goal_state(custom_agent, monkeypatch):
+    from framework.services.tool_service import ToolService
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    monkeypatch.setattr("framework.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"other-tenant"}))
+    rows = await ToolService.list_tools_by_names(["search_workflow_events"])
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [row.id for row in rows])
+    assigned = await AgentFactory.create_from_db(agent._db_agent_id)
+    prepared = await assigned.with_runtime_tool_catalog()
+    names = prepared.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=True))
+    assert "search_workflow_events" in names
+    assert {"start_goal", "update_goal", "wait_until"}.isdisjoint(names)
+
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [])
+    unassigned = await AgentFactory.create_from_db(agent._db_agent_id)
+    prepared = await unassigned.with_runtime_tool_catalog()
+    assert "search_workflow_events" not in prepared.resolve_selected_tool_names(
+        None, request_context=RuntimeContext(memory_enabled=True)
+    )
+    assert "search_workflow_events" in prepared.resolve_selected_tool_names(
+        None, request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True)
+    )
+
+
 async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(custom_agent):
     from framework.services.tool_service import ToolService
     from framework.tools.catalog import GOAL_RUNTIME_TOOL_NAMES

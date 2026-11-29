@@ -55,6 +55,7 @@ logger = get_logger()
 ASYNC_JOB_OPERATIONS = {
     BACKGROUND_FOLLOW_UP_OPERATION,
     "child_message_wake",
+    "agent_message_wake",
     SUBTREE_CANCELLATION_OPERATION,
     "sub_agent_async",
     "tool_async",
@@ -119,7 +120,7 @@ _BACKGROUND_COMPLETION_ROLES_BY_OPERATION = {
 }
 # Internal root wakes heartbeat every 30s; a short lease recovers a dead worker's wake quickly.
 _INTERNAL_WAKE_OPERATIONS = frozenset(
-    {BACKGROUND_FOLLOW_UP_OPERATION, "child_message_wake", SUBTREE_CANCELLATION_OPERATION}
+    {BACKGROUND_FOLLOW_UP_OPERATION, "child_message_wake", "agent_message_wake", SUBTREE_CANCELLATION_OPERATION}
 )
 
 

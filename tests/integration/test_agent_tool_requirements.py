@@ -47,9 +47,9 @@ async def state(monkeypatch):
         "update_plan",
         "list_mcp_resources",
         "read_mcp_resource",
-        "message_sub_agent",
-        "get_sub_agent_progress",
-        "stop_sub_agent",
+        "message_agent",
+        "get_agent_progress",
+        "stop_agent",
         "message_parent",
         "retrieval",
         "read_kb_document",
@@ -147,27 +147,27 @@ async def test_empty_creation_and_editor_echo_keep_recovery_required_and_managed
 
 async def test_relationship_lifecycle_preserves_explicit_grants_and_restores_opt_outs(state):
     db, root, child = state
-    await db.assign_tool_to_agent(root, await tool_id(db, "stop_sub_agent"))
-    await db.unassign_tool_from_agent(root, await tool_id(db, "message_sub_agent"))
+    await db.assign_tool_to_agent(root, await tool_id(db, "stop_agent"))
+    await db.unassign_tool_from_agent(root, await tool_id(db, "message_agent"))
     await SubAgentService.assign_sub_agent(root, child)
     rows = await assignments(db, root)
-    assert rows["message_sub_agent"].is_active is True
-    assert rows["message_sub_agent"].config[USER_DISABLED_CONFIG_KEY] is True
-    assert rows["stop_sub_agent"].assignment_source == "user"
+    assert rows["message_agent"].is_active is True
+    assert rows["message_agent"].config[USER_DISABLED_CONFIG_KEY] is True
+    assert rows["stop_agent"].assignment_source == "user"
     assert (await assignments(db, child))["message_parent"].is_active is True
     with pytest.raises(RequiredToolError, match="required by an agent"):
-        await ToolService.set_tool_available(await tool_id(db, "get_sub_agent_progress"), False)
+        await ToolService.set_tool_available(await tool_id(db, "get_agent_progress"), False)
     await SubAgentService.unassign_sub_agent(root, child)
     rows = await assignments(db, root)
-    assert rows["stop_sub_agent"].is_active is True
-    assert rows["stop_sub_agent"].config == {}
-    assert rows["message_sub_agent"].is_active is False
-    assert rows["message_sub_agent"].assignment_source == "user"
-    assert rows["message_sub_agent"].config == {}
-    assert "get_sub_agent_progress" not in rows
+    assert rows["stop_agent"].is_active is True
+    assert rows["stop_agent"].config == {}
+    assert rows["message_agent"].is_active is False
+    assert rows["message_agent"].assignment_source == "user"
+    assert rows["message_agent"].config == {}
+    assert "get_agent_progress" not in rows
     assert "message_parent" not in await assignments(db, child)
     await SubAgentService.assign_sub_agent(root, child)
-    await require_active_agent_tools(db, root, ["message_sub_agent", "get_sub_agent_progress", "stop_sub_agent"])
+    await require_active_agent_tools(db, root, ["message_agent", "get_agent_progress", "stop_agent"])
 
 
 async def test_shared_skill_and_kb_requirements_survive_until_the_last_owner(state):

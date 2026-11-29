@@ -18,10 +18,7 @@ from framework.context.tool_context import get_conversation_id, get_tenant_id
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.utils.conversation_links import conversation_url
 
-_NOT_CONFIGURED = (
-    "<current_conversation>Conversation links are not configured in this deployment; "
-    "do not invent one.</current_conversation>"
-)
+_NOT_CONFIGURED = "Conversation links are not configured in this deployment; do not invent one."
 _GUIDANCE = (
     "Use this when the user asks for a link to this conversation. It is not public: recipients must sign in and "
     "already have viewer access. Format it for the destination: Slack <url|label> (replace | in the label), "
@@ -50,7 +47,8 @@ async def render() -> str:
     if conversation_id is None:
         raise PromptBlockEmpty()
     web_base_url = settings.WEB_BASE_URL
-    if web_base_url is None:
-        return _NOT_CONFIGURED
-    url = conversation_url(web_base_url, conversation_id, tenant_id=get_tenant_id())
-    return f"<current_conversation>\nurl: {url}\n{_GUIDANCE}\n</current_conversation>"
+    details = _NOT_CONFIGURED
+    if web_base_url is not None:
+        url = conversation_url(web_base_url, conversation_id, tenant_id=get_tenant_id())
+        details = f"url: {url}\n{_GUIDANCE}"
+    return f"<current_conversation>\nid: {conversation_id}\n{details}\n</current_conversation>"

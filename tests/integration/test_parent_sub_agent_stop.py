@@ -41,7 +41,7 @@ async def stop(state: CompletionIntent, job_id: str) -> dict:
         request_context=RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT),
     )
     with bound_scope_partition(state.partition):
-        return await background_sub_agents.stop_sub_agent(job_id, runtime=runtime)
+        return await background_sub_agents.stop_agent(job_id, runtime=runtime)
 
 
 async def subtree_jobs(state: CompletionIntent, parent_call_id: str) -> list[str]:

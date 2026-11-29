@@ -83,6 +83,11 @@ PENDING_ROOT_WAKE_SQL = """
         WHERE metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')
           AND status IN ('queued', 'processing')
           AND metadata->'config'->>'conversation_id' = :conversation_id
+    ) OR EXISTS (
+        SELECT 1 FROM batch_jobs
+        WHERE metadata->>'operation' = 'agent_message_wake'
+          AND status IN ('queued', 'processing')
+          AND metadata->'config'->>'conversation_id' = :conversation_id
     )
 """
 

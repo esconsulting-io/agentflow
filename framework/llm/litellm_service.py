@@ -9197,55 +9197,6 @@ class LiteLLMService:
             model=target_model, provider_account=provider_account, tools=tools
         )
 
-        prepared_messages: list[dict[str, Any]] = []
-        for i, msg in enumerate(messages):
-            if not isinstance(msg, dict):
-                raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
-
-            raw_role = msg.get("role")
-            if not raw_role:
-                raise ValueError(f"Message {i} missing required 'role' field: {msg}")
-
-            if type(raw_role) is not str and not isinstance(raw_role, MessageRole):
-                allowed_roles = ", ".join(role.value for role in MessageRole)
-                raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}")
-
-            try:
-                role = MessageRole(raw_role).value
-            except (TypeError, ValueError):
-                allowed_roles = ", ".join(role.value for role in MessageRole)
-                raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}") from None
-
-            normalized_message = dict(msg)
-            normalized_message["role"] = role
-            if role != "user" and "name" in normalized_message:
-                normalized_message.pop("name", None)
-            prepare_message_content(normalized_message)
-            prepared_messages.append(normalized_message)
-        if not any(_message_carries_provider_payload(message) for message in prepared_messages):
-            raise ValueError("LLM request contains no messages with a provider payload")
-
-        with _diagnostic_span(
-            response_metadata,
-            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            "credential_capacity_reservation",
-            "Credential/capacity reservation",
-        ) as governance_span:
-            credential_params = await _resolve_cached_litellm_credentials(
-                tenant_id,
-                target_model=target_model,
-                response_metadata=response_metadata,
-            )
-            if governance_span is not None:
-                governance_span["result"] = {
-                    "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
-                }
-        provider_account = getattr(credential_params, "billing_scope_id", None)
-        tools_digest = reasoning_tools_digest(tools)
-        response_metadata["_reasoning_provenance"] = reasoning_provenance(
-            model=target_model, provider_account=provider_account, tools=tools
-        )
-
         with _diagnostic_span(
             response_metadata,
             _PREPARE_MODEL_STREAM_DIAGNOSTIC,

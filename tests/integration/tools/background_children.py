@@ -323,7 +323,7 @@ class BackgroundChildren:
                     await drain_background_tasks()
                 assert await settle_conversation_run(run_id=run.id, status="completed") is None
 
-    async def root_turn(self, prompt: str) -> None:
+    async def root_turn(self, prompt: str, *, selected_tools: list[str] | None = None) -> None:
         result = await trigger_agent_follow_up(
             conversation_id=self.conversation_id,
             prompt=prompt,
@@ -331,7 +331,7 @@ class BackgroundChildren:
             trigger_type="orchestration_test",
             trigger_display="Orchestration test",
             call_id_prefix="orch_test",
-            run_kwargs={},
+            run_kwargs={"selected_tools": selected_tools},
         )
         assert not result.failed, result.error
 

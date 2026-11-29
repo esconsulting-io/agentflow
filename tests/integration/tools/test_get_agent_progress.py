@@ -1,4 +1,4 @@
-"""``get_sub_agent_progress`` through ``Tool.run`` against real background children.
+"""``get_agent_progress`` through ``Tool.run`` against real background children.
 
 The digest is read from the child's persisted scope: these tests pin its exact
 fields for every task state, that it never calls the model, and that its round
@@ -72,11 +72,16 @@ def _script(call: ProviderCall) -> list[Any]:
         return ["noted"]
     if "BREAK:" in call.all_text():
         return ProviderError("scripted provider rejection")
-    if "message_parent" in results:
+    if "message_agent" in results:
         return ["done: covered EMEA"]
     if call.follows_own_reply:
         return ["finished"]
-    return [ToolUse("message_parent", {"message": _QUESTION, "mode": "send_and_wait", "timeout_seconds": 120})]
+    return [
+        ToolUse(
+            "message_agent",
+            {"recipient": {"type": "parent"}, "message": _QUESTION, "mode": "send_and_wait", "timeout_seconds": 120},
+        )
+    ]
 
 
 async def test_the_digest_reports_every_state_without_calling_the_model(children) -> None:
@@ -98,7 +103,7 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
     await harness.wait_for_parent_wake()
 
     calls_before = len(harness.provider.calls)
-    running = (await harness.run_tool("get_sub_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
+    running = (await harness.run_tool("get_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
     assert len(harness.provider.calls) == calls_before
     assert _shape(running) == {
         "task_id": task_id,
@@ -109,11 +114,11 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
         "stale": False,
         "waiting_on": "parent_reply",
         "pending_parent_question": _QUESTION,
-        "current_step": {"kind": "tool", "tool_name": "message_parent", "running_for_seconds": "<seconds>"},
+        "current_step": {"kind": "tool", "tool_name": "message_agent", "running_for_seconds": "<seconds>"},
         "tool_calls_completed": 0,
         "tool_calls_failed": 0,
         "recent_activity": [
-            {"kind": "tool", "tool_name": "message_parent", "status": "running", "seconds": "<seconds>"},
+            {"kind": "tool", "tool_name": "message_agent", "status": "running", "seconds": "<seconds>"},
             {"kind": "text", "tool_name": None, "status": "completed", "seconds": "<seconds>"},
         ],
         "latest_message": _QUESTION,
@@ -121,10 +126,12 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
     }
 
     async with harness.parent_turn() as runtime:
-        answered = await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "EMEA"}, runtime)
+        answered = await harness.run_tool(
+            "message_agent", {"recipient": {"type": "task", "task_id": task_id}, "message": "EMEA"}, runtime
+        )
     assert answered.ok()["sent"] is True
     await harness.wait_for_status(task_id, {"completed"})
-    completed = (await harness.run_tool("get_sub_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
+    completed = (await harness.run_tool("get_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
     assert completed == {
         "task_id": task_id,
         "status": "completed",
@@ -133,15 +140,15 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
     }
 
     queued_id = await harness.queue_deferred_child()
-    queued = (await harness.run_tool("get_sub_agent_progress", {"task_id": queued_id}, harness.runtime())).ok()
+    queued = (await harness.run_tool("get_agent_progress", {"task_id": queued_id}, harness.runtime())).ok()
     assert _shape(queued) == {
         "task_id": queued_id,
         "status": "queued",
         "tool_name": "ResearchAgent",
         "queued_for_seconds": "<seconds>",
     }
-    assert (await harness.run_tool("stop_sub_agent", {"task_id": queued_id}, harness.runtime())).ok()["stopped"]
-    cancelled = (await harness.run_tool("get_sub_agent_progress", {"task_id": queued_id}, harness.runtime())).ok()
+    assert (await harness.run_tool("stop_agent", {"task_id": queued_id}, harness.runtime())).ok()["stopped"]
+    cancelled = (await harness.run_tool("get_agent_progress", {"task_id": queued_id}, harness.runtime())).ok()
     assert {key: cancelled[key] for key in ("task_id", "status", "tool_name", "note")} == {
         "task_id": queued_id,
         "status": "cancelled",
@@ -155,7 +162,7 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
     await harness.root_turn("FAIL")
     (_, failing_id) = await harness.background_task_ids("ResearchAgent")
     await harness.wait_for_status(failing_id, {"failed"})
-    failed = (await harness.run_tool("get_sub_agent_progress", {"task_id": failing_id}, harness.runtime())).ok()
+    failed = (await harness.run_tool("get_agent_progress", {"task_id": failing_id}, harness.runtime())).ok()
     assert {key: failed[key] for key in ("task_id", "status", "tool_name", "note", "error")} == {
         "task_id": failing_id,
         "status": "failed",
@@ -208,7 +215,7 @@ async def test_progress_is_scoped_bounded_and_fails_closed(children) -> None:
     )
 
     async with harness.count_statements() as statements:
-        digest = (await harness.run_tool("get_sub_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
+        digest = (await harness.run_tool("get_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
     assert 1 <= len(statements) <= 3, statements
     assert digest["tool_calls_completed"] == 667
     assert digest["tool_calls_failed"] == 333
@@ -223,21 +230,19 @@ async def test_progress_is_scoped_bounded_and_fails_closed(children) -> None:
         "other agent": harness.runtime(agent="ResearchAgent"),
         "other conversation": harness.runtime(conversation_id=other_conversation),
     }.items():
-        error = (await harness.run_tool("get_sub_agent_progress", {"task_id": task_id}, runtime)).failed(
-            "TASK_NOT_FOUND"
-        )
+        error = (await harness.run_tool("get_agent_progress", {"task_id": task_id}, runtime)).failed("TASK_NOT_FOUND")
         assert error["error_info"]["details"]["available_tasks"] == [], caller
     assert (await harness.job(task_id))["status"] == job_before["status"] == "processing"
 
-    unknown = (
-        await harness.run_tool("get_sub_agent_progress", {"task_id": "ResearchAgent"}, harness.runtime())
-    ).failed("TASK_NOT_FOUND")
+    unknown = (await harness.run_tool("get_agent_progress", {"task_id": "ResearchAgent"}, harness.runtime())).failed(
+        "TASK_NOT_FOUND"
+    )
     assert unknown["error_info"]["details"]["available_tasks"] == [{"task_id": task_id, "tool_name": "ResearchAgent"}]
-    (
-        await harness.run_tool("get_sub_agent_progress", {"task_id": task_id}, harness.runtime(conversation_id=None))
-    ).failed("MISSING_CONTEXT")
+    (await harness.run_tool("get_agent_progress", {"task_id": task_id}, harness.runtime(conversation_id=None))).failed(
+        "MISSING_CONTEXT"
+    )
     retired = await harness.run_tool(
-        "get_sub_agent_progress", {"task_id": task_id, "question": "How is it going?"}, harness.runtime()
+        "get_agent_progress", {"task_id": task_id, "question": "How is it going?"}, harness.runtime()
     )
     assert retired.error is not None and retired.error["error_type"] == "ToolValidationError"
     assert "Unknown parameter 'question'" in retired.error["error_message"]

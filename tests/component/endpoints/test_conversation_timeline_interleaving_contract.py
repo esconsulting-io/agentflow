@@ -7,7 +7,12 @@ import pytest
 
 from app.endpoints.conversations import _build_timeline_from_parts
 from framework.agents.tool_executor import _normalize_terminal_tool_dispatch_outcome
-from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, ConversationPartData
+from framework.database.base import (
+    AGENT_REASONING_PART_TYPE,
+    AGENT_TEXT_PART_TYPE,
+    ConversationPartData,
+    ConversationRunData,
+)
 from framework.exceptions import ToolExecutionError
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import Event, EventType
@@ -388,6 +393,45 @@ def test_timeline_hides_reasoning_for_system_generated_turns():
     assistant_message = next(message for message in messages if message["role"] == "assistant")
     assert assistant_message["content"] == "I started working on the goal."
     assert "reasoningSummary" not in assistant_message
+
+
+@pytest.mark.parametrize("automated", [False, True])
+def test_automated_turn_has_a_trigger_receipt_instead_of_impersonating_user_input(automated: bool):
+    now = datetime(2026, 11, 27, 12)
+    parts = [
+        _part(part_type="user", seq=0, part_id="trigger", content="Run saved instructions.", started_at=now),
+        _part(
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=1,
+            part_id="answer",
+            call_id="agent-run",
+            content="Here is the result.",
+            status="completed",
+            started_at=now,
+        ),
+    ]
+    run = ConversationRunData(
+        id="run",
+        conversation_id="conv_interleave_contract",
+        message_id="trigger",
+        root_call_id="agent-run",
+        status="completed",
+        started_at=now,
+        updated_at=now,
+        completed_at=now,
+        metadata={
+            "accepted_request": {
+                "request": {"automated": automated, "origin_metadata": {"trigger_display": "Record watcher triggered"}}
+            }
+        },
+    )
+    messages = _build_timeline_from_parts(parts=parts, metrics=[], runs=[run])
+    assert [(message["role"], message["content"]) for message in messages] == [
+        ("event", "Record watcher triggered") if automated else ("user", "Run saved instructions."),
+        ("assistant", "Here is the result."),
+    ]
+    if automated:
+        assert messages[0]["metadata"] == {"ui_hidden": True, "trigger_type": "automation_run"}
 
 
 def test_timeline_emits_live_tool_output_for_pending_panel_tool():

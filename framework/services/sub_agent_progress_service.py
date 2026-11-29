@@ -1,4 +1,4 @@
-"""Structured progress digest for a background sub-agent (``get_sub_agent_progress``).
+"""Structured progress digest for a background sub-agent (``get_agent_progress``).
 
 The digest is read straight from the child's persisted execution scope: no
 model call, no message into the child. A running task costs three constant
@@ -95,12 +95,14 @@ def _pending_parent_question(
     parts_newest_first: list[ConversationPartData],
     running_request: ConversationPartData | None,
 ) -> str | None:
-    """The child's question when it is blocked in ``message_parent(send_and_wait)`` with no reply yet."""
-    if running_request is None or running_request.tool_name != "message_parent":
+    """The child's question while waiting for a parent reply, including saved calls using the retired name."""
+    if running_request is None or running_request.tool_name not in {"message_agent", "message_parent"}:
         return None
     arguments = running_request.input_data
     if arguments is None:
-        raise ValueError(f"message_parent request {running_request.id!r} has no input_data")
+        raise ValueError(f"Agent message request {running_request.id!r} has no input_data")
+    if running_request.tool_name == "message_agent" and arguments["recipient"]["type"] != "parent":
+        return None
     if arguments.get("mode") != "send_and_wait":
         return None
     if any(_is_parent_message(part) and part.seq > running_request.seq for part in parts_newest_first):
@@ -141,7 +143,8 @@ async def build_progress_snapshot(
                 snapshot["terminal_outcome"] = TERMINAL_OUTCOME_INCOMPLETE
                 snapshot.update({key: metadata[key] for key in TERMINAL_DETAIL_KEYS if key in metadata})
                 snapshot["note"] = (
-                    "It exhausted its execution budget before finishing. Use message_sub_agent with this task_id to "
+                    "It exhausted its execution budget before finishing. Use message_agent with a task recipient and "
+                    "this task_id to "
                     "continue from its saved history with a fresh turn budget."
                 )
         if raw_status in {"failed", "cancelled"}:

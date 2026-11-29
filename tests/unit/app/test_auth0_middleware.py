@@ -3,8 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, SecurityScopes
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 import pytest
 from starlette.requests import Request
@@ -1810,6 +1811,48 @@ async def test_delegated_user_exchange_requires_an_explicit_matching_endpoint_sc
     )
     assert principal.identity.subject == "auth0|owner-1"
     assert principal.token_use == "user_exchange"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("can_cancel", [False, True])
+async def test_cancellation_route_accepts_only_the_scoped_signed_automation_owner(
+    monkeypatch, _reset_usage_context, can_cancel
+):
+    from app.endpoints import cancellation
+
+    issuer, audience = "https://tenant.auth0.test/", "https://agentflow-runtime.test"
+    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", f"{issuer}|{audience}")
+    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    prefix = auth0_middleware.AUTH0_KEY_PREFIX
+    token, jwks = _auth_service_token(
+        {
+            "sub": "automation-api@clients",
+            "gty": "client-credentials",
+            "scope": "agentflow:delegate agentflow:agent:chat" + (" agentflow:cancellations" if can_cancel else ""),
+            prefix + "tenant": "tenant-good",
+            prefix + "actor_user_id": "auth0|automation-owner",
+            prefix + "actor_issuer": issuer,
+            prefix + "actor_provider": "auth0",
+        },
+        issuer=issuer,
+        audience=audience,
+    )
+    _install_auth_service_jwks(monkeypatch, jwks)
+    cancel_calls = AsyncMock(return_value=[])
+    monkeypatch.setattr(cancellation, "cancel_all_calls", cancel_calls)
+    application = FastAPI()
+    application.include_router(cancellation.router, prefix="/api/v1")
+    async with AsyncClient(transport=ASGITransport(app=application), base_url="http://test") as client:
+        response = await client.post("/api/v1/cancel/all", headers={"Authorization": f"Bearer {token}"})
+    if not can_cancel:
+        assert response.status_code == 403
+        cancel_calls.assert_not_awaited()
+        return
+    assert response.status_code == 200, response.text
+    assert response.json()["count"] == 0
+    owner = PrincipalRef(provider="auth0", issuer=issuer, subject="auth0|automation-owner", kind="human")
+    cancel_calls.assert_awaited_once_with(tenant="tenant-good", user_id=owner.user_id)
 
 
 @pytest.mark.asyncio

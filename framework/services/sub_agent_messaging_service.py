@@ -1,16 +1,16 @@
 """Shared contract of the background sub-agent tools.
 
-``message_sub_agent``, ``get_sub_agent_progress`` and ``stop_sub_agent`` act on
-a background job the calling agent dispatched; ``message_parent`` acts on the
-calling sub-agent's own job. All four resolve that job here, fail closed when
-the runtime has no user, agent or conversation, and raise one error vocabulary:
+``message_agent`` task recipients, ``get_agent_progress`` and ``stop_agent`` act on
+a background job the calling agent dispatched; parent recipients act on the
+calling sub-agent's own job. Their canonical and direct replay tools resolve
+that job here, fail closed when runtime identity is missing, and share one error vocabulary:
 
 - ``TASK_NOT_FOUND``: no such task in the caller's scope. Other users', agents'
   and conversations' tasks read the same, so the error is no existence oracle;
   it lists the caller's own runnable tasks instead.
 - ``TASK_NOT_RUNNING``: a write to a task that already finished and cannot be
   continued (stopped, failed, or already continued by a successor task).
-- ``NOT_BACKGROUND_SUB_AGENT``: ``message_parent`` outside a background run.
+- ``NOT_BACKGROUND_SUB_AGENT``: a parent recipient outside a background run.
 - ``CANCELLATION_UNAVAILABLE``: a stop that could not be delivered.
 - ``MISSING_CONTEXT``: no authenticated user, agent or conversation.
 
@@ -370,7 +370,7 @@ async def load_own_background_job(runtime: ToolRuntimeContext, *, tool_name: str
         raise_task_error(
             tool_name,
             NOT_BACKGROUND_SUB_AGENT,
-            f"{tool_name} only works in a background sub-agent. You are running blocking or as the root agent: "
+            "Messaging a parent requires a background sub-agent. You are running blocking or as the root agent: "
             "put this in your final answer instead.",
         )
     user_id = runtime.identity.user_id
@@ -544,7 +544,7 @@ async def persist_parent_agent_message(
     from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
     from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 
-    scope = require_runtime_scope(runtime, "message_sub_agent")
+    scope = require_runtime_scope(runtime, "message_agent")
     if (
         conversation_id != scope.conversation_id
         or not isinstance(root_call_id, str)
@@ -588,10 +588,10 @@ async def persist_parent_agent_message(
             .one_or_none()
         )
         if recipient is None:
-            await raise_task_not_found("message_sub_agent", task_id, scope, runtime)
+            await raise_task_not_found("message_agent", task_id, scope, runtime)
         if not is_running_async_job_status(recipient["status"]):
             raise_task_error(
-                "message_sub_agent",
+                "message_agent",
                 TASK_NOT_RUNNING,
                 "The task is no longer running; nothing was sent.",
                 task_id=task_id,
@@ -638,7 +638,7 @@ async def deliver_to_sub_agent(
 ) -> dict[str, Any]:
     """Save a parent message in a running child's scope and, for ``send_and_wait``, wait for its reply."""
     db = await get_database()
-    parent_agent = await db.get_agent(require_runtime_scope(runtime, "message_sub_agent").agent_id)
+    parent_agent = await db.get_agent(require_runtime_scope(runtime, "message_agent").agent_id)
     source_agent_name = parent_agent.name if parent_agent is not None else None
 
     injected_part = await ConversationService.add_parent_agent_message(
@@ -979,7 +979,7 @@ async def deliver_to_parent(
     return response
 
 
-async def stop_sub_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str, Any]:
+async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str, Any]:
     """Stop a background child the way the UI run-stop path does; ``stopped: false`` only for a finished task.
 
     A queued task is cancelled on its row. A running one gets ``cancel_call``, and only that delivered stop is
@@ -1029,10 +1029,10 @@ async def stop_sub_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str,
             if is_terminal_async_job_status(raw_status):
                 return _already_finished_stop_result(job.task_id, raw_status)
             raise_task_error(
-                "stop_sub_agent",
+                "stop_agent",
                 CANCELLATION_UNAVAILABLE,
                 "The stop could not be delivered; the sub-agent is still running. Tell the user, or call "
-                "stop_sub_agent again later in this conversation.",
+                "stop_agent again later in this conversation.",
                 task_id=job.task_id,
             )
         _log_stopped(job.task_id, confirmed=False)
@@ -1073,8 +1073,8 @@ async def stop_sub_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str,
 
 def _log_stopped(task_id: str, *, confirmed: bool) -> None:
     logger.info(
-        "stop_sub_agent: stop delivered",
-        event="stop_sub_agent.stopped",
+        "stop_agent: stop delivered",
+        event="stop_agent.stopped",
         data={"task_id": task_id, "confirmed": confirmed},
     )
 
@@ -1082,8 +1082,8 @@ def _log_stopped(task_id: str, *, confirmed: bool) -> None:
 def _already_finished_stop_result(task_id: str, raw_status: str) -> dict[str, Any]:
     status = public_async_job_status(raw_status)
     logger.info(
-        f"stop_sub_agent: task already {status}",
-        event="stop_sub_agent.already_terminal",
+        f"stop_agent: task already {status}",
+        event="stop_agent.already_terminal",
         data={"task_id": task_id, "raw_status": raw_status},
     )
     return {

@@ -67,7 +67,9 @@ def _answer_child(call: ProviderCall, answer: str | None) -> list[Any]:
     if "<sub_agent_message" in prompt and answer is not None:
         task_id = TASK_ID_RE.search(prompt)
         assert task_id is not None, prompt
-        return [ToolUse("message_sub_agent", {"task_id": task_id.group(1), "message": answer})]
+        return [
+            ToolUse("message_agent", {"recipient": {"type": "task", "task_id": task_id.group(1)}, "message": answer})
+        ]
     return ["noted"]
 
 
@@ -77,13 +79,17 @@ async def test_a_background_child_sends_and_the_parent_is_woken(children) -> Non
     def script(call: ProviderCall) -> list[Any]:
         if call.agent == "MainAgent":
             return _answer_child(call, answer=None)
-        assert "message_parent" in call.tool_names
+        assert "message_agent" in call.tool_names
         results = call.last_tool_results()
-        if "message_parent" in results:
+        if "message_agent" in results:
             return ["finished"]
         if call.follows_own_reply:
             return ["finished"]
-        return [ToolUse("message_parent", {"message": "Interim: found two candidate colors."})]
+        return [
+            ToolUse(
+                "message_agent", {"recipient": {"type": "parent"}, "message": "Interim: found two candidate colors."}
+            )
+        ]
 
     harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
@@ -99,7 +105,7 @@ async def test_a_background_child_sends_and_the_parent_is_woken(children) -> Non
     )
 
     parts = await harness.parts()
-    assert _tool_responses(parts, "message_parent", child_call_id) == [
+    assert _tool_responses(parts, "message_agent", child_call_id) == [
         {
             "sent": True,
             "task_id": task_id,
@@ -126,16 +132,21 @@ async def test_send_and_wait_receives_the_parent_reply_exactly_once(children) ->
                 wake_prompts.append(call.last_user_text())
             return _answer_child(call, answer="blue")
         results = call.last_tool_results()
-        if "message_parent" in results:
-            model_visible_results.append(json.loads(results["message_parent"]))
+        if "message_agent" in results:
+            model_visible_results.append(json.loads(results["message_agent"]))
             reply = model_visible_results[-1]["reply"]
             return [f"done: {reply['content']}"]
         if call.follows_own_reply:
             return ["finished"]
         return [
             ToolUse(
-                "message_parent",
-                {"message": "Which color should I use?", "mode": "send_and_wait", "timeout_seconds": 90},
+                "message_agent",
+                {
+                    "recipient": {"type": "parent"},
+                    "message": "Which color should I use?",
+                    "mode": "send_and_wait",
+                    "timeout_seconds": 90,
+                },
             )
         ]
 
@@ -161,11 +172,12 @@ async def test_send_and_wait_receives_the_parent_reply_exactly_once(children) ->
         "reply": {"content": "blue"},
         "note": "The parent replied.",
     }
-    assert _tool_responses(parts, "message_parent", child_call_id) == [expected_result]
+    assert _tool_responses(parts, "message_agent", child_call_id) == [expected_result]
     assert model_visible_results == [expected_result]
     (wake_prompt,) = wake_prompts
     assert (
-        f"The sub-agent requested a reply when it sent this message. Call message_sub_agent(task_id={task_id!r}, "
+        f"The sub-agent requested a reply when it sent this message. Call "
+        f"message_agent(recipient={{'type': 'task', 'task_id': {task_id!r}}}, "
         "message=...) with your answer or decision if the task still accepts messages. If it has already finished, "
         "treat this as a delayed notification instead of claiming it remains blocked."
     ) in wake_prompt
@@ -174,7 +186,7 @@ async def test_send_and_wait_receives_the_parent_reply_exactly_once(children) ->
     child_requests_after_reply = [
         call
         for call in harness.provider.calls
-        if call.agent == "ResearchAgent" and "message_parent" in call.last_tool_results()
+        if call.agent == "ResearchAgent" and "message_agent" in call.last_tool_results()
     ]
     assert len(child_requests_after_reply) == 1
     injected_user_turns = [
@@ -195,11 +207,21 @@ async def test_a_parent_that_runs_without_replying_reads_as_parent_ran_no_reply(
         if call.agent == "MainAgent":
             return _answer_child(call, answer=None)
         results = call.last_tool_results()
-        if "message_parent" in results:
+        if "message_agent" in results:
             return ["proceeding on an assumption"]
         if call.follows_own_reply:
             return ["finished"]
-        return [ToolUse("message_parent", {"message": "Need a color?", "mode": "send_and_wait", "timeout_seconds": 8})]
+        return [
+            ToolUse(
+                "message_agent",
+                {
+                    "recipient": {"type": "parent"},
+                    "message": "Need a color?",
+                    "mode": "send_and_wait",
+                    "timeout_seconds": 8,
+                },
+            )
+        ]
 
     harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
@@ -207,7 +229,7 @@ async def test_a_parent_that_runs_without_replying_reads_as_parent_ran_no_reply(
     child_call_id = await harness.call_id_of(task_id)
     await harness.wait_for_status(task_id, {"completed"})
 
-    (result,) = _tool_responses(await harness.parts(), "message_parent", child_call_id)
+    (result,) = _tool_responses(await harness.parts(), "message_agent", child_call_id)
     assert result == {
         "sent": True,
         "task_id": task_id,
@@ -235,15 +257,15 @@ async def test_message_parent_errors_and_budget(children) -> None:
         if call.follows_own_reply:
             return ["finished"]
         tool_results = call.last_tool_results()
-        if "message_parent" in tool_results:
-            results.append(json.loads(tool_results["message_parent"]))
+        if "message_agent" in tool_results:
+            results.append(json.loads(tool_results["message_agent"]))
             if len(results) == 13:
                 budget_observed.set()
                 await asyncio.wait_for(finish.wait(), SETTLE_TIMEOUT_SECONDS)
                 return ["finished"]
         else:
             await asyncio.wait_for(gate.wait(), SETTLE_TIMEOUT_SECONDS)
-        return [ToolUse("message_parent", {"message": f"update {len(results)}"})]
+        return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": f"update {len(results)}"})]
 
     try:
         harness: BackgroundChildren = await children(script)
@@ -258,18 +280,28 @@ async def test_message_parent_errors_and_budget(children) -> None:
         scope_before = await scope_parts()
 
         not_background = (
-            await harness.run_tool("message_parent", {"message": "hi"}, harness.runtime(agent="ResearchAgent"))
+            await harness.run_tool(
+                "message_agent",
+                {"recipient": {"type": "parent"}, "message": "hi"},
+                harness.runtime(agent="ResearchAgent"),
+            )
         ).failed("NOT_BACKGROUND_SUB_AGENT")
         assert not_background["error_message"] == (
-            "message_parent only works in a background sub-agent. You are running blocking or as the root agent: "
+            "Messaging a parent requires a background sub-agent. You are running blocking or as the root agent: "
             "put this in your final answer instead."
         )
         mismatched = harness.runtime(
             agent="ResearchAgent", parent_call_id="call_someone_else", background_task_id=task_id
         )
-        (await harness.run_tool("message_parent", {"message": "hi"}, mismatched)).failed("NOT_BACKGROUND_SUB_AGENT")
+        (
+            await harness.run_tool("message_agent", {"recipient": {"type": "parent"}, "message": "hi"}, mismatched)
+        ).failed("NOT_BACKGROUND_SUB_AGENT")
         unknown = (
-            await harness.run_tool("message_parent", {"message": "hi"}, harness.child_runtime("call_without_a_job"))
+            await harness.run_tool(
+                "message_agent",
+                {"recipient": {"type": "parent"}, "message": "hi"},
+                harness.child_runtime("call_without_a_job"),
+            )
         ).failed("TASK_NOT_FOUND")
         unknown_task_id = sub_agent_async_job_id(harness.conversation_id, "call_without_a_job")
         assert unknown["error_message"] == (
@@ -282,16 +314,20 @@ async def test_message_parent_errors_and_budget(children) -> None:
             parent_call_id=child_call_id,
             background_task_id=task_id,
         )
-        (await harness.run_tool("message_parent", {"message": "hi"}, other_user)).failed("TASK_NOT_FOUND")
+        (
+            await harness.run_tool("message_agent", {"recipient": {"type": "parent"}, "message": "hi"}, other_user)
+        ).failed("TASK_NOT_FOUND")
         no_conversation = harness.runtime(
             agent="ResearchAgent", conversation_id=None, parent_call_id=child_call_id, background_task_id=task_id
         )
         # The own-task id is derived from the conversation, so without one the run cannot be verified as background.
-        (await harness.run_tool("message_parent", {"message": "hi"}, no_conversation)).failed(
-            "NOT_BACKGROUND_SUB_AGENT"
-        )
+        (
+            await harness.run_tool("message_agent", {"recipient": {"type": "parent"}, "message": "hi"}, no_conversation)
+        ).failed("NOT_BACKGROUND_SUB_AGENT")
         renamed_mode = await harness.run_tool(
-            "message_parent", {"message": "hi", "mode": "send_and_continue"}, harness.child_runtime(child_call_id)
+            "message_agent",
+            {"recipient": {"type": "parent"}, "message": "hi", "mode": "send_and_continue"},
+            harness.child_runtime(child_call_id),
         )
         assert renamed_mode.error is not None and renamed_mode.error["error_type"] == "ToolValidationError"
         assert "'send'" in renamed_mode.error["error_message"]
@@ -317,7 +353,11 @@ async def test_message_parent_errors_and_budget(children) -> None:
         await harness.wait_for_status(task_id, {"completed"})
         scope_after_completion = await scope_parts()
         finished = (
-            await harness.run_tool("message_parent", {"message": "late"}, harness.child_runtime(child_call_id))
+            await harness.run_tool(
+                "message_agent",
+                {"recipient": {"type": "parent"}, "message": "late"},
+                harness.child_runtime(child_call_id),
+            )
         ).failed("TASK_NOT_RUNNING")
         assert finished["error_message"] == (
             "This task is already completed; the parent was not messaged. Put anything the parent needs in your final "
@@ -345,9 +385,9 @@ async def test_a_stored_send_and_continue_call_still_replays(children) -> None:
         if "RECAP:" in call.last_user_text():
             recap_requests.append(call)
             return ["recap: interim progress was reported"]
-        if "message_parent" in call.last_tool_results() or call.follows_own_reply:
+        if "message_agent" in call.last_tool_results() or call.follows_own_reply:
             return ["finished"]
-        return [ToolUse("message_parent", {"message": "Interim progress."})]
+        return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "Interim progress."})]
 
     harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
@@ -361,20 +401,21 @@ async def test_a_stored_send_and_continue_call_still_replays(children) -> None:
     await harness.execute(
         """
         UPDATE conversation_parts
-        SET input_data = jsonb_set(input_data, '{mode}', '"send_and_continue"')
-        WHERE part_type = 'tool_request' AND tool_name = 'message_parent' AND parent_call_id = :scope
+        SET tool_name = 'message_parent',
+            input_data = jsonb_set(input_data - 'recipient', '{mode}', '"send_and_continue"')
+        WHERE part_type = 'tool_request' AND tool_name = 'message_agent' AND parent_call_id = :scope
         """,
         {"scope": child_call_id},
     )
     await harness.execute(
         """
         UPDATE conversation_parts
-        SET output_data = jsonb_build_object(
+        SET tool_name = 'message_parent', output_data = jsonb_build_object(
             'sent', true, 'task_id', CAST(:task_id AS text), 'mode', 'send_and_continue',
             'message_part_id', 'legacy_part', 'message_seq', 1, 'parent_wake_enqueued', true,
             'note', 'Message sent to the parent agent; continuing your work.'
         )
-        WHERE part_type = 'tool_response' AND tool_name = 'message_parent' AND parent_call_id = :scope
+        WHERE part_type = 'tool_response' AND tool_name = 'message_agent' AND parent_call_id = :scope
         """,
         {"scope": child_call_id, "task_id": task_id},
     )
@@ -445,22 +486,30 @@ async def test_the_conversation_budget_and_an_unobserved_wake(children, monkeypa
             assert "Child B works." in call.all_text()
             label = "B"
         results = call.last_tool_results()
-        if "message_parent" in results:
-            replies[label].append(json.loads(results["message_parent"]))
+        if "message_agent" in results:
+            replies[label].append(json.loads(results["message_agent"]))
             if label == "B":
                 b_observed.set()
             elif len(replies["A"]) == 1:
                 await asyncio.wait_for(second_a.wait(), SETTLE_TIMEOUT_SECONDS)
-                return [ToolUse("message_parent", {"message": "A: second"})]
+                return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "A: second"})]
             else:
                 a_budget_observed.set()
             await asyncio.wait_for(children_gate.wait(), SETTLE_TIMEOUT_SECONDS)
             return ["finished"]
         if label == "A":
-            return [ToolUse("message_parent", {"message": "A: first"})]
+            return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "A: first"})]
         await asyncio.wait_for(start_b.wait(), SETTLE_TIMEOUT_SECONDS)
         return [
-            ToolUse("message_parent", {"message": "B: which source?", "mode": "send_and_wait", "timeout_seconds": 3})
+            ToolUse(
+                "message_agent",
+                {
+                    "recipient": {"type": "parent"},
+                    "message": "B: which source?",
+                    "mode": "send_and_wait",
+                    "timeout_seconds": 3,
+                },
+            )
         ]
 
     try:

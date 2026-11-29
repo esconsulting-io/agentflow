@@ -597,6 +597,12 @@ _SUBTREE_SQL = """
           AND ((metadata->>'operation' = 'child_message_wake' AND created_by_user_id = :user_id)
             OR (metadata->>'operation' = 'background_completion_follow_up' AND created_by_user_id IS NULL
                 AND metadata->'config'->>'user_id' = :user_id))
+        UNION
+        SELECT id, 'batch_' || id AS call_id, status, completed_at FROM batch_jobs
+        WHERE metadata->>'operation' = 'agent_message_wake'
+          AND metadata->>'tenant_id' = :tenant_id AND created_by_user_id = :user_id
+          AND metadata->'config'->>'source_conversation_id' = :conversation_id
+          AND metadata->'config'->>'source_call_id' IN (SELECT call_id FROM execution_descendants)
     )
 """
 

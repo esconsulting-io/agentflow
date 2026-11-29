@@ -1,4 +1,4 @@
-"""``stop_sub_agent`` through ``Tool.run`` against real background children.
+"""``stop_agent`` through ``Tool.run`` against real background children.
 
 Covers the delivered stop (confirmed through the row the stopped run writes),
 the queued and already-finished cases, a stop that reaches only the job row
@@ -64,7 +64,7 @@ def _held_script(gate: asyncio.Event) -> Callable[[ProviderCall], Any]:
         if "Quick research B." in call.last_user_text() or call.follows_own_reply or call.last_tool_results():
             return ["finished"]
         await gate.wait()
-        return [ToolUse("message_parent", {"message": "Still running."})]
+        return [ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "Still running."})]
 
     return script
 
@@ -130,14 +130,14 @@ async def _stop_running_queued_and_finished(harness: BackgroundChildren) -> None
         "other agent": harness.runtime(agent="ResearchAgent"),
         "other conversation": harness.runtime(conversation_id=other_conversation),
     }.items():
-        error = (await harness.run_tool("stop_sub_agent", {"task_id": long_id}, runtime)).failed("TASK_NOT_FOUND")
+        error = (await harness.run_tool("stop_agent", {"task_id": long_id}, runtime)).failed("TASK_NOT_FOUND")
         assert error["error_info"]["details"]["available_tasks"] == [], caller
     assert (await harness.job(long_id))["status"] == "processing"
-    (await harness.run_tool("stop_sub_agent", {"task_id": long_id}, harness.runtime(conversation_id=None))).failed(
+    (await harness.run_tool("stop_agent", {"task_id": long_id}, harness.runtime(conversation_id=None))).failed(
         "MISSING_CONTEXT"
     )
 
-    stopped = (await harness.run_tool("stop_sub_agent", {"task_id": long_id}, harness.runtime())).ok()
+    stopped = (await harness.run_tool("stop_agent", {"task_id": long_id}, harness.runtime())).ok()
     assert stopped == {
         "task_id": long_id,
         "stopped": True,
@@ -146,14 +146,14 @@ async def _stop_running_queued_and_finished(harness: BackgroundChildren) -> None
         "note": _STOPPED,
     }
     assert (await harness.job(long_id))["status"] == "cancelled"
-    again = (await harness.run_tool("stop_sub_agent", {"task_id": long_id}, harness.runtime())).ok()
+    again = (await harness.run_tool("stop_agent", {"task_id": long_id}, harness.runtime())).ok()
     assert again == {
         "task_id": long_id,
         "stopped": False,
         "status": "cancelled",
         "note": "Sub-agent had already cancelled; nothing to stop.",
     }
-    finished = (await harness.run_tool("stop_sub_agent", {"task_id": quick_id}, harness.runtime())).ok()
+    finished = (await harness.run_tool("stop_agent", {"task_id": quick_id}, harness.runtime())).ok()
     assert finished == {
         "task_id": quick_id,
         "stopped": False,
@@ -162,7 +162,7 @@ async def _stop_running_queued_and_finished(harness: BackgroundChildren) -> None
     }
 
     queued_id = await harness.queue_deferred_child()
-    queued = (await harness.run_tool("stop_sub_agent", {"task_id": queued_id}, harness.runtime())).ok()
+    queued = (await harness.run_tool("stop_agent", {"task_id": queued_id}, harness.runtime())).ok()
     assert queued == {
         "task_id": queued_id,
         "stopped": True,
@@ -189,7 +189,7 @@ async def test_an_unregistered_call_is_stopped_through_the_run_stop_fallback(chi
         redis_opt_in.setattr(config_settings, "REDIS_URL", _TEST_REDIS_URL)
         await close_shared_redis()
         try:
-            stopped = (await harness.run_tool("stop_sub_agent", {"task_id": task_id}, harness.runtime())).ok()
+            stopped = (await harness.run_tool("stop_agent", {"task_id": task_id}, harness.runtime())).ok()
             redis = await get_shared_redis()
             assert redis is not None
             marker = await redis.get(_cancel_key(task_id))
@@ -219,7 +219,7 @@ async def test_an_undeliverable_stop_is_an_error_not_a_success(children) -> None
     reachable_id = await _claimed_unregistered(harness)
     blocked_id = await _claimed_unregistered(harness)
 
-    via_row = (await harness.run_tool("stop_sub_agent", {"task_id": reachable_id}, harness.runtime())).ok()
+    via_row = (await harness.run_tool("stop_agent", {"task_id": reachable_id}, harness.runtime())).ok()
     assert via_row == {
         "task_id": reachable_id,
         "stopped": True,
@@ -235,11 +235,11 @@ async def test_an_undeliverable_stop_is_an_error_not_a_success(children) -> None
         "CREATE TRIGGER orch_keep_running BEFORE UPDATE ON batch_jobs FOR EACH ROW "
         "WHEN (NEW.status = 'cancelled') EXECUTE FUNCTION orch_keep_running()"
     )
-    unavailable = (await harness.run_tool("stop_sub_agent", {"task_id": blocked_id}, harness.runtime())).failed(
+    unavailable = (await harness.run_tool("stop_agent", {"task_id": blocked_id}, harness.runtime())).failed(
         "CANCELLATION_UNAVAILABLE"
     )
     assert unavailable["error_message"] == (
-        "The stop could not be delivered; the sub-agent is still running. Tell the user, or call stop_sub_agent "
+        "The stop could not be delivered; the sub-agent is still running. Tell the user, or call stop_agent "
         "again later in this conversation."
     )
     assert (await harness.job(blocked_id))["status"] == "processing"
@@ -271,7 +271,7 @@ async def test_a_stop_that_reaches_only_the_job_row_is_unconfirmed_and_halts_the
         async with _ACTIVE_CALLS_LOCK:
             registration = ACTIVE_CALLS.pop(long_id)
         try:
-            stopped = (await harness.run_tool("stop_sub_agent", {"task_id": long_id}, harness.runtime())).ok()
+            stopped = (await harness.run_tool("stop_agent", {"task_id": long_id}, harness.runtime())).ok()
         finally:
             async with _ACTIVE_CALLS_LOCK:
                 ACTIVE_CALLS[long_id] = registration

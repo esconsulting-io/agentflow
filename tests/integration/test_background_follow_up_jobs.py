@@ -536,12 +536,23 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
 
     completion.execution.hook = fail_model
     if failure == "timeout":
-        from framework.batch import processor
+        from framework.batch import internal_wake_jobs
 
-        monkeypatch.setattr(processor, "BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS", 1)
+        deadline = None
+
+        def model_deadline(_seconds):
+            nonlocal deadline
+            deadline = asyncio.timeout(None)
+            return deadline
+
+        # Exercise the real timeout cancellation after the provider starts,
+        # without putting database preparation on a one-second stopwatch.
+        monkeypatch.setattr(internal_wake_jobs, "asyncio", SimpleNamespace(timeout=model_deadline))
 
         async def blocked_model():
             try:
+                assert deadline is not None
+                deadline.reschedule(asyncio.get_running_loop().time())
                 await asyncio.Event().wait()
             finally:
                 cancelled_models.append(True)

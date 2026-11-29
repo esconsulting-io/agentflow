@@ -17,9 +17,9 @@ from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, Sk
 from framework.prompts.catalog_block import make_tool_scope_key, tools_available
 from framework.services.internal_service_credentials import get_internal_api_token
 
-_DELEGATION_TOOL = "get_sub_agent_progress"
-_MESSAGING_TOOL = "message_sub_agent"
-_CANCEL_TOOL = "stop_sub_agent"
+_DELEGATION_TOOL = "get_agent_progress"
+_MESSAGING_TOOL = "message_agent"
+_CANCEL_TOOL = "stop_agent"
 
 _delegation_tool_scope_key = make_tool_scope_key(_DELEGATION_TOOL)
 _messaging_tool_scope_key = make_tool_scope_key(_MESSAGING_TOOL)
@@ -43,17 +43,18 @@ _BASE_GUIDANCE = (
     "status and stop; do not call sleep, schedule a heartbeat, or re-dispatch the task just to wait for "
     "completion. When the background sub-agent finishes, its result is persisted and a completion "
     "follow-up wakes you automatically; if the user returns before that follow-up appears, use the "
-    "conversation history and get_sub_agent_progress "
+    "conversation history and get_agent_progress "
     "to inspect status rather than assuming success. Continue non-overlapping work while the child runs. "
     "Zero active tasks does not prove completion: failed or cancelled required assignments remain unresolved "
     "until fulfilled or explicitly withdrawn. "
-    "Before interrupting, use get_sub_agent_progress. "
+    "Before interrupting, use get_agent_progress. "
     "If you are a background sub-agent yourself, ending a turn while your own background children run keeps "
     "your task open: their results arrive as new input, and you continue until you give your final answer."
 )
 
 _MESSAGING_GUIDANCE = (
-    "Use message_sub_agent for new constraints or corrections. For a completed automatic task, it starts follow-up "
+    "Use message_agent(recipient={'type': 'task', 'task_id': ...}, message=...) for new constraints or corrections. "
+    "For a completed automatic task, it starts follow-up "
     "work with retained history; use the returned task_id for later messages and collect the required result before "
     "claiming completion. Respect explicit restrictions on new invocations; if they prohibit the follow-up, "
     "report the assignment as blocked."
@@ -61,7 +62,7 @@ _MESSAGING_GUIDANCE = (
 
 _CANCEL_GUIDANCE = (
     "Cancel a task only if requested by the user, duplicate, obsolete, explicitly superseded, or clearly stalled: "
-    "get_sub_agent_progress shows stale: true or idle_seconds well beyond the expected duration of current_step. "
+    "get_agent_progress shows stale: true or idle_seconds well beyond the expected duration of current_step. "
     "Do not redispatch a task while an active child is already handling it. A parent synthesis does not make "
     "an outstanding required child decision or result obsolete."
 )

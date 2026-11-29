@@ -26,7 +26,7 @@ from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.background_sub_agents import get_sub_agent_progress
+from tools.internal.background_sub_agents import get_agent_progress
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
 
@@ -322,7 +322,7 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
         await add_descendants(1)
         original_job = await get_status(task_id)
         with statements_for(db) as first_queries:
-            first = await get_sub_agent_progress(task_id, runtime=runtime)
+            first = await get_agent_progress(task_id, runtime=runtime)
         assert first["status"] == status
         assert first["summary_mode"] == "recorded_partial"
         assert first["content_trust"] == "sub_agent_output"
@@ -344,7 +344,7 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
 
         await add_descendants(99, start=1)
         with statements_for(db) as large_queries:
-            large = await get_sub_agent_progress(task_id, runtime=runtime)
+            large = await get_agent_progress(task_id, runtime=runtime)
         assert len(large["completed_descendant_tool_executions"]) == 20
         assert large["completed_descendant_tool_executions_truncated"] is True
         assert len(first_queries) == len(large_queries) == (6 if status == "failed" else 5)
@@ -355,19 +355,19 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
         # unassigned targets; keep the known anchor activity but exclude edges.
         async with get_async_session() as session, session.begin():
             await session.execute(sa.update(Agent).where(Agent.id == agent_id).values(is_active=False))
-        retired_dispatcher = await get_sub_agent_progress(task_id, runtime=runtime)
+        retired_dispatcher = await get_agent_progress(task_id, runtime=runtime)
         assert retired_dispatcher["recorded_activity"] == large["recorded_activity"]
         assert retired_dispatcher["completed_descendant_tool_executions"] == []
         async with get_async_session() as session, session.begin():
             await session.execute(sa.update(Agent).where(Agent.id == agent_id).values(is_active=True))
             await session.execute(sa.update(Agent).where(Agent.id == analyst).values(is_active=False))
-        retired = await get_sub_agent_progress(task_id, runtime=runtime)
+        retired = await get_agent_progress(task_id, runtime=runtime)
         assert retired["recorded_activity"] == large["recorded_activity"]
         assert retired["completed_descendant_tool_executions"] == []
         async with get_async_session() as session, session.begin():
             await session.execute(sa.update(Agent).where(Agent.id == analyst).values(is_active=True))
             await session.execute(sa.update(Agent).where(Agent.id == research).values(name=research + "_renamed"))
-        renamed = await get_sub_agent_progress(task_id, runtime=runtime)
+        renamed = await get_agent_progress(task_id, runtime=runtime)
         assert renamed["recorded_activity"] == large["recorded_activity"]
         assert renamed["completed_descendant_tool_executions"] == []
         async with get_async_session() as session, session.begin():
@@ -380,7 +380,7 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
                 )
                 .values(is_active=False)
             )
-        revoked = await get_sub_agent_progress(task_id, runtime=runtime)
+        revoked = await get_agent_progress(task_id, runtime=runtime)
         assert revoked["recorded_activity"] == large["recorded_activity"]
         assert revoked["completed_descendant_tool_executions"] == []
         async with get_async_session() as session, session.begin():
@@ -392,12 +392,12 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
                 )
                 .values(is_active=True)
             )
-        restored = await get_sub_agent_progress(task_id, runtime=runtime)
+        restored = await get_agent_progress(task_id, runtime=runtime)
         assert restored["completed_descendant_tool_executions"] == large["completed_descendant_tool_executions"]
 
         async def denied(selected_task, caller):
             with pytest.raises(ToolError) as rejected:
-                await get_sub_agent_progress(selected_task, runtime=caller)
+                await get_agent_progress(selected_task, runtime=caller)
             assert rejected.value.error_type == "TASK_NOT_FOUND"
             assert rejected.value.details["available_tasks"] == []
 

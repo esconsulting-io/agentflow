@@ -52,6 +52,7 @@ async def continue_sub_agent(
     message: str,
     runtime: ToolRuntimeContext,
     continue_after_reply: bool,
+    tool_name: str,
 ) -> ContinuedAttempt:
     """Preserve the prior terminal attempt; atomically enqueue a fresh, bounded run.
 
@@ -128,7 +129,7 @@ async def continue_sub_agent(
         )
         if existing is not None:
             raise_task_error(
-                "message_sub_agent",
+                tool_name,
                 TASK_NOT_RUNNING,
                 f"This attempt already has a continuation; nothing was sent. Send your message to task_id={task_id}.",
                 task_id=previous_task_id,
