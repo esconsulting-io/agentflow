@@ -25,7 +25,7 @@ import hmac
 import os
 import secrets
 from typing import Any, Literal, cast
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlencode
 
 import httpx
 from mcp.client.auth import PKCEParameters
@@ -60,7 +60,13 @@ from framework.mcp.models import (
     parse_oauth_expires_at,
 )
 from framework.mcp.service import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, McpService, McpServiceError
-from framework.security.public_http import public_http_transport
+from framework.oauth.protocol import (
+    OAuthOriginError,
+    apply_client_authentication,
+    oauth_http_client,
+    provider_oauth_error,
+    validate_url_in_origin_allowlist,
+)
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -145,71 +151,7 @@ def _redacted(message: str) -> McpOauthFlowError:
     return McpOauthFlowError(redact_text(message))
 
 
-def _provider_oauth_error(response: httpx.Response) -> str:
-    """Summarize an OAuth error response so failures are diagnosable.
-
-    RFC 6749 section 5.2 error bodies carry the only machine-readable reason a
-    provider rejected a request. Without it every failure collapses to a bare
-    status code. Only the ``error``/``error_description`` fields are read, and
-    the result is redacted by the caller.
-    """
-    try:
-        payload = response.json()
-    except ValueError:
-        return "no OAuth error body"
-    if not isinstance(payload, dict):
-        return "no OAuth error body"
-    code = payload.get("error")
-    if not isinstance(code, str) or not code:
-        return "no OAuth error body"
-    description = payload.get("error_description")
-    if isinstance(description, str) and description:
-        return f"{code}: {description}"
-    return code
-
-
-_LOCALHOST_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
-_HTTPS_SINGLE_LABEL_WILDCARD_PREFIX = "https://*."
-
-
-def _parse_allowed_origins(raw: str) -> list[str]:
-    """Parse the comma-separated redirect-origin allowlist into exact origins."""
-    return [origin.strip() for origin in raw.split(",") if origin.strip()]
-
-
-def _origin_of(redirect_uri: str) -> str:
-    parsed = urlsplit(redirect_uri)
-    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
-
-
-def _matches_allowed_origin(origin: str, allowed_origins: list[str]) -> bool:
-    if origin in allowed_origins:
-        return True
-
-    parsed = urlsplit(origin)
-    hostname = parsed.hostname
-    try:
-        port = parsed.port
-    except ValueError:
-        return False
-    if parsed.scheme != "https" or hostname is None or parsed.netloc != hostname or port is not None:
-        return False
-
-    for allowed_origin in allowed_origins:
-        if not allowed_origin.startswith(_HTTPS_SINGLE_LABEL_WILDCARD_PREFIX):
-            continue
-        hostname_suffix = allowed_origin.removeprefix(_HTTPS_SINGLE_LABEL_WILDCARD_PREFIX).lower()
-        if (
-            not hostname_suffix
-            or hostname_suffix.startswith(".")
-            or hostname_suffix.endswith(".")
-            or any(character in hostname_suffix for character in "/?#:@")
-        ):
-            continue
-        tenant_label = hostname.removesuffix(f".{hostname_suffix}")
-        if tenant_label != hostname and tenant_label and "." not in tenant_label:
-            return True
-    return False
+_provider_oauth_error = provider_oauth_error
 
 
 def validate_redirect_uri(redirect_uri: str, *, allowed_origins_raw: str) -> str:
@@ -222,26 +164,18 @@ def validate_redirect_uri(redirect_uri: str, *, allowed_origins_raw: str) -> str
 
     Raises ``McpOauthFlowError`` (4xx-able) on any violation.
     """
-    if not isinstance(redirect_uri, str) or redirect_uri != redirect_uri.strip() or not redirect_uri:
-        raise McpOauthFlowError("redirect_uri must be a non-empty unpadded string")
-    allowed_origins = _parse_allowed_origins(allowed_origins_raw)
-    if not allowed_origins:
-        raise McpOauthFlowError("MCP OAuth redirect origins are not configured; set MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS")
-    parsed = urlsplit(redirect_uri)
-    scheme = parsed.scheme.lower()
-    if scheme not in {"http", "https"}:
-        raise McpOauthFlowError("redirect_uri must use http or https")
-    hostname = (parsed.hostname or "").lower()
-    if not hostname:
-        raise McpOauthFlowError("redirect_uri must include a host")
-    if parsed.fragment:
-        raise McpOauthFlowError("redirect_uri must not include a fragment")
-    is_localhost = hostname in _LOCALHOST_HOSTNAMES
-    if scheme != "https" and not is_localhost:
-        raise McpOauthFlowError("redirect_uri must use https (http is allowed only for localhost)")
-    if not _matches_allowed_origin(_origin_of(redirect_uri), allowed_origins):
-        raise McpOauthFlowError("redirect_uri origin is not in the configured allowlist")
-    return redirect_uri
+    try:
+        return validate_url_in_origin_allowlist(
+            redirect_uri,
+            allowed_origins_raw=allowed_origins_raw,
+            setting_name="MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS",
+        )
+    except OAuthOriginError as exc:
+        if not any(origin.strip() for origin in allowed_origins_raw.split(",")):
+            raise McpOauthFlowError(
+                "MCP OAuth redirect origins are not configured; set MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS"
+            ) from exc
+        raise McpOauthFlowError(str(exc)) from exc
 
 
 async def _guarded_url(url: str, *, field_name: str) -> str:
@@ -256,12 +190,7 @@ async def _guarded_url(url: str, *, field_name: str) -> str:
 
 def _http_client() -> httpx.AsyncClient:
     # follow_redirects=False so every hop is re-validated by the SSRF guard.
-    return httpx.AsyncClient(
-        follow_redirects=False,
-        timeout=httpx.Timeout(_HTTP_TIMEOUT_SECONDS),
-        transport=public_http_transport(),
-        trust_env=False,
-    )
+    return oauth_http_client(timeout_seconds=_HTTP_TIMEOUT_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -849,34 +778,6 @@ async def _consume_state(
         client_setup_fingerprint=(client_setup_fingerprint if isinstance(client_setup_fingerprint, str) else ""),
         grant_types_supported=payload.get("grant_types_supported"),
     )
-
-
-def apply_client_authentication(
-    *,
-    client_info: OAuthClientInformationFull,
-    data: dict[str, str],
-    headers: dict[str, str],
-) -> None:
-    """Apply the stored token-endpoint client authentication in place.
-
-    Honors ``client_info.token_endpoint_auth_method`` (basic → post → none).
-    Shared by the authorization_code exchange and the refresh_token grant so
-    both paths authenticate the client identically.
-    """
-    auth_method = client_info.token_endpoint_auth_method
-    if auth_method == "client_secret_basic" and client_info.client_id and client_info.client_secret:
-        encoded_id = quote(str(client_info.client_id), safe="")
-        encoded_secret = quote(str(client_info.client_secret), safe="")
-        credentials = base64.b64encode(f"{encoded_id}:{encoded_secret}".encode()).decode()
-        headers["Authorization"] = f"Basic {credentials}"
-        # RFC 6749 section 2.3: a client MUST NOT use more than one authentication
-        # method. Sending client_id in the body alongside the Basic header reads as
-        # a second method and is rejected (Linear: "Client must not use multiple
-        # authentication methods").
-        data.pop("client_id", None)
-    elif auth_method == "client_secret_post" and client_info.client_secret:
-        data["client_secret"] = str(client_info.client_secret)
-    # auth_method == "none": client_id stays in the body as the sole identifier.
 
 
 def _prepare_token_request(

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import copy
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Iterator, Mapping
 
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.budget import BudgetContext, budget_context_scope
@@ -30,6 +30,9 @@ from framework.goals.outbound_actions import GoalAutonomy
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.models.approval_models import ToolApprovalEvidence
 from framework.models.memory_policy import MemoryPolicy
+
+if TYPE_CHECKING:
+    from framework.connections.runtime import ToolConnections
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +135,9 @@ class ToolRuntimeContext:
     # consuming the parent's injected reply inline). Executor-owned and never part of the
     # result: the dispatching executor orders the context's later writes after them.
     consumed_seqs: list[int] = field(default_factory=list, repr=False, compare=False)
+    # The connected accounts a tool declared with ``requires=``, bound by ``Tool`` for one execution from this
+    # context's principal. ``None`` for a tool without connection requirements; never serialized.
+    connections: ToolConnections | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

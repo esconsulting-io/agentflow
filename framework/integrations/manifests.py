@@ -16,6 +16,8 @@ from dataclasses import dataclass, replace
 import re
 from typing import Any, Literal
 
+from framework.connections.manifest import ConnectionProviderSpec
+
 IntegrationAuthScheme = Literal[
     "api_key",
     "bearer_token",
@@ -23,13 +25,15 @@ IntegrationAuthScheme = Literal[
     "oauth_authorization_code",
     "key_pair",
 ]
-IntegrationCredentialMode = Literal["external_api_key", "managed_key_pair", "managed_oauth_installation"]
+IntegrationCredentialMode = Literal["external_api_key", "managed_key_pair", "managed_oauth_installation", "connection"]
 IntegrationAgentBindingType = Literal["sub_agent"]
 
 _AUTH_SCHEMES: frozenset[str] = frozenset(
     {"api_key", "bearer_token", "oauth_client_credentials", "oauth_authorization_code", "key_pair"}
 )
-_CREDENTIAL_MODES: frozenset[str] = frozenset({"external_api_key", "managed_key_pair", "managed_oauth_installation"})
+_CREDENTIAL_MODES: frozenset[str] = frozenset(
+    {"external_api_key", "managed_key_pair", "managed_oauth_installation", "connection"}
+)
 _AGENT_BINDING_TYPES: frozenset[str] = frozenset({"sub_agent"})
 _IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -185,7 +189,12 @@ class IntegrationAgentBinding:
 
 @dataclass(frozen=True)
 class IntegrationManifest:
-    """Durable provider manifest used by API-key integrations and future rails."""
+    """Durable provider manifest used by API-key integrations and account connections.
+
+    A ``"connection"`` manifest's credentials live in the ``connections`` store: members connect their own
+    accounts, and ``connection`` declares how. Its plain-string ``capabilities`` are its connection capability
+    names.
+    """
 
     provider_id: str
     display_name: str
@@ -199,6 +208,7 @@ class IntegrationManifest:
     tool_bindings: tuple[IntegrationToolBinding, ...] = ()
     credential_mode: IntegrationCredentialMode = "external_api_key"
     agent_bindings: tuple[IntegrationAgentBinding, ...] = ()
+    connection: ConnectionProviderSpec | None = None
 
     def __post_init__(self) -> None:
         _validate_identifier("provider_id", self.provider_id)
@@ -228,7 +238,9 @@ class IntegrationManifest:
                 raise ValueError("manifest docs_url must use https")
         if self.probe is not None and not isinstance(self.probe, IntegrationProbeBinding):
             raise ValueError("manifest probe must be an IntegrationProbeBinding")
-        _validate_str_tuple("manifest capabilities", self.capabilities)
+        if self.credential_mode != "connection":
+            # Connection capability names are dotted; _validate_connection checks them against the spec.
+            _validate_str_tuple("manifest capabilities", self.capabilities)
         if not isinstance(self.tool_bindings, tuple):
             raise ValueError("manifest tool_bindings must be a tuple")
         if not all(isinstance(binding, IntegrationToolBinding) for binding in self.tool_bindings):
@@ -237,6 +249,24 @@ class IntegrationManifest:
             raise ValueError("manifest agent_bindings must be a tuple")
         if not all(isinstance(binding, IntegrationAgentBinding) for binding in self.agent_bindings):
             raise ValueError("manifest agent_bindings must contain only IntegrationAgentBinding values")
+        self._validate_connection()
+
+    def _validate_connection(self) -> None:
+        if (self.credential_mode == "connection") != (self.connection is not None):
+            raise ValueError(
+                "a manifest declares a connection section exactly when its credential_mode is 'connection'"
+            )
+        if self.connection is None:
+            return
+        if not isinstance(self.connection, ConnectionProviderSpec):
+            raise ValueError("manifest connection must be a ConnectionProviderSpec")
+        if self.auth_scheme != "oauth_authorization_code":
+            raise ValueError("connection manifests use the 'oauth_authorization_code' auth scheme")
+        if self.fields:
+            raise ValueError("connection manifests store credentials in connections and declare no fields")
+        capability_names = tuple(capability.name for capability in self.connection.capabilities)
+        if self.capabilities != capability_names:
+            raise ValueError("connection manifest capabilities must list its connection capability names in order")
 
     @property
     def integration_id(self) -> str:
@@ -622,7 +652,9 @@ def register_integration_manifest(manifest: IntegrationManifest) -> None:
     """Register one customer integration without replacing an existing provider."""
     if not isinstance(manifest, IntegrationManifest):
         raise TypeError("manifest must be an IntegrationManifest")
-    if manifest.provider_id in INTEGRATION_MANIFESTS:
+    if manifest.credential_mode == "connection":
+        raise ValueError(f"Connection manifest {manifest.provider_id!r} registers with register_connection_provider")
+    if manifest.provider_id in INTEGRATION_MANIFESTS or manifest.provider_id in CONNECTION_PROVIDERS:
         raise ValueError(f"Integration manifest {manifest.provider_id!r} is already registered")
 
     duplicate_key_ids = sorted(field.key_id for field in manifest.fields if field.key_id in _KEY_ID_TO_LOCATION)
@@ -643,6 +675,28 @@ def register_integration_manifest(manifest: IntegrationManifest) -> None:
             description=field.description,
         )
         _KEY_ID_TO_LOCATION[field.key_id] = (manifest.provider_id, field.field_id)
+
+
+CONNECTION_PROVIDERS: dict[str, IntegrationManifest] = {}
+"""Connection provider manifests by provider id. Their credentials live in the ``connections`` store."""
+
+
+def register_connection_provider(manifest: IntegrationManifest) -> None:
+    """Register a connection provider manifest without replacing an existing provider."""
+    if not isinstance(manifest, IntegrationManifest) or manifest.connection is None:
+        raise TypeError("connection providers are IntegrationManifest values with a connection section")
+    if manifest.provider_id in CONNECTION_PROVIDERS or manifest.provider_id in INTEGRATION_MANIFESTS:
+        raise ValueError(f"Integration manifest {manifest.provider_id!r} is already registered")
+    CONNECTION_PROVIDERS[manifest.provider_id] = manifest
+
+
+def get_connection_provider(provider_id: str) -> IntegrationManifest:
+    """Return a registered connection provider manifest by exact id."""
+    manifest = CONNECTION_PROVIDERS.get(provider_id)
+    if manifest is None:
+        supported = ", ".join(sorted(CONNECTION_PROVIDERS)) or "none"
+        raise ValueError(f"Unknown connection provider {provider_id!r}. Registered connection providers: {supported}")
+    return manifest
 
 
 def register_integration_manifest_bindings(

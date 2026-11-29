@@ -26,6 +26,7 @@ from typing import Any, Generic, ParamSpec, TypeVar
 import docstring_parser
 
 from framework.base_client import get_client_dependencies
+from framework.connections.requirements import Connection
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.exceptions import MalformedSchemaError
 from framework.models.approval_models import ApprovalConfig
@@ -119,6 +120,7 @@ def tool(
     approval_condition: str | None = None,
     automated_runs: bool = True,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
+    requires: tuple[Connection, ...] | list[Connection] = (),
     timeline_source: str | None = None,
     show_prompt_to_user: bool = False,
     show_in_timeline: bool = True,
@@ -168,6 +170,10 @@ def tool(
             ``pre_approval_check`` returns ``RequiredApproval``), in plain words. Published in the agent manifest.
         automated_runs: False keeps the tool out of automated (unattended workflow) runs.
         integration_dependencies: First-party provider integrations the tool can use.
+        requires: ``Connection`` entries naming the provider accounts the tool calls, whose account it acts with,
+            and the capabilities it needs. The tool must be async and take a ``ToolRuntimeContext``; before it runs
+            the invoking member's default accounts are bound to ``runtime.connections``, and a missing one fails
+            the call with a ``ConnectionRequiredError`` naming what to connect. Only read capabilities exist.
         timeline_source: Kind of sources the tool produces for the conversation timeline, for example "emails".
         show_prompt_to_user: Whether user-interaction prompt events from the tool are promoted to the user in the
             timeline.
@@ -233,6 +239,7 @@ def tool(
                     integration_dependencies,
                     owner_label=f"Tool {tool_name!r}",
                 ),
+                connection_requirements=requires,
                 auth=auth,
                 supports_async=supports_async,
                 concurrency=concurrency,

@@ -9,10 +9,7 @@ tools, so servers have no agent assignment routes. Errors are ``ApiError`` bodie
 from __future__ import annotations
 
 from datetime import datetime
-import json
-import secrets
 from typing import Annotated, Literal, cast
-from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response, status
@@ -77,6 +74,7 @@ from framework.mcp.token_refresh import (
     oauth_token_needs_refresh,
     refresh_oauth_credential,
 )
+from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 
@@ -1274,70 +1272,6 @@ async def get_mcp_oauth_flow(
     return McpOauthFlowStatus(status=binding.flow_status)
 
 
-def _oauth_page_headers(*, script_nonce: str | None) -> dict[str, str]:
-    content_security_policy = "default-src 'none'; frame-ancestors 'none'"
-    if script_nonce is not None:
-        content_security_policy += f"; script-src 'nonce-{script_nonce}'"
-    return {
-        "Cache-Control": "no-store",
-        "Content-Security-Policy": content_security_policy,
-        "Referrer-Policy": "no-referrer",
-        "X-Content-Type-Options": "nosniff",
-    }
-
-
-def _oauth_page_body(*, title: str, message: str, script: str = "") -> str:
-    return (
-        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' "
-        "content='width=device-width,initial-scale=1'><title>" + title + "</title></head>"
-        "<body><main><h1>" + title + "</h1><p>" + message + "</p></main>" + script + "</body></html>"
-    )
-
-
-def _oauth_callback_failure_page() -> HTMLResponse:
-    return HTMLResponse(
-        _oauth_page_body(title="Connection failed", message="Return to the app and try connecting again."),
-        status_code=400,
-        headers=_oauth_page_headers(script_nonce=None),
-    )
-
-
-def _oauth_handoff_page(*, completion_url: str, mcp_server_id: str, flow_id: str, code: str) -> HTMLResponse:
-    """Hand ``code`` and the flow id to the app, which completes the flow as the authenticated initiating user.
-
-    An opener receives a message restricted to the completion URL's origin; otherwise the page navigates to the
-    completion URL with the values in its fragment, which browsers never send to servers or in referrers.
-    """
-    handoff = {
-        "type": MCP_OAUTH_HANDOFF_MESSAGE_TYPE,
-        "mcp_server_id": mcp_server_id,
-        "flow_id": flow_id,
-        "code": code,
-    }
-    parsed_completion_url = urlsplit(completion_url)
-    target_origin = f"{parsed_completion_url.scheme}://{parsed_completion_url.netloc}"
-    redirect = completion_url + "#" + urlencode({k: v for k, v in handoff.items() if k != "type"})
-    data = (
-        json.dumps({"message": handoff, "origin": target_origin, "redirect": redirect})
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
-    )
-    script_nonce = secrets.token_urlsafe(16)
-    script = (
-        f"<script nonce='{script_nonce}'>const d={data};"
-        "if(window.opener&&!window.opener.closed){window.opener.postMessage(d.message,d.origin);window.close();}"
-        "else{window.location.replace(d.redirect);}</script>"
-    )
-    return HTMLResponse(
-        _oauth_page_body(
-            title="Finishing connection", message="Returning to the app to finish connecting.", script=script
-        ),
-        status_code=200,
-        headers=_oauth_page_headers(script_nonce=script_nonce),
-    )
-
-
 @oauth_callback_router.get(
     "/mcp/oauth/callback",
     response_class=HTMLResponse,
@@ -1358,27 +1292,26 @@ async def complete_direct_mcp_oauth_callback(
     """
     tenant = tenant_from_direct_callback_state(state)
     if tenant is None:
-        return _oauth_callback_failure_page()
+        return oauth_callback_failure_page()
     async with tenant_context(tenant):
         binding = await peek_oauth_state(state=state)
         if binding is None or binding.credential_scope != "user" or binding.user_id is None:
-            return _oauth_callback_failure_page()
+            return oauth_callback_failure_page()
         if error is not None or not code:
             await mark_oauth_flow_failed(
                 state=state,
                 reason="provider_denied" if error else "invalid_callback",
                 only_unconsumed=True,
             )
-            return _oauth_callback_failure_page()
+            return oauth_callback_failure_page()
         completion_url = await peek_oauth_completion_url(state=state)
         if completion_url is None:
             await mark_oauth_flow_failed(state=state, reason="invalid_callback", only_unconsumed=True)
-            return _oauth_callback_failure_page()
-    return _oauth_handoff_page(
+            return oauth_callback_failure_page()
+    return oauth_handoff_page(
         completion_url=completion_url,
-        mcp_server_id=binding.server_id,
-        flow_id=state,
-        code=code,
+        message_type=MCP_OAUTH_HANDOFF_MESSAGE_TYPE,
+        fields={"mcp_server_id": binding.server_id, "flow_id": state, "code": code},
     )
 
 

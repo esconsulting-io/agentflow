@@ -17,9 +17,15 @@ from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fe
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import McpCredentialRecord
 from framework.mcp.models import McpServerRecord, parse_oauth_expires_at
-from framework.mcp.oauth_flow import McpOauthFlowError, apply_client_authentication, discover_authorization_server
+from framework.mcp.oauth_flow import McpOauthFlowError, discover_authorization_server
 from framework.mcp.service import McpService, McpServiceError
-from framework.security.public_http import public_http_transport
+from framework.oauth.protocol import (
+    apply_client_authentication,
+    is_definitive_invalid_grant,
+    oauth_http_client,
+    release_redis_lock,
+    safe_oauth_error_code,
+)
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -113,45 +119,8 @@ def _expires_beyond_skew(credential: McpCredentialRecord, *, skew_seconds: int) 
     return not oauth_token_needs_refresh(credential, skew_seconds=skew_seconds)
 
 
-def _is_definitive_invalid_grant(response: httpx.Response) -> bool:
-    """True for an invalid_grant-class rejection that means the grant is dead.
-
-    HTTP 401 from the token endpoint, or HTTP 400 with ``error=invalid_grant``.
-    Other 4xx (e.g. invalid_client config error) and all 5xx are transient.
-    """
-    if response.status_code == 401:
-        return True
-    if response.status_code == 400:
-        try:
-            body = response.json()
-        except ValueError:
-            return False
-        return isinstance(body, dict) and body.get("error") == "invalid_grant"
-    return False
-
-
-def _safe_oauth_error_code(response: httpx.Response) -> str:
-    """Expose only known protocol codes, never provider text or credential material."""
-    try:
-        body = response.json()
-    except ValueError:
-        return "unrecognized"
-    code = body.get("error") if isinstance(body, dict) else None
-    # Do not log error_description, error_uri, headers, or an arbitrary error
-    # string: providers can echo tokens in any of those fields.
-    if isinstance(code, str) and code in {
-        "invalid_request",
-        "invalid_client",
-        "invalid_grant",
-        "unauthorized_client",
-        "unsupported_grant_type",
-        "invalid_scope",
-        "invalid_target",
-        "server_error",
-        "temporarily_unavailable",
-    }:
-        return code
-    return "unrecognized"
+_is_definitive_invalid_grant = is_definitive_invalid_grant
+_safe_oauth_error_code = safe_oauth_error_code
 
 
 def _next_payload_from_refresh(
@@ -338,12 +307,7 @@ async def _refresh_credential_after_lock(
         apply_client_authentication(client_info=client_info, data=data, headers=headers)
 
     owns_client = http is None
-    client = http or httpx.AsyncClient(
-        follow_redirects=False,
-        timeout=httpx.Timeout(_HTTP_TIMEOUT_SECONDS),
-        transport=public_http_transport(),
-        trust_env=False,
-    )
+    client = http or oauth_http_client(timeout_seconds=_HTTP_TIMEOUT_SECONDS)
     try:
         try:
             response = await client.post(token_endpoint, data=data, headers=headers)
@@ -521,21 +485,7 @@ async def _await_other_refresh(
         await asyncio.sleep(0.1)
 
 
-async def _release_redis_lock(redis_client: Any, key: str, owner_token: str) -> None:
-    """Compare-and-delete release so we only ever drop our own lock."""
-    try:
-        await redis_client.eval(
-            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-            1,
-            key,
-            owner_token,
-        )
-    except Exception as exc:  # noqa: BLE001 — release is best-effort; TTL covers a missed delete
-        logger.debug(
-            "MCP token refresh: Redis lock release failed",
-            event="mcp.oauth.refresh_lock_release_error",
-            data={"reason": redact_text(str(exc))},
-        )
+_release_redis_lock = release_redis_lock
 
 
 def _reset_local_locks_for_testing() -> None:

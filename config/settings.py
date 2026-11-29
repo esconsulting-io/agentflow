@@ -726,6 +726,17 @@ class Settings(BaseSettings):
     # starting flows (503 mcp_oauth_not_configured).
     MCP_OAUTH_COMPLETION_ORIGINS: str = ""
 
+    # Account connections (provider OAuth). The provider redirects to
+    # CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL (AgentFlow's /connections/oauth/callback),
+    # which hands the code to an app page under one of
+    # CONNECTIONS_OAUTH_COMPLETION_ORIGINS (same exact/wildcard rules as
+    # MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS). CONNECTIONS_OAUTH_STATE_SIGNING_SECRET
+    # signs flow state and is separate from ENCRYPTION_KEY. Starting a flow
+    # requires all three; the start endpoint returns 503 connection_oauth_not_configured.
+    CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL: str = ""
+    CONNECTIONS_OAUTH_COMPLETION_ORIGINS: str = ""
+    CONNECTIONS_OAUTH_STATE_SIGNING_SECRET: str = ""
+
     # Hosts that HTML canvases may load https:// images from (comma-separated
     # lowercase hostnames, e.g. "assets.example.com"). The canvas
     # validator, the model-facing sandbox contract, and the renderer's CSP

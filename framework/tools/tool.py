@@ -29,6 +29,7 @@ from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.connections.requirements import Connection, normalize_connection_requirements
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     get_tenant_id,
@@ -422,6 +423,8 @@ class Tool(Executable):
         client_dependencies: list[str] | tuple[str, ...] | set[str] | None = None,
         # First-party provider integrations this tool can use.
         integration_dependencies: Sequence[ToolIntegrationDependencyInput] | None = None,
+        # Connected accounts the tool calls providers with (``requires=``); reached only through runtime.connections.
+        connection_requirements: Sequence[Connection] | None = None,
         # Optional metadata for tools that call an LLM internally.
         llm_usage: dict[str, Any] | None = None,
         # Developer-facing execution policy.
@@ -552,6 +555,10 @@ class Tool(Executable):
             owner_label=f"Tool {name!r}",
         )
         self.toolkit_integration_dependencies: tuple[IntegrationToolDependency, ...] = ()
+        self.connection_requirements: tuple[Connection, ...] = normalize_connection_requirements(
+            connection_requirements,
+            owner_label=f"Tool {name!r}",
+        )
 
         # Declarative progress copy — normalized to ``ProgressPhrase`` once at
         # construction. The decorator may pass tuples/dicts for convenience.
@@ -579,6 +586,11 @@ class Tool(Executable):
             self._is_async = False
 
         self._analyze_function_signature()
+        if self.connection_requirements and (not self._is_async or self._runtime_param_name is None):
+            raise MalformedSchemaError(
+                f"Tool '{self.name}' declares requires= connections, so it must be an async function with a "
+                "keyword-only ToolRuntimeContext parameter to reach them through runtime.connections"
+            )
 
         # Use provided schema or generate from function signature. Only a signature-derived schema declares the
         # function's own parameter types, so only then does the call receive typed values instead of plain data.
@@ -1430,6 +1442,17 @@ class Tool(Executable):
         # The function receives its declared types; ``validated_args`` stays the plain-data record the caller
         # reports as the call's inputs on failure, so the runtime is injected only into the call's own copy.
         call_args = self._declared_call_arguments(validated_args)
+        if self.connection_requirements:
+            from framework.connections.runtime import bind_tool_connections
+
+            connections = await bind_tool_connections(
+                tool_name=self.name, requirements=self.connection_requirements, runtime=runtime
+            )
+            call_args[cast(str, self._runtime_param_name)] = replace(runtime, connections=connections)
+            try:
+                return await func(**call_args)
+            finally:
+                await connections.aclose()
         if self._runtime_param_name is not None:
             call_args[self._runtime_param_name] = runtime
 

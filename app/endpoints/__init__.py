@@ -20,6 +20,10 @@ from app.endpoints.batches import router as batches_router
 from app.endpoints.brand_profile import router as brand_profile_router
 from app.endpoints.budget import router as budget_router
 from app.endpoints.cancellation import router as cancellation_router
+from app.endpoints.connections import (
+    oauth_callback_router as connections_oauth_callback_router,
+    router as connections_router,
+)
 from app.endpoints.conversation_topics import router as conversation_topics_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.delegation_events import router as delegation_events_router
@@ -71,6 +75,8 @@ __all__ = [
     "meta_router",
     "memory_router",
     "mention_types_router",
+    "connections_oauth_callback_router",
+    "connections_router",
     "mcp_oauth_callback_router",
     "mcp_servers_router",
     "execution_router",

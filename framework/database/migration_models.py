@@ -5136,3 +5136,116 @@ class AgentMcpRun(Base):
         Index("ix_agent_mcp_runs_grant_request_key", "grant_id", "request_key"),
         CheckConstraint("status IN ('running', 'completed', 'failed')", name="check_agent_mcp_runs_status"),
     )
+
+
+class ConnectionModel(Base):
+    """One connected provider account: a member's own (``owner_kind='user'``) or a shared workspace account."""
+
+    __tablename__ = "connections"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    provider_id = Column(String(128), nullable=False)
+    auth_method = Column(String(32), nullable=False)
+    owner_kind = Column(String(16), nullable=False)
+    owner_user_id = Column(String(255), nullable=True)
+    external_account_id = Column(String(255), nullable=False)
+    label = Column(String(255), nullable=False)
+    is_default = Column(Boolean, nullable=False)
+    granted_capabilities = Column(JSONB, nullable=False)
+    granted_scopes = Column(JSONB, nullable=False)
+    shared_with = Column(JSONB, nullable=True)
+    secret_ciphertext = Column(Text, nullable=False)
+    key_id = Column(String(64), nullable=False)
+    secret_version = Column(Integer, nullable=False)
+    offline = Column(Boolean, nullable=False)
+    token_expires_at = Column(DateTime(timezone=True), nullable=True)
+    issuer = Column(Text, nullable=True)
+    status = Column(String(16), nullable=False)
+    last_checked_at = Column(DateTime(timezone=True), nullable=True)
+    last_error_code = Column(String(64), nullable=True)
+    last_used_at = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "auth_method IN ('oauth2_authorization_code', 'api_key', 'personal_access_token')",
+            name="check_connections_auth_method",
+        ),
+        CheckConstraint(
+            "(owner_kind = 'user' AND owner_user_id IS NOT NULL AND owner_user_id = btrim(owner_user_id) "
+            "AND owner_user_id <> '' AND shared_with IS NULL) OR "
+            "(owner_kind = 'workspace' AND owner_user_id IS NULL AND jsonb_typeof(shared_with) = 'array')",
+            name="check_connections_owner",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'needs_reauth', 'revoked', 'disabled')",
+            name="check_connections_status",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(granted_capabilities) = 'array' AND jsonb_typeof(granted_scopes) = 'array'",
+            name="check_connections_grants_arrays",
+        ),
+        CheckConstraint("secret_version > 0", name="check_connections_secret_version"),
+        CheckConstraint(
+            "external_account_id <> '' AND label <> '' AND provider_id <> ''",
+            name="check_connections_identity_text",
+        ),
+        Index(
+            "uq_connections_user_account",
+            "owner_user_id",
+            "provider_id",
+            "external_account_id",
+            unique=True,
+            postgresql_where=sa.text("owner_kind = 'user'"),
+        ),
+        Index(
+            "uq_connections_workspace_account",
+            "provider_id",
+            "external_account_id",
+            unique=True,
+            postgresql_where=sa.text("owner_kind = 'workspace'"),
+        ),
+        Index(
+            "uq_connections_user_default",
+            "owner_user_id",
+            "provider_id",
+            unique=True,
+            postgresql_where=sa.text("owner_kind = 'user' AND is_default"),
+        ),
+        Index(
+            "uq_connections_workspace_default",
+            "provider_id",
+            unique=True,
+            postgresql_where=sa.text("owner_kind = 'workspace' AND is_default"),
+        ),
+    )
+
+
+class ConnectionOauthState(Base):
+    """A pending, single-use OAuth authorization flow for a member connecting a provider account."""
+
+    __tablename__ = "connection_oauth_states"
+
+    state = Column(String(255), primary_key=True)
+    provider_id = Column(String(128), nullable=False)
+    user_id = Column(String(255), nullable=False)
+    requested_capabilities = Column(JSONB, nullable=False)
+    requested_scopes = Column(JSONB, nullable=False)
+    redirect_uri = Column(Text, nullable=False)
+    completion_url = Column(Text, nullable=False)
+    verifier_ciphertext = Column(Text, nullable=False)
+    key_id = Column(String(64), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("user_id = btrim(user_id) AND user_id <> ''", name="check_connection_oauth_states_user"),
+        CheckConstraint(
+            "jsonb_typeof(requested_capabilities) = 'array' AND jsonb_typeof(requested_scopes) = 'array'",
+            name="check_connection_oauth_states_arrays",
+        ),
+        Index("idx_connection_oauth_states_expires_at", "expires_at"),
+    )
