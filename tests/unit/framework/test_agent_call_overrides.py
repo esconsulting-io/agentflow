@@ -472,7 +472,6 @@ async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
     monkeypatch.setattr(agent, "_persist_final_assistant_turn", AsyncMock())
     run_state = _RunState(
         request_context=object(),
-        response_chain=object(),
         executor=object(),
         params=LLMCallOverrides(tool_choice="required"),
         system_messages=[],
@@ -496,28 +495,3 @@ async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
     assert outcome == TurnOutcome.COMPLETED
     assert calls[0]["params"].tool_choice == "required"
     assert run_state.params.tool_choice is None
-
-
-@pytest.mark.asyncio
-async def test_request_after_an_eviction_batch_drops_the_response_chain_once():
-    """Fails when a request following any eviction batch (turn start, mid-turn or compaction) still continues
-    the provider's stored chain, or when the chain is dropped again without a new batch."""
-    from framework.agents.response_chain import ResponseChainManager
-
-    model = "openai/gpt-5.4"
-    service = _RecordingLLMService(responses=["ok", "ok"])
-    agent = Agent(name="ChainedAgent", llm_service=service, llm_config={"model": model})
-    context = ExecutionContext(call_id="call_chain", root_call_id="call_chain")
-    chain = ResponseChainManager(context=context, provider="openai", model=model)
-
-    async def _request() -> str | None:
-        context.add_custom_metric("last_response_id", "resp_stored")
-        context.add_custom_metric("last_response_provider", "openai")
-        context.add_custom_metric("last_response_model", model)
-        async for _ in agent.chat(messages=[{"role": "user", "content": "hi"}], context=context, response_chain=chain):
-            pass
-        return service.create_response_calls[-1]["response_metadata"].get("previous_response_id")
-
-    context.note_history_rewrite("eviction", 25_000)
-    assert await _request() is None
-    assert await _request() == "resp_stored"

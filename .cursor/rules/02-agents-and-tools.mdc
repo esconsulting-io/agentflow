@@ -38,7 +38,6 @@ Supporting modules (split from the original monolithic agent.py):
 - `agent_factory.py` — factory pattern for agent instantiation
 - `conversation_memory.py` — persistent conversation state
 - `history_rebuilder.py` — conversation history reconstruction
-- `response_chain.py` — response processing pipeline
 - `tool_executor.py` — tool execution logic
 - `database_registry.py` — database-backed agent registry
 - `_capability_mixin.py`, `_persistence_mixin.py`, `_prompt_mixin.py` — internal mixins

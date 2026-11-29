@@ -1,8 +1,7 @@
-"""Real LiteLLM Responses requests against a local server prove what a tool loop sends for each ``store`` setting."""
+"""Real LiteLLM Responses requests against a local server prove what a tool loop sends: full, unstored history."""
 
 from __future__ import annotations
 
-import base64
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import json
@@ -15,7 +14,6 @@ import pytest
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import rebuild
-from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
@@ -162,8 +160,8 @@ async def _scripted_provider(
         requests.append(body)
         if not scripted:
             raise web.HTTPInternalServerError(text="unexpected extra provider request")
-        if body.get("previous_response_id") is not None and body.get("store") is False:
-            raise web.HTTPBadRequest(text="previous_response_not_found")
+        if body.get("previous_response_id") is not None or body.get("store") is not False:
+            raise web.HTTPBadRequest(text="requests must be self-contained and unstored")
         stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await stream.prepare(request)
         await scripted.pop(0).write(stream, body["model"])
@@ -228,7 +226,6 @@ async def _run_turn(
         run_context["context"] = context
         return _RunState(
             request_context=RuntimeContext(memory_enabled=False, agent_invocation_mode=AgentInvocationMode.DIRECT),
-            response_chain=ResponseChainManager(context, provider=_resolve_provider(model), model=model),
             executor=ToolExecutor(
                 tool_manager=agent.tool_manager,
                 memory_manager=agent.memory_manager,
@@ -278,10 +275,9 @@ def _reasoning_inputs(request: dict[str, Any]) -> list[dict[str, Any]]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", [OPENAI_MODEL, XAI_MODEL])
-async def test_unstored_responses_send_full_history_with_encrypted_reasoning(
+async def test_responses_send_full_unstored_history_with_every_turns_encrypted_reasoning(
     model, processing_tenant, funded_processing_tenant, monkeypatch
 ):
-    monkeypatch.setenv("LLM_RESPONSES_STORE", "false")
     await _prepare_tenant(processing_tenant, model, monkeypatch)
     turn_one = [
         _ScriptedResponse("resp_1", [_reasoning_item("rs_1"), _tool_call_item("call_1")]),
@@ -318,7 +314,6 @@ async def test_unstored_responses_send_full_history_with_encrypted_reasoning(
         ("rs_1", "enc_rs_1"),
         ("rs_2", "enc_rs_2"),
     ]
-    assert "last_response_id" not in context.custom_metrics
 
     turn_two = [_ScriptedResponse("resp_4", [_message_item("Still record 42.")])]
     async with _scripted_provider(turn_two, monkeypatch) as second_requests:
@@ -342,63 +337,8 @@ async def test_unstored_responses_send_full_history_with_encrypted_reasoning(
         "call_2",
     ]
     assert second_turn["input"][-1]["role"] == "user"
-    assert "last_response_id" not in context.custom_metrics
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("model", "include"),
-    [(OPENAI_MODEL, ENCRYPTED_REASONING), (XAI_MODEL, ENCRYPTED_REASONING)],
-)
-async def test_stored_responses_chain_the_tool_loop(
-    model, include, processing_tenant, funded_processing_tenant, monkeypatch
-):
-    monkeypatch.delenv("LLM_RESPONSES_STORE", raising=False)
-    await _prepare_tenant(processing_tenant, model, monkeypatch)
-    script = [
-        _ScriptedResponse("resp_1", [_reasoning_item("rs_1"), _tool_call_item("call_1")]),
-        _ScriptedResponse("resp_2", [_message_item("Record 42 found.")]),
-    ]
-    async with _scripted_provider(script, monkeypatch) as requests:
-        events, context = await _run_turn(
-            model=model,
-            user_input="Find the record.",
-            prior_history=[],
-            custom_metrics={},
-            processing_tenant=processing_tenant,
-            funded_processing_tenant=funded_processing_tenant,
-            monkeypatch=monkeypatch,
-        )
-
-    assert _errors(events) == []
-    first, chained = requests
-    assert "previous_response_id" not in first
-    assert "store" not in first and "store" not in chained
-    assert first.get("include") == include
-    assert chained.get("include") == include
-    assert chained["previous_response_id"] == "resp_1"
-    assert [item.get("type") for item in chained["input"]] == ["function_call_output"]
-    recorded_id = context.custom_metrics["last_response_id"]
-    assert base64.b64decode(recorded_id.removeprefix("resp_")).decode().endswith("response_id:resp_2")
-
-
-@pytest.mark.asyncio
-async def test_unstored_response_chain_never_persists_a_response_id(processing_tenant, monkeypatch):
-    monkeypatch.setenv("LLM_RESPONSES_STORE", "false")
-    conversation = await ConversationService.create_conversation(owner_user_id=canonical_test_user_id(USER_ID))
-    await ConversationService.set_last_response_id(conversation.id, "resp_stored_earlier", "openai", OPENAI_MODEL)
-    context = ExecutionContext(call_id="store_gate_chain", conversation_id=conversation.id)
-    chain = ResponseChainManager(context, provider=_resolve_provider(OPENAI_MODEL), model=OPENAI_MODEL)
-
-    await chain.load(history_has_interrupted_turn=False)
-    assert chain.prepare_metadata() == {}
-    await chain.record({"response_id": "resp_unstored"})
-    await chain.drain_persistence()
-
-    assert chain.prepare_metadata() == {}
-    assert "last_response_id" not in context.custom_metrics
-    persisted = await ConversationService.get_last_response_id(conversation.id, provider="openai", model=OPENAI_MODEL)
-    assert persisted is None
+    # The first turn's reasoning replays at the new user turn, so the cached prefix is unchanged.
+    assert [item["id"] for item in _reasoning_inputs(second_turn)] == ["rs_1", "rs_2"]
 
 
 @pytest.mark.asyncio
@@ -407,7 +347,6 @@ async def test_replayed_artifact_revision_sends_its_elided_arguments_as_valid_re
 ):
     """Fails when a completed update_artifact call replays its full content body, when a failed call loses the
     arguments the model must correct, or when elided arguments are not JSON the Responses provider accepts."""
-    monkeypatch.setenv("LLM_RESPONSES_STORE", "false")
     await _prepare_tenant(processing_tenant, OPENAI_MODEL, monkeypatch)
     conversation = await ConversationService.create_conversation(owner_user_id=canonical_test_user_id(USER_ID))
     started_at = utc_now_naive()
@@ -522,7 +461,6 @@ async def test_a_replayed_call_uses_the_alias_its_tool_is_advertised_under(
 ):
     """Fails when a stored call to a tool whose runtime name is not a provider function name replays under that
     runtime name instead of the alias the same request advertises for the tool."""
-    monkeypatch.setenv("LLM_RESPONSES_STORE", "false")
     await _prepare_tenant(processing_tenant, OPENAI_MODEL, monkeypatch)
     conversation = await ConversationService.create_conversation(owner_user_id=canonical_test_user_id(USER_ID))
     started_at = utc_now_naive()

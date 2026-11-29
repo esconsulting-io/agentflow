@@ -53,16 +53,15 @@ def bedrock_profile_catalog():
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
-    "model, responses, continuation",
+    "model, responses",
     [
-        ("openai/gpt-5.4-mini", False, False),
-        ("bedrock/us.anthropic.claude-sonnet-4-6", False, False),
-        ("openai/gpt-5.4-mini", True, False),
-        ("openai/gpt-5.4-mini", True, True),
+        ("openai/gpt-5.4-mini", False),
+        ("bedrock/us.anthropic.claude-sonnet-4-6", False),
+        ("openai/gpt-5.4-mini", True),
     ],
 )
 async def test_chat_service_checks_real_admission_before_provider_sdk(
-    monkeypatch, stream, model, responses, continuation, bedrock_profile_catalog
+    monkeypatch, stream, model, responses, bedrock_profile_catalog
 ):
     """Only model/credential setup and provider I/O are replaced, not admission."""
     from framework.budget import funder_runtime
@@ -148,7 +147,6 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
                 ],
                 tenant_id="budget-disposable",
                 context=LLMUsageContext(budget_context=context),
-                response_metadata={"previous_response_id": "resp_previous"} if continuation else None,
             )
 
         with pytest.raises(llm.BudgetLimitReached):
@@ -190,9 +188,6 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
         if responses:
             assert "messages" not in provider.await_args.kwargs
             assert "input" in provider.await_args.kwargs
-        if continuation:
-            assert provider.await_args.kwargs["previous_response_id"] == "resp_previous"
-            assert "ExampleHQ" not in str(provider.await_args.kwargs["input"])
         assert captured["reservation_estimate"]["input_tokens"] == llm.litellm.token_counter(
             model=model,
             messages=[

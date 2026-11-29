@@ -524,16 +524,6 @@ conversation on its next turn; it is per conversation, self-resolving after
 that turn, and needs no operator action. Expect a one-time spike in
 `cache_creation_input_tokens` with a matching dip in `cache_read_input_tokens`.
 
-**Response-chain reset wave.** Persisted response-chain state is now
-`provider` + `response_id` + `model`; older images wrote only the first two.
-Every such value deserializes to `None`, so the chain cannot be resumed. On a
-non-regenerate chat request the endpoint clears the root state and logs a
-WARNING with event `chat.response_chain_malformed_state_cleared`; scoped sub-agent states
-simply return no chain and are overwritten on their next successful turn. The
-effect is one chain break per conversation: that turn replays canonical history
-in full and stores a new chain id at the end of it. The break is harmless but
-visible in logs and in provider input-token counts for that one turn.
-
 **What to watch.** During the first hours after promotion, expect and confirm
 that these subside:
 
@@ -541,11 +531,6 @@ that these subside:
   and in chat request latency is the expected shape of the wave. It must decay
   as conversations re-checkpoint; a flat, non-decaying rate means checkpoints
   are not persisting, not that the wave is still draining.
-- The chain-reset log line (`chat.response_chain_malformed_state_cleared`). It
-  should fire at most once per conversation and trend to zero. Every state the
-  deserializer rejects -- the expected pre-provenance shape and a genuinely
-  corrupt value alike -- takes the same recovery and logs this one line, so a
-  rate that does not decay is the signal to investigate, not the first spike.
 - `HistoryBudgetExceeded` events. Unlike a summarizer timeout, this is a
   terminal sizing error and is not degraded to a tail-only turn — it surfaces
   to the user. A rebuild prices the whole conversation through the summarizer

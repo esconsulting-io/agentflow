@@ -10,10 +10,6 @@ Downstream callers may catch these typed exceptions to distinguish specific
 failure modes from generic upstream errors. Do not rename or relocate them
 without a migration — other modules (and customer extensions) catch by type.
 
-- :class:`InvalidPreviousResponseIdError` — the stored Responses API
-  ``previous_response_id`` is no longer valid upstream. Callers should retry
-  the request without the continuation pointer rather than surfacing a
-  generic provider error.
 - :class:`framework.cancellation.OperationCancelled` — the request was
   cancelled mid-flight (client disconnect, admin cancel). Callers should
   treat this as a benign termination, not a failure.
@@ -205,7 +201,7 @@ from framework.llm.usage_helpers import (
     usage_field,
     usage_int,
 )
-from framework.llm.utils import extract_provider, responses_store_setting
+from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import render_child_notice_message
 from framework.models.enums import (
@@ -390,9 +386,6 @@ class ResponseMetadata(TypedDict, total=False):
     Input keys are populated by the caller before ``create_response``; output
     keys are written as the stream is consumed.
 
-    - ``previous_response_id`` (input): server-side continuation pointer for
-      providers that manage Responses-API state (OpenAI, xAI). Only valid when
-      responses are stored (``responses_store_setting()`` is not ``False``).
     - ``response_id`` (output): provider-assigned id of the completed response.
     - ``service_tier`` (output): provider-reported or effective service tier used
       for pricing attribution.
@@ -427,7 +420,6 @@ class ResponseMetadata(TypedDict, total=False):
       used by persisted trace streams while the provider stream is opening.
     """
 
-    previous_response_id: str
     response_id: str
     service_tier: str
     reasoning_summary: str
@@ -4702,35 +4694,6 @@ def _resolve_request_timeout(default_timeout: int | float, request_timeout: int 
     return resolved
 
 
-class InvalidPreviousResponseIdError(RuntimeError):
-    """Raised when a stored Responses API continuation pointer is no longer valid.
-
-    **Public contract.** Callers catch this exception type specifically to
-    distinguish "retry without ``previous_response_id``" from generic
-    upstream failures — a bare ``RuntimeError`` would force them to string-
-    match the error message to decide whether the pointer is the culprit.
-
-    The typical recovery path is: drop the cached ``previous_response_id``,
-    rebuild the request with full message history, and retry once. Falling
-    back to a full-history request is safe because the Responses API accepts
-    either shape; only the token accounting and latency change.
-
-    Exposed alongside :class:`framework.cancellation.OperationCancelled` as
-    the two typed exceptions callers may rely on when integrating with the
-    LLM service — see the module docstring for the full public-contract
-    list. Attributes ``model``, ``previous_response_id``, and ``cause`` are
-    surfaced for logging and metrics.
-    """
-
-    def __init__(self, *, model: str, previous_response_id: str, cause: Exception):
-        self.model = model
-        self.previous_response_id = previous_response_id
-        self.cause = cause
-        super().__init__(
-            f"Responses API previous_response_id '{previous_response_id}' was not found for model '{model}'"
-        )
-
-
 def _normalize_content_part_for_openai_responses(part: Any) -> Any:
     """Map chat-completion content parts to OpenAI Responses API shape."""
     if not isinstance(part, dict):
@@ -8294,53 +8257,6 @@ class LiteLLMService:
         return spec is not None and spec.transport == "responses"
 
     @staticmethod
-    def _is_missing_previous_response_error(
-        error: Exception,
-        previous_response_id: str | None,
-    ) -> bool:
-        if not isinstance(previous_response_id, str) or not previous_response_id.strip():
-            return False
-        if not isinstance(error, litellm.exceptions.BadRequestError):
-            return False
-        if (
-            error.status_code == 400
-            and error.code == "previous_response_not_found"
-            and error.param == "previous_response_id"
-        ):
-            return True
-
-        message = str(error)
-        return (
-            f"Response with id={previous_response_id} not found" in message
-            or f"Previous response with id '{previous_response_id}' not found" in message
-        )
-
-    @staticmethod
-    def _latest_user_content(messages: list[dict]) -> Any | None:
-        for msg in reversed(messages):
-            if msg.get("role") == "user":
-                return msg.get("content")
-        return None
-
-    @staticmethod
-    def _messages_after_last_assistant(messages: list[dict]) -> list[dict]:
-        """Return the messages not yet covered by ``previous_response_id``.
-
-        Server-side Responses state includes everything up to and including
-        the last assistant turn. Everything after it — tool outputs, injected
-        user messages, turn-local system steering — is undelivered and must
-        ship as continuation input, in original order. Stopping at the first
-        non-tool message instead would silently drop pending
-        ``function_call_output`` items whenever a user or system message
-        trails the tool results.
-        """
-        last_assistant_index = -1
-        for index, msg in enumerate(messages):
-            if msg.get("role") == "assistant":
-                last_assistant_index = index
-        return messages[last_assistant_index + 1 :]
-
-    @staticmethod
     def _assert_pending_tool_history_carries_tools(messages: list[dict], tools: list[dict] | None, model: str) -> None:
         """Reject pending tool-call traffic without tool definitions."""
         if tools:
@@ -9084,13 +9000,11 @@ class LiteLLMService:
         create_chat_completion so their native chat-completion adapters stay in
         control. OpenRouter is intentionally chat-only in v1.
 
-        When previous_response_id is available and the provider manages
-        server-side state (OpenAI, XAI), only the minimal continuation input
-        is sent. Otherwise the full message history is converted.
+        Every request carries the full message history, with each turn's
+        encrypted reasoning items, and is never stored by the provider.
 
         The caller passes a mutable *response_metadata* dict.
-        - Input key: previous_response_id
-        - Output keys: response_id, reasoning_summary
+        - Output keys: response_id, reasoning_summary, reasoning_items
 
         Reasoning is omitted unless the caller supplies an explicit canonical
         reasoning intent. The same model capability resolver is applied before
@@ -9196,8 +9110,7 @@ class LiteLLMService:
         # thinking_blocks lose their signatures, silently downgrading
         # extended thinking after turn 1. Dispatch before tenant/budget
         # governance so create_chat_completion's own gate runs once. Forward
-        # response_metadata because it also carries shared trace diagnostics;
-        # ResponseChainManager ignores response ids outside chaining providers.
+        # response_metadata because it also carries shared trace diagnostics.
         if use_chat_completions:
             return await self.create_chat_completion(
                 messages=messages,
@@ -9235,7 +9148,54 @@ class LiteLLMService:
         # share it across the stream / non-stream / error paths below.
         usage_event_key = usage_event_key or f"llm_usage_{uuid.uuid4().hex}"
 
-        previous_response_id = response_metadata.get("previous_response_id")
+        prepared_messages: list[dict[str, Any]] = []
+        for i, msg in enumerate(messages):
+            if not isinstance(msg, dict):
+                raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
+
+            raw_role = msg.get("role")
+            if not raw_role:
+                raise ValueError(f"Message {i} missing required 'role' field: {msg}")
+
+            if type(raw_role) is not str and not isinstance(raw_role, MessageRole):
+                allowed_roles = ", ".join(role.value for role in MessageRole)
+                raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}")
+
+            try:
+                role = MessageRole(raw_role).value
+            except (TypeError, ValueError):
+                allowed_roles = ", ".join(role.value for role in MessageRole)
+                raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}") from None
+
+            normalized_message = dict(msg)
+            normalized_message["role"] = role
+            if role != "user" and "name" in normalized_message:
+                normalized_message.pop("name", None)
+            prepare_message_content(normalized_message)
+            prepared_messages.append(normalized_message)
+        if not any(_message_carries_provider_payload(message) for message in prepared_messages):
+            raise ValueError("LLM request contains no messages with a provider payload")
+
+        with _diagnostic_span(
+            response_metadata,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+            "credential_capacity_reservation",
+            "Credential/capacity reservation",
+        ) as governance_span:
+            credential_params = await _resolve_cached_litellm_credentials(
+                tenant_id,
+                target_model=target_model,
+                response_metadata=response_metadata,
+            )
+            if governance_span is not None:
+                governance_span["result"] = {
+                    "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
+                }
+        provider_account = getattr(credential_params, "billing_scope_id", None)
+        tools_digest = reasoning_tools_digest(tools)
+        response_metadata["_reasoning_provenance"] = reasoning_provenance(
+            model=target_model, provider_account=provider_account, tools=tools
+        )
 
         prepared_messages: list[dict[str, Any]] = []
         for i, msg in enumerate(messages):
@@ -9309,57 +9269,10 @@ class LiteLLMService:
             if not normalized_messages:
                 raise ValueError("LLM request contains no messages with a provider payload")
 
-            store_setting = responses_store_setting()
-            if previous_response_id and store_setting is False:
-                raise ValueError(
-                    "previous_response_id cannot be sent while LLM_RESPONSES_STORE disables response storage"
-                )
-            # Build input: minimal continuation for server-side state, full history otherwise
-            use_previous = bool(previous_response_id)
-            if use_previous:
-                pending_messages = self._messages_after_last_assistant(normalized_messages)
-                self._assert_pending_tool_history_carries_tools(pending_messages, tools, target_model)
-                if pending_messages:
-                    api_input: Any = self._messages_to_responses_input(pending_messages, model=target_model)
-                else:
-                    latest_user_content = self._latest_user_content(normalized_messages)
-                    if latest_user_content is None:
-                        raise ValueError(
-                            "previous_response_id requires either undelivered trailing messages or a latest user "
-                            "message"
-                        )
-                    api_input = [
-                        {
-                            "type": "message",
-                            "role": "user",
-                            "content": _normalize_responses_input_content(latest_user_content, target_model),
-                        }
-                    ]
-            else:
-                self._assert_pending_tool_history_carries_tools(normalized_messages, tools, target_model)
-                api_input = self._messages_to_responses_input(normalized_messages, model=target_model)
+            self._assert_pending_tool_history_carries_tools(normalized_messages, tools, target_model)
+            api_input = self._messages_to_responses_input(normalized_messages, model=target_model)
 
-            # Anthropic prompt caching on the Responses path: tag the developer
-            # (system) role item with an ephemeral cache_control marker so
-            # multi-turn conversations hit the server-side cache on turn 2+, and
-            # (opt-in via ANTHROPIC_PRIOR_TURN_CACHE) place up to two sliding
-            # history breakpoints in one pass — the prior-turn breakpoint caches
-            # the conversation up to turn N-1, and an intermediate anchor keeps
-            # it inside Anthropic's 20-block lookback window on tool-heavy turns.
-            # LiteLLM's Responses→Anthropic bridge forwards cache_control markers
-            # into the Messages API request. No-op for non-Anthropic providers
-            # and no-op when ``previous_response_id`` chains state server-side
-            # instead (OpenAI/xAI).
-            # One TTL resolution per dispatch, before any marker is built --
-            # see the chat path. Resolved unconditionally so the charge plan
-            # records it even when ``use_previous`` skips the markers.
-            cache_ttls = resolve_anthropic_cache_ttls(target_model)
-            if not use_previous:
-                api_input = _apply_anthropic_prompt_cache(api_input, target_model, ttls=cache_ttls)
-                api_input = _apply_anthropic_history_cache(api_input, target_model, ttls=cache_ttls)
-            # Strip internal cache/runtime sidecars on every path (the Anthropic
-            # split already drops the cache offset; this covers non-Anthropic and
-            # ``use_previous`` paths too) so no provider receives internal keys.
+            # Strip internal cache/runtime sidecars so no provider receives internal keys.
             api_input = _strip_system_cache_breakpoint_offset(api_input)
             api_input = _strip_runtime_context_marker(api_input)
 
@@ -9400,20 +9313,8 @@ class LiteLLMService:
                         response_metadata=response_metadata,
                     )
 
-            if use_previous:
-                params["previous_response_id"] = previous_response_id
-
             if tools:
-                # Convert OpenAI chat-completions tool shape to Responses-API
-                # shape, then mark the last entry with Anthropic ``cache_control``
-                # so the tools array is cached as a single stable prefix when
-                # talking to Claude via LiteLLM's Responses → Anthropic bridge.
-                # No-op for non-Anthropic providers.
-                params["tools"] = _apply_anthropic_tool_cache(
-                    self._tools_to_responses_format(tools),
-                    target_model,
-                    ttls=cache_ttls,
-                )
+                params["tools"] = self._tools_to_responses_format(tools)
                 if tool_choice:
                     params["tool_choice"] = tool_choice
 
@@ -9450,11 +9351,8 @@ class LiteLLMService:
             if effective_service_tier is not None:
                 params["service_tier"] = effective_service_tier
 
-            # ``store`` controls whether the provider retains the response for
-            # ``previous_response_id`` chaining; ``None`` omits it so the
-            # provider default (stored) applies.
-            if store_setting is not None:
-                params["store"] = store_setting
+            # Requests are self-contained; the provider never keeps a response.
+            params["store"] = False
 
             prompt_cache_key = _openai_prompt_cache_key(
                 model=target_model,
@@ -9511,7 +9409,6 @@ class LiteLLMService:
                     "message_count": len(normalized_messages),
                     "input_item_count": len(api_input) if isinstance(api_input, list) else 1,
                     "tool_count": len(params.get("tools", []) or []),
-                    "uses_previous_response_id": bool(use_previous),
                     "has_response_format": response_format is not None,
                     "reasoning_mode": reasoning_config.mode,
                     "reasoning_decision": reasoning_decision.reason,
@@ -9593,7 +9490,6 @@ class LiteLLMService:
                     "tool_choice": params.get("tool_choice"),
                     "service_tier": effective_service_tier,
                     "response_format": response_format,
-                    "uses_previous_response_id": bool(previous_response_id),
                     "history_windowed": history_windowed,
                     "provider_request": snapshot_provider_request,
                 },
@@ -9628,15 +9524,12 @@ class LiteLLMService:
             reasoning_decision=reasoning_decision.reason,
             reasoning_effort=sent_reasoning_effort,
             reasoning=reasoning_param,
-            uses_previous_response_id=bool(previous_response_id),
             tool_count=len(params.get("tools", []) or []),
         )
         llmobs_span_handle: LLMObsSpanHandle | None = None
         _resp_span_cm = None
         logger.info(
-            f"Starting responses-api request to '{target_model}' "
-            f"(previous_response_id={'yes' if previous_response_id else 'no'}, "
-            f"reasoning={reasoning_param})",
+            f"Starting responses-api request to '{target_model}' (reasoning={reasoning_param})",
             event="llm.request.started",
             data={
                 "model": target_model,
@@ -9976,36 +9869,6 @@ class LiteLLMService:
                             )
                         )
                         usage_committed = True
-                    if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
-                        if not usage_committed:
-                            usage_committed = True
-                            await await_cancellation_safe(
-                                record_llm_usage_event(
-                                    tenant_id=tenant_id,
-                                    context=context,
-                                    model=target_model,
-                                    input_tokens=0,
-                                    output_tokens=0,
-                                    cached_tokens=0,
-                                    cache_write_tokens=0,
-                                    usage_event_key=usage_event_key,
-                                    duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                    success=False,
-                                    error_type=type(e).__name__,
-                                    metadata={
-                                        "operation": "responses_api",
-                                        "stream": False,
-                                        "reasoning_effort": sent_reasoning_effort,
-                                        "invalid_previous_response_id": True,
-                                    },
-                                    provider_dispatch_attempt=provider_dispatch_attempt,
-                                )
-                            )
-                        raise InvalidPreviousResponseIdError(
-                            model=target_model,
-                            previous_response_id=previous_response_id,
-                            cause=e,
-                        ) from e
                     if not usage_committed:
                         usage_committed = True
                         await await_cancellation_safe(
@@ -10086,10 +9949,7 @@ class LiteLLMService:
                     # this is the single retry owner (jittered, no stacking);
                     # on a transient open failure the slot is released by
                     # ``_llm_stream_slot``'s ``finally`` *before* the retry
-                    # layer's backoff. A stale ``previous_response_id`` is a
-                    # BadRequest-class error (not in the retry set), so it
-                    # propagates immediately and the outer handler maps it to
-                    # the typed ``InvalidPreviousResponseIdError`` unchanged.
+                    # layer's backoff.
                     async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
                         with (
                             capture_request_timing() as wire_timing,
@@ -10115,8 +9975,7 @@ class LiteLLMService:
                                     operation="responses_api",
                                     provider_request_id=provider_request_id,
                                     charge_plan=provider_charge_plan,
-                                    # The wire input may contain only a continuation;
-                                    # admission still prices the full assembled history.
+                                    # Admission prices the full assembled history.
                                     request_params={
                                         **request_params,
                                         "messages": normalized_messages,
@@ -10136,8 +9995,6 @@ class LiteLLMService:
                                 raw_stream = await _prime_async_stream(raw_stream)
                                 _record_provider_open_timing(open_span, wire_timing)
                             except (asyncio.CancelledError, Exception) as exc:
-                                if use_previous and self._is_missing_previous_response_error(exc, previous_response_id):
-                                    raise
                                 provider_failure_recorded = True
                                 await await_cancellation_safe(
                                     record_provider_attempt_failure(
@@ -10265,39 +10122,6 @@ class LiteLLMService:
                     _resp_span_cm.__exit__(*redacted_exc_info)
             if llmobs_span_handle is not None:
                 finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
-            if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
-                if not provider_failure_recorded:
-                    provider_failure_recorded = True
-                    await await_cancellation_safe(
-                        record_llm_usage_event(
-                            tenant_id=tenant_id,
-                            context=context,
-                            model=target_model,
-                            input_tokens=0,
-                            output_tokens=0,
-                            cached_tokens=0,
-                            cache_write_tokens=0,
-                            usage_event_key=usage_event_key,
-                            duration_ms=int((time.perf_counter() - request_start) * 1000),
-                            success=False,
-                            error_type=type(e).__name__,
-                            metadata={
-                                "operation": "responses_api",
-                                "stream": True,
-                                "reasoning_effort": sent_reasoning_effort,
-                                "invalid_previous_response_id": True,
-                            },
-                            provider_dispatch_attempt=provider_dispatch_attempt_for_failure,
-                        )
-                    )
-                logger.warning(
-                    f"Responses API previous_response_id {previous_response_id!r} was not found for {target_model!r}"
-                )
-                raise InvalidPreviousResponseIdError(
-                    model=target_model,
-                    previous_response_id=previous_response_id,
-                    cause=e,
-                ) from e
             if not provider_failure_recorded:
                 provider_failure_recorded = True
                 await await_cancellation_safe(

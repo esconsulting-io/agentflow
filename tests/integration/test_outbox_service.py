@@ -546,7 +546,7 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
             usage_event_key=key,
             messages=[{"role": "system", "content": "Actual protected context"}],
             tools=None,
-            params={"model": "openai/gpt-5.4", "uses_previous_response_id": True},
+            params={"model": "openai/gpt-5.4"},
         )
         assert captured is True
         db = await get_database()

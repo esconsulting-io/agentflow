@@ -205,7 +205,6 @@
   "tests/unit/framework/test_provider_model_access.py::test_hung_provider_does_not_exhaust_another_providers_inventory_transport": 0.2,
   "tests/unit/framework/test_provider_reported_cost.py::test_raw_exact_receipt_completion_without_receipt_fails_without_recording_usage[openrouter/openai/gpt-5.4-nano]": 0.1,
   "tests/unit/framework/test_reasoning_pins.py::test_every_llm_dispatch_call_site_pins_reasoning_explicitly": 4.7,
-  "tests/unit/framework/test_response_chain.py::test_stale_id_clear_wins_over_inflight_record_persist": 0.2,
   "tests/unit/framework/test_retrieval_packing.py::test_pack_document_serialized_tag_stays_within_per_file_token_cap[repeated-multibyte-html]": 0.2,
   "tests/unit/framework/test_skill_discovery.py::TestExplicitRoot::test_requires_tools_is_preserved_without_runtime_requirements": 0.1,
   "tests/unit/framework/test_slide_deck_vision.py::test_warm_view_remote_io_is_independent_of_selected_slide_count": 0.1,

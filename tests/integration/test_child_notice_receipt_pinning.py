@@ -199,7 +199,7 @@ async def rebuild_chat_history(state: CompletionIntent) -> tuple[str, bool]:
     agent = SimpleNamespace(_db_agent_id=state.agent_id, config=SimpleNamespace(keep_messages=2))
     with bound_scope_partition(state.partition):
         conversation = await ConversationService.get_conversation(state.cid)
-        history, _state, _origin, windowed, _event = await _rebuild_chat_history_for_request(
+        history, _origin, windowed, _event = await _rebuild_chat_history_for_request(
             request=BaseAgentRequest(
                 message="Next question", conversation_id=state.cid, message_id=f"msg_{uuid4().hex}"
             ),

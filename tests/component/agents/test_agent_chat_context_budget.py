@@ -573,42 +573,6 @@ async def test_context_guard_fits_output_limit_for_an_unknown_context_window() -
         assert await _sent_output_limit("openai/gpt-5.4", {"temperature": 1.0}) == 7_200
 
 
-@pytest.mark.asyncio
-async def test_compacting_a_chained_request_drops_the_response_chain(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A chained request over budget sends the compacted history in full and gives the chain up."""
-    _install_checkpoint_store(monkeypatch)
-    service = LiteLLMService(enable_cost_tracking=False)
-    agent = _guard_agent(service, "ChainedCompactionAgent")
-    agent.memory_manager = ConversationMemoryManager(
-        MemoryConfig(keep_messages=2), llm_service=_FakeSummarizerService()
-    )
-    context = ExecutionContext(call_id="chained_compaction", root_call_id="chained_compaction")
-    context.parent_call_id = "parent_call"
-    context.conversation_history = _seeded_history()
-    context.add_custom_metric("last_response_id", "resp_chained")
-    context.add_custom_metric("last_response_provider", "openai")
-    context.add_custom_metric("last_response_model", "openai/gpt-5.4")
-
-    with (
-        patch.object(
-            agent.memory_manager, "count_outbound_context_tokens", new=AsyncMock(side_effect=[10_000_000, 1_000, 10])
-        ),
-        patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request,
-    ):
-        async for _event, _payload in agent.chat(
-            messages=list(context.conversation_history),
-            context=context,
-            params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
-            system_messages=[{"role": "system", "content": "assembled instructions"}],
-        ):
-            pass
-
-    request.assert_awaited_once()
-    assert "previous_response_id" not in request.await_args.kwargs["response_metadata"]
-    assert context.custom_metrics.get("response_chain_fallback_reason") == "history_compacted"
-    assert "summary-1" in request.await_args.kwargs["messages"][1]["content"]
-
-
 def _long_turn(index: int) -> list[dict[str, Any]]:
     """One user turn with a tool call that writes an artifact, then a reply."""
     call_id = f"call_turn_{index:02d}"

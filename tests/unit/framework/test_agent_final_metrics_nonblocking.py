@@ -173,7 +173,6 @@ def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
 
     return _RunState(
         request_context=RuntimeContext(memory_enabled=True),
-        response_chain=SimpleNamespace(drain_persistence=_drain_persistence),  # type: ignore[arg-type]
         executor=None,
         params=LLMCallOverrides(),
         system_messages=[],

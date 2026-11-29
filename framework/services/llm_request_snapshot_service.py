@@ -346,8 +346,6 @@ async def record_llm_request_snapshot(
         capture_reason: CaptureReason
         if delegated:
             capture_reason = "delegated"
-        elif params.get("uses_previous_response_id") is True:
-            capture_reason = "continuation"
         elif history_windowed:
             capture_reason = "checkpointed"
         elif _sends_a_window_no_root_rebuild_reproduces(messages, history_windowed=False):

@@ -598,7 +598,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
         ),
     )
     monkeypatch.setattr(
-        prep_mod, "_rebuild_chat_history_for_request", AsyncMock(return_value=([], None, "agent_chat", False, None))
+        prep_mod, "_rebuild_chat_history_for_request", AsyncMock(return_value=([], "agent_chat", False, None))
     )
     prepared = await prep_mod._prepare_agent_chat_run(
         request=exec_mod.BaseAgentRequest(

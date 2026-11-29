@@ -18,24 +18,12 @@ from framework.agents.agent import Agent
 from framework.llm.litellm_service import (
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
-    InvalidPreviousResponseIdError,
     _diagnostic_span,
 )
 from framework.models.executable import Event, EventType, ExecutionContext
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = pytest.mark.unit
-
-
-class _NoopResponseChain:
-    def prepare_metadata(self) -> dict:
-        return {}
-
-    async def record(self, _metadata: dict) -> None:
-        return None
-
-    async def handle_stale_id_error(self, _error: InvalidPreviousResponseIdError) -> None:
-        return None
 
 
 def _content_chunk(text: str, finish_reason: object | None = None):
@@ -46,11 +34,10 @@ class _ProviderOpenLLMService:
     """Fake service that records an ``open_provider_stream`` span, optionally
     blocking inside it on a release event to model a slow provider connect."""
 
-    def __init__(self, *, block: bool, fail: bool = False, nested: bool = False, stale_first: bool = False) -> None:
+    def __init__(self, *, block: bool, fail: bool = False, nested: bool = False) -> None:
         self._block = block
         self._fail = fail
         self._nested = nested
-        self._stale_first = stale_first
         self.release = asyncio.Event()
         self.calls = 0
         self.returned = False
@@ -85,12 +72,6 @@ class _ProviderOpenLLMService:
             except asyncio.CancelledError:
                 self.cancelled = True
                 raise
-            if self._stale_first and self.calls == 1:
-                raise InvalidPreviousResponseIdError(
-                    model="openai/gpt-5.4",
-                    previous_response_id="resp_stale",
-                    cause=RuntimeError("stale response"),
-                )
             if self._fail:
                 raise RuntimeError("provider stream open failed")
         self.returned = True
@@ -141,7 +122,6 @@ async def test_provider_open_start_reaches_client_while_open_is_pending():
     async for event, _payload in agent.chat(
         messages=context.conversation_history,
         context=context,
-        response_chain=_NoopResponseChain(),
         tools=[],
     ):
         if event is None:
@@ -211,7 +191,6 @@ async def test_live_nested_diagnostics_preserve_span_parenting():
     async for event, _payload in agent.chat(
         messages=context.conversation_history,
         context=context,
-        response_chain=_NoopResponseChain(),
         tools=[],
     ):
         if event is not None:
@@ -257,7 +236,6 @@ async def test_default_path_registers_no_channel_but_still_emits_open_phases():
     async for event, _payload in agent.chat(
         messages=context.conversation_history,
         context=context,
-        response_chain=_NoopResponseChain(),
         tools=[],
     ):
         if event is not None:
@@ -291,7 +269,6 @@ async def test_failed_provider_open_flushes_live_diagnostics_once():
         async for event, _payload in agent.chat(
             messages=context.conversation_history,
             context=context,
-            response_chain=_NoopResponseChain(),
             tools=[],
         ):
             if event is not None:
@@ -323,49 +300,6 @@ async def test_failed_provider_open_flushes_live_diagnostics_once():
 
 
 @pytest.mark.asyncio
-async def test_stale_response_retry_keeps_live_diagnostics_connected():
-    service = _ProviderOpenLLMService(block=False, stale_first=True)
-    agent = _make_agent(service)
-    call_id = RealTestDataFactory.create_unique_id("retry-call")
-    context = ExecutionContext(
-        call_id=call_id,
-        root_call_id=call_id,
-        conversation_id=RealTestDataFactory.create_unique_id("retry-conversation"),
-        message_id=RealTestDataFactory.create_unique_id("retry-message"),
-        persist_trace_phases=True,
-        conversation_history=[{"role": "user", "content": "What's the weather?"}],
-    )
-
-    events: list[Event] = []
-    async for event, _payload in agent.chat(
-        messages=context.conversation_history,
-        context=context,
-        response_chain=_NoopResponseChain(),
-        tools=[],
-    ):
-        if event is not None:
-            events.append(event)
-
-    starts = [event for event in events if _is_provider_open_start(event)]
-    ends = [
-        event
-        for event in events
-        if event.type == EventType.END
-        and event.metadata is not None
-        and event.metadata.additional_data.get("phase_name") == "open_provider_stream"
-    ]
-    assert service.calls == 2
-    assert service.channel_present is True
-    assert len(starts) == len(ends) == 2
-    assert len({event.call_id for event in starts}) == 2
-    assert [event.content["success"] for event in ends] == [False, True]
-
-    seqs = [event.seq for event in events if event.seq is not None]
-    assert seqs == sorted(seqs)
-    assert len(seqs) == len(set(seqs))
-
-
-@pytest.mark.asyncio
 async def test_closing_live_open_diagnostics_cancels_provider_and_waiter():
     service = _ProviderOpenLLMService(block=True)
     agent = _make_agent(service)
@@ -382,7 +316,6 @@ async def test_closing_live_open_diagnostics_cancels_provider_and_waiter():
     stream = agent.chat(
         messages=context.conversation_history,
         context=context,
-        response_chain=_NoopResponseChain(),
         tools=[],
     )
     phase_events: list[Event] = []

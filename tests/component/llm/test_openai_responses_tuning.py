@@ -412,8 +412,7 @@ def _patched_service_dependencies(handler, *, model: str):
 
 
 @pytest.mark.asyncio
-async def test_create_response_forwards_service_tier_and_store(monkeypatch):
-    monkeypatch.setenv("LLM_RESPONSES_STORE", "true")
+async def test_create_response_forwards_service_tier_and_never_stores():
     svc = _make_service()
 
     captured_params: dict = {}
@@ -430,7 +429,7 @@ async def test_create_response_forwards_service_tier_and_store(monkeypatch):
         )
 
     assert captured_params.get("service_tier") == "priority"
-    assert captured_params.get("store") is True
+    assert captured_params["store"] is False
 
 
 @pytest.mark.parametrize(
@@ -635,16 +634,9 @@ async def test_higher_explicit_reasoning_survives_a_tiny_output_cap():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("previous_response_id", [None, "resp_prior_text"])
-async def test_create_response_maps_json_mode_and_instructs_json_with_or_without_chaining(previous_response_id):
+async def test_create_response_maps_json_mode_and_instructs_json():
     svc = _make_service()
     messages = [{"role": "user", "content": "hi"}]
-    if previous_response_id is not None:
-        messages = [
-            {"role": "user", "content": "Earlier prompt"},
-            {"role": "assistant", "content": "Earlier reply"},
-            *messages,
-        ]
 
     captured_params: dict = {}
     response_format = {"type": "json_object"}
@@ -659,7 +651,6 @@ async def test_create_response_maps_json_mode_and_instructs_json_with_or_without
             context=context,
             response_format=response_format,
             verbosity="low",
-            response_metadata={"previous_response_id": previous_response_id},
         )
 
     assert captured_params["text"] == {"format": response_format, "verbosity": "low"}
@@ -696,8 +687,7 @@ async def test_create_response_converts_chat_json_schema_to_responses_text_forma
 
 
 @pytest.mark.asyncio
-async def test_create_response_omits_service_tier_and_store_when_none(monkeypatch):
-    monkeypatch.delenv("LLM_RESPONSES_STORE", raising=False)
+async def test_create_response_omits_service_tier_when_none_and_sends_full_history():
     svc = _make_service()
 
     captured_params: dict = {}
@@ -715,36 +705,12 @@ async def test_create_response_omits_service_tier_and_store_when_none(monkeypatc
             temperature=1.0,
             stream=True,
             context=context,
-            response_metadata={"previous_response_id": "resp_prev"},
         )
 
     assert "service_tier" not in captured_params
-    assert captured_params["previous_response_id"] == "resp_prev"
-    assert "store" not in captured_params
-
-
-@pytest.mark.asyncio
-async def test_create_response_rejects_chain_pointer_when_responses_are_not_stored(monkeypatch):
-    monkeypatch.setenv("LLM_RESPONSES_STORE", "false")
-    svc = _make_service()
-
-    captured_params: dict = {}
-    context = ExecutionContext(call_id="c1", conversation_id="conv-1")
-
-    with (
-        _patched_response_call(captured_params),
-        pytest.raises(ValueError, match="previous_response_id cannot be sent while LLM_RESPONSES_STORE"),
-    ):
-        await svc.create_response(
-            messages=[{"role": "user", "content": "follow-up"}],
-            model="openai/gpt-5.4",
-            temperature=1.0,
-            stream=True,
-            context=context,
-            response_metadata={"previous_response_id": "resp_prev"},
-        )
-
-    assert captured_params == {}
+    assert "previous_response_id" not in captured_params
+    assert [item.get("content") for item in captured_params["input"]] == ["sys", "hi", "hello", "follow-up"]
+    assert captured_params["store"] is False
 
 
 # ---------------------------------------------------------------------------

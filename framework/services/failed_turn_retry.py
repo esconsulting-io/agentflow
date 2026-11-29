@@ -585,9 +585,9 @@ async def _retire_partial_root_output(
     """Replace the failed attempts' root assistant text/reasoning and artifact validation results.
 
     Completed tool request/result pairs are durable outcomes the retry must see
-    (repeating them could repeat their effects). The provider response chain and
-    any memory checkpoint covering the turn point at the retired output, so they
-    are cleared in the same transaction.
+    (repeating them could repeat their effects). Any memory checkpoint covering
+    the turn points at the retired output, so it is cleared in the same
+    transaction.
     """
     now = utc_now_naive()
     attempt_roots = sa.select(ConversationRun.root_call_id).where(
@@ -620,10 +620,7 @@ async def _retire_partial_root_output(
             .execution_options(synchronize_session=False)
         )
     ]
-    cleared_keys = [
-        ConversationService.LAST_RESPONSE_ID_METADATA_KEY,
-        ConversationService.SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY,
-    ]
+    cleared_keys = [ConversationService.SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY]
     checkpoint = conversation_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
     covered_until = checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None
     if isinstance(covered_until, int) and covered_until >= user_seq:

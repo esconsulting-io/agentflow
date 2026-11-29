@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -170,7 +170,6 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         "cancel_active_runs_calls": [],
         "auto_skip_calls": [],
         "events": [],
-        "cleared_response_chains": [],
         "retired_parts": [],
     }
 
@@ -218,9 +217,6 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
 
     async def _stub_invalidate_checkpoint(conversation_id: str) -> None:
         captured["invalidated_for"].append(conversation_id)
-
-    async def _stub_clear_last_response_id(conversation_id: str) -> None:
-        captured["cleared_response_chains"].append(conversation_id)
 
     async def _stub_get_conversation_part(part_id: str, **_kwargs):
         captured["fetched_part_ids"].append(part_id)
@@ -370,7 +366,6 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         ConversationService, "mark_conversation_part_replaced", staticmethod(_stub_mark_conversation_part_replaced)
     )
     monkeypatch.setattr(ConversationService, "invalidate_memory_checkpoint", staticmethod(_stub_invalidate_checkpoint))
-    monkeypatch.setattr(ConversationService, "clear_last_response_id", staticmethod(_stub_clear_last_response_id))
     monkeypatch.setattr(
         ConversationService,
         "reserve_conversation_part_seq_block",
@@ -763,31 +758,6 @@ def test_regenerate_preserves_history_for_unregistered_queued_run(
     assert captured["agent_run_calls"] == []
 
 
-def test_regenerate_skips_preloaded_last_response(regenerate_client) -> None:
-    """Fix 2: after ``invalidate_memory_checkpoint`` rewrites
-    ``conversations.metadata``, the local conversation object holds stale
-    metadata. The cached ``LAST_RESPONSE_ID_METADATA_KEY`` may also point
-    at a turn that was just cascade-replaced. Skip the preload entirely on
-    the regenerate path so we never seed ``ResponseChainManager`` with a
-    superseded response_id.
-    """
-    client, captured = regenerate_client
-    captured["target_part"] = _make_part(seq=5)
-    captured["conversation_metadata"] = {
-        ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
-            "provider": "openai",
-            "response_id": "resp_stale_123",
-        },
-    }
-
-    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
-
-    assert response.status_code == 200
-    assert len(captured["agent_run_calls"]) == 1
-    run_kwargs = captured["agent_run_calls"][0]
-    assert run_kwargs["preloaded_last_response"] is None
-
-
 def test_regenerate_does_not_auto_skip_pending_questions(regenerate_client) -> None:
     client, captured = regenerate_client
     captured["target_part"] = _make_part(seq=5)
@@ -796,84 +766,6 @@ def test_regenerate_does_not_auto_skip_pending_questions(regenerate_client) -> N
 
     assert response.status_code == 200
     assert captured["auto_skip_calls"] == []
-
-
-def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
-    """Fix 2 regression guard: without ``regenerate_after_user_part_id``,
-    the cached ``LAST_RESPONSE_ID_METADATA_KEY`` is read off the
-    conversation row and seeded into ``ResponseChainManager``. The
-    regenerate-only skip must not bleed into normal chat.
-    """
-    client, captured = regenerate_client
-    captured["conversation_metadata"] = {
-        ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
-            "provider": "openai",
-            "response_id": "resp_active_123",
-            "model": "openai/gpt-5.4",
-        },
-    }
-
-    payload = _chat_payload()
-    payload.pop("regenerate_after_user_part_id")
-
-    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=payload)
-
-    assert response.status_code == 200
-    assert len(captured["agent_run_calls"]) == 1
-    run_kwargs = captured["agent_run_calls"][0]
-    assert run_kwargs["preloaded_last_response"] == ("openai", "resp_active_123", "openai/gpt-5.4")
-    # And the regenerate cascade must not have run on a non-regenerate request.
-    assert captured["marked_replaced_calls"] == []
-    assert captured["auto_skip_calls"] == [
-        {"conversation_id": _CONVERSATION_ID, "user_id": _auth_user().user_id},
-    ]
-    assert captured["events"].index("auto_skip_pending_questions") < captured["events"].index("rebuild_history")
-
-
-@pytest.mark.parametrize(
-    ("shape", "raw_state"),
-    [
-        (
-            "pre-provenance 2-field state",
-            {"provider": "openai", "response_id": "resp_legacy"},
-        ),
-        (
-            "malformed state with an empty response id",
-            {"provider": "openai", "response_id": "", "model": "openai/gpt-5.4"},
-        ),
-    ],
-)
-def test_non_regenerate_clears_unreadable_response_chain_state(regenerate_client, shape, raw_state) -> None:
-    """Any persisted chain state the deserializer rejects is cleared and warned once.
-
-    The endpoint used to sort rejected states into "expected legacy shape"
-    (INFO) and "genuinely malformed" (WARNING). Both take the identical
-    recovery -- clear the state and replay canonical history -- so the split
-    only changed a log level, and the field ``event`` already tells a reader
-    which line fired.
-    """
-    client, captured = regenerate_client
-    captured["conversation_metadata"] = {ConversationService.LAST_RESPONSE_ID_METADATA_KEY: raw_state}
-    payload = _chat_payload()
-    payload.pop("regenerate_after_user_part_id")
-
-    with patch.object(prep_mod.logger, "warning") as log_warning:
-        response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=payload)
-
-    assert response.status_code == 200, shape
-    assert captured["cleared_response_chains"] == [_CONVERSATION_ID]
-    assert captured["agent_run_calls"][0]["preloaded_last_response"] is None
-
-    cleared_calls = [
-        call
-        for call in log_warning.call_args_list
-        if call.kwargs.get("event") == "chat.response_chain_malformed_state_cleared"
-    ]
-    assert len(cleared_calls) == 1
-    assert cleared_calls[0].args[0] == (
-        "Clearing unreadable persisted response-chain state; restarting chain from canonical history"
-    )
-    assert cleared_calls[0].kwargs["data"] == {"conversation_id": _CONVERSATION_ID}
 
 
 @pytest.mark.parametrize("failure", ["lookup", "write"])

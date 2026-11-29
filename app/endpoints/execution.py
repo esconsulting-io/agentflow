@@ -1842,8 +1842,6 @@ def _build_chat_variant_run(
         persist_trace_phases=persist_trace_phases,
         request_started_at=request_started_at,
         history_preloaded=True,
-        preloaded_last_response=prepared_run.preloaded_last_response,
-        last_response_prechecked=True,
         guardrail_execution_plan=guardrail_execution_plan,
         prompt_background_job_scheduled=True,
         guardrail_run_id=conversation_run_id,
@@ -3972,10 +3970,6 @@ async def _chat_with_agent_impl(
             user_turn_started_at=prepared_run.user_turn_started_at,
             persist_trace_phases=persist_trace_phases,
             history_preloaded=True,
-            # Skip ResponseChainManager's DB lookup — already loaded the
-            # conversation row above for checkpoint windowing.
-            preloaded_last_response=prepared_run.preloaded_last_response,
-            last_response_prechecked=True,
             guardrail_execution_plan=guardrail_execution_plan,
             prompt_background_job_scheduled=True,
             guardrail_run_id=lifecycle.run_id,

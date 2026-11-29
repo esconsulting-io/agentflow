@@ -39,9 +39,7 @@ in fixed sections (Goal, User instructions, Decisions, Work completed, Key facts
 and identifiers, References, Errors and dead ends, Open items and next step,
 Unverified). Code, not the model, carries the recent user messages verbatim and
 the re-fetchable ids (tool-call, `art_`, `cr_` and attachment ids) beside it. The
-summarizer input includes tool-call arguments. A chained Responses conversation is
-measured by its full local history; compacting it drops the response chain so the
-request sends the handoff in full.
+summarizer input includes tool-call arguments.
 
 Provider-native compaction is not used. OpenAI Responses compaction was verified
 live earlier (an opaque item replayed after retaining only `type`, `id` and
@@ -198,8 +196,7 @@ representation, replay scope, whether replay is mandatory in tool loops, and
 model-switch behavior. Signed or opaque reasoning is replayed only for the
 exact provider, model, and transport that produced it. Cross-provider and
 cross-model replay is denied by default.
-OpenAI chained Responses relies on provider state; stateless Responses replays
-all required response items. Anthropic and OpenRouter adapters preserve their
+Responses requests replay every stored turn's response items. Anthropic and OpenRouter adapters preserve their
 provider-native signed representation or reject the route.
 
 ### D6: summarizer window sizing

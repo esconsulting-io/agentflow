@@ -14,9 +14,7 @@ logger = get_logger()
 ServiceTier = Literal["auto", "default", "flex", "priority"]
 
 _VALID_SERVICE_TIERS: frozenset[ServiceTier] = frozenset({"auto", "default", "flex", "priority"})
-# Providers that accept the ``service_tier`` request parameter. A distinct
-# capability axis from ``framework.llm.utils.RESPONSE_CHAINING_PROVIDERS``
-# (server-side Responses state) — the identical membership is coincidental.
+# Providers that accept the ``service_tier`` request parameter.
 _SERVICE_TIER_PROVIDERS = frozenset({"google", "openai", "xai"})
 _XAI_SERVICE_TIERS = frozenset({"auto", "default", "priority"})
 _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS: set[str] = set()

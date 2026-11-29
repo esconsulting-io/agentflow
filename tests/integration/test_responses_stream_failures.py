@@ -15,7 +15,6 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent
-from framework.agents.response_chain import ResponseChainManager
 from framework.context.tool_context import clear_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm import litellm_service as litellm_service_module
@@ -229,7 +228,6 @@ async def _run_agent(*, processing_tenant: str, funded_processing_tenant, monkey
         context.conversation_history.append({"role": MessageRole.USER, "content": kwargs["input"]})
         return _RunState(
             request_context=RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT),
-            response_chain=ResponseChainManager(context, provider="openai", model=MODEL),
             executor=None,  # type: ignore[arg-type]  # the scripted provider never calls a tool
             params=LLMCallOverrides(),
             system_messages=[],

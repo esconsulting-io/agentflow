@@ -867,19 +867,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
-        "M23-compaction-keeps-response-chain",
-        "framework/agents/agent.py",
-        '            if response_metadata.get("previous_response_id"):\n'
-        '                await chain.invalidate("history_compacted")',
-        '            if False:\n                await chain.invalidate("history_compacted")',
-        "Compacting a chained conversation keeps the provider-held response chain, so the next request "
-        "chains from state that still holds the uncompacted history and the handoff never reaches the model.",
-        (
-            "tests/component/agents/test_agent_chat_context_budget.py::"
-            "test_compacting_a_chained_request_drops_the_response_chain",
-        ),
-    ),
-    Mutation(
         "M24-sent-at-anchor-wall-clock",
         "framework/agents/history_rebuilder.py",
         "    moment_utc = started_at.replace(microsecond=0)",

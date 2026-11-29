@@ -41,6 +41,4 @@ async def test_prepare_run_binds_tools_before_propagating_request_context_failur
             selected_tools=None,
             request_context=RuntimeContext(memory_enabled=True, runtime_prompt_blocks={"x": "y"}),
             history_preloaded=True,
-            preloaded_last_response=None,
-            last_response_prechecked=True,
         )

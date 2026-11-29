@@ -15,7 +15,6 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.message_seq import SEQ_KEY
-from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 from framework.registry import tool_registry
@@ -39,35 +38,11 @@ def _make_context() -> ExecutionContext:
     )
 
 
-def _make_response_chain_context() -> ExecutionContext:
-    context = ExecutionContext(
-        call_id=build_call_id("agent"),
-        root_call_id="root",
-        conversation_history=[
-            {"role": "user", "content": "old question"},
-            {"role": "assistant", "content": "old answer"},
-            {"role": "user", "content": "follow up"},
-        ],
-    )
-    context.add_custom_metric("last_response_id", "resp_stale")
-    context.add_custom_metric("last_response_provider", "openai")
-    context.add_custom_metric("last_response_model", "openai/gpt-5.4")
-    return context
-
-
 def _context_window_error() -> litellm.exceptions.ContextWindowExceededError:
     return litellm.exceptions.ContextWindowExceededError(
         message="window exceeded",
         model="openai/gpt-5.4",
         llm_provider="openai",
-    )
-
-
-def _stale_response_id_error(previous_response_id: str = "resp_stale") -> InvalidPreviousResponseIdError:
-    return InvalidPreviousResponseIdError(
-        model="openai/gpt-5.4",
-        previous_response_id=previous_response_id,
-        cause=RuntimeError(f"Response with id={previous_response_id} not found"),
     )
 
 
@@ -226,26 +201,3 @@ async def test_provider_context_window_error_is_terminal(monkeypatch):
     assert calls == 1
     assert compactions == 0
     assert context.conversation_history == original_history
-
-
-@pytest.mark.asyncio
-async def test_second_stale_response_id_after_recovery_stays_terminal(monkeypatch):
-    agent = Agent(name="TestAgent")
-    context = _make_response_chain_context()
-    response_metadata_attempts: list[dict[str, object]] = []
-
-    async def _create_response(**kwargs):
-        response_metadata = dict(kwargs["response_metadata"])
-        response_metadata_attempts.append(response_metadata)
-        raise _stale_response_id_error(response_metadata.get("previous_response_id", "resp_stale_again"))
-
-    monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
-
-    with pytest.raises(InvalidPreviousResponseIdError):
-        await _drain_agent_chat(agent, context)
-
-    assert response_metadata_attempts == [
-        {"previous_response_id": "resp_stale"},
-        {},
-    ]
-    assert "last_response_id" not in context.custom_metrics

@@ -27,7 +27,6 @@ _EXPECTED_PHASES = {
     "prepare_request_context",
     "resolve_model_policy",
     "enforce_prompt_guardrails",
-    "load_response_chain",
     "build_prompt_and_tools",
     "build_system_messages",
     "resolve_runtime_context_invariants",
@@ -47,9 +46,6 @@ def prepared_agent(monkeypatch) -> Agent:
     async def _resolve_tenant_model(*_args, **_kwargs):
         return SimpleNamespace(model=agent.config.llm_config["model"], fallback_reason=None)
 
-    async def _load(_self, **_kwargs):
-        return None
-
     monkeypatch.setattr(agent, "_resolve_selected_tool_definitions", lambda *_a, **_k: [])
     monkeypatch.setattr(agent, "_prepare_request_context", _prepare_request_context)
     monkeypatch.setattr(agent, "_resolve_and_enforce_prompt_guardrails", _guardrails)
@@ -60,7 +56,6 @@ def prepared_agent(monkeypatch) -> Agent:
         lambda _request_context: RuntimeContextInvariants(),
     )
     monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", _resolve_tenant_model)
-    monkeypatch.setattr("framework.agents.agent.ResponseChainManager.load", _load)
     monkeypatch.setattr("framework.agents.agent.start_llmobs_span", lambda *_a, **_k: None)
     return agent
 
@@ -84,8 +79,6 @@ async def _prepare_run_trace_events(agent: Agent, *, model: str | None = None):
         selected_tools=None,
         request_context=RuntimeContext(memory_enabled=True),
         history_preloaded=True,
-        preloaded_last_response=None,
-        last_response_prechecked=True,
     )
     return run_state.trace_events
 

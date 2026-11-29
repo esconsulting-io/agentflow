@@ -385,44 +385,6 @@ class TestRecordLlmRequestSnapshotHandler:
             assert snapshot.fidelity == "unknown"
 
     @pytest.mark.asyncio
-    async def test_responses_continuation_snapshot_is_unknown_not_false_mismatch(self, snapshot_writer):
-        async with snapshot_writer("call_responses_continuation") as conversation_id:
-            await _insert_usage_event(
-                usage_event_key="usage_responses_continuation",
-                call_id="call_responses_continuation",
-                conversation_id=conversation_id,
-            )
-            await record_llm_request_snapshot(
-                tenant_id=get_current_tenant(),
-                context=SimpleNamespace(
-                    call_id="call_responses_continuation",
-                    conversation_id=conversation_id,
-                ),
-                usage_event_key="usage_responses_continuation",
-                messages=[
-                    {"role": "system", "content": "Conversation prefix."},
-                    {"role": "user", "content": "Only the new turn."},
-                ],
-                tools=None,
-                params={
-                    "api": "responses",
-                    "uses_previous_response_id": True,
-                    "provider_request": {
-                        "previous_response_id": "resp_previous",
-                        "input": [{"role": "user", "content": "Only the new turn."}],
-                    },
-                },
-            )
-            await _drain_until_clear()
-
-            snapshot = await get_request_snapshot("call_responses_continuation")
-
-            assert snapshot is not None
-            assert snapshot.capture_reason == "continuation"
-            assert snapshot.fidelity == "unknown"
-            assert snapshot.provider_request["previous_response_id"] == "resp_previous"
-
-    @pytest.mark.asyncio
     async def test_legacy_delegated_marker_is_read_as_explicit_scope(self):
         await _insert_usage_event(
             usage_event_key="usage_legacy_scope",

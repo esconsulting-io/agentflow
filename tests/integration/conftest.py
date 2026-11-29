@@ -270,7 +270,6 @@ class CompletionIntent:
     source_id: str
     payload: dict
     provider_calls: list[dict] = field(default_factory=list)
-    provider_response_ids: list[str] = field(default_factory=list)
     replies: list[str] = field(default_factory=list)
     # 1-based provider call numbers that answer with a calculator call instead of text.
     calculator_calls: set[int] = field(default_factory=set)
@@ -501,7 +500,6 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
                 output=[],
                 usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
             )
-            state.provider_response_ids.append(response.id)
             yield SimpleNamespace(type="response.created", response=response)
             if number in state.calculator_calls:
                 item_id, call_id = f"fc_{uuid.uuid4().hex}", f"call_{uuid.uuid4().hex}"

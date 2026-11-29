@@ -2016,25 +2016,3 @@ def build_sub_agent_scoped_history(
         _attach_assistant_reasoning(pending_assistant, reasoning_content=pending_reasoning, reasoning_artifact=None)
     _flush_assistant()
     return history
-
-
-def history_contains_interrupted_tool_turn(messages: list[dict[str, Any]]) -> bool:
-    def _role(msg: dict[str, Any]) -> str:
-        r = msg.get("role")
-        return r.value if hasattr(r, "value") else str(r)
-
-    awaiting_follow_up = False
-    for message in messages:
-        role = _role(message)
-        if role == "assistant":
-            has_tool_calls = isinstance(message.get("tool_calls"), list) and message["tool_calls"]
-            if has_tool_calls:
-                awaiting_follow_up = True
-            elif awaiting_follow_up:
-                awaiting_follow_up = False
-            continue
-        if role == "tool":
-            continue
-        if role == "user" and awaiting_follow_up:
-            return True
-    return awaiting_follow_up

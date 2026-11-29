@@ -322,9 +322,6 @@ class ExecutionContext:
     # The history change the next recorded model request follows; read once by
     # the usage recorder for that request.
     history_rewrite: HistoryRewrite | None = field(default=None)
-    # Set when an eviction batch stubbed tool results since the last model
-    # request; the next request drops the provider's response chain once.
-    tool_results_evicted: bool = field(default=False)
 
     def __post_init__(self):
         if self.initial_seq is not None:
@@ -348,8 +345,6 @@ class ExecutionContext:
 
     def note_history_rewrite(self, kind: Literal["eviction", "compaction"], removed_tokens: int) -> None:
         """Record a history change for the next model request, folding it into one not yet recorded."""
-        if kind == "eviction":
-            self.tool_results_evicted = True
         pending = self.history_rewrite
         if pending is not None:
             kind = "compaction" if "compaction" in (kind, pending.kind) else "eviction"
@@ -361,12 +356,6 @@ class ExecutionContext:
         rewrite = self.history_rewrite
         self.history_rewrite = None
         return rewrite
-
-    def take_tool_results_evicted(self) -> bool:
-        """Return whether an eviction batch ran since the last model request, and clear it."""
-        evicted = self.tool_results_evicted
-        self.tool_results_evicted = False
-        return evicted
 
     def next_seq(self) -> int:
         """Get the next sequence number and increment the counter.
@@ -1601,27 +1590,6 @@ class Executable(ABC):
             except (ValueError, TypeError, RuntimeError):
                 pass
 
-            # Failed/cancelled root agent runs: clear stale response chain and persist terminal metrics.
-            if (
-                not success
-                and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
-                and parent_call_id is None
-                and context.conversation_id
-            ):
-                context.custom_metrics.pop("last_response_id", None)
-                context.custom_metrics.pop("last_response_provider", None)
-                context.custom_metrics.pop("last_response_model", None)
-                try:
-                    from framework.services.conversation_service import ConversationService
-
-                    await ConversationService.clear_last_response_id(context.conversation_id)
-                except (ValueError, TypeError, RuntimeError) as e:
-                    from framework.logging.enhanced_logger import get_logger as _get_logger
-
-                    _get_logger().warning(
-                        "Failed to clear last_response_id after failed root execution",
-                        data={"conversation_id": context.conversation_id, "error": str(e)},
-                    )
             # One metrics row per call. The execution body published a finalizer
             # holding everything only it knows (per-turn latency stages, token
             # aggregates, run duration); the terminal outcome is only known here.

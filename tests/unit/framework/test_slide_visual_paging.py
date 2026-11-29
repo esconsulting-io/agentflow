@@ -84,14 +84,6 @@ async def _view(history, source, numbers, observations):
     return result
 
 
-class _ResponseChain:
-    def prepare_metadata(self):
-        return {}
-
-    async def record(self, _metadata):
-        return None
-
-
 async def _provider_request(history):
     requests = []
 
@@ -112,7 +104,7 @@ async def _provider_request(history):
         name="VisualPagingReview", llm_service=Provider(), llm_config={"model": "anthropic/claude-sonnet-4-6"}
     )
     context = ExecutionContext(call_id=str(uuid4()), conversation_history=history)
-    async for _ in agent.chat(messages=history, context=context, tools=[], response_chain=_ResponseChain()):
+    async for _ in agent.chat(messages=history, context=context, tools=[]):
         pass
     assert len(requests) == 1
     return requests[0]

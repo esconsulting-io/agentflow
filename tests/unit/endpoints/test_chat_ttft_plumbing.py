@@ -33,7 +33,6 @@ def test_chat_variant_run_forwards_the_request_receipt_stamp():
         agent_input="hello",
         conversation_history=[],
         user_turn_started_at=None,
-        preloaded_last_response=None,
     )
 
     _build_chat_variant_run(

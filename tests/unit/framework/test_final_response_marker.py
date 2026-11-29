@@ -51,7 +51,6 @@ def _run_state(
 ) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(memory_enabled=True, origin_type=origin_type),
-        response_chain=MagicMock(),
         executor=MagicMock(),
         params=LLMCallOverrides(
             model="openai/gpt-5.4",

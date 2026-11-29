@@ -170,7 +170,7 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
             (activity["conversation"]["id"], "100", "I will remember the teal otter."),
             (activity["conversation"]["id"], "100", "You asked me to remember the teal otter."),
         ]
-        assert state.provider_calls[1]["previous_response_id"] == state.provider_response_ids[0]
+        assert "previous_response_id" not in state.provider_calls[1]
         principal = authenticated_principal_fixture(user_id=sender_principal, tenant_name=state.tenant)
         listed = await list_all_conversations(
             **endpoint_kwargs(list_all_conversations, current_user=principal, origin_type="teams_thread")

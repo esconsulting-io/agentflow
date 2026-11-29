@@ -33,7 +33,6 @@ def _sub_agent_context() -> ExecutionContext:
 def _run_state(*, max_turns: int = 3, response_format: dict | None = None) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(memory_enabled=True),
-        response_chain=SimpleNamespace(),
         executor=SimpleNamespace(),
         params=LLMCallOverrides(response_format=response_format),
         system_messages=[],

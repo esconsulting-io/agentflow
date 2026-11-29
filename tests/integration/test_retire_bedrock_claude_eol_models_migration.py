@@ -21,7 +21,6 @@ from app.endpoints.conversations import get_conversation_timeline
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import rebuild
-from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
@@ -395,7 +394,6 @@ async def test_conversation_stored_on_a_retired_bedrock_model_loads_and_continue
             context.conversation_history.append({"role": MessageRole.USER, "content": kwargs["input"]})
             return _RunState(
                 request_context=RuntimeContext(memory_enabled=False, agent_invocation_mode=AgentInvocationMode.DIRECT),
-                response_chain=ResponseChainManager(context, provider=_resolve_provider(SONNET_55), model=SONNET_55),
                 executor=ToolExecutor(
                     tool_manager=agent.tool_manager,
                     memory_manager=agent.memory_manager,

@@ -64,7 +64,6 @@ def _sub_agent_context() -> ExecutionContext:
 def _run_state(*, max_turns: int = 3, root_user_message_seq: int | None = 5) -> _RunState:
     run_state = _RunState(
         request_context=RuntimeContext(memory_enabled=True),
-        response_chain=SimpleNamespace(),
         executor=SimpleNamespace(),
         params=LLMCallOverrides(),
         system_messages=[],

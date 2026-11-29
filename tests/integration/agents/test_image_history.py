@@ -957,16 +957,12 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
     async def _keep(history, **_kwargs):
         return history
 
-    async def _load(_self, **_kwargs):
-        return None
-
     monkeypatch.setattr(agent, "_resolve_selected_tool_definitions", lambda *_a, **_k: [])
     monkeypatch.setattr(agent, "_prepare_request_context", _request_context)
     monkeypatch.setattr(agent, "_resolve_and_enforce_prompt_guardrails", _guardrails)
     monkeypatch.setattr(agent, "_build_system_messages", lambda **_kwargs: [])
     monkeypatch.setattr(agent, "_resolve_runtime_context_invariants", lambda _rc: RuntimeContextInvariants())
     monkeypatch.setattr(agent.memory_manager, "compact_history", _keep)
-    monkeypatch.setattr("framework.agents.agent.ResponseChainManager.load", _load)
     monkeypatch.setattr("framework.agents.agent.start_llmobs_span", lambda *_a, **_k: None)
 
     context = ExecutionContext(call_id="headless_call", root_call_id="headless_call")
@@ -989,8 +985,6 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
         selected_tools=None,
         request_context=RuntimeContext(memory_enabled=True),
         history_preloaded=True,
-        preloaded_last_response=None,
-        last_response_prechecked=True,
     )
 
     expected = await resolve_vision_model(os.environ["TENANT"], _TEXT_ONLY_CHAT_MODEL)

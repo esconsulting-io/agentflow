@@ -1128,7 +1128,6 @@ class ChatRunPreparation(NamedTuple):
     capability_query: str
     request_context: RuntimeContext
     conversation_history: Any
-    preloaded_last_response: tuple[str, str, str] | None
     should_auto_title: bool
     schedule_memory: bool
     initial_seq: int
@@ -1356,7 +1355,7 @@ async def _rebuild_chat_history_for_request(
     is_new_conversation: bool,
     current_user: AuthenticatedPrincipal,
     admitted_input: AdmittedChatInput | None = None,
-) -> tuple[Any, tuple[str, str, str] | None, str, bool, ConversationPartData | None]:
+) -> tuple[Any, str, bool, ConversationPartData | None]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
     Each returned message carries its source part seq under ``_seq``.
@@ -1436,20 +1435,7 @@ async def _rebuild_chat_history_for_request(
             await ConversationService.invalidate_memory_checkpoint(conversation_id)
             checkpoint_invalidated = True
 
-    preloaded_last_response: tuple[str, str, str] | None = None
     conversation_origin_type = conversation.origin_type
-    # On the regenerate path, ``invalidate_memory_checkpoint`` may have just
-    # rewritten metadata, and the cached response id may point at a replaced turn.
-    if not regenerate_after_user_part_id:
-        raw_state = conversation_metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
-        preloaded_last_response = ConversationService._deserialize_last_response_state(raw_state)
-        if raw_state is not None and preloaded_last_response is None:
-            logger.warning(
-                "Clearing unreadable persisted response-chain state; restarting chain from canonical history",
-                event="chat.response_chain_malformed_state_cleared",
-                data={"conversation_id": conversation_id},
-            )
-            await ConversationService.clear_last_response_id(conversation_id)
 
     if not is_new_conversation:
         from framework.agents.agent import Agent
@@ -1479,7 +1465,6 @@ async def _rebuild_chat_history_for_request(
                 )
             return (
                 history,
-                preloaded_last_response,
                 conversation_origin_type,
                 checkpoint_min_seq is not None,
                 regenerated_root_agent_event,
@@ -1489,7 +1474,7 @@ async def _rebuild_chat_history_for_request(
                 f"Skipping canonical history for conversation {conversation_id!r} due to integrity validation: {e}"
             )
 
-    return [], preloaded_last_response, conversation_origin_type, False, regenerated_root_agent_event
+    return [], conversation_origin_type, False, regenerated_root_agent_event
 
 
 async def _build_conversation_recall_body(
@@ -1993,7 +1978,6 @@ async def _prepare_agent_chat_run(
 
     (
         conversation_history,
-        preloaded_last_response,
         conversation_origin_type,
         history_windowed,
         regenerated_root_agent_event,
@@ -2266,7 +2250,6 @@ async def _prepare_agent_chat_run(
         capability_query=model_message,
         request_context=request_context,
         conversation_history=conversation_history,
-        preloaded_last_response=preloaded_last_response,
         should_auto_title=should_auto_title,
         schedule_memory=schedule_memory,
         initial_seq=initial_seq,

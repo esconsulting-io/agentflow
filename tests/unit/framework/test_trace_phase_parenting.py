@@ -102,7 +102,6 @@ async def _drive_chat_turn(agent: Agent, context: ExecutionContext) -> tuple[lis
     result = None
     async for event, maybe_result in agent._process_chat_turn(
         context,
-        response_chain=_NoopResponseChain(),
         tools=[],
     ):
         if event is not None:
@@ -117,8 +116,7 @@ async def test_streamed_text_and_reasoning_nest_under_the_phase_that_streamed_th
     """The real turn loop over a real ``Agent.chat`` stream.
 
     ``reasoning_output`` / ``text_output`` are constructed after ``chat()`` has
-    exhausted — by then ``stream_model_response`` has ended and
-    ``record_response_chain`` has opened *and* closed. Both must still name the
+    exhausted — by then ``stream_model_response`` has ended. Both must still name the
     stream phase, because that is the phase that was open while the deltas whose
     timestamps they carry actually arrived.
     """

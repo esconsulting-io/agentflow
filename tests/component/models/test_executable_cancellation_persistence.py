@@ -141,10 +141,6 @@ async def test_cancellation_forwards_nested_terminal_events_then_closes_do():
             new=AsyncMock(),
         ),
         patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
-        patch(
-            "framework.services.conversation_service.ConversationService.clear_last_response_id",
-            new=AsyncMock(),
-        ),
     ):
         events = []
         async for event in exe.run(
@@ -194,10 +190,6 @@ async def test_root_agent_cancellation_persists_cancelled_segment():
         ) as record_agent_text_segment,
         patch(
             "framework.services.execution_service.ExecutionService.log_execution_metrics",
-            new=AsyncMock(),
-        ),
-        patch(
-            "framework.services.conversation_service.ConversationService.clear_last_response_id",
             new=AsyncMock(),
         ),
     ):
@@ -258,10 +250,6 @@ async def test_guardrail_block_cancel_emits_blocked_root_end_not_user_stopped():
             new=AsyncMock(),
         ),
         patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
-        patch(
-            "framework.services.conversation_service.ConversationService.clear_last_response_id",
-            new=AsyncMock(),
-        ),
     ):
 
         async def _collect():

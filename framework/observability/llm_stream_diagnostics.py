@@ -15,7 +15,6 @@ def summarize_llm_stream_diagnostics(diagnostics: Any) -> list[dict[str, Any]]:
         "prepare_model_stream": {
             "effective_model",
             "reasoning_effort",
-            "uses_previous_response_id",
             "max_output_tokens",
             "usage_event_key",
         },

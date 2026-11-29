@@ -118,27 +118,6 @@ async def test_scoped_sub_agent_capture_records_explicit_history_scope(_recordin
 
 
 @pytest.mark.asyncio
-async def test_responses_continuation_does_not_claim_root_history_fidelity(_recording_enqueue, monkeypatch):
-    async def _unexpected_rebuild(**_kwargs):
-        raise AssertionError("provider-managed continuation must not compare a delta to rebuilt history")
-
-    monkeypatch.setattr(snapshot_service, "_rebuild_capture_reason", _unexpected_rebuild)
-
-    assert await _record(
-        context=SimpleNamespace(call_id="call_responses_continuation", conversation_id="conv_1"),
-        params={
-            "api": "responses",
-            "uses_previous_response_id": True,
-            "provider_request": {"previous_response_id": "resp_1", "input": [{"role": "user"}]},
-        },
-    )
-
-    payload = _recording_enqueue[0][1]
-    assert payload["capture_reason"] == "continuation"
-    assert payload["params"]["provider_request"]["previous_response_id"] == "resp_1"
-
-
-@pytest.mark.asyncio
 async def test_turn_local_system_message_does_not_claim_root_history_fidelity(_recording_enqueue, monkeypatch):
     async def _unexpected_rebuild(**_kwargs):
         raise AssertionError("turn-local system messages are not present in rebuilt history")

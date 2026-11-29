@@ -54,7 +54,6 @@ from framework.execution.runtime_partition import current_runtime_creation_scope
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.identity.principal import parse_canonical_principal_id
-from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
@@ -248,26 +247,11 @@ def is_duplicate_conversation_part_error(exc: Exception) -> bool:
     return False
 
 
-def validate_last_response_model(model: Any) -> str:
-    """Validate the model name stored alongside a persisted ``response_id``.
-
-    Module level because ``ResponseChainManager`` validates the same value on
-    the way in; a private classmethod reached from another module is a
-    contradiction, not an encapsulation.
-    """
-    if not isinstance(model, str) or not model:
-        raise ValueError("model must be a non-empty string")
-    if model != model.strip():
-        raise ValueError("model cannot include leading or trailing whitespace")
-    return model
-
-
 class ConversationService:
     """Service for managing conversations and messages."""
 
     DEFAULT_SEQ_BLOCK_SIZE = 65536
     MEMORY_CHECKPOINT_METADATA_KEY = "llm_memory_checkpoint"
-    LAST_RESPONSE_ID_METADATA_KEY = "llm_last_response_id"
     SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY = "llm_scoped_memory_checkpoints"
     TOOL_RESULT_EVICTION_METADATA_KEY = "llm_tool_result_evicted_through_seq"
     SCOPED_TOOL_RESULT_EVICTIONS_METADATA_KEY = "llm_scoped_tool_result_evicted_through_seq"
@@ -281,37 +265,6 @@ class ConversationService:
     def _validate_scope_key(scope_key: str) -> None:
         if not isinstance(scope_key, str) or not scope_key or scope_key != scope_key.strip():
             raise ValueError("scope_key must be a non-empty canonical string")
-
-    @staticmethod
-    def _validate_last_response_provider(provider: Any) -> str:
-        valid = f"provider must be one of: {', '.join(sorted(RESPONSE_CHAINING_PROVIDERS))}"
-        if not isinstance(provider, str) or not provider:
-            raise ValueError(valid)
-        if provider != provider.strip():
-            raise ValueError("provider cannot include leading or trailing whitespace")
-        if provider not in RESPONSE_CHAINING_PROVIDERS:
-            raise ValueError(valid)
-        return provider
-
-    @staticmethod
-    def _validate_last_response_id(response_id: Any) -> str:
-        if not isinstance(response_id, str) or not response_id:
-            raise ValueError("response_id must be a non-empty string")
-        if response_id != response_id.strip():
-            raise ValueError("response_id cannot include leading or trailing whitespace")
-        return response_id
-
-    @staticmethod
-    def _deserialize_last_response_state(value: Any) -> tuple[str, str, str] | None:
-        if not isinstance(value, dict):
-            return None
-        try:
-            provider = ConversationService._validate_last_response_provider(value.get("provider"))
-            response_id = ConversationService._validate_last_response_id(value.get("response_id"))
-            model = validate_last_response_model(value.get("model"))
-        except ValueError:
-            return None
-        return provider, response_id, model
 
     @staticmethod
     def _get_scoped_metadata_value(metadata: Mapping[str, Any], collection_key: str, scope_key: str) -> Any:
@@ -2266,10 +2219,8 @@ class ConversationService:
         Used by the chat regenerate flow to supersede a user message and
         every part that followed it in the same turn (and any subsequent
         turns), except ``preserve_part_id`` (an already admitted new user
-        message). Also strips the
-        cached LLM ``last_response_id`` from the conversation row in the
-        same transaction so a failed regenerate never leaves a stale
-        response_id pointing at a now-replaced response.
+        message). Also strips the scoped memory checkpoints from the
+        conversation row in the same transaction.
 
         Artifacts the replaced turn's agent calls produced are driven to a
         terminal status (mirroring the rejected-draft cleanup) so a
@@ -2282,10 +2233,7 @@ class ConversationService:
             conversation_id,
             from_seq,
             preserve_part_id=preserve_part_id,
-            clear_metadata_keys=(
-                ConversationService.LAST_RESPONSE_ID_METADATA_KEY,
-                ConversationService.SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY,
-            ),
+            clear_metadata_keys=(ConversationService.SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY,),
         )
         if replaced_parts:
             replaced_part_ids = {part_id for part_id, _call_id in replaced_parts}
@@ -2496,57 +2444,3 @@ class ConversationService:
         """Seconds since this conversation last dispatched to ``model_name``; ``None`` if it never has."""
         db = await get_database()
         return await db.seconds_since_last_model_dispatch(conversation_id, model_name)
-
-    @staticmethod
-    async def get_last_response_id(
-        conversation_id: str,
-        provider: str,
-        model: str,
-    ) -> str | None:
-        """Get a response_id only when the persisted provider and model match exactly."""
-        requested_provider = ConversationService._validate_last_response_provider(provider)
-        requested_model = validate_last_response_model(model)
-        conversation = await ConversationService.get_conversation(conversation_id)
-        if not conversation:
-            return None
-        state = ConversationService._deserialize_last_response_state(
-            conversation.metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
-        )
-        if state is None:
-            return None
-        stored_provider, response_id, stored_model = state
-        if stored_provider != requested_provider or stored_model != requested_model:
-            return None
-        return response_id
-
-    @staticmethod
-    async def set_last_response_id(
-        conversation_id: str,
-        response_id: str,
-        provider: str,
-        model: str,
-    ) -> None:
-        """Persist the latest Responses API response_id for a conversation."""
-        response_id = ConversationService._validate_last_response_id(response_id)
-        provider = ConversationService._validate_last_response_provider(provider)
-        model = validate_last_response_model(model)
-        await ConversationService.update_conversation(
-            conversation_id,
-            metadata={
-                ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
-                    "provider": provider,
-                    "response_id": response_id,
-                    "model": model,
-                }
-            },
-            return_updated=False,
-        )
-
-    @staticmethod
-    async def clear_last_response_id(conversation_id: str) -> None:
-        """Clear the persisted Responses API response_id for a conversation."""
-        await ConversationService.update_conversation(
-            conversation_id,
-            metadata={ConversationService.LAST_RESPONSE_ID_METADATA_KEY: None},
-            return_updated=False,
-        )

@@ -1924,10 +1924,10 @@ class _ConversationPartsMixin:
 
         Bumps the parent conversation's ``replay_version`` so streaming
         subscribers see a probe change even when no new parts have been
-        written yet. Optionally strips JSONB metadata keys (e.g. the
-        cached LLM ``last_response_id``) atomically with the cascade so a
-        regenerate that fails before its assistant turn lands does not
-        leave a stale response_id seeded for the next request.
+        written yet. Optionally strips JSONB metadata keys (e.g. scoped
+        memory checkpoints) atomically with the cascade so a regenerate that
+        fails before its assistant turn lands leaves no state pointing at the
+        replaced turn.
         """
         now = utc_now_naive()
         try:

@@ -150,8 +150,7 @@ async def test_active_root_reads_completed_peer_evidence_and_a_completion_seam_r
     assert len(state.provider_calls) == 3
     final_input = str(state.provider_calls[2]["input"])
     assert re.search(r'"finding"\s*:\s*947\b', final_input)
-    assert state.provider_calls[1]["previous_response_id"] == state.provider_response_ids[0]
-    assert state.provider_calls[2]["previous_response_id"] == state.provider_response_ids[1]
+    assert all("previous_response_id" not in call for call in state.provider_calls)
     assert "_child_notice_result" not in str(state.provider_calls)
     assert await unconsumed(state) == frozenset()
     for source_job, provider_call in zip(source_jobs, state.provider_calls[1:], strict=True):

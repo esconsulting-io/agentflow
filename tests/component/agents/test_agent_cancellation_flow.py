@@ -54,7 +54,6 @@ async def test_turn_loop_does_not_force_final_response_after_tool_cancellation(m
     )
     run_state = _RunState(
         request_context=RuntimeContext(memory_enabled=True),
-        response_chain=None,  # type: ignore[arg-type]
         executor=None,  # type: ignore[arg-type]
         params=LLMCallOverrides(),
         system_messages=[],
@@ -345,7 +344,6 @@ async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
     )
     run_state = _RunState(
         request_context=RuntimeContext(memory_enabled=True),
-        response_chain=None,  # type: ignore[arg-type]
         executor=_RaisingExecutor(),  # type: ignore[arg-type]
         params=LLMCallOverrides(),
         system_messages=[],
@@ -435,7 +433,6 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
     )
     run_state = _RunState(
         request_context=RuntimeContext(memory_enabled=True),
-        response_chain=None,  # type: ignore[arg-type]
         executor=_CancelledSubAgentTerminalExecutor(),  # type: ignore[arg-type]
         params=LLMCallOverrides(),
         system_messages=[],

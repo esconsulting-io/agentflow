@@ -113,7 +113,6 @@ def _run_state(*, max_turns: int, response_format: dict | None = None) -> _RunSt
         request_context=RuntimeContext(
             memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()
         ),
-        response_chain=_NoopResponseChain(),  # type: ignore[arg-type]
         executor=SimpleNamespace(),
         params=LLMCallOverrides(response_format=response_format),
         system_messages=[],
@@ -789,7 +788,6 @@ async def test_empty_model_response_returns_prepare_stream_diagnostics():
             durable_stream=True,
             params=run_state.params,
             request_context=run_state.request_context,
-            response_chain=run_state.response_chain,
             system_messages=run_state.system_messages,
             tools=run_state.tools,
             injection_invariants=run_state.injection_invariants,
@@ -823,7 +821,6 @@ async def test_provider_stream_failure_ends_stream_trace_phase():
             durable_stream=True,
             params=run_state.params,
             request_context=run_state.request_context,
-            response_chain=run_state.response_chain,
             system_messages=run_state.system_messages,
             tools=run_state.tools,
             injection_invariants=run_state.injection_invariants,
@@ -855,9 +852,6 @@ async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_pa
         checkpoints.append(kwargs)
         return SimpleNamespace()
 
-    async def _clear_last_response_id(_conversation_id: str) -> None:
-        return None
-
     async def _log_execution_metrics(**_kwargs) -> None:
         return None
 
@@ -865,10 +859,6 @@ async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_pa
     monkeypatch.setattr(
         "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
         _checkpoint_assistant_message_state,
-    )
-    monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.clear_last_response_id",
-        _clear_last_response_id,
     )
     monkeypatch.setattr(
         "framework.services.execution_service.ExecutionService.log_execution_metrics",

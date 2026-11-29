@@ -172,11 +172,6 @@ async def test_marker_only_path_persists_separate_text_segments_for_timeline_reh
             new_callable=AsyncMock,
             return_value=[],
         ),
-        patch(
-            "framework.agents.agent.ConversationService.get_last_response_id",
-            new_callable=AsyncMock,
-            return_value=None,
-        ),
     ):
         async for _ in agent.run(
             input="open the guide",

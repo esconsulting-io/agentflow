@@ -576,10 +576,6 @@ async def test_provider_payment_error_reaches_stream_and_reopened_timeline(
         "framework.services.execution_service.ExecutionService.log_execution_metrics",
         AsyncMock(),
     )
-    monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.clear_last_response_id",
-        AsyncMock(),
-    )
 
     events = [
         event

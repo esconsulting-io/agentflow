@@ -74,7 +74,6 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
         capability_query="hello",
         request_context=RuntimeContext(memory_enabled=True, budget_context=context),
         conversation_history=[],
-        preloaded_last_response=None,
         should_auto_title=True,
         schedule_memory=False,
         initial_seq=0,

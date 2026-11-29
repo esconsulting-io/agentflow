@@ -11,7 +11,6 @@ from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.reasoning import ReasoningConfig
 
 if TYPE_CHECKING:
-    from framework.agents.response_chain import ResponseChainManager
     from framework.agents.tool_executor import ToolExecutor
     from framework.agents.trace_phases import TracePhase
     from framework.citations.egress import CitationInvocation
@@ -351,7 +350,6 @@ class _RunState:
     """
 
     request_context: "RuntimeContext"
-    response_chain: "ResponseChainManager"
     executor: "ToolExecutor"
     params: LLMCallOverrides
     system_messages: list[dict[str, Any]]

@@ -2,14 +2,10 @@
 
 These functions are pure and live outside the main ``Agent.chat`` / ``_do``
 loop — they're testable without standing up a real agent instance. They
-encode real invariants (multimodal input flattening, interrupted-turn
-detection) that regressions in would cause silent user-visible failures:
+encode real invariants (multimodal input flattening) that regressions in would cause silent user-visible failures:
 
 - ``extract_text_from_content`` normalizes vision-turn content-part arrays
   so the planning tool keeps receiving plain strings.
-- ``history_contains_interrupted_tool_turn`` gates response_id chain
-  clearing — missing it would cause the Responses API to reject the
-  next request with a "No tool output found" error.
 
 Sub-agent scoped-history rebuild lives in its own dedicated test file
 (``test_sub_agent_scoped_history_rebuild.py``) since it now produces
@@ -21,7 +17,6 @@ from types import SimpleNamespace
 import pytest
 
 from framework.agents.agent import Agent, _active_turn_system_message
-from framework.agents.history_rebuilder import history_contains_interrupted_tool_turn
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.llm._prompt_cache import _validate_anthropic_ordered_system_messages
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, MessageRole
@@ -283,87 +278,3 @@ def test_list_of_bare_strings_joins_them():
     # A content list may carry bare-string parts; they are kept and joined,
     # matching the content-part flattening used elsewhere.
     assert extract_text_from_content(["a", "b"]) == "a\n\nb"
-
-
-# ---------------------------------------------------------------------------
-# history_contains_interrupted_tool_turn
-# ---------------------------------------------------------------------------
-
-
-def test_history_interrupted_empty_list_is_false():
-    assert history_contains_interrupted_tool_turn([]) is False
-
-
-def test_history_interrupted_detects_orphaned_tool_calls_at_end():
-    # Assistant emitted tool_calls but no tool messages followed before
-    # the conversation ended. The next user turn must clear any chained
-    # response_id so the provider doesn't reject the request.
-    history = [
-        {"role": "user", "content": "do it"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
-    ]
-    assert history_contains_interrupted_tool_turn(history) is True
-
-
-def test_history_interrupted_detects_user_turn_before_tool_response():
-    # User somehow got another turn in before tool results arrived.
-    history = [
-        {"role": "user", "content": "do it"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
-        {"role": "user", "content": "actually cancel"},
-    ]
-    assert history_contains_interrupted_tool_turn(history) is True
-
-
-def test_history_interrupted_false_when_tool_results_follow():
-    history = [
-        {"role": "user", "content": "do it"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
-        {"role": "tool", "tool_call_id": "c1", "content": "done"},
-        {"role": "assistant", "content": "all set"},
-    ]
-    assert history_contains_interrupted_tool_turn(history) is False
-
-
-def test_history_interrupted_false_when_assistant_responds_without_tool_calls():
-    # An assistant text-only turn after tool_calls resolves the pending state.
-    history = [
-        {"role": "user", "content": "do it"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
-        {"role": "tool", "tool_call_id": "c1", "content": "done"},
-        {"role": "assistant", "content": "finished"},
-        {"role": "user", "content": "thanks"},
-    ]
-    assert history_contains_interrupted_tool_turn(history) is False
-
-
-def test_history_interrupted_handles_enum_roles():
-    # MessageRole is ``str, Enum`` so string comparisons work, but the
-    # helper uses ``getattr(r, "value", ...)`` to cover both.
-    history = [
-        {"role": MessageRole.USER, "content": "do it"},
-        {"role": MessageRole.ASSISTANT, "content": "", "tool_calls": [{"id": "c1"}]},
-    ]
-    assert history_contains_interrupted_tool_turn(history) is True
-
-
-def test_history_interrupted_assistant_without_tool_calls_never_triggers():
-    history = [
-        {"role": "user", "content": "hi"},
-        {"role": "assistant", "content": "hello"},
-        {"role": "user", "content": "more"},
-    ]
-    assert history_contains_interrupted_tool_turn(history) is False
-
-
-def test_history_interrupted_ignores_intermediate_tool_messages():
-    # Tool messages don't reset the awaiting_follow_up flag — they ARE the
-    # expected follow-up. Only a subsequent assistant (without tool_calls)
-    # or no further activity resolves it.
-    history = [
-        {"role": "user", "content": "do it"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
-        {"role": "tool", "tool_call_id": "c1", "content": "partial"},
-        # Still awaiting an assistant response after the tool — interrupted.
-    ]
-    assert history_contains_interrupted_tool_turn(history) is True

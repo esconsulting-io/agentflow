@@ -304,8 +304,10 @@ async def manager_waiting(tree: ManagerTree) -> bool:
 
 
 def notice_count(tree: ManagerTree, finding: str) -> int:
-    """How many times the manager's model input carried one leaf's notice, across every request."""
-    return sum(provider_user_text(call).count(finding) for call in tree.manager_inputs)
+    """How many manager requests delivered one leaf's notice as new input; later requests carry it as history."""
+    texts = [provider_user_text(call) for call in tree.manager_inputs]
+    assert all(text.count(finding) <= 1 for text in texts)
+    return sum(finding in text and finding not in previous for previous, text in zip(["", *texts], texts, strict=False))
 
 
 async def test_waiting_manager_frees_its_slot_and_reads_each_child_notice_once(manager_tree):
@@ -433,12 +435,12 @@ async def test_waiting_manager_survives_a_lost_worker_and_resumes_without_redisp
     children = await child_jobs(tree)
     assert sorted(children.values()) == ["completed", "completed"]
     assert sorted(tree.leaf_tasks) == sorted(FINDINGS)
-    # One resumed model call per notice, each notice in exactly one request.
-    resumed = tree.manager_inputs[2:]
-    assert [[finding for finding in FINDINGS.values() if finding in provider_user_text(call)] for call in resumed] == [
-        ["finding A=11"],
-        ["finding B=22"],
-    ]
+    # One resumed model call per notice; each request carries the full history, so it adds exactly one new notice.
+    texts = [provider_user_text(call) for call in tree.manager_inputs[1:]]
+    assert [
+        [finding for finding in FINDINGS.values() if finding in text and finding not in previous]
+        for previous, text in zip(texts, texts[1:], strict=False)
+    ] == [["finding A=11"], ["finding B=22"]]
     for finding in FINDINGS.values():
         assert notice_count(tree, finding) == 1
     assert "MANAGER_FINAL total=33" in await manager_output(tree)

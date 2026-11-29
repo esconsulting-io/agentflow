@@ -3753,14 +3753,6 @@ async def _finalize_background_job(
             data={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
         )
 
-    try:
-        await ConversationService.clear_last_response_id(conversation_id)
-    except (ValueError, TypeError, RuntimeError) as exc:
-        logger.warning(
-            f"Failed to clear stale last_response_id after background {role} completion",
-            data={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
-        )
-
     if subtree_stop is not None:
         subtree_job_id, subtree_payload, tenant_id, user_id = subtree_stop
         schedule_subtree_cancellation(subtree_job_id, subtree_payload, tenant_id=tenant_id, user_id=user_id)

@@ -123,7 +123,6 @@ def _run_state_for_finish_reason() -> _RunState:
         request_context=RuntimeContext(
             memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT, memory_policy=MemoryPolicy()
         ),
-        response_chain=_NoopResponseChain(),
         executor=SimpleNamespace(),
         params=LLMCallOverrides(model="openai/gpt-5.4"),
         system_messages=[],
@@ -361,7 +360,6 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
     async for event, payload in agent.chat(
         messages=context.conversation_history,
         context=context,
-        response_chain=_NoopResponseChain(),
         tools=[],
     ):
         if event is not None:
@@ -427,7 +425,6 @@ async def test_agent_lab_emits_model_request_assembly_before_provider_phase():
         event
         async for event, _payload in agent._process_chat_turn(
             context,
-            response_chain=_NoopResponseChain(),
             tools=[],
             durable_stream=False,
         )
@@ -443,7 +440,6 @@ async def test_agent_lab_emits_model_request_assembly_before_provider_phase():
         "prepare_model_stream",
         "stream_model_response",
         "finalize_model_response",
-        "record_response_chain",
     ]
     for phase_name in phase_names:
         assert (
@@ -506,7 +502,6 @@ async def test_sse_tool_call_preparing_progress_dedupes_interleaved_delta_orders
     async for event, payload in agent.chat(
         messages=context.conversation_history,
         context=context,
-        response_chain=_NoopResponseChain(),
         tools=[],
     ):
         if event is not None:

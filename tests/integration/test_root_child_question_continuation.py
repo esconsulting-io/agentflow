@@ -252,7 +252,7 @@ async def test_active_root_prioritizes_a_child_question_over_a_peer_completion(c
     assert wire.count(QUESTION) == 1
     assert wire.index(QUESTION) < finding.start()
     assert "The sub-agent requested a reply." in wire
-    assert state.provider_calls[1]["previous_response_id"] == state.provider_response_ids[0]
+    assert "previous_response_id" not in state.provider_calls[1]
     assert await unconsumed(state) == frozenset()
     for job_id in deliveries:
         await make_runnable(job_id)

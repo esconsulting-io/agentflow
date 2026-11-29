@@ -45,7 +45,6 @@ from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
     REASONING_PROVENANCE_KEY,
     build_sub_agent_scoped_history,
-    history_contains_interrupted_tool_turn,
     reasoning_artifact_for_message,
     rebuild as _rebuild_conversation_history,
     resolve_user_turn_started_at,
@@ -57,7 +56,6 @@ from framework.agents.hydration_retention import (
     evict_tool_results_for_compaction,
 )
 from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
-from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
 from framework.agents.trace_phases import (
     EnclosingTracePhase,
@@ -132,7 +130,6 @@ from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
     DiagnosticPhaseChannel,
-    InvalidPreviousResponseIdError,
     LiteLLMService,
     LLMProtocolError,
     ResponsesPreOutputEOFError,
@@ -1842,7 +1839,6 @@ class Agent(PromptMixin, Executable):
         params: LLMCallOverrides | None = None,
         selected_tools: list[str] | None = None,
         request_context: RuntimeContext | None = None,
-        response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
@@ -2050,19 +2046,7 @@ class Agent(PromptMixin, Executable):
 
         working_messages = await _prepare_llm_messages(working_messages)
 
-        chain = response_chain or ResponseChainManager(
-            context=context,
-            provider=_resolve_provider(effective_model),
-            model=effective_model,
-            scope_key=self._scoped_agent_state_key(context),
-        )
-        # An eviction batch rewrote local history, but a provider that chains turns
-        # server-side still holds the payload and bills it on every request. Give the
-        # chain up once so this request sends the slimmed history in full and the
-        # provider stores that instead.
-        if context.take_tool_results_evicted():
-            await chain.invalidate("history_evicted")
-        response_metadata: dict[str, Any] = chain.prepare_metadata()
+        response_metadata: dict[str, Any] = {}
 
         # Interactive chat uses the configured chat service tier;
         # background/capability calls use get_background_service_tier() instead.
@@ -2213,8 +2197,6 @@ class Agent(PromptMixin, Executable):
                 await self.memory_manager.count_sent_history_tokens(history_before_compaction, model=effective_model)
                 - await self.memory_manager.count_sent_history_tokens(compacted_history, model=effective_model),
             )
-            if response_metadata.get("previous_response_id"):
-                await chain.invalidate("history_compacted")
             context.conversation_history = compacted_history
             working_messages = await _prepare_llm_messages(compacted_history)
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
@@ -2228,8 +2210,6 @@ class Agent(PromptMixin, Executable):
             against the compaction limit. Over it, attachment bodies are
             deferred first, then history before the current turn is compacted
             once; a request that still does not fit is refused before dispatch.
-            A chained request is measured by the full local history, which is
-            what the provider bills.
             """
             nonlocal working_messages, history_compacted
 
@@ -2304,7 +2284,6 @@ class Agent(PromptMixin, Executable):
         async def _open_stream() -> Any:
             nonlocal working_messages
 
-            stale_id_recovered = False
             while True:
                 # Diagnostic count of provider stream-open attempts, including terminal failed reopens.
                 open_stream_result["attempts"] += 1
@@ -2321,14 +2300,6 @@ class Agent(PromptMixin, Executable):
                     )
                     _schedule_context_usage_snapshot()
                     return stream
-                except InvalidPreviousResponseIdError as e:
-                    _schedule_context_usage_snapshot()
-                    if stale_id_recovered:
-                        raise
-                    stale_id_recovered = True
-                    open_stream_result["recovered_stale_response_id"] = True
-                    await chain.handle_stale_id_error(e)
-                    _clear_response_metadata_for_reopen()
                 except Exception:
                     _schedule_context_usage_snapshot()
                     raise
@@ -2872,7 +2843,7 @@ class Agent(PromptMixin, Executable):
                 )
 
             reasoning_summary = completed_summary or reasoning_content_buffer or None
-            chainable_response = bool(
+            produced_output = bool(
                 processed_buffer
                 or tool_calls_list
                 or (artifact_middleware_ref is not None and artifact_middleware_ref.generation_feedback)
@@ -2880,7 +2851,7 @@ class Agent(PromptMixin, Executable):
 
             stream_diagnostic_fields = _trace_diagnostic_fields(response_metadata, _STREAM_MODEL_RESPONSE_DIAGNOSTIC)
             stream_diagnostics = None
-            if not chainable_response:
+            if not produced_output:
                 stream_diagnostics = {
                     "prepare_model_stream": _trace_diagnostic_fields(
                         response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC
@@ -2922,35 +2893,6 @@ class Agent(PromptMixin, Executable):
                 None,
             )
 
-            record_phase = TracePhase.start(context, "record_response_chain", "Record response chain")
-            yield record_phase.start_event(), None
-            # Rejected generations can include tool calls that will never be
-            # dispatched. Continuing that provider response would leave those
-            # calls without outputs. Replay local history and the validation
-            # result instead.
-            generation_rejected = bool(artifact_middleware_ref and artifact_middleware_ref.generation_feedback)
-            # A request that quoted a rejected artifact must not become the provider-side
-            # chain head either: the provider would keep the quote and the rewrite request
-            # for later turns, which local history does not replay.
-            quoted_rejected_artifact = any(PENDING_ARTIFACT_CORRECTION_KEY in message for message in messages)
-            response_metadata_to_record = (
-                response_metadata
-                if chainable_response and not generation_rejected and not quoted_rejected_artifact
-                else {}
-            )
-            try:
-                await chain.record(response_metadata_to_record)
-            except Exception as exc:
-                yield (
-                    record_phase.end_event(
-                        context,
-                        success=False,
-                        error_type=type(exc).__name__,
-                        error_message=str(exc),
-                    ),
-                    None,
-                )
-                raise
             turn_completion_phase = (
                 TracePhase.start(
                     context,
@@ -2965,17 +2907,6 @@ class Agent(PromptMixin, Executable):
             try:
                 if turn_completion_phase is not None:
                     yield turn_completion_phase.start_event(), None
-                yield (
-                    record_phase.end_event(
-                        context,
-                        result={
-                            "has_response_id": bool(response_metadata_to_record.get("response_id")),
-                            "skipped_unusable_response": not chainable_response
-                            and bool(response_metadata.get("response_id")),
-                        },
-                    ),
-                    None,
-                )
 
                 # Final response uses the visible processed buffer. Artifact lifecycle
                 # markers also stay in the text stream because the current SPA renders
@@ -3208,7 +3139,6 @@ class Agent(PromptMixin, Executable):
         params: LLMCallOverrides | None = None,
         selected_tools: list[str] | None = None,
         request_context: RuntimeContext | None = None,
-        response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
@@ -3459,7 +3389,6 @@ class Agent(PromptMixin, Executable):
                     params=params,
                     selected_tools=selected_tools,
                     request_context=request_context,
-                    response_chain=response_chain,
                     system_messages=system_messages,
                     tools=tools,
                     injection_invariants=injection_invariants,
@@ -3839,8 +3768,6 @@ class Agent(PromptMixin, Executable):
         selected_tools: list[str] | None = None,
         request_context: RuntimeContext | None = None,
         history_preloaded: bool = False,
-        preloaded_last_response: tuple[str, str, str] | None = None,
-        last_response_prechecked: bool = False,
         user_turn_started_at: datetime | None = None,
         child_notice_input: ConversationPartData | None = None,
         skip_initial_pending_injection_check: bool = False,
@@ -3861,9 +3788,6 @@ class Agent(PromptMixin, Executable):
           - ``history_preloaded`` skips the DB history rebuild when the
             endpoint loaded history upstream (each message carries its
             ``_seq`` directly).
-          - ``preloaded_last_response`` / ``last_response_prechecked`` seed
-            ResponseChainManager from the conversation row the endpoint
-            already fetched, so it doesn't re-query.
         """
         self._ensure_initialized()
         execution_start = time.perf_counter()
@@ -3909,8 +3833,6 @@ class Agent(PromptMixin, Executable):
                 selected_tools=selected_tools,
                 request_context=request_context,
                 history_preloaded=history_preloaded,
-                preloaded_last_response=preloaded_last_response,
-                last_response_prechecked=last_response_prechecked,
                 user_turn_started_at=user_turn_started_at,
                 child_notice_input=child_notice_input,
                 skip_initial_pending_injection_check=skip_initial_pending_injection_check,
@@ -4014,16 +3936,6 @@ class Agent(PromptMixin, Executable):
                 _mark_run_llmobs_error(run_state, exc)
             raise
         finally:
-            # Response IDs persist off the turn's critical path. Drain the final
-            # write before Executable.run may clear a failed root chain, so a
-            # late set cannot resurrect state after that clear.
-            try:
-                await run_state.response_chain.drain_persistence()
-            except BaseException as exc:
-                if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
-                    _mark_run_llmobs_error(run_state, exc)
-                self._close_llmobs_span(context=context, run_state=run_state)
-                raise
             # The metrics row cannot be written here: the terminal outcome
             # (cancelled, failed, the error that ended the run) is only known
             # to ``Executable.run``, one frame out. Writing here anyway is what
@@ -4235,8 +4147,6 @@ class Agent(PromptMixin, Executable):
         selected_tools: list[str] | None,
         request_context: RuntimeContext | None,
         history_preloaded: bool,
-        preloaded_last_response: tuple[str, str, str] | None,
-        last_response_prechecked: bool,
         user_turn_started_at: datetime | None = None,
         child_notice_input: ConversationPartData | None = None,
         skip_initial_pending_injection_check: bool = False,
@@ -4246,12 +4156,12 @@ class Agent(PromptMixin, Executable):
         guardrail_run_id: str | None = None,
         guardrail_user_prompt: str | None = None,
     ) -> _RunState:
-        """Assemble request context, history, ResponseChain, memory, and
-        per-_do() caches into a single ``_RunState`` value.
+        """Assemble request context, history, memory, and per-_do() caches
+        into a single ``_RunState`` value.
 
         Enforces blocking prompt guardrails before the current prompt reaches
         memory management or the agent model, then appends the user message,
-        loads the response chain, manages memory, and opens the LLMObs span.
+        manages memory, and opens the LLMObs span.
         No events are emitted here.
         """
         trace_recorder = TracePhaseRecorder(context)
@@ -4490,35 +4400,7 @@ class Agent(PromptMixin, Executable):
         # ceiling without re-resolving overrides.
         context.active_model = current_model
         scoped_state_key = self._scoped_agent_state_key(context)
-        chain_provider = _resolve_provider(current_model)
-        response_chain = ResponseChainManager(
-            context=context,
-            provider=chain_provider,
-            model=current_model,
-            scope_key=scoped_state_key,
-        )
-
-        # Seed from endpoint-preloaded row so response_chain.load() can skip its DB lookup.
-        if preloaded_last_response is not None and scoped_state_key is None:
-            preloaded_provider, preloaded_response_id, preloaded_model = preloaded_last_response
-            if (
-                isinstance(preloaded_provider, str)
-                and preloaded_provider
-                and isinstance(preloaded_response_id, str)
-                and preloaded_response_id
-                and isinstance(preloaded_model, str)
-                and preloaded_model
-            ):
-                context.add_custom_metric("last_response_id", preloaded_response_id)
-                context.add_custom_metric("last_response_provider", preloaded_provider)
-                context.add_custom_metric("last_response_model", preloaded_model)
-
         resumed_parts = await self._reclaimed_scope_parts(context)
-        # A reclaimed invocation's native response pointer predates its durable
-        # turns, so the provider request must carry the rebuilt history instead.
-        history_has_interrupted = bool(resumed_parts) or history_contains_interrupted_tool_turn(
-            context.conversation_history
-        )
 
         # Never gate on last-message role: a trailing user-role replay (e.g.
         # artifact system_event) would silently suppress the real user input.
@@ -4595,21 +4477,6 @@ class Agent(PromptMixin, Executable):
             )
             if eviction is not None:
                 context.note_history_rewrite("eviction", eviction.removed_tokens)
-        chain_result: dict[str, Any] = {
-            "prechecked": last_response_prechecked,
-            "history_has_interrupted_turn": history_has_interrupted,
-            "supports_response_chain": chain_provider is not None,
-        }
-        with trace_recorder.capture(
-            "load_response_chain",
-            "Load response chain",
-            result=chain_result,
-        ):
-            await response_chain.load(
-                history_has_interrupted_turn=history_has_interrupted,
-                prechecked=last_response_prechecked,
-            )
-            chain_result["loaded"] = True
         if not is_sub_agent_call:
             record_input_receipts(context.conversation_id, context.conversation_history)
 
@@ -4707,7 +4574,6 @@ class Agent(PromptMixin, Executable):
         try:
             run_state = _RunState(
                 request_context=request_context,
-                response_chain=response_chain,
                 executor=executor,
                 params=params,
                 system_messages=cached_system_messages,
@@ -5386,7 +5252,6 @@ class Agent(PromptMixin, Executable):
                         durable_stream=not has_private_final_candidate,
                         params=turn_params,
                         request_context=run_state.request_context,
-                        response_chain=run_state.response_chain,
                         system_messages=run_state.system_messages,
                         tools=run_state.tools,
                         injection_invariants=run_state.injection_invariants,
@@ -5467,7 +5332,6 @@ class Agent(PromptMixin, Executable):
             ts.empty_response_retries = 0
 
         if ts.response_guardrail_attempts and turn_result.tool_calls:
-            await run_state.response_chain.record({})
             yield _response_guardrail_evaluation_error_event(context), TurnOutcome.FAIL
             return
 
@@ -6544,7 +6408,6 @@ class Agent(PromptMixin, Executable):
                     durable_stream=not has_private_final_candidate,
                     params=forced_params,
                     request_context=run_state.request_context,
-                    response_chain=run_state.response_chain,
                     system_messages=run_state.system_messages,
                     tools=run_state.tools,
                     injection_invariants=run_state.injection_invariants,

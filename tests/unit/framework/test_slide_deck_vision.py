@@ -113,14 +113,6 @@ def authorized_deck(monkeypatch):
     clear_context()
 
 
-class Chain:
-    def prepare_metadata(self):
-        return {}
-
-    async def record(self, _metadata):
-        return None
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_kind", ["attachment", "kb"])
 @pytest.mark.parametrize("checksum", [None, "", "g" * 64, "A" * 64])
@@ -299,7 +291,6 @@ async def test_first_provider_request_has_relevant_slides_without_a_tool_call(au
         context=ExecutionContext(call_id=str(uuid4())),
         request_context=runtime,
         tools=[],
-        response_chain=Chain(),
     ):
         pass
     parts = requests[-1][-1]["content"]
@@ -398,7 +389,7 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
     context = ExecutionContext(call_id=str(uuid4()), conversation_history=history)
     if recovery.endswith("revoked"):
         with pytest.raises(ToolError) as error:
-            async for _ in agent.chat(messages=history, context=context, tools=[], response_chain=Chain()):
+            async for _ in agent.chat(messages=history, context=context, tools=[]):
                 pass
         assert error.value.error_type == "ACCESS_DENIED"
         assert requests == []
@@ -409,14 +400,14 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
         from framework.agents.conversation_memory import OutboundContextBudgetExceeded
 
         with pytest.raises(OutboundContextBudgetExceeded):
-            async for _ in agent.chat(messages=history, context=context, tools=[], response_chain=Chain()):
+            async for _ in agent.chat(messages=history, context=context, tools=[]):
                 pass
         assert requests == []  # retaining pixels cannot bypass the final budget guard
         assert len(measured) == 2
         assert all("image_url" in str(request) for request in measured)
         assert "data:image" not in json.dumps(context.conversation_history)
         return
-    async for _ in agent.chat(messages=history, context=context, tools=[], response_chain=Chain()):
+    async for _ in agent.chat(messages=history, context=context, tools=[]):
         pass
     parts = requests[-1][-1]["content"]
     assert isinstance(parts, list), "Compaction must retain the selected pixels at provider dispatch"

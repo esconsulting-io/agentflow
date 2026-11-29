@@ -78,7 +78,6 @@ from framework.tools.sandbox.deno_executor import deno_runtime_available
 from framework.tools.sandbox.pyodide_assets import pyodide_assets_available
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.utils import pdf_pages
-from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
@@ -136,13 +135,6 @@ class ScriptedLLM(MockLLMService):
         self.steps: list[Script] = []
         self.requests: list[list[dict[str, Any]]] = []
         self.last_tools: list[dict[str, Any]] = []
-        self.issues_response_ids = False
-
-    async def create_response(self, *args, response_metadata=None, **kwargs):
-        if self.issues_response_ids and response_metadata is not None:
-            # A Responses provider returns an id the agent may chain the next request from.
-            response_metadata["response_id"] = RealTestDataFactory.create_unique_id("resp")
-        return await super().create_response(*args, response_metadata=response_metadata, **kwargs)
 
     def _get_intelligent_response(self, messages, tools):
         tool_names = {tool["function"]["name"] for tool in tools}
@@ -4939,36 +4931,6 @@ async def test_empty_answer_to_a_validation_result_is_retried_with_the_rejected_
         ((_, body),) = quoted_rejections(result["content"])
         assert body == bad_chart(latest_cache_id(request)).split("\n")[1]
         assert "<artifact_correction>" in result["content"]
-
-
-async def test_answer_to_a_quoted_rejected_artifact_is_not_kept_as_the_provider_chain_head(harness):
-    """Fails when a Responses provider would keep a rejected artifact and its rewrite request for later turns."""
-    harness.llm.issues_response_ids = True
-    chained = await harness.new_conversation()
-    await harness.turn(
-        chained,
-        "Plot revenue.",
-        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
-        emit(good_chart),
-    )
-    corrected = await harness.new_conversation()
-    await harness.turn(
-        corrected,
-        "Plot the profit column.",
-        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
-        emit(bad_chart),
-        emit(good_chart),
-    )
-    await drain_background_tasks(timeout=5.0)
-    # An ordinary answer becomes the chain head; the answer to a quoted rejection does not, so the
-    # next turn is rebuilt from stored history, which holds no rejected body.
-    stored = {
-        conversation_id: await ConversationService.get_last_response_id(
-            conversation_id, provider="openai", model="openai/gpt-5.4"
-        )
-        for conversation_id in (chained, corrected)
-    }
-    assert stored[chained] is not None and stored[corrected] is None
 
 
 async def test_text_forged_inside_a_rejected_artifact_stays_inside_the_quote_the_server_names(harness):

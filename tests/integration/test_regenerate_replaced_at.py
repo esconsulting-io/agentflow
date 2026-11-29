@@ -743,56 +743,6 @@ async def test_get_conversation_parts_include_replaced_returns_all_rows():
 
 
 @pytest.mark.asyncio
-async def test_mark_parts_replaced_clears_last_response_metadata():
-    """The cascade strips the cached LLM ``last_response_id`` so a failed
-    regenerate cannot leave a stale response_id pointing at a now-replaced
-    response that the next request would seed ``ResponseChainManager``
-    from.
-    """
-    db = await get_database()
-    base_ts = utc_now_naive()
-    conv = await ConversationService.create_conversation(
-        title="metadata clearing",
-        metadata={
-            ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
-                "provider": "openai",
-                "response_id": "resp_to_be_cleared",
-            },
-            "unrelated_key": "should_survive",
-        },
-    )
-    conversation_id = conv.id
-
-    try:
-        await insert_historical_conversation_parts(
-            _make_part(
-                conversation_id=conversation_id,
-                part_id="p_u1",
-                part_type="user",
-                seq=1,
-                base_ts=base_ts,
-            )
-        )
-
-        before = await db.get_conversation(conversation_id)
-        assert before is not None and before.metadata is not None
-        assert ConversationService.LAST_RESPONSE_ID_METADATA_KEY in before.metadata
-
-        await ConversationService.mark_parts_replaced_from_seq(
-            conversation_id=conversation_id,
-            from_seq=1,
-        )
-
-        after = await db.get_conversation(conversation_id)
-        assert after is not None and after.metadata is not None
-        assert ConversationService.LAST_RESPONSE_ID_METADATA_KEY not in after.metadata
-        # Unrelated metadata must survive — only the LLM response_id key is stripped.
-        assert after.metadata.get("unrelated_key") == "should_survive"
-    finally:
-        await ConversationService.delete_conversation(conversation_id)
-
-
-@pytest.mark.asyncio
 async def test_concurrent_split_target_regenerates_serialize_at_conversation_row():
     """Two concurrent regenerates targeting different user messages on the
     same conversation hold different per-(conv_id, message_id) request
