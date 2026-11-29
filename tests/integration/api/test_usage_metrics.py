@@ -413,6 +413,9 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
         await _insert_part(
             conversation_id=conv, part_type="tool_request", seq=1, started_at=now, tool_name="scope_tool"
         )
+        await _insert_part(
+            conversation_id=conv, part_type="sub_agent_request", seq=2, started_at=now, tool_name="ScopeResearch"
+        )
         await _insert_conversation_run(
             conversation_id=conv, root_call_id=f"root-{account}", user_id=user, started_at=now, duration_ms=100
         )
@@ -469,6 +472,12 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
             assert sum(row["requests"] for row in payload["by_user"]) == expected[0]
             assert sum(row["requests"] for row in payload["by_agent"]) == expected[0]
             assert sum(row["tool_calls"] for row in payload["heatmap"]) == expected[3]
+            day = now.date().isoformat()
+            assert [row["daily_counts"] for row in payload["by_model"]] == ([{day: expected[0]}] if accounts else [])
+            assert [row["daily_counts"] for row in payload["by_tool"]] == ([{day: expected[3]}] if accounts else [])
+            assert [row["daily_counts"] for row in payload["by_sub_agent"]] == (
+                [{day: len(accounts)}] if accounts else []
+            )
             comparison = payload["comparison"]
             assert comparison["requests_percent_change"] == request_change
             assert comparison["active_users_percent_change"] == 0
@@ -1394,7 +1403,9 @@ async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_
         created_at=old,
     )
     await _insert_event(user_id=canonical_test_user_id("auth0|alice"), agent_id=agent_id, created_at=recent)
-    await _insert_event(user_id=canonical_test_user_id("auth0|old"), agent_id=agent_id, created_at=old)
+    await _insert_event(
+        user_id=canonical_test_user_id("auth0|old"), agent_id=agent_id, provider="bedrock", created_at=old
+    )
     await _insert_part(
         conversation_id=recent_conv_id,
         part_type="tool_request",
@@ -1458,6 +1469,18 @@ async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_
     assert all_totals["tool_calls"] == 2
     assert all_totals["sub_agent_calls"] == 2
     assert all_totals["feedback_total"] == 2
+    recent_counts = {recent.date().isoformat(): 1}
+    all_counts = {**recent_counts, old.date().isoformat(): 1}
+    for key in ("by_tool", "by_sub_agent"):
+        assert [row["daily_counts"] for row in recent_resp.json()[key]] == [recent_counts]
+        assert [row["daily_counts"] for row in all_resp.json()[key]] == [all_counts]
+    assert {row["provider"]: row["daily_counts"] for row in recent_resp.json()["by_model"]} == {
+        "anthropic": recent_counts
+    }
+    assert {row["provider"]: row["daily_counts"] for row in all_resp.json()["by_model"]} == {
+        "anthropic": recent_counts,
+        "bedrock": {old.date().isoformat(): 1},
+    }
 
 
 @pytest.mark.asyncio
@@ -1519,33 +1542,72 @@ async def test_usage_metrics_sub_agent_nested_rollups_are_conversation_scoped(au
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_by_sub_agent_respects_top_limit(authed_client):
-    now = datetime.now(timezone.utc)
-    agent_id = "usage_metrics_agent_sub_agent_limit"
-    conversation_id = "usage_metrics_conv_sub_agent_limit"
-    await _insert_agent(agent_id=agent_id, agent_name="Sub-agent Limit Agent")
+@pytest.mark.parametrize("entity_count", [1, 11])
+@pytest.mark.parametrize(
+    ("breakdown", "identity", "part_type"),
+    [
+        ("by_model", "model", None),
+        ("by_tool", "tool_name", "tool_request"),
+        ("by_sub_agent", "sub_agent_name", "sub_agent_request"),
+    ],
+)
+async def test_usage_metrics_entity_history_respects_ranking_utc_days_and_query_budget(
+    authed_client, entity_count, breakdown, identity, part_type
+):
+    # Both timestamps have a different local date from their UTC date, with a
+    # zero-activity UTC day between them that must stay absent from sparse maps.
+    now = (datetime.now(timezone.utc) - timedelta(days=4)).replace(hour=23, minute=30, second=0, microsecond=0)
+    later = (now + timedelta(days=1, hours=2)).astimezone(timezone(timedelta(hours=-5)))
+    now = now.astimezone(timezone(timedelta(hours=2)))
+    agent_id = "usage_metrics_agent_entity_limit"
+    conversation_id = "usage_metrics_conv_entity_limit"
+    await _insert_agent(agent_id=agent_id, agent_name="Entity Limit Agent")
     await _insert_conversation(
         conversation_id=conversation_id,
         user_id=canonical_test_user_id("auth0|alice"),
         agent_id=agent_id,
         created_at=now,
     )
-    for idx in range(11):
-        await _insert_part(
-            conversation_id=conversation_id,
-            part_type="sub_agent_request",
-            seq=idx,
-            call_id=f"usage_metrics_sub_agent_limit_{idx}",
-            tool_name=f"SubAgent{idx:02d}",
-            duration_ms=100 + idx,
-            started_at=now,
-        )
+    leader = min(8, entity_count - 1)
+    for seq, (idx, timestamp) in enumerate([*((idx, now) for idx in range(entity_count)), (leader, later)]):
+        if part_type is None:
+            await _insert_event(agent_id=agent_id, model_name=f"Entity{idx:02d}", created_at=timestamp)
+        else:
+            await _insert_part(
+                conversation_id=conversation_id,
+                part_type=part_type,
+                seq=seq,
+                tool_name=f"Entity{idx:02d}",
+                started_at=timestamp,
+            )
 
-    async with authed_client as client:
-        resp = await client.get("/api/v1/admin/usage/metrics?range=7d&top_limit=10")
+    db = await get_database()
+    statements = 0
+
+    def capture(*_args):
+        nonlocal statements
+        statements += 1
+
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        async with authed_client as client:
+            resp = await client.get("/api/v1/admin/usage/metrics?range=7d&top_limit=10")
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
 
     assert resp.status_code == 200, resp.text
-    names = [row["sub_agent_name"] for row in resp.json()["by_sub_agent"]]
-    assert len(names) == 10
-    assert "SubAgent00" in names
-    assert "SubAgent10" not in names
+    assert statements == 29  # Same 28 metrics queries plus the batched principal display read.
+    day = now.astimezone(timezone.utc).date().isoformat()
+    later_day = later.astimezone(timezone.utc).date().isoformat()
+    rows = resp.json()[breakdown]
+    assert [row[identity] for row in rows] == [
+        f"Entity{leader:02d}",
+        *(f"Entity{idx:02d}" for idx in range(min(entity_count, 10)) if idx != leader),
+    ]
+    assert [row["daily_counts"] for row in rows] == [
+        {day: 1, later_day: 1},
+        *[{day: 1}] * min(entity_count - 1, 4),
+        *[None] * max(0, min(entity_count, 10) - 5),
+    ]
+    volume = "requests" if part_type is None else "calls"
+    assert [row[volume] for row in rows] == [2, *[1] * (min(entity_count, 10) - 1)]

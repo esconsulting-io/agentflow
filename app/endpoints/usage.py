@@ -35,7 +35,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 import csv
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import wraps
 import hashlib
@@ -47,7 +47,7 @@ import uuid
 from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -111,6 +111,7 @@ _RANGE_DAYS: dict[RangeLiteral, int] = {
 }
 _USAGE_METRICS_QUERY_CONCURRENCY = 4
 _USAGE_METRICS_QUERIES_PER_SESSION = 2
+_USAGE_ENTITY_TREND_LIMIT = 5
 # Opt-in (USAGE_METRICS_SHARED_GATE) for unmanaged pools. Off keeps one gate per
 # report there: a report never waits for another report's queries. Admission-
 # leased databases always share the gate (see _execute_usage_metric_query_batch).
@@ -191,6 +192,55 @@ def _bounded_reporting_read(
 
 def _usage_query(select_sql: str) -> sa.TextClause:
     return sa.text(f"{_USAGE_ROWS_CTE}\n{select_sql}")
+
+
+def _usage_entity_query(
+    with_sql: str,
+    rollup_sql: str,
+    *,
+    source: str,
+    history_filter: str,
+    timestamp: str,
+    identities: Mapping[str, str],
+    volume: str,
+) -> sa.TextClause:
+    """Read sparse counts from the same scoped events without materializing detailed rows."""
+    keys = ", ".join(identities)
+    order = f"{volume} DESC, {keys}"
+    selected_keys = ", ".join(f"leader.{key}" for key in identities)
+    source_match = " AND ".join(f"{column} = leader.{key}" for key, column in identities.items())
+    return sa.text(
+        f"""
+        {with_sql},
+        entity_rollup AS MATERIALIZED (
+            {rollup_sql}
+            ORDER BY {order}
+            LIMIT :top_limit
+        ),
+        trend_entities AS (
+            SELECT {keys}
+            FROM entity_rollup
+            ORDER BY {order}
+            LIMIT {_USAGE_ENTITY_TREND_LIMIT}
+        ),
+        entity_days AS (
+            SELECT {selected_keys}, to_char({timestamp}, 'YYYY-MM-DD') AS day, COUNT(*) AS count
+            FROM {source} AS src
+            JOIN trend_entities AS leader ON {source_match}
+            WHERE {history_filter}
+            GROUP BY {selected_keys}, day
+        ),
+        entity_history AS (
+            SELECT {keys}, jsonb_object_agg(day, count) AS daily_counts
+            FROM entity_days
+            GROUP BY {keys}
+        )
+        SELECT entity_rollup.*, entity_history.daily_counts
+        FROM entity_rollup
+        LEFT JOIN entity_history USING ({keys})
+        ORDER BY {order}
+        """
+    )
 
 
 def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> sa.TextClause:
@@ -699,7 +749,17 @@ class UsageMetricsByDay(BaseModel):
     avg_tool_calls_per_sub_agent_call: float | None = None
 
 
-class UsageMetricsByModel(BaseModel):
+class UsageMetricsEntity(BaseModel):
+    daily_counts: dict[date, PositiveInt] | None = Field(
+        default=None,
+        description=(
+            "Counts by UTC calendar day for the five highest-volume entities in this breakdown. "
+            "Omitted days in a supplied map have zero activity. A null map means the entity has no chart series."
+        ),
+    )
+
+
+class UsageMetricsByModel(UsageMetricsEntity):
     provider: str
     model: str
     requests: int = 0
@@ -718,7 +778,7 @@ class UsageMetricsByModel(BaseModel):
     p95_duration_ms: float | None = None
 
 
-class UsageMetricsByTool(BaseModel):
+class UsageMetricsByTool(UsageMetricsEntity):
     tool_name: str
     calls: int = 0
     failed_calls: int = 0
@@ -728,7 +788,7 @@ class UsageMetricsByTool(BaseModel):
     last_called_at: str | None = None
 
 
-class UsageMetricsBySubAgent(BaseModel):
+class UsageMetricsBySubAgent(UsageMetricsEntity):
     sub_agent_name: str
     calls: int = 0
     failed_calls: int = 0
@@ -2543,7 +2603,8 @@ async def get_usage_metrics(
         ORDER BY 1 ASC
         """
     )
-    by_model_sql = _usage_query(
+    by_model_sql = _usage_entity_query(
+        _USAGE_ROWS_CTE,
         """
         SELECT
             provider,
@@ -2564,13 +2625,16 @@ async def get_usage_metrics(
                 FILTER (WHERE duration_ms IS NOT NULL) AS p95_duration_ms
         FROM usage_rows
         GROUP BY provider, model_name
-        ORDER BY requests DESC, model_name ASC
-        LIMIT :top_limit
-        """
+        """,
+        source="llm_usage_events",
+        history_filter="src.tenant_name = :tenant AND src.created_at >= :since",
+        timestamp="src.created_at AT TIME ZONE 'UTC'",
+        identities={"model": "src.model_name", "provider": "src.provider"},
+        volume="requests",
     )
-    by_tool_sql = sa.text(
-        f"""
-        WITH {_tool_call_rows_cte()}
+    by_tool_sql = _usage_entity_query(
+        f"WITH {_tool_call_rows_cte()}",
+        """
         SELECT
             tool_name,
             COUNT(*) AS calls,
@@ -2582,17 +2646,19 @@ async def get_usage_metrics(
             MAX(started_at) AS last_called_at
         FROM tool_call_rows
         GROUP BY 1
-        ORDER BY calls DESC, tool_name ASC
-        LIMIT :top_limit
-        """
+        """,
+        source="conversation_parts",
+        history_filter="src.part_type = 'tool_request' AND src.started_at >= :history_since",
+        timestamp="src.started_at",
+        identities={"tool_name": "COALESCE(NULLIF(src.tool_name, ''), 'Unknown')"},
+        volume="calls",
     )
-    by_sub_agent_sql = sa.text(
+    sub_agent_name = "COALESCE(NULLIF({alias}.tool_name, ''), 'Unknown')"
+    by_sub_agent_sql = _usage_entity_query(
+        f"WITH {_sub_agent_calls_cte()}, {_sub_agent_step_breakdown_ctes()}, {_sub_agent_tool_counts_cte()}",
         f"""
-        WITH {_sub_agent_calls_cte()},
-{_sub_agent_step_breakdown_ctes()},
-{_sub_agent_tool_counts_cte()}
         SELECT
-            COALESCE(NULLIF(sa.tool_name, ''), 'Unknown') AS sub_agent_name,
+            {sub_agent_name.format(alias="sa")} AS sub_agent_name,
             COUNT(*) AS calls,
             COALESCE(SUM(sa.is_failed), 0) AS failed_calls,
             COALESCE(SUM(sa.is_successful), 0) AS successful_calls,
@@ -2617,9 +2683,12 @@ async def get_usage_metrics(
         LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
         LEFT JOIN sub_agent_step_breakdown ssb ON ssb.sub_agent_part_id = sa.id
         GROUP BY 1
-        ORDER BY calls DESC, sub_agent_name ASC
-        LIMIT :top_limit
-        """
+        """,
+        source="conversation_parts",
+        history_filter="src.part_type = 'sub_agent_request' AND src.started_at >= :history_since",
+        timestamp="src.started_at",
+        identities={"sub_agent_name": sub_agent_name.format(alias="src")},
+        volume="calls",
     )
     usage_by_user_sql = _usage_query(
         """
@@ -3061,6 +3130,7 @@ async def get_usage_metrics(
 
     by_model = [
         UsageMetricsByModel(
+            daily_counts=row["daily_counts"],
             provider=row["provider"],
             model=row["model"],
             requests=int(row["requests"]),
@@ -3079,6 +3149,7 @@ async def get_usage_metrics(
     ]
     by_tool = [
         UsageMetricsByTool(
+            daily_counts=row["daily_counts"],
             tool_name=row["tool_name"],
             calls=int(row["calls"]),
             failed_calls=int(row["failed_calls"]),
@@ -3094,6 +3165,7 @@ async def get_usage_metrics(
     ]
     by_sub_agent = [
         UsageMetricsBySubAgent(
+            daily_counts=row["daily_counts"],
             sub_agent_name=row["sub_agent_name"],
             calls=int(row["calls"]),
             failed_calls=int(row["failed_calls"]),
