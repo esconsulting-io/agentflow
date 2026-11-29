@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.endpoints import usage
+from framework.billing import usage_cache_metrics
 
 
 def test_uncached_input_tokens_clamps_and_logs_inconsistent_cache_counters(monkeypatch):
@@ -9,9 +9,9 @@ def test_uncached_input_tokens_clamps_and_logs_inconsistent_cache_counters(monke
     def _warning(msg, *, event=None, data=None, **kwargs):
         warnings.append({"msg": msg, "event": event, "data": data, "kwargs": kwargs})
 
-    monkeypatch.setattr(usage.logger, "warning", _warning)
+    monkeypatch.setattr(usage_cache_metrics.logger, "warning", _warning)
 
-    assert usage._uncached_input_tokens(input_tokens=10, cached_tokens=9, cache_write_tokens=4) == 0
+    assert usage_cache_metrics.uncached_input_tokens(input_tokens=10, cached_tokens=9, cache_write_tokens=4) == 0
     assert warnings == [
         {
             "msg": "Usage cache token counters exceed input tokens; clamping uncached input tokens to zero",
@@ -26,6 +26,6 @@ def test_uncached_input_tokens_subtracts_cache_counters_without_warning(monkeypa
     def _warning(*args, **kwargs):
         raise AssertionError("warning should not be logged for consistent cache counters")
 
-    monkeypatch.setattr(usage.logger, "warning", _warning)
+    monkeypatch.setattr(usage_cache_metrics.logger, "warning", _warning)
 
-    assert usage._uncached_input_tokens(input_tokens=10, cached_tokens=3, cache_write_tokens=2) == 5
+    assert usage_cache_metrics.uncached_input_tokens(input_tokens=10, cached_tokens=3, cache_write_tokens=2) == 5

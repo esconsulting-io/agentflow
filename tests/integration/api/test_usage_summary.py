@@ -203,6 +203,72 @@ async def test_scoped_breakdown_limit_keeps_total_and_most_expensive_groups(auth
 
 
 @pytest.mark.asyncio
+async def test_cache_report_filters_each_bucket_and_comparison_by_recorded_scope(authed_client, monkeypatch):
+    from framework.billing.scoped_cache_report import load_scoped_cache_report
+    from framework.billing.usage_summary import refresh_usage_summary_hour
+    from framework.budget.context import BudgetLineageRef
+    from framework.budget.providers import tenant_budget_context
+    from framework.plugins.contracts import ScopeRef
+
+    now = datetime(2026, 9, 20, 12, 30, tzinfo=timezone.utc)
+    _freeze_usage_summary_clock(monkeypatch, now)
+    product = BudgetLineageRef(provider="standalone", subject_type="product", subject_id="p")
+    first = BudgetLineageRef(provider="standalone", subject_type="division", subject_id="a")
+    second = BudgetLineageRef(provider="standalone", subject_type="division", subject_id="b")
+    team = BudgetLineageRef(provider="standalone", subject_type="team", subject_id="a-team")
+    sibling = BudgetLineageRef(provider="standalone", subject_type="product", subject_id="q")
+    tenant = tenant_budget_context(TENANT)
+
+    async def record(day, inputs, reads, *lineage, **kwargs):
+        await _insert_event(
+            created_at=day,
+            input_tokens=inputs,
+            cached_tokens=reads,
+            budget_context=tenant.model_copy(update={"reporting_lineage": lineage}),
+            **kwargs,
+        )
+
+    await record(now - timedelta(days=19), 900, 850, product, first)
+    await record(now - timedelta(days=10), 100, 5, product, first)
+    await record(now - timedelta(days=1), 100, 40, product, first, team, total_cost_usd="0.00000000041")
+    await record(now.replace(hour=11), 500, 35, product, second)
+    await record(now, 200, 80, product, first, total_cost_usd="0.00000000102")
+    await record(now, 900, 850, sibling)
+    await record(now, 900, 850)
+    await record(now, 900, 850, product, first, tenant=OTHER_TENANT)
+    await record(now, 900, 850, product, first, metadata={"operation": "embedding"})
+    await _prepare_closed_days()
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await refresh_usage_summary_hour(session, tenant=TENANT, now=now)
+
+    async def report(subject, start, range_="7d"):
+        return await load_scoped_cache_report(
+            tenant=TENANT,
+            scope=ScopeRef(provider=subject.provider, scope_type=subject.subject_type, scope_id=subject.subject_id),
+            range_=range_,
+            covered_since=start.date(),
+            now=now,
+        )
+
+    start = now - timedelta(days=16)
+    parent = await report(product, start)
+    division = await report(first, start)
+    assert (parent.totals.requests, parent.totals.input_tokens, parent.totals.cached_tokens) == (3, 800, 155)
+    assert (division.totals.requests, division.totals.input_tokens, division.totals.cached_tokens) == (2, 300, 120)
+    assert [day.input_tokens for day in division.by_day] == [0, 0, 0, 0, 0, 100, 200]
+    assert division.by_model[0].cost_usd_exact == "0.00000000143"
+    assert division.comparison is not None
+    assert division.comparison.cache_hit_rate_change_pp == pytest.approx(35)
+    history = await report(first, start, "all")
+    assert history.coverage_limited and history.since == start.date()
+    assert history.totals.requests == 3 and history.comparison is None
+    partial = await report(first, now - timedelta(days=2))
+    assert partial.coverage_limited and partial.comparison is None
+    assert len(partial.by_day) == 3
+
+
+@pytest.mark.asyncio
 async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attribution(authed_client, monkeypatch):
     from framework.billing.scoped_usage_summary import load_scoped_usage_summary
     from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour

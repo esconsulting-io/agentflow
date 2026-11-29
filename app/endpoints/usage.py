@@ -71,6 +71,12 @@ from config.settings import (
     USAGE_METRICS_SHARED_GATE,
 )
 from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
+from framework.billing.usage_cache_metrics import (
+    RANGE_DAYS as _RANGE_DAYS,
+    UsageRange as RangeLiteral,
+    cache_usage_fields as _cache_usage_fields,
+    usage_since as _resolve_since,
+)
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
 from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
 from framework.budget.principals import has_individual_budget, is_chat_bot_principal
@@ -99,16 +105,7 @@ logger = get_logger()
 
 router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 
-RangeLiteral = Literal["7d", "30d", "90d", "all"]
 
-
-# Day-count lookup for the finite ranges. ``all`` is handled separately since
-# it has no lower bound and no fixed number of day-bucket rows.
-_RANGE_DAYS: dict[RangeLiteral, int] = {
-    "7d": 7,
-    "30d": 30,
-    "90d": 90,
-}
 _USAGE_METRICS_QUERY_CONCURRENCY = 4
 _USAGE_METRICS_QUERIES_PER_SESSION = 2
 _USAGE_ENTITY_TREND_LIMIT = 5
@@ -1100,23 +1097,6 @@ def _sub_agent_step_breakdown_ctes() -> str:
         )"""
 
 
-def _resolve_since(range_: RangeLiteral, now: datetime) -> datetime:
-    """Lower-bound timestamp for the window. ``all`` returns epoch-UTC.
-
-    Anchored to start-of-day UTC for finite ranges so the SQL window
-    covers exactly the N calendar days seeded by ``_empty_by_day``.
-    A time-precise ``now - timedelta(days=N)`` would extend a partial
-    day further back, causing events on the boundary day to either
-    appear as an extra row or to count in totals without a matching
-    by_day row.
-    """
-    if range_ == "all":
-        return datetime(1970, 1, 1, tzinfo=timezone.utc)
-    today = now.astimezone(timezone.utc).date()
-    start_day = today - timedelta(days=_RANGE_DAYS[range_] - 1)
-    return datetime(start_day.year, start_day.month, start_day.day, tzinfo=timezone.utc)
-
-
 def _month_start(now: datetime) -> datetime:
     month = now.astimezone(timezone.utc)
     return datetime(month.year, month.month, 1, tzinfo=timezone.utc)
@@ -1165,44 +1145,6 @@ def _safe_percent(numerator: int | float, denominator: int | float) -> float | N
 def _execution_success_rate(successful_calls: int, failed_calls: int) -> float | None:
     """Return success among executions that actually completed as success/failure."""
     return _safe_percent(successful_calls, successful_calls + failed_calls)
-
-
-def _safe_ratio(numerator: int | float, denominator: int | float) -> float | None:
-    if denominator <= 0:
-        return None
-    return float(numerator) / float(denominator)
-
-
-def _uncached_input_tokens(input_tokens: int, cached_tokens: int, cache_write_tokens: int) -> int:
-    cache_accounted_tokens = cached_tokens + cache_write_tokens
-    if cache_accounted_tokens > input_tokens:
-        # Keep the dashboard contract non-negative while preserving the raw
-        # counters and emitting a data-quality signal for provider/reporting
-        # inconsistencies.
-        logger.warning(
-            "Usage cache token counters exceed input tokens; clamping uncached input tokens to zero",
-            event="usage.cache_tokens_exceed_input",
-            data={
-                "input_tokens": input_tokens,
-                "cached_tokens": cached_tokens,
-                "cache_write_tokens": cache_write_tokens,
-            },
-        )
-        return 0
-    return input_tokens - cache_accounted_tokens
-
-
-def _cache_usage_fields(
-    input_tokens: int,
-    cached_tokens: int,
-    cache_write_tokens: int,
-) -> dict[str, int | float | None]:
-    return {
-        "cached_tokens": cached_tokens,
-        "cache_write_tokens": cache_write_tokens,
-        "uncached_input_tokens": _uncached_input_tokens(input_tokens, cached_tokens, cache_write_tokens),
-        "cache_hit_rate": _safe_ratio(cached_tokens, input_tokens),
-    }
 
 
 def _required_int_row_value(row: Any, key: str) -> int:
