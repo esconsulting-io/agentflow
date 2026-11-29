@@ -31,6 +31,7 @@ from framework.database.connection import get_database
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.llm import litellm_service
+from framework.llm.model_registry import get_model_spec
 from framework.services.child_notice_receipts import UNCONSUMED_RECEIPT_SEQS_KEY
 from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
@@ -99,8 +100,12 @@ async def saved_receipt(state: CompletionIntent, *, body: str) -> ConversationPa
 
 
 def summarizer(monkeypatch, mode: str) -> list[dict]:
-    """Stand-in summarizer SDK: a timeout and an empty answer prevent complete summary coverage."""
+    """Stand-in summarizer SDK: a timeout and an empty answer prevent complete summary coverage.
+
+    These tests cover the written handoff, so the model compacts by summary, not natively.
+    """
     calls: list[dict] = []
+    monkeypatch.setattr(get_model_spec(SMALL_WINDOW_MODEL), "native_compaction", "none")
 
     async def completion(**kwargs):
         calls.append(kwargs)

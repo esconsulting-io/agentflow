@@ -129,6 +129,7 @@ from framework.knowledge.scope_policy import runtime_principal_can_read_knowledg
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
+    NATIVE_COMPACTION_KEY,
     DiagnosticPhaseChannel,
     LiteLLMService,
     LLMProtocolError,
@@ -2216,15 +2217,18 @@ class Agent(PromptMixin, Executable):
             model_context_window, policy_limit_tokens = self.memory_manager.config.compaction_limit_for(effective_model)
             output_reserve = create_response_kwargs["max_tokens"]
             available_tokens = policy_limit_tokens - output_reserve
-            # Reasoning artifacts are priced only when the dispatch fence would send them to this request's model,
-            # provider account and tool set; a history without any has nothing to fence.
-            replay_scope = (
-                await reasoning_replay_scope(effective_model, tools=tools)
-                if any(REASONING_PROVENANCE_KEY in message for message in working_messages)
-                else None
-            )
 
             async def _projected_request_tokens() -> int:
+                # Reasoning artifacts and compaction records are priced only when the dispatch fence would send them
+                # to this request's model, provider account and tool set; a history without any has nothing to fence.
+                replay_scope = (
+                    await reasoning_replay_scope(effective_model, tools=tools)
+                    if any(
+                        REASONING_PROVENANCE_KEY in message or NATIVE_COMPACTION_KEY in message
+                        for message in working_messages
+                    )
+                    else None
+                )
                 return await self.memory_manager.count_outbound_context_tokens(
                     working_messages,
                     tools=tools,

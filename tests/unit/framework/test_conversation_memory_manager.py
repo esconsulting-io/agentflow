@@ -203,7 +203,10 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     )
 
     pruned_v1 = await manager.compact_history(
-        history_v1, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history_v1,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned_v1[1])
@@ -214,7 +217,10 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
 
     # Same history should reuse checkpoint without another summarize call.
     pruned_v1_repeat = await manager.compact_history(
-        history_v1, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history_v1,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
     assert len(llm.prompts) == 1
     assert pruned_v1_repeat[1]["content"] == pruned_v1[1]["content"]
@@ -230,7 +236,10 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
         ("user", "u4"),
     )
     pruned_v2 = await manager.compact_history(
-        history_v2, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history_v2,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
     assert len(llm.prompts) == 2
     _assert_conversation_summary_event(pruned_v2[1])
@@ -276,7 +285,7 @@ async def test_compact_history_traces_compaction_subphases(monkeypatch):
             ("assistant", "a2"),
             ("user", "u3"),
         ),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_trace",
         trace_recorder=recorder,
         trace_parent_call_id=parent_call_id,
@@ -306,7 +315,7 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
             "fingerprint": build_memory_checkpoint_fingerprint(
-                keep_messages=2, summary_model="openai/gpt-5.4"
+                keep_messages=2, summary_model="openrouter/openai/gpt-5.4"
             ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
@@ -345,7 +354,7 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
 
     pruned = await manager.compact_history(
         history,
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_manual_stale",
         trigger_reason="test",
     )
@@ -387,7 +396,10 @@ async def test_checkpoint_io_is_skipped_without_seqs(monkeypatch):
     for role, content in [("user", "u1"), ("assistant", "a1"), ("user", "u2"), ("assistant", "a2"), ("user", "u3")]:
         history.append({"role": role, "content": content})
     pruned = await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id="conv_no_seq", trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id="conv_no_seq",
+        trigger_reason="test",
     )
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned[1])
@@ -414,7 +426,10 @@ async def test_failed_compaction_never_returns_incomplete_context(service, error
     original = deepcopy(history)
     with pytest.raises(RuntimeError, match=error.replace("$", r"\$")):
         await manager.compact_history(
-            history, request=SummaryRequest(model="openai/gpt-5.4"), persist_checkpoint=False, trigger_reason="test"
+            history,
+            request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+            persist_checkpoint=False,
+            trigger_reason="test",
         )
     assert history == original
 
@@ -451,7 +466,7 @@ async def test_system_event_messages_in_body_get_summarized_with_chronological_f
 
     pruned = await manager.compact_history(
         history,
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_summary_event_role",
         trigger_reason="test",
     )
@@ -496,13 +511,19 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
     # No ``_seq`` stamped — every message lacks a durable DB seq.
 
     pruned_first = await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
     assert len(llm.prompts) == 1
     assert conv_id not in checkpoint_store
 
     pruned_second = await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
     assert len(llm.prompts) == 2
     assert pruned_second[1]["content"] != pruned_first[1]["content"]
@@ -547,7 +568,10 @@ async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
     )
 
     await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
 
     assert len(llm.prompts) == 1
@@ -593,7 +617,10 @@ async def test_system_seq_boundary_persists_when_real(monkeypatch):
     )
 
     await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
 
     assert len(llm.prompts) == 1
@@ -632,7 +659,7 @@ async def test_current_oversized_checkpoint_is_reused_unchanged(monkeypatch):
         "keep_messages": 2,
         "summary_model": "openai/gpt-5.4-mini",
         "fingerprint": build_memory_checkpoint_fingerprint(
-            keep_messages=2, summary_model="openai/gpt-5.4"
+            keep_messages=2, summary_model="openrouter/openai/gpt-5.4"
         ).model_dump(),
         "updated_at": "2026-01-01T00:00:00+00:00",
     }
@@ -648,7 +675,10 @@ async def test_current_oversized_checkpoint_is_reused_unchanged(monkeypatch):
         ("user", "u3"),
     )
     pruned = await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
 
     assert len(llm.prompts) == 0
@@ -665,7 +695,7 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
             "fingerprint": build_memory_checkpoint_fingerprint(
-                keep_messages=2, summary_model="openai/gpt-5.4"
+                keep_messages=2, summary_model="openrouter/openai/gpt-5.4"
             ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
@@ -729,7 +759,7 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
 
     await manager.compact_history(
         history,
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_retry",
         checkpoint_scope_key="test-scope",
         trigger_reason="test",
@@ -751,7 +781,7 @@ async def test_checkpoint_cas_retry_does_not_accept_incompatible_winner(monkeypa
     previous = manager._build_checkpoint(
         summary_text="initial",
         covered_until_seq=4,
-        summary_model="openai/gpt-5.4",
+        summary_model="openrouter/openai/gpt-5.4",
         summarized_images=[],
         references=[],
         recent_user_messages=[],
@@ -759,7 +789,7 @@ async def test_checkpoint_cas_retry_does_not_accept_incompatible_winner(monkeypa
     candidate = manager._build_checkpoint(
         summary_text="updated",
         covered_until_seq=5,
-        summary_model="openai/gpt-5.4",
+        summary_model="openrouter/openai/gpt-5.4",
         summarized_images=[],
         references=[],
         recent_user_messages=[],
@@ -856,7 +886,10 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
     )
     conv_id = "conv_lock_cleanup"
     await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
 
     assert conv_id not in manager._conversation_locks
@@ -900,10 +933,10 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
         messages.append({"role": "user", "content": f"u{index}" * 300})
         messages.append({"role": "assistant", "content": f"a{index}" * 300})
 
-    summary = await manager._summarize_messages(messages, request=SummaryRequest(model="openai/gpt-5.4"))
+    summary = await manager._summarize_messages(messages, request=SummaryRequest(model="openrouter/openai/gpt-5.4"))
 
     assert summary.startswith("s")
-    budget = manager._summary_prompt_budget(SummaryRequest(model="openai/gpt-5.4"))
+    budget = manager._summary_prompt_budget(SummaryRequest(model="openrouter/openai/gpt-5.4"))
     assert [prompt for prompt in manager.llm_service.prompts if len(prompt) > budget] == []
     # More than the map calls: the reduce folded in budget-sized batches.
     assert len(manager.llm_service.prompts) > 3
@@ -929,10 +962,13 @@ def test_checkpoint_without_fingerprint_is_rewritten_not_extended():
         summary_text="summary",
         covered_until_seq=2,
         keep_messages=2,
-        summary_model="openai/gpt-5.4-mini",
+        summary_model="openrouter/openai/gpt-5.4-mini",
     )
 
-    assert checkpoint_extends_incrementally(checkpoint, keep_messages=2, summary_model="openai/gpt-5.4-mini") is False
+    assert (
+        checkpoint_extends_incrementally(checkpoint, keep_messages=2, summary_model="openrouter/openai/gpt-5.4-mini")
+        is False
+    )
 
 
 @pytest.mark.asyncio
@@ -978,7 +1014,10 @@ async def test_fresh_summary_passes_prior_summary_when_old_msgs_starts_with_summ
     _history_with_seqs(history, [None, *range(1, len(history))])
 
     await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id="conv_n9", trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id="conv_n9",
+        trigger_reason="test",
     )
 
     # The summarizer received prior_summary set to the inner text (markers stripped)
@@ -1006,7 +1045,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
             "fingerprint": build_memory_checkpoint_fingerprint(
-                keep_messages=2, summary_model="openai/gpt-5.4"
+                keep_messages=2, summary_model="openrouter/openai/gpt-5.4"
             ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
@@ -1054,7 +1093,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
 
     await manager.compact_history(
         history,
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_incremental_summary",
         trigger_reason="test",
     )
@@ -1357,7 +1396,10 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
     )
 
     pruned = await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        conversation_id=conv_id,
+        trigger_reason="test",
     )
 
     # Exactly one conversation_summary message in the pruned output.
@@ -1386,7 +1428,7 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
             "fingerprint": build_memory_checkpoint_fingerprint(
-                keep_messages=2, summary_model="openai/gpt-5.4"
+                keep_messages=2, summary_model="openrouter/openai/gpt-5.4"
             ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
@@ -1436,7 +1478,7 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
 
     await manager.compact_history(
         history,
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_synth_collision",
         trigger_reason="test",
     )
@@ -1463,7 +1505,7 @@ async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
             "fingerprint": build_memory_checkpoint_fingerprint(
-                keep_messages=2, summary_model="openai/gpt-5.4"
+                keep_messages=2, summary_model="openrouter/openai/gpt-5.4"
             ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
@@ -1500,7 +1542,7 @@ async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
 
     pruned = await manager.compact_history(
         history,
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_synth_boundary",
         trigger_reason="test",
     )
@@ -1539,8 +1581,8 @@ async def test_compaction_waits_for_complete_coverage_in_the_same_turn(stale_che
             summary_text="Approved budget is $4,000.",
             covered_until_seq=2,
             keep_messages=2,
-            summary_model="openai/gpt-5.4",
-            fingerprint=build_memory_checkpoint_fingerprint(keep_messages=2, summary_model="openai/gpt-5.4"),
+            summary_model="openrouter/openai/gpt-5.4",
+            fingerprint=build_memory_checkpoint_fingerprint(keep_messages=2, summary_model="openrouter/openai/gpt-5.4"),
         )
     monkeypatch.setattr(ConversationMemoryManager, "_load_checkpoint", AsyncMock(return_value=checkpoint))
     monkeypatch.setattr(ConversationMemoryManager, "_persist_checkpoint", AsyncMock(return_value=False))
@@ -1561,7 +1603,7 @@ async def test_compaction_waits_for_complete_coverage_in_the_same_turn(stale_che
     task = asyncio.create_task(
         manager.compact_history(
             history,
-            request=SummaryRequest(model="openai/gpt-5.4"),
+            request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
             conversation_id="complete-context",
             trigger_reason="test",
         )

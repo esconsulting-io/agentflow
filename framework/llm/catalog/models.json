@@ -2183,7 +2183,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -2276,7 +2276,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -2370,7 +2370,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -2481,7 +2481,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -2577,7 +2577,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -2689,7 +2689,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -2798,7 +2798,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -2907,7 +2907,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -3011,7 +3011,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -3122,7 +3122,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -3232,7 +3232,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -3343,7 +3343,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -3443,7 +3443,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -3543,7 +3543,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "summary",
-        "native_compaction": "openai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {
@@ -6513,7 +6513,7 @@
         "transport": "responses",
         "reasoning_artifact": "encrypted_item",
         "reasoning_display": "none",
-        "native_compaction": "xai_compact",
+        "native_compaction": "responses_compact",
         "rejects_prefix_change": false
       },
       "upstream": {

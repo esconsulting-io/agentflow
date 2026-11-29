@@ -104,7 +104,9 @@ async def test_compaction_waits_for_verified_source_and_commits_events_atomicall
             else MemoryCheckpoint(
                 summary_text="prior summary",
                 covered_until_seq=1,
-                fingerprint=build_memory_checkpoint_fingerprint(keep_messages=1, summary_model="openai/gpt-5.4"),
+                fingerprint=build_memory_checkpoint_fingerprint(
+                    keep_messages=1, summary_model="openrouter/openai/gpt-5.4"
+                ),
             ).model_dump()
             if mode in {"window", "markers"}
             else None
@@ -205,7 +207,7 @@ async def test_compaction_waits_for_verified_source_and_commits_events_atomicall
                 task = asyncio.create_task(
                     manager.compact_history(
                         history,
-                        request=SummaryRequest(model="openai/gpt-5.4"),
+                        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
                         conversation_id=conversation_id,
                         persist_checkpoint=True,
                         checkpoint_scope_key=None,

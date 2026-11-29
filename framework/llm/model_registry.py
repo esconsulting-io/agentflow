@@ -103,8 +103,9 @@ ReasoningArtifact: TypeAlias = Literal["none", "encrypted_item", "signed_block",
 # ``thinking.display``); ``full`` routes return raw reasoning text without a
 # request control; ``none`` requests nothing.
 ReasoningDisplay: TypeAlias = Literal["none", "summary", "full"]
-# The provider-native compaction the model offers.
-NativeCompaction: TypeAlias = Literal["none", "openai_compact", "xai_compact", "anthropic_compact"]
+# The provider-native compaction the model offers: ``responses_compact`` is the
+# Responses API ``/responses/compact`` endpoint (OpenAI and xAI).
+NativeCompaction: TypeAlias = Literal["none", "responses_compact", "anthropic_compact"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
 DEFAULT_REASONING_EFFORT = "low"
 REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)

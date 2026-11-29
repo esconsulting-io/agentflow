@@ -13,6 +13,7 @@ import contextlib
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import json
 import re
 import threading
@@ -28,14 +29,16 @@ from config.settings import (
     HISTORY_SUMMARY_MAX_TOKENS,
     HISTORY_SUMMARY_TIMEOUT_SECONDS,
 )
-from framework.agents.message_seq import message_seq
+from framework.agents.message_seq import message_seq, strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.database.connection import get_async_session
 from framework.llm.litellm_service import (
+    NATIVE_COMPACTION_KEY,
     REASONING_PROVENANCE_KEY,
     ReasoningReplayScope,
     _litellm_token_counter,
+    native_compaction_replays_to,
     reasoning_artifacts_replay_to,
 )
 from framework.llm.model_registry import get_model_context_window, get_model_spec, model_max_output_tokens
@@ -173,6 +176,17 @@ def _replayed_artifact_kind(message: dict[str, Any], replay_scope: ReasoningRepl
     return spec.reasoning_artifact if spec is not None else "none"
 
 
+def _replayed_native_compaction(
+    message: dict[str, Any], replay_scope: ReasoningReplayScope | None
+) -> dict[str, Any] | None:
+    """The compaction record ``message`` sends in place of its text, by the dispatch fence's own predicate."""
+    if replay_scope is None or not native_compaction_replays_to(
+        message, target_model=replay_scope.model, provider_account=replay_scope.provider_account
+    ):
+        return None
+    return message[NATIVE_COMPACTION_KEY]
+
+
 def _message_for_token_count(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> dict[str, Any]:
     """Render provider-visible reasoning payloads for LiteLLM's token counter.
 
@@ -182,6 +196,23 @@ def _message_for_token_count(message: dict[str, Any], replay_scope: ReasoningRep
     reasoning representation is dropped, as dispatch drops it.
     """
     message = render_child_notice_message(message)
+    if NATIVE_COMPACTION_KEY in message:
+        record = _replayed_native_compaction(message, replay_scope)
+        if record is None:
+            return {key: value for key, value in message.items() if key != NATIVE_COMPACTION_KEY}
+        # Every item dispatch sends is counted: the compaction item at its billed size
+        # (``_encrypted_reasoning_billed_tokens``), every other kept item as its text, or as JSON when it has none.
+        kept_text: list[str] = []
+        for item in record["items"]:
+            if item.get("role") in ("system", "developer") or item.get("type") == "compaction":
+                continue
+            texts = [
+                part["text"]
+                for part in item.get("content") or []
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            ]
+            kept_text.append("\n\n".join(texts) if texts else json.dumps(item, sort_keys=True))
+        return {"role": message["role"], "content": "\n\n".join(kept_text)}
     kind = _replayed_artifact_kind(message, replay_scope)
     reasoning_blocks: list[dict[str, Any]] = []
     if kind == "signed_block":
@@ -222,6 +253,9 @@ def _encrypted_reasoning_billed_tokens(message: dict[str, Any], replay_scope: Re
     A replayed encrypted item is billed at the reasoning tokens that produced
     it, which is far below its ciphertext length.
     """
+    record = _replayed_native_compaction(message, replay_scope)
+    if record is not None:
+        return record["billed_tokens"]
     if _replayed_artifact_kind(message, replay_scope) != "encrypted_item" or not message.get("reasoning_items"):
         return 0
     tokens = message["reasoning_items"].get("reasoning_tokens")
@@ -438,6 +472,30 @@ class SummaryReference(BaseModel):
     label: str
 
 
+class NativeCompactionProvenance(BaseModel):
+    """The model, provider account and tool-set digest a provider compaction was produced under."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    model: str
+    account: str | None
+    tools_digest: str
+
+
+class NativeCompactionRecord(BaseModel):
+    """The provider's own compaction of a checkpoint's covered messages.
+
+    ``items`` are the provider's output items verbatim; ``billed_tokens`` is the
+    output the compact call billed, which is what replaying the items costs.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provenance: NativeCompactionProvenance
+    items: list[dict[str, Any]] = Field(min_length=1)
+    billed_tokens: int = Field(ge=0)
+
+
 class MemoryCheckpoint(BaseModel):
     """Persisted checkpoint for incremental conversation summarization.
 
@@ -452,6 +510,10 @@ class MemoryCheckpoint(BaseModel):
     summarized_images: list[SummarizedImage] = Field(default_factory=list)
     references: list[SummaryReference] = Field(default_factory=list)
     recent_user_messages: list[str] = Field(default_factory=list)
+    # The provider's own compaction of the covered messages, when the model offers
+    # it (``ModelSpec.native_compaction``). The same model and provider account
+    # receive its items in place of ``summary_text``.
+    native_compaction: NativeCompactionRecord | None = None
     fingerprint: MemoryCheckpointFingerprint | None = None
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -504,7 +566,23 @@ def conversation_summary_message(checkpoint: MemoryCheckpoint) -> dict[str, Any]
             "The user's most recent earlier messages, verbatim and oldest first:\n\n"
             + "\n\n".join(named_context_block("user_message", message) for message in checkpoint.recent_user_messages),
         )
-    return {"role": MessageRole.USER, "content": content}
+    message: dict[str, Any] = {"role": MessageRole.USER, "content": content}
+    if checkpoint.native_compaction is not None:
+        message[NATIVE_COMPACTION_KEY] = checkpoint.native_compaction.model_dump(mode="json")
+    return message
+
+
+def compaction_request_digest(messages: list[dict[str, Any]]) -> str:
+    """Digest of the history a provider compaction request carried, in the root checkpoint's source serialization.
+
+    Recorded when the request is sent and recomputed by the source-verified checkpoint commit from the history it
+    rebuilds; a different digest means the compacted history is not the stored one.
+    """
+    from framework.database.postgresql import PostgreSQLDatabase
+
+    return hashlib.sha256(
+        PostgreSQLDatabase._checkpoint_source_json(strip_seq_keys(messages)).encode("utf-8")
+    ).hexdigest()
 
 
 def summarized_images_after(
@@ -1010,15 +1088,29 @@ class ConversationMemoryManager:
             result=summary_result,
             parent_call_id=trace_parent_call_id,
         ):
-            summary_text = await self._resolve_summary_text(
-                request=request,
-                old_msgs=old_msgs,
-                existing_covered_count=existing_covered_count,
-                target_covered_count=target_covered_count,
-                target_covered_seq=target_covered_seq,
-                existing_checkpoint=existing_checkpoint,
-                material_sink=summary_material if root_source is not None else None,
-            )
+            native_compaction: NativeCompactionRecord | None = None
+            spec = get_model_spec(request.model)
+            if spec is not None and spec.native_compaction == "responses_compact":
+                native_compaction = await self._native_compaction(
+                    request=request,
+                    old_msgs=old_msgs,
+                    material_sink=summary_material if root_source is not None else None,
+                )
+                summary_text = (
+                    f"{request.model} compacted the earlier conversation natively; another model receives only "
+                    "the references and recent user messages below."
+                )
+                summary_result["native_compaction"] = True
+            else:
+                summary_text = await self._resolve_summary_text(
+                    request=request,
+                    old_msgs=old_msgs,
+                    existing_covered_count=existing_covered_count,
+                    target_covered_count=target_covered_count,
+                    target_covered_seq=target_covered_seq,
+                    existing_checkpoint=existing_checkpoint,
+                    material_sink=summary_material if root_source is not None else None,
+                )
             summary_result["summary_chars"] = len(summary_text)
         if not summary_text.strip():
             raise RuntimeError("Conversation history compaction produced an empty summary")
@@ -1034,6 +1126,7 @@ class ConversationMemoryManager:
             summarized_images=summarized_images_after(carried, old_msgs),
             references=summary_references_after(carried, newly_summarized),
             recent_user_messages=await self._recent_user_messages(carried, newly_summarized, model=request.model),
+            native_compaction=native_compaction,
         )
         pruned_history = front + [conversation_summary_message(checkpoint)] + pinned_before + current_turn
         compacted_count = max(0, target_covered_count - existing_covered_count)
@@ -1171,6 +1264,49 @@ class ConversationMemoryManager:
         kept.reverse()
         return kept
 
+    async def _native_compaction(
+        self,
+        *,
+        request: SummaryRequest,
+        old_msgs: list[dict[str, Any]],
+        material_sink: dict[str, Any] | None,
+    ) -> NativeCompactionRecord:
+        """Compact ``old_msgs`` with the provider's ``/responses/compact`` endpoint and return the stored record.
+
+        The request carries the conversation's own system messages and tools, so it shares its cached prefix; a
+        prior compaction's items replay inside it to the same model and account. The provider's output is kept
+        verbatim. A root compaction records the digest of the history it sent for the checkpoint commit to verify.
+        """
+        if not self.llm_service:
+            raise RuntimeError("Native conversation compaction requires an LLM service")
+        messages = await expand_owned_citation_messages(old_msgs, surface="history_compaction")
+        response_metadata: dict[str, Any] = {}
+        await asyncio.wait_for(
+            self.llm_service.create_response(
+                messages=[*request.system_messages, *strip_seq_keys(messages)],
+                model=request.model,
+                temperature=0.0,
+                stream=False,
+                tools=request.tools,
+                response_metadata=response_metadata,
+                reasoning=background_reasoning_for_model(request.model),
+                compact=True,
+            ),
+            timeout=self.config.summary_timeout_seconds,
+        )
+        output = response_metadata["compaction_output"]
+        if material_sink is not None:
+            material_sink.update(
+                native_compaction=True,
+                messages=copy.deepcopy(messages),
+                request_input_sha256=compaction_request_digest(messages),
+            )
+        return NativeCompactionRecord(
+            provenance=NativeCompactionProvenance.model_validate(response_metadata["_reasoning_provenance"]),
+            items=output["items"],
+            billed_tokens=output["output_tokens"],
+        )
+
     async def _resolve_summary_text(
         self,
         *,
@@ -1285,6 +1421,7 @@ class ConversationMemoryManager:
         summarized_images: list[SummarizedImage],
         references: list[SummaryReference],
         recent_user_messages: list[str],
+        native_compaction: NativeCompactionRecord | None = None,
     ) -> MemoryCheckpoint:
         return MemoryCheckpoint(
             summary_text=summary_text.strip(),
@@ -1292,6 +1429,7 @@ class ConversationMemoryManager:
             summarized_images=summarized_images,
             references=references,
             recent_user_messages=recent_user_messages,
+            native_compaction=native_compaction,
             fingerprint=build_memory_checkpoint_fingerprint(
                 keep_messages=self.config.keep_messages, summary_model=summary_model
             ),

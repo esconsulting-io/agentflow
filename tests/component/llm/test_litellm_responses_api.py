@@ -2823,7 +2823,7 @@ class TestCreateResponse:
             transport="responses",
             reasoning_artifact="none",
             reasoning_display="none",
-            native_compaction="openai_compact",
+            native_compaction="responses_compact",
         )
 
         async def fake_stream():

@@ -23,6 +23,8 @@ class _PaidExit:
     transport: str
     admission: str
     count: int = 1
+    # The transport is a branch of another exit's dispatch and reuses that exit's admitted attempt.
+    shares_admission: bool = False
 
 
 # A new paid surface must make an explicit admission decision instead of
@@ -43,6 +45,14 @@ _PAID_EXITS = (
         "_litellm_any.aresponses",
         "arm_provider_dispatch_accounting",
         count=2,
+    ),
+    _PaidExit(
+        "Responses compaction",
+        "framework/llm/litellm_service.py",
+        "create_response",
+        "_litellm_any.acompact_responses",
+        "arm_provider_dispatch_accounting",
+        shares_admission=True,
     ),
     _PaidExit(
         "Document and query embedding",
@@ -167,6 +177,11 @@ def test_every_paid_provider_exit_admits_a_dispatch_attempt_before_its_transport
         transports = [line for name, line in calls if name == exit_.transport]
         admissions = [line for name, line in calls if name == exit_.admission]
         assert len(transports) == exit_.count, f"{exit_.surface}: transport inventory changed"
+        if exit_.shares_admission:
+            assert all(any(admission < transport for admission in admissions) for transport in transports), (
+                f"{exit_.surface} can reach its provider before its dispatch attempt is admitted"
+            )
+            continue
         assert len(admissions) == exit_.count, f"{exit_.surface}: needs one {exit_.admission} per transport"
         assert all(admission < transport for admission, transport in zip(admissions, transports, strict=True)), (
             f"{exit_.surface} can reach its provider before its dispatch attempt is admitted"

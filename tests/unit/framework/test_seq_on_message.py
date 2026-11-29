@@ -70,7 +70,10 @@ async def test_pruning_preserves_message_seq_with_zero_remap(monkeypatch):
     ]
 
     pruned = await manager.compact_history(
-        history, request=SummaryRequest(model="openai/gpt-5.4"), persist_checkpoint=False, trigger_reason="test"
+        history,
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
+        persist_checkpoint=False,
+        trigger_reason="test",
     )
 
     # The retained turns are the same dict objects carrying their source seqs.

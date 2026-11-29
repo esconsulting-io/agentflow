@@ -1137,7 +1137,12 @@ class PostgreSQLDatabase(
 
         if parent_call_id is not None or compacted_count < 0:
             return "source_unverifiable"
-        if summary_material.get("messages") is None or not isinstance(summary_material.get("formatted_messages"), list):
+        native_compaction = checkpoint.get("native_compaction") is not None
+        if summary_material.get("messages") is None or (
+            not isinstance(summary_material.get("request_input_sha256"), str)
+            if native_compaction
+            else not isinstance(summary_material.get("formatted_messages"), list)
+        ):
             return "source_unverifiable"
         if root_call_id is None:
             return "source_unverifiable"
@@ -1165,6 +1170,7 @@ class PostgreSQLDatabase(
                     MemoryCheckpoint,
                     MemoryConfig,
                     SummaryRequest,
+                    compaction_request_digest,
                     conversation_summary_message,
                 )
 
@@ -1234,20 +1240,26 @@ class PostgreSQLDatabase(
                         return "source_unverifiable"
                     candidates.append(expanded_prefix[index])
                     cursor = index + 1
-                memory_manager = ConversationMemoryManager(
-                    MemoryConfig.model_validate(summary_material["summary_config"])
-                )
-                groups = await memory_manager._summary_groups_for_model(
-                    candidates,
-                    request=SummaryRequest(
-                        model=checkpoint["fingerprint"]["summary_model"],
-                        prefix_tokens=summary_material["prefix_tokens"],
-                    ),
-                    prior_summary=summary_material.get("prior_summary"),
-                )
-                formatted = [line for group in groups for line in memory_manager._format_messages(group)]
-                if formatted != summary_material["formatted_messages"]:
-                    return "source_unverifiable"
+                if native_compaction:
+                    # The provider compacted exactly the history the request carried: re-derive it from the
+                    # rebuilt history and compare digests.
+                    if compaction_request_digest(candidates) != summary_material["request_input_sha256"]:
+                        return "source_unverifiable"
+                else:
+                    memory_manager = ConversationMemoryManager(
+                        MemoryConfig.model_validate(summary_material["summary_config"])
+                    )
+                    groups = await memory_manager._summary_groups_for_model(
+                        candidates,
+                        request=SummaryRequest(
+                            model=checkpoint["fingerprint"]["summary_model"],
+                            prefix_tokens=summary_material["prefix_tokens"],
+                        ),
+                        prior_summary=summary_material.get("prior_summary"),
+                    )
+                    formatted = [line for group in groups for line in memory_manager._format_messages(group)]
+                    if formatted != summary_material["formatted_messages"]:
+                        return "source_unverifiable"
 
                 prior_covered_seq = previous.get("covered_until_seq", -1) if isinstance(previous, dict) else -1
                 events: list[dict[str, Any]] = []

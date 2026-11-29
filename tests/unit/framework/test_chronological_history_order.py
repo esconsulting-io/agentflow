@@ -119,7 +119,7 @@ async def test_first_system_anchored_other_system_msgs_summarized_when_in_old_pr
 
     pruned = await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_chronological_summarized",
         trigger_reason="test",
     )
@@ -156,7 +156,7 @@ async def test_first_system_message_role_preserved_at_index_zero(monkeypatch):
 
     pruned = await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_first_system_anchored",
         trigger_reason="test",
     )
@@ -185,7 +185,7 @@ async def test_no_first_system_message_history_compacts_without_anchor(monkeypat
 
     pruned = await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_no_system_prompt",
         trigger_reason="test",
     )

@@ -46,8 +46,14 @@ pytestmark = [pytest.mark.component, pytest.mark.regression]
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     use_tenant_model_policy(
-        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+        monkeypatch,
+        platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini", SUMMARY_MODEL}),
+        tenant_id="tenant-a",
     )
+
+
+# A model without native compaction, so compaction writes E3's handoff summary.
+SUMMARY_MODEL = "openrouter/openai/gpt-5.4"
 
 
 def _scope(model: str) -> ReasoningReplayScope:
@@ -216,6 +222,16 @@ class _FakeSummarizerService:
         self.prompts: list[str] = []
         self.requests: list[dict[str, Any]] = []
 
+    async def create_response(self, *, messages, model, response_metadata, compact, **kwargs):
+        """The provider's ``/responses/compact`` output for a native-compaction model."""
+        assert compact is True
+        self.requests.append({"messages": messages, "model": model, **kwargs})
+        response_metadata["compaction_output"] = {
+            "items": [{"type": "compaction", "id": "cmp_1", "encrypted_content": f"enc-{len(self.requests)}"}],
+            "output_tokens": 40,
+        }
+        response_metadata["_reasoning_provenance"] = {"model": model, "account": None, "tools_digest": "d"}
+
     async def create_chat_completion(self, *, messages, **kwargs):
         self.prompts.append(messages[-1]["content"])
         self.requests.append({"messages": messages, **kwargs})
@@ -228,7 +244,7 @@ def _guard_agent(service: LiteLLMService, name: str) -> Agent:
     return Agent(
         name=name,
         llm_service=service,
-        llm_config={"model": "openai/gpt-5.4", "temperature": 1.0, "max_tokens": 20},
+        llm_config={"model": SUMMARY_MODEL, "temperature": 1.0, "max_tokens": 20},
         max_turns=1,
     )
 
@@ -397,7 +413,7 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
         async for _event, _payload in agent.chat(
             messages=list(context.conversation_history),
             context=context,
-            params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
+            params=LLMCallOverrides(model=SUMMARY_MODEL, max_tokens=20),
             tools=tools,
             system_messages=[{"role": "system", "content": "assembled instructions"}],
         ):
@@ -405,7 +421,7 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
 
     # The handoff request is the conversation's own request shape.
     (summary_request,) = summarizer.requests
-    assert summary_request["model"] == "openai/gpt-5.4"
+    assert summary_request["model"] == SUMMARY_MODEL
     assert summary_request["messages"][0] == {"role": "system", "content": "assembled instructions"}
     assert summary_request["tools"] == tools and summary_request["tool_choice"] == "none"
     # The checkpoint persisted everything before the current turn ("turn 8").
@@ -448,7 +464,7 @@ async def test_context_guard_defers_attachment_body_but_keeps_uuid_manifest() ->
                 {"role": "tool", "content": tool_message},
             ],
             context=context,
-            params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
+            params=LLMCallOverrides(model=SUMMARY_MODEL, max_tokens=20),
             system_messages=[{"role": "system", "content": "assembled instructions"}],
         ):
             pass
@@ -497,7 +513,7 @@ async def test_context_guard_raises_when_compaction_cannot_fit_the_request(
         async for _event, _payload in agent.chat(
             messages=list(context.conversation_history),
             context=context,
-            params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
+            params=LLMCallOverrides(model=SUMMARY_MODEL, max_tokens=20),
             system_messages=[{"role": "system", "content": "assembled instructions"}],
         ):
             pass
@@ -604,7 +620,7 @@ async def test_long_conversation_compacts_once_and_keeps_replying(monkeypatch: p
     without compacting again. Each provider request after compaction starts
     with system + the handoff + the current turn, never an assistant turn.
     """
-    model = "openai/gpt-5.4"
+    model = SUMMARY_MODEL
     store = _install_checkpoint_store(monkeypatch)
     monkeypatch.setattr("framework.agents.conversation_memory.get_model_context_window", lambda _model: 10_000)
     service = LiteLLMService(enable_cost_tracking=False)
@@ -719,7 +735,7 @@ async def test_checkpoint_in_the_earlier_summary_format_loads_and_replies(monkey
             async for _event, _payload in agent.chat(
                 messages=list(context.conversation_history),
                 context=context,
-                params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
+                params=LLMCallOverrides(model=SUMMARY_MODEL, max_tokens=20),
                 system_messages=[{"role": "system", "content": "assembled instructions"}],
             ):
                 pass
@@ -854,3 +870,40 @@ async def test_reasoning_the_dispatch_fence_withholds_counts_nothing(model, prov
         response_metadata={},
     )
     assert message_key not in dispatched
+
+
+@pytest.mark.asyncio
+async def test_replayed_native_compaction_counts_every_item_dispatch_sends() -> None:
+    """A provider-kept assistant item is counted like the user items; the compaction item at its billed size."""
+    from framework.agents.conversation_memory import (
+        MemoryCheckpoint,
+        NativeCompactionProvenance,
+        NativeCompactionRecord,
+        conversation_summary_message,
+    )
+    from framework.llm.litellm_service import ReasoningReplayScope
+
+    model = "openai/gpt-5.4"
+    scope = ReasoningReplayScope(model=model, provider_account="acct", tools_digest="d")
+    kept_reply = "Supplier 3 quoted the lowest price for the next quarter. " * 40
+
+    def summary(items: list[dict[str, Any]]) -> dict[str, Any]:
+        record = NativeCompactionRecord(
+            provenance=NativeCompactionProvenance(model=model, account="acct", tools_digest="d"),
+            items=[*items, {"type": "compaction", "id": "cmp_1", "encrypted_content": "enc-" + "x" * 4_000}],
+            billed_tokens=40,
+        )
+        return conversation_summary_message(MemoryCheckpoint(summary_text="s", native_compaction=record))
+
+    user_item = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Plan the review."}]}
+    reply_item = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": kept_reply}]}
+    manager = ConversationMemoryManager(MemoryConfig(keep_messages=2))
+
+    async def count(message: dict[str, Any]) -> int:
+        return await manager.count_outbound_context_tokens([message], tools=None, model=model, replay_scope=scope)
+
+    without_reply = await count(summary([user_item]))
+    with_reply = await count(summary([user_item, reply_item]))
+    assert with_reply - without_reply >= 300
+    # The ciphertext is never counted as text: the compaction item costs its 40 billed tokens.
+    assert without_reply < 200

@@ -154,7 +154,7 @@ async def test_main_agent_history_with_many_user_turns_compacts(monkeypatch):
 
     pruned = await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_main_many_users",
         trigger_reason="test",
     )
@@ -196,7 +196,7 @@ async def test_tool_boundary_protection_keeps_assistant_and_tool_paired(monkeypa
 
     pruned = await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_tool_boundary",
         trigger_reason="test",
     )
@@ -225,7 +225,7 @@ async def test_history_one_message_over_threshold_compacts_to_target(monkeypatch
 
     pruned = await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_just_over",
         trigger_reason="test",
     )
@@ -251,7 +251,7 @@ async def test_visibility_event_written_for_main_agent(monkeypatch):
 
     await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_visibility_main",
         trigger_reason="test",
     )
@@ -494,7 +494,7 @@ async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
 
     await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_idempotent",
         trigger_reason="test",
     )
@@ -503,7 +503,7 @@ async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
 
     await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_idempotent",
         trigger_reason="test",
     )
@@ -549,7 +549,7 @@ async def test_history_compaction_marker_not_fed_to_summarizer(monkeypatch):
 
     await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_marker",
         trigger_reason="test",
     )
@@ -630,7 +630,7 @@ async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(
         checkpoint=manager._build_checkpoint(
             summary_text="loser summary",
             covered_until_seq=50,
-            summary_model="openai/gpt-5.4",
+            summary_model="openrouter/openai/gpt-5.4",
             summarized_images=[],
             references=[],
             recent_user_messages=[],
@@ -664,7 +664,7 @@ async def test_persist_checkpoint_returns_true_when_cas_wins(monkeypatch):
         checkpoint=manager._build_checkpoint(
             summary_text="my summary",
             covered_until_seq=50,
-            summary_model="openai/gpt-5.4",
+            summary_model="openrouter/openai/gpt-5.4",
             summarized_images=[],
             references=[],
             recent_user_messages=[],
@@ -718,7 +718,7 @@ async def test_racing_compactions_emit_single_visible_event(monkeypatch):
     # and emits; the second loses and must NOT emit a duplicate.
     await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_racing",
         trigger_reason="test",
     )
@@ -728,7 +728,7 @@ async def test_racing_compactions_emit_single_visible_event(monkeypatch):
     # build over the same seqs reloads it as current and never re-persists.
     await manager.compact_history(
         _stamp_seqs(history),
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id="conv_racing",
         trigger_reason="test",
     )

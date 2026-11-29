@@ -1287,7 +1287,8 @@ async def _compaction_requests() -> list[list[dict[str, Any]]]:
     # shaping is what this scenario measures.
     compacted_history = await manager.compact_history(
         [dict(message) for message in history],
-        request=SummaryRequest(model="openai/gpt-5.4"),
+        # A model without native compaction, so the boundary carries a written summary.
+        request=SummaryRequest(model="openrouter/openai/gpt-5.4"),
         conversation_id=None,
         persist_checkpoint=False,
         trigger_reason="test",

@@ -399,6 +399,8 @@ class ResponseMetadata(TypedDict, total=False):
       agent stores it as the turn's reasoning artifact so every later
       full-history request replays the items next to their function_call
       items (see ``_messages_to_responses_input``).
+    - ``compaction_output`` (output, ``compact=True`` only): the
+      ``/responses/compact`` output items verbatim and the output tokens it billed.
     - ``_reasoning_provenance`` (output): the model, provider account and
       tool-set digest the response's reasoning artifacts are bound to.
     - ``reasoning_blocks_replay_suppressed`` (output): count of messages whose
@@ -424,6 +426,7 @@ class ResponseMetadata(TypedDict, total=False):
     service_tier: str
     reasoning_summary: str
     reasoning_items: dict[str, Any]
+    compaction_output: dict[str, Any]
     _reasoning_provenance: dict[str, str | None]
     reasoning_blocks_replay_suppressed: int
     _usage: dict[str, int]
@@ -1261,6 +1264,24 @@ def _split_complete_thinking_tags_from_public_text(text: str, *, model: str) -> 
     )
 
 
+def _compaction_output(response: Any) -> dict[str, Any]:
+    """A ``/responses/compact`` result: its output items verbatim, and the output tokens it billed."""
+    output = usage_field(response, "output")
+    if not isinstance(output, list) or not output:
+        raise LLMProtocolError("Responses compaction returned no output items")
+    # The fields the provider sent, unchanged: replay must send these exact bytes back.
+    items = [
+        item.model_dump(mode="json", exclude_unset=True) if hasattr(item, "model_dump") else dict(item)
+        for item in output
+    ]
+    if not any(item.get("type") == "compaction" for item in items):
+        raise LLMProtocolError("Responses compaction returned no compaction item")
+    usage = usage_field(response, "usage")
+    if not usage:
+        raise LLMProtocolError("Responses compaction returned no usage")
+    return {"items": items, "output_tokens": usage_int(usage, "output_tokens", "completion_tokens")}
+
+
 def _assert_responses_nonstream_output_contract(
     response: Any,
     *,
@@ -1901,8 +1922,16 @@ async def capture_provider_charge_plan(
     request_dimensions: Mapping[str, str] | None = None,
     requested_cache_write_ttl: str | None = None,
     tenant_id: str | None = None,
+    native_compaction: bool = False,
 ) -> ProviderChargePlan:
-    """Capture the immutable rate schedule in effect before provider dispatch."""
+    """Capture the immutable rate schedule in effect before provider dispatch.
+
+    A provider that settles by exact cost receipt gets no rate card, except for
+    ``native_compaction``: a ``/responses/compact`` response carries no receipt
+    (xAI returns no ``cost_in_usd_ticks`` for it), so it settles from the
+    published catalog token prices. The captured card is what decides how the
+    request settles.
+    """
     billing_scope_id = getattr(credentials, "billing_scope_id", None)
     credential_version_id = getattr(credentials, "credential_version_id", None)
     if not isinstance(billing_scope_id, str) or not billing_scope_id:
@@ -1968,7 +1997,7 @@ async def capture_provider_charge_plan(
             raise ModelPricingMissingError(model) from exc
         if rate_card is None:
             raise ModelPricingMissingError(model)
-    elif not requires_exact_provider_cost_receipt(model):
+    elif native_compaction or not requires_exact_provider_cost_receipt(model):
         rate_card = _code_catalog_rate_card(model=model, provider=provider, operation=operation)
     if rate_card is not None:
         dimensions = _preflight_provider_rate_card(
@@ -2997,7 +3026,9 @@ def _cost_breakdown_for_exact_model(
     except InvalidProviderCostReceiptError as exc:
         raise ProviderCostReceiptMissingError(requested_model_name) from exc
     provider = provider_for_model(requested_model_name) or "provider"
-    if requires_exact_provider_cost_receipt(requested_model_name):
+    if requires_exact_provider_cost_receipt(requested_model_name) and (
+        charge_plan is None or charge_plan.rate_card is None
+    ):
         if provider_reported_cost is None:
             logger.error(
                 f"{provider} omitted the exact cost receipt for requested model '{requested_model_name}'",
@@ -3871,7 +3902,12 @@ async def arm_provider_dispatch_accounting(
     # A Responses API turn is priced as a chat completion (as for OpenAI's
     # captured plan), so key off the charge plan's operation, not the transport.
     priced_operation = charge_plan.operation if charge_plan is not None else operation
-    if price_snapshot is None and priced_operation == "chat_completion" and requires_exact_provider_cost_receipt(model):
+    if (
+        price_snapshot is None
+        and priced_operation == "chat_completion"
+        and requires_exact_provider_cost_receipt(model)
+        and (charge_plan is None or charge_plan.rate_card is None)
+    ):
         # Published catalog prices estimate the hold only. Keep the charge plan
         # receipt-authoritative: actual settlement still requires the provider's
         # receipt, including when it exceeds this request-sized estimate.
@@ -4973,6 +5009,30 @@ async def reasoning_replay_scope(
     )
 
 
+# A compaction checkpoint's provider compaction record on its summary message:
+# ``{"provenance": {"model", "account", "tools_digest"}, "items": [...], "billed_tokens": n}``.
+# The items are the provider's compaction output, stored verbatim.
+NATIVE_COMPACTION_KEY = "native_compaction"
+
+
+def native_compaction_replays_to(message: dict[str, Any], *, target_model: str, provider_account: str | None) -> bool:
+    """Whether ``message``'s compaction items may stand in for the history they replaced, for ``target_model``.
+
+    Compaction items are opaque provider state: only the model and provider account that produced them read them.
+    """
+    record = message.get(NATIVE_COMPACTION_KEY)
+    if not isinstance(record, dict):
+        return False
+    provenance = record["provenance"]
+    spec = get_model_spec(target_model)
+    return (
+        spec is not None
+        and spec.native_compaction != "none"
+        and provenance.get("model") == target_model
+        and provenance.get("account") == provider_account
+    )
+
+
 def reasoning_tools_digest(tools: list[dict[str, Any]] | None) -> str:
     """Digest of the tool set a request carries, recorded with the reasoning it produces."""
     return canonical_json_hash(tools or [], coerce_unserializable=True)
@@ -5029,6 +5089,11 @@ def _fence_reasoning_artifacts(
     The artifact a target receives is the one its catalog ``reasoning_artifact`` names; every other
     representation is removed. Rebuilt history replays every stored artifact, across user turns.
     """
+    if NATIVE_COMPACTION_KEY in message and not native_compaction_replays_to(
+        message, target_model=target_model, provider_account=provider_account
+    ):
+        # The summary message's text carries the code-collected handoff sections instead.
+        message.pop(NATIVE_COMPACTION_KEY)
     carries_artifact = bool(message.get("thinking_blocks") or message.get("reasoning_items")) or (
         _message_thought_signatures(message)
     )
@@ -7040,8 +7105,9 @@ class LiteLLMService:
                 keep_runtime_context_marker=True,
                 keep_reasoning_content=replays_plaintext_reasoning,
             )
-            # Encrypted items are Responses input items; Chat Completions has no field for them.
+            # Encrypted and compaction items are Responses input items; Chat Completions has no field for them.
             nm.pop("reasoning_items", None)
+            nm.pop(NATIVE_COMPACTION_KEY, None)
             if _message_carries_provider_payload(nm):
                 normalized_messages.append(nm)
         if not normalized_messages:
@@ -8398,6 +8464,14 @@ class LiteLLMService:
                 if msg.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True:
                     developer_item[ACTIVE_TURN_RUNTIME_CONTEXT_KEY] = True
                 items.append(developer_item)
+            elif role == "user" and NATIVE_COMPACTION_KEY in msg:
+                # The provider's compaction output stands in for the history it compacted, byte for byte; the
+                # request's own system message replaces the one it echoed.
+                items.extend(
+                    copy.deepcopy(item)
+                    for item in msg[NATIVE_COMPACTION_KEY]["items"]
+                    if item.get("role") not in ("system", "developer")
+                )
             elif role == "user":
                 items.append(
                     {
@@ -8992,9 +9066,15 @@ class LiteLLMService:
         request_timeout: int | float | None = None,
         _resolved_model: ResolvedTenantModel | None = None,
         show_reasoning: bool | None = None,
+        compact: bool = False,
     ) -> Any:
         """
         Create a response via litellm.aresponses() for Responses-transport models.
+
+        ``compact=True`` sends the same assembled input to the provider's
+        ``/responses/compact`` endpoint instead (non-stream only) and returns its
+        output items verbatim in ``response_metadata["compaction_output"]``; it is
+        admitted, priced and recorded like any other provider request.
 
         Models whose catalog transport is not Responses dispatch through
         create_chat_completion so their native chat-completion adapters stay in
@@ -9091,6 +9171,10 @@ class LiteLLMService:
             )
 
             use_chat_completions = not self._uses_responses_transport(target_model)
+            if compact and (stream or target_spec is None or target_spec.native_compaction == "none"):
+                raise ValueError(f"Model '{target_model}' has no non-stream native compaction")
+            if compact and max_tokens is not None:
+                raise ValueError("compact=True takes no max_tokens; the model's published maximum output bounds it")
             if use_chat_completions:
                 self._assert_pending_tool_history_carries_tools(messages, tools, target_model)
             else:
@@ -9367,6 +9451,10 @@ class LiteLLMService:
                     "reasoning_disabled_reason": reasoning_disabled_reason,
                 }
 
+        if compact:
+            # The compact endpoint takes the conversation and the tools that shaped it; generation controls do not
+            # apply. xAI also takes the conversation's prompt_cache_key on compact, which keeps its cache affinity.
+            params = {key: params[key] for key in ("model", "input", "tools", "timeout") if key in params}
         params.update(credential_params.params)
         if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
             params["prompt_cache_key"] = prompt_cache_key
@@ -9396,6 +9484,7 @@ class LiteLLMService:
                 request_dimensions=provider_request_rate_dimensions,
                 requested_cache_write_ttl=emitted_cache_write_ttl(params["input"], params.get("tools")),
                 tenant_id=tenant_id,
+                native_compaction=compact,
             )
             if self.enable_cost_tracking
             else None
@@ -9540,34 +9629,47 @@ class LiteLLMService:
                                 tenant_id=tenant_id,
                                 model=target_model,
                                 usage_event_key=usage_event_key,
-                                operation="responses_api",
+                                operation="responses_compact" if compact else "responses_api",
                                 provider_request_id=provider_request_id,
                                 charge_plan=provider_charge_plan,
                                 # Estimate full assembled history, not just the Responses
                                 # continuation input. Keep accounting fields off the wire.
+                                # The compact endpoint takes no output limit; its reservation
+                                # is bounded by the model's published maximum output.
                                 request_params={
                                     **request_params,
                                     "messages": normalized_messages,
                                     "tools": tools or [],
+                                    **({"max_output_tokens": max_tokens} if compact else {}),
                                 },
                                 requested_model_name=model,
                                 resolved_model_name=target_model,
                             )
                             check_current_root_turn()
                             provider_started = True
-                            result = await _litellm_any.aresponses(
-                                **request_params,
-                                num_retries=0,
-                                client=responses_http_client,
-                            )
+                            if compact:
+                                result = await _litellm_any.acompact_responses(
+                                    **request_params,
+                                    num_retries=0,
+                                    client=responses_http_client,
+                                )
+                            else:
+                                result = await _litellm_any.aresponses(
+                                    **request_params,
+                                    num_retries=0,
+                                    client=responses_http_client,
+                                )
 
                     request_duration = time.perf_counter() - request_start
-                    expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
-                    _assert_responses_nonstream_output_contract(
-                        result,
-                        enabled_tool_names=expected_tool_names,
-                        model=target_model,
-                    )
+                    if compact:
+                        response_metadata["compaction_output"] = _compaction_output(result)
+                    else:
+                        expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
+                        _assert_responses_nonstream_output_contract(
+                            result,
+                            enabled_tool_names=expected_tool_names,
+                            model=target_model,
+                        )
                     response_id = usage_field(result, "id")
                     if response_id:
                         response_metadata["response_id"] = response_id
@@ -9681,7 +9783,7 @@ class LiteLLMService:
                                 duration_ms=int(request_duration * 1000),
                                 success=True,
                                 metadata={
-                                    "operation": "responses_api",
+                                    "operation": "responses_compact" if compact else "responses_api",
                                     "stream": False,
                                     **reasoning_fields,
                                     **_provider_usage_metadata(usage),
