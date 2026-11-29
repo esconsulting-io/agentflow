@@ -2,8 +2,8 @@
 
 Seven migrations shipped the same executable code under different revision IDs.
 Alembic must retain both IDs in its graph, but their schema operation happens once.
-The manifest binds this exception to the reviewed immutable migration bytes; it is
-not a general facility for accepting drift, stamping databases, or skipping errors.
+The stopped-question backfill is retired while its revision remains in the graph.
+The manifest binds these exceptions to the reviewed immutable migration bytes.
 """
 
 from __future__ import annotations
@@ -73,8 +73,8 @@ def _applied_revisions(script: ScriptDirectory, heads: Sequence[str]) -> set[str
     return applied
 
 
-def _already_applied(**_kwargs: Any) -> None:
-    """Alembic records the alternate ID for executable DDL its counterpart already applied."""
+def _record_revision_only(**_kwargs: Any) -> None:
+    """Let Alembic record this revision without applying its original operation."""
 
 
 def reconciled_steps(
@@ -112,21 +112,23 @@ def reconciled_steps(
                 yield step
                 continue
             counterpart_id = equivalents.get(revision_id)
-            if counterpart_id in applied:
+            if revision_id == "0392_stopped_question_markers":
+                step.migration_fn = _record_revision_only
+            elif counterpart_id in applied:
                 counterpart = script.get_revision(counterpart_id)
                 assert counterpart is not None
                 _verify(revision)
                 _verify(counterpart)
                 if _executable_body(revision) != _executable_body(counterpart):
                     raise RuntimeError(f"Shared-alpha revisions {revision_id} and {counterpart_id} are not equivalent")
-                step.migration_fn = _already_applied
+                step.migration_fn = _record_revision_only
             elif revision_id == _EXPERIMENT and _COMBINED_ORIGIN in applied:
                 _verify(revision)
                 combined = script.get_revision(_COMBINED_ORIGIN)
                 assert combined is not None
                 _verify(combined)
                 # The later constraint already admits both experiment and agent_chat.
-                step.migration_fn = _already_applied
+                step.migration_fn = _record_revision_only
             elif revision_id == _AGENT_CHAT and _EXPERIMENT in applied:
                 _verify(revision)
                 experiment = script.get_revision(_EXPERIMENT)
