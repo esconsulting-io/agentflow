@@ -985,7 +985,7 @@ async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custo
         raise AssertionError("Incompatible resource scope reached model work")
 
     monkeypatch.setattr(configured, "_resolve_and_enforce_prompt_guardrails", unexpected_model_work)
-    monkeypatch.setattr(configured.memory_manager, "manage_conversation_history", unexpected_model_work)
+    monkeypatch.setattr(configured.memory_manager, "compact_history", unexpected_model_work)
     events = [
         event
         async for event in configured.run(

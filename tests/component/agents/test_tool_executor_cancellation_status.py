@@ -20,8 +20,7 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 
 
 class _FakeMemoryManager:
-    async def manage_conversation_history(self, history, **_kwargs):
-        return history
+    """Stands in for the memory manager; the tool executor only evicts through it."""
 
 
 class _FakeTool:

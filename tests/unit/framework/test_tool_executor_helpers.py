@@ -1410,9 +1410,6 @@ class _StubMemoryManager:
     def __init__(self):
         self._real_manager = ConversationMemoryManager()
 
-    async def manage_conversation_history(self, history, **_kwargs):  # noqa: ANN001
-        return history
-
     async def count_history_tokens(self, messages, *, model):  # noqa: ANN001
         return await self._real_manager.count_history_tokens(messages, model=model)
 

@@ -234,7 +234,6 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
         return {"released": True}
 
     sub = _SyncToolCallingSubAgent()
-    sub.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
     sub.register_tool(
         Tool(
             name="blocking_lookup",

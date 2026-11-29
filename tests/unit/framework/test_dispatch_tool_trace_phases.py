@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.agents._models import LLMCallOverrides
-from framework.agents.conversation_memory import HistoryBudgetExceeded, MemoryConfig
+from framework.agents.conversation_memory import MemoryConfig
 from framework.agents.message_seq import SEQ_KEY
 import framework.agents.tool_executor as tool_executor_module
 from framework.agents.tool_executor import ToolExecutor
@@ -94,31 +94,10 @@ class _ScriptedToolManager:
 
 
 class _PassthroughMemoryManager:
-    """Records the tracing arguments the executor hands to history management."""
+    """Stands in for the memory manager; the tool executor only evicts through it."""
 
     def __init__(self) -> None:
         self.config = MemoryConfig()
-        self.calls: list[dict[str, Any]] = []
-
-    async def manage_conversation_history(
-        self,
-        history: list[dict[str, Any]],
-        **kwargs: Any,
-    ) -> list[dict[str, Any]]:
-        self.calls.append(kwargs)
-        return history
-
-
-class _BudgetExceededMemoryManager(_PassthroughMemoryManager):
-    """History management that exceeds the per-call token ceiling."""
-
-    async def manage_conversation_history(
-        self,
-        history: list[dict[str, Any]],
-        **kwargs: Any,
-    ) -> list[dict[str, Any]]:
-        self.calls.append(kwargs)
-        raise HistoryBudgetExceeded(message_tokens=4096, budget_tokens=1024, model="openai/gpt-5.4")
 
 
 def _ok_tool(name: str) -> _ScriptedTool:
@@ -716,9 +695,7 @@ async def test_serial_head_and_tail_of_the_dispatch_are_attributed(monkeypatch):
     assert head[0].parent_call_id == DISPATCH_PARENT_CALL_ID
     assert head[0].content["input"]["tool_names"] == ["alpha"]
 
-    tail = _phase_ends(events, "manage_tool_turn_history")
-    assert len(tail) == 1
-    assert tail[0].parent_call_id == DISPATCH_PARENT_CALL_ID
+    assert _phase_ends(events, "manage_tool_turn_history") == [], "a tool batch never compacts history"
     rebuild = _phase_ends(events, "rebuild_tool_result_history")
     assert len(rebuild) == 1
     assert rebuild[0].parent_call_id == DISPATCH_PARENT_CALL_ID
@@ -729,12 +706,6 @@ async def test_serial_head_and_tail_of_the_dispatch_are_attributed(monkeypatch):
     tool_task = _phase_ends(events, "run_tool_task")
     assert len(tool_task) == 1
     assert tool_task[0].parent_call_id == DISPATCH_PARENT_CALL_ID
-    # The memory manager's own phases (checkpoint load, summarisation, persist)
-    # exist already; the tool turn simply never handed it a recorder. Nesting
-    # them under the tail span is what makes summarisation visible.
-    assert len(memory.calls) == 1
-    assert memory.calls[0]["trace_recorder"] is not None
-    assert memory.calls[0]["trace_parent_call_id"] == tail[0].call_id
 
 
 @pytest.mark.asyncio
@@ -747,8 +718,6 @@ async def test_no_dispatch_parent_means_no_diagnostic_rows():
     events = await _drain(executor, [_tool_call("alpha", "call_a")], context, trace_parent_call_id=None)
 
     assert [e for e in events if _is_phase(e)] == []
-    assert memory.calls[0]["trace_recorder"] is None
-    assert memory.calls[0]["trace_parent_call_id"] is None
 
 
 @pytest.mark.asyncio
@@ -795,9 +764,7 @@ async def test_dispatch_child_phases_are_emitted_for_the_owning_run():
     events = await _drain(executor, [_tool_call("alpha", "call_a"), _tool_call("beta", "call_b")], context)
 
     assert _phase_ends(events, "dispatch_tool") == []
-    assert {"manage_tool_turn_history", "finalize_tool_dispatch"} <= {
-        _phase_name(e) for e in events if e.type == EventType.END and _is_phase(e)
-    }
+    assert {"finalize_tool_dispatch"} <= {_phase_name(e) for e in events if e.type == EventType.END and _is_phase(e)}
 
 
 @pytest.mark.asyncio
@@ -823,40 +790,3 @@ async def test_dispatch_child_phase_marks_generator_close_failed():
     assert len(phase_ends) == 1
     assert phase_ends[0].content["success"] is False
     assert phase_ends[0].content["error_type"] == "GeneratorExit"
-
-
-@pytest.mark.asyncio
-async def test_history_budget_failure_marks_the_tail_span_failed():
-    """A tail that blows the token budget must not be drawn as a green span.
-
-    The ``except HistoryBudgetExceeded`` sits outside the span's context
-    manager, so the exception passes through it before being handled. Catching
-    it inside would report the failing tail as a success.
-    """
-    memory = _BudgetExceededMemoryManager()
-    executor = _make_executor([_ok_tool("alpha")], memory)
-    context = _make_context()
-
-    events: list[Event] = []
-    with pytest.raises(HistoryBudgetExceeded):
-        async for event in executor.execute(
-            tool_calls=[_tool_call("alpha", "call_a")],
-            context=context,
-            params=LLMCallOverrides(),
-            trace_parent_call_id=DISPATCH_PARENT_CALL_ID,
-        ):
-            events.append(event)
-
-    tail = _phase_ends(events, "manage_tool_turn_history")
-    assert len(tail) == 1, "the failing tail must still be emitted so a reader sees where the turn died"
-    assert tail[0].content["success"] is False
-    assert tail[0].content["error_type"] == "HistoryBudgetExceeded"
-    # The tool itself finished; only the tail failed. Blaming the tool would
-    # send a reader to the wrong place entirely.
-    assert _phase_ends(events, "dispatch_tool") == []
-    # The user-facing error event the endpoint turns into a 413 is unchanged.
-    assert [
-        e
-        for e in events
-        if e.type == EventType.ERROR and (e.content or {}).get("error_type") == "HistoryBudgetExceeded"
-    ]

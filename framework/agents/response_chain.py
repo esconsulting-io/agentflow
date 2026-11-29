@@ -365,11 +365,13 @@ class ResponseChainManager:
         """The id the next request would chain from, or ``None`` when it sends full history."""
         return self.prepare_metadata().get("previous_response_id")
 
-    async def invalidate(self, reason: Literal["history_evicted"]) -> None:
+    async def invalidate(self, reason: Literal["history_evicted", "history_compacted"]) -> None:
         """Drop provider-side continuation state so the next call sends full history.
 
         ``history_evicted``: eviction rewrote local history, but the provider still
         stores (and bills) the evicted payloads while the chain holds.
+        ``history_compacted``: compaction replaced the history the provider holds
+        with the handoff, which only a full-history request delivers.
         """
         if self._provider is None:
             return

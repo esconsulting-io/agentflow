@@ -19,7 +19,7 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.models.executable import ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
@@ -60,7 +60,6 @@ async def test_pruning_preserves_message_seq_with_zero_remap(monkeypatch):
         ),
     )
 
-    monkeypatch.setattr(manager, "_resolve_summary_model", AsyncMock(return_value="openai/gpt-5.4"))
     survivor_a = {"role": "user", "content": "recent question", SEQ_KEY: 50}
     survivor_b = {"role": "assistant", "content": "recent answer", SEQ_KEY: 51}
     history = [
@@ -70,10 +69,8 @@ async def test_pruning_preserves_message_seq_with_zero_remap(monkeypatch):
         survivor_b,
     ]
 
-    pruned = await manager.manage_conversation_history(
-        history,
-        persist_checkpoint=False,
-        summarize_even_if_under_limit=True,
+    pruned = await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), persist_checkpoint=False, trigger_reason="test"
     )
 
     # The retained turns are the same dict objects carrying their source seqs.

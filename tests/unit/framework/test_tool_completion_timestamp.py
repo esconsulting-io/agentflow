@@ -74,9 +74,6 @@ class _PassthroughMemoryManager:
 
         self.config = MemoryConfig()
 
-    async def manage_conversation_history(self, history, **_kwargs):
-        return history
-
 
 def _context() -> ExecutionContext:
     return ExecutionContext(

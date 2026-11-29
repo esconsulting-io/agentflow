@@ -1860,57 +1860,12 @@ class TestCreateResponse:
             mock_litellm.aresponses.assert_called_once()
             assert CACHED_TOOL_RESULT_KEY not in json.dumps(mock_litellm.aresponses.call_args.kwargs["input"])
             assert mock_litellm.aresponses.call_args.kwargs["timeout"] == 240
-            assert mock_litellm.aresponses.call_args.kwargs["context_management"] == [
-                {"type": "compaction", "compact_threshold": 945_000}
-            ]
+            # Compaction is local; the provider is never asked to compact server-side.
+            assert "context_management" not in mock_litellm.aresponses.call_args.kwargs
             assert any(
                 getattr(c.choices[0].delta, "content", None) == "ok"
                 for c in chunks
                 if hasattr(c, "choices") and c.choices
-            )
-
-    @pytest.mark.asyncio
-    async def test_xai_chained_responses_do_not_claim_openai_native_compaction(self):
-        # The subject is the request shape, not settlement. xAI requires an
-        # exact provider cost receipt, which this hand-built stream has no way
-        # to carry, so cost tracking is off rather than faked.
-        service = LiteLLMService(enable_cost_tracking=False)
-
-        async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="ok")
-            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_xai", output=[]))
-
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
-            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
-            mock_litellm.num_retries = 3
-            mock_litellm.request_timeout = 60
-            mock_litellm.max_budget = 100
-            mock_litellm.budget_duration = "30d"
-
-            stream = await service.create_response(
-                messages=[{"role": "user", "content": "hello"}],
-                model="xai/grok-4",
-                temperature=0.7,
-                stream=True,
-            )
-            async for _ in stream:
-                pass
-
-            assert "context_management" not in mock_litellm.aresponses.call_args.kwargs
-
-    @pytest.mark.asyncio
-    async def test_openai_native_compaction_requires_registered_context_window(self):
-        service = LiteLLMService(enable_cost_tracking=False)
-
-        with (
-            patch("framework.llm.litellm_service.get_model_context_window", return_value=None),
-            pytest.raises(LLMProtocolError, match="requires a known context window"),
-        ):
-            await service.create_response(
-                messages=[{"role": "user", "content": "hello"}],
-                model="openai/gpt-5.4",
-                temperature=0.7,
-                stream=True,
             )
 
     @pytest.mark.asyncio
@@ -4213,36 +4168,6 @@ class TestResponsesTerminalMetadata:
                 {},
                 model="openai/gpt-5.4",
             )
-
-    def test_terminal_metadata_counts_applied_compaction_without_persisting_blob(self):
-        service = LiteLLMService.__new__(LiteLLMService)
-        metadata: dict = {}
-
-        with patch("framework.observability.metrics.safe_increment") as increment:
-            service._capture_responses_terminal_metadata(
-                SimpleNamespace(
-                    id="resp_compacted",
-                    output=[
-                        SimpleNamespace(
-                            type="compaction",
-                            id="cmp_1",
-                            encrypted_content="ENCRYPTED_COMPACTION",
-                            created_by="provider-output-only",
-                        )
-                    ],
-                    usage=None,
-                ),
-                metadata,
-                model="openai/gpt-5.4",
-            )
-
-        assert metadata["_responses_terminal"]["compaction_item_count"] == 1
-        assert "compaction_items" not in metadata
-        increment.assert_called_once_with(
-            "context_ledger.events",
-            tags=["decision:compaction", "outcome:applied"],
-            include_tenant=False,
-        )
 
 
 class TestEncryptedReasoningCapture:

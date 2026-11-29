@@ -9,25 +9,14 @@ clusters.
 """
 
 import types
-from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
 from framework.agents.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _summary_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """History summaries resolve their model through the tenant waterfall; these tests pin its result."""
-    monkeypatch.setattr(
-        ConversationMemoryManager,
-        "_resolve_summary_model",
-        staticmethod(AsyncMock(return_value="openai/gpt-5.4")),
-    )
 
 
 class _FakeLLMService:
@@ -96,51 +85,6 @@ def _stub_system_events(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_first_system_anchored_refinement_stays_chronological(monkeypatch):
-    """Refinement system message in the recent tail keeps its position."""
-    _install_checkpoint_store(monkeypatch)
-    _stub_system_events(monkeypatch)
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=4),
-        llm_service=llm,
-    )
-
-    history = [
-        {"role": "system", "content": "primary role"},
-        {"role": "user", "content": "u1"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "u2"},
-        {"role": "assistant", "content": "a2"},
-        {"role": "user", "content": "u3"},
-        {"role": "assistant", "content": "a3"},
-        {"role": "user", "content": "u4"},
-        {"role": "assistant", "content": "a4"},
-        # Refinement injected mid-conversation by a guardrail retry.
-        {"role": "system", "content": "<refinement>retry</refinement>"},
-        {"role": "user", "content": "u5"},
-        {"role": "assistant", "content": "a5"},
-    ]
-
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_chronological_recent",
-        summarize_even_if_under_limit=True,
-    )
-
-    # First system anchored at index 0.
-    assert pruned[0]["content"] == "primary role"
-    # Summary message immediately after.
-    assert _is_summary_message(pruned[1])
-    # The refinement stays in chronological position inside the recent tail —
-    # NOT lifted to the front block.
-    pruned_contents = [m.get("content", "") for m in pruned]
-    refinement_idx = pruned_contents.index("<refinement>retry</refinement>")
-    assert refinement_idx > 1
-
-
-@pytest.mark.asyncio
 async def test_first_system_anchored_other_system_msgs_summarized_when_in_old_prefix(monkeypatch):
     """When a refinement falls in the summarized prefix, it's absorbed by the summary.
 
@@ -173,10 +117,11 @@ async def test_first_system_anchored_other_system_msgs_summarized_when_in_old_pr
         {"role": "assistant", "content": "a5"},
     ]
 
-    pruned = await manager.manage_conversation_history(
+    pruned = await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_chronological_summarized",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     # Anchored system prompt + summary + recent tail.
@@ -209,9 +154,11 @@ async def test_first_system_message_role_preserved_at_index_zero(monkeypatch):
         history.append({"role": "user", "content": f"u{i}"})
         history.append({"role": "assistant", "content": f"a{i}"})
 
-    pruned = await manager.manage_conversation_history(
+    pruned = await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_first_system_anchored",
+        trigger_reason="test",
     )
 
     role = getattr(pruned[0].get("role"), "value", pruned[0].get("role"))
@@ -236,10 +183,11 @@ async def test_no_first_system_message_history_compacts_without_anchor(monkeypat
         history.append({"role": "user", "content": f"u{i}"})
         history.append({"role": "assistant", "content": f"a{i}"})
 
-    pruned = await manager.manage_conversation_history(
+    pruned = await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_no_system_prompt",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     # No system anchor — leading slot is the summary.

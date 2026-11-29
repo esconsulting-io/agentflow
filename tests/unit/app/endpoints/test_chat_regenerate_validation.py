@@ -104,8 +104,7 @@ def _make_part(
     )
 
 
-def test_checkpoint_window_requires_fingerprint_but_ignores_legacy_message_cap():
-    agent = SimpleNamespace(config=SimpleNamespace(keep_messages=5))
+def test_checkpoint_window_reads_any_stored_checkpoint_and_ignores_legacy_message_cap():
     conversation = SimpleNamespace(
         metadata={
             ConversationService.MEMORY_CHECKPOINT_METADATA_KEY: {
@@ -122,11 +121,12 @@ def test_checkpoint_window_requires_fingerprint_but_ignores_legacy_message_cap()
         }
     )
 
-    min_seq, checkpoint = prep_mod._resolve_checkpoint_window(agent, conversation)
+    min_seq, checkpoint = prep_mod._resolve_checkpoint_window(conversation)
     assert min_seq == 12 and checkpoint is not None and checkpoint.summary_text == "summary"
 
+    # A checkpoint written before fingerprints existed still windows history as written.
     conversation.metadata[ConversationService.MEMORY_CHECKPOINT_METADATA_KEY].pop("fingerprint")
-    assert prep_mod._resolve_checkpoint_window(agent, conversation) == (None, None)
+    assert prep_mod._resolve_checkpoint_window(conversation)[0] == 12
 
 
 class _StubAgent(SimpleNamespace):

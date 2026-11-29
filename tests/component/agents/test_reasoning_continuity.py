@@ -579,7 +579,6 @@ class TestResponseIdChaining:
         mock_llm = MockLLMServiceWithReasoning(responses=["Recovered chain works."])
         ServiceRegistry.register("llm_service", mock_llm)
         agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
-        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
             call_id="test_recover_chain",
@@ -623,7 +622,6 @@ class TestResponseIdChaining:
         )
         ServiceRegistry.register("llm_service", mock_llm)
         agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
-        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
             call_id="test_persist_meta",
@@ -672,7 +670,6 @@ class TestResponseIdChaining:
         )
         ServiceRegistry.register("llm_service", mock_llm)
         agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
-        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
             call_id="test_stale_chain",
@@ -728,7 +725,6 @@ class TestResponseIdChaining:
         )
         ServiceRegistry.register("llm_service", mock_llm)
         agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
-        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
             call_id="test_interrupted_tool_turn",
@@ -901,7 +897,6 @@ class TestResponseIdChaining:
             name="TestAgent",
             llm_config={"model": "xai/grok-4", "temperature": 0.7},
         )
-        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
             call_id="test_xai_persist_meta",
@@ -963,7 +958,6 @@ class TestReasoningContentPassback:
 
         tool_manager = ToolManager("TestAgent")
         mock_memory_manager = AsyncMock()
-        mock_memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kw: history)
 
         executor = ToolExecutor(
             tool_manager=tool_manager,
@@ -1009,7 +1003,6 @@ class TestReasoningContentPassback:
 
         tool_manager = ToolManager("TestAgent")
         mock_memory_manager = AsyncMock()
-        mock_memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kw: history)
 
         executor = ToolExecutor(
             tool_manager=tool_manager,
@@ -1045,7 +1038,6 @@ class TestReasoningPersistence:
         ServiceRegistry.register("llm_service", mock_llm)
 
         agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
-        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
             call_id="test_reasoning_persist",

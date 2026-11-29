@@ -68,7 +68,7 @@ import pytest
 
 from framework.agents import history_rebuilder as history_rebuilder_module
 from framework.agents._prompt_mixin import PromptMixin
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
 from framework.agents.history_rebuilder import (
     _HistoryRebuilder,
     build_sub_agent_scoped_history,
@@ -1285,11 +1285,12 @@ async def _compaction_requests() -> list[list[dict[str, Any]]]:
     # ``conversation_id=None`` + ``persist_checkpoint=False`` runs the real
     # compaction shaping with no checkpoint or system-event database I/O; the
     # shaping is what this scenario measures.
-    compacted_history = await manager.manage_conversation_history(
+    compacted_history = await manager.compact_history(
         [dict(message) for message in history],
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id=None,
         persist_checkpoint=False,
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     # Request N+1: the same turn, now compacted.

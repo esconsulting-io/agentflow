@@ -19,41 +19,37 @@ The D-series rows are accepted specifications. Rows explicitly marked as
 implemented are covered by the branch; the remaining transport experiments
 stay disabled when the pinned client cannot satisfy their evidence contract.
 
-### D1: split compaction by transport
+### D1: one pre-request compaction check
 
-Compaction is a transport capability, not one shared history transform.
+Every model request passes one check before it is opened
+(`_ensure_provider_context_budget` in `framework/agents/agent.py`). It measures
+what the request sends — system messages, history as the model receives it, tool
+schemas — plus the reserved output, against `HISTORY_COMPACTION_THRESHOLD_PCT` of
+the active model window. Over it, attachment bodies are deferred first, then
+everything before the current user turn is compacted once
+(`ConversationMemoryManager.compact_history`); a request that still does not fit
+raises `OutboundContextBudgetExceeded` before dispatch. No other path compacts:
+there is no turn-start or post-tool-batch trigger, no reactive retry after a
+provider context-window error, and no provider-side `context_management`.
 
-| Transport | Contract |
-|---|---|
-| Stateless chat completions | Measure the complete projected request and use local checkpoint compaction. Success requires the projected request, including system instructions, tools, retained tail, and output reserve, to fit the active model window. |
-| Anthropic Messages with native compaction support | Prefer `compact_20260112`. Persist and replay the returned compaction block exactly. Do not retry the same turn through local compaction after a native block may have been produced. |
-| OpenAI Responses with native compaction support | Use the Responses compaction contract and treat returned compaction items as opaque continuation state. Do not parse or translate them into a local summary. |
-| Chained Responses without an enabled native compaction path | Local history compaction is not a valid success: `previous_response_id` still retains provider-side state. Stop before dispatch with an explicit unsupported-state error until a measured chain-break/rebase operation exists. |
+The compacted request is the system messages, one user-role handoff message and
+the current turn verbatim. The handoff is written by the request's own model with
+the conversation's stored system messages and tool schemas (`tool_choice="none"`)
+in fixed sections (Goal, User instructions, Decisions, Work completed, Key facts
+and identifiers, References, Errors and dead ends, Open items and next step,
+Unverified). Code, not the model, carries the recent user messages verbatim and
+the re-fetchable ids (tool-call, `art_`, `cr_` and attachment ids) beside it. The
+summarizer input includes tool-call arguments. A chained Responses conversation is
+measured by its full local history; compacting it drops the response chain so the
+request sends the handoff in full.
 
-Every adapter must define: capability detection by exact provider and model,
-the measured input, response-token reserve, retry limit, persisted checkpoint
-shape, terminal error, and billing attribution. Unsupported native compaction
-capabilities fail closed. The existing local path retains B8's visible,
-conservative 16,000-token window when model metadata is missing; a new native
-adapter requires exact window metadata. A provider switch starts a new chain;
-it never carries opaque native compaction state across providers.
-
-Anthropic documents server-side compaction as its recommended strategy for
-long-running conversations. A live pinned-client comparison produced native
-Anthropic compaction blocks, but the primary streaming adapter does not yet
-persist them. OpenAI Responses compaction was verified live: an automatic
-compaction request returned an opaque item, replay succeeded after retaining
-only `type`, `id`, and `encrypted_content`, and LiteLLM's output-only
-`created_by` field was rejected when replayed. This branch enables automatic
-OpenAI Responses compaction with an exact registered-window threshold and
-records only whether a compaction item was applied; normal continuation stays
-in the provider-owned chain, while a stale chain rebuilds from canonical
-history. It does not retain an otherwise-unused encrypted blob. Anthropic
-native compaction remains disabled until streaming persistence is complete.
-Chained xAI therefore measures the full canonical projection and fails closed
-at the policy threshold; a small request delta cannot establish the occupancy
-of provider-owned state. Stateless routes reserve the request's explicit
-output limit, or the existing conservative default when no limit is supplied.
+Provider-native compaction is not used. OpenAI Responses compaction was verified
+live earlier (an opaque item replayed after retaining only `type`, `id` and
+`encrypted_content`; LiteLLM's output-only `created_by` field was rejected), but
+storing and resending the item needs a model-catalog capability and a
+conversation part for the item. Until both exist, the local handoff is the only
+compaction. The local path retains B8's visible, conservative 16,000-token window
+when model metadata is missing.
 
 ### D2: structural version semantics
 

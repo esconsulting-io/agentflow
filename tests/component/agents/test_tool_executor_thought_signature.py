@@ -25,8 +25,7 @@ SIGNATURE = "EsoBCkgIDhABGAIiP2J"
 
 
 class _FakeMemoryManager:
-    async def manage_conversation_history(self, history, **_kwargs):
-        return history
+    """Stands in for the memory manager; the tool executor only evicts through it."""
 
 
 class _FakeTool:

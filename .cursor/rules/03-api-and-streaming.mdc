@@ -343,18 +343,20 @@ Every customer-facing route lives under **`/api/v1`**.
   `[next_seq: N, part_offset: M]` when a record longer than a page continues.
 
 ## Chat History Compaction & Budgets
-- `config.HISTORY_KEEP_MESSAGES` (default `5`) drives both proactive compaction and reactive
-  `ContextWindowExceededError` recovery; the per-agent override column was renamed from
-  `target_conversation_messages` to `keep_messages` in migration `0062`. The legacy alias was
-  removed entirely.
-- `config.HISTORY_RECENT_TAIL_PCT` (default `0.40`) caps the recent-tail token budget as a fraction
-  of the active model's context window; models without a registered window emit a warning and use
-  a conservative 16,000-token window so an unknown model cannot create an unbounded request.
-- Proactive compaction fires at `HISTORY_COMPACTION_THRESHOLD_PCT` (~90% of context usage) and
-  emits a `system_event` conversation part with `trigger_reason` of `context_usage_threshold`,
-  `reactive_context_exceeded`, or `manual_compress`. Sub-agent compaction events are scoped under
-  the sub-agent's `call_id` so timelines render nested correctly.
-- `HistoryBudgetExceeded` (the irrecoverable "tail collapsed" / over-budget case) is translated by
+- One pre-request check compacts (`_ensure_provider_context_budget` in `framework/agents/agent.py`): before every
+  model request it measures the exact outbound payload (system messages, history as sent, tool schemas) plus the
+  reserved output against `HISTORY_COMPACTION_THRESHOLD_PCT` (90%) of the model window. Over it, attachment bodies
+  are deferred, then everything before the current user turn is folded into one handoff message
+  (`ConversationMemoryManager.compact_history`); still over → `OutboundContextBudgetExceeded`. There is no
+  turn-start, post-tool-batch, reactive or provider-side (`context_management`) compaction.
+- The handoff is written by the conversation's own model with its stored system messages and tools
+  (`tool_choice="none"`); code carries the last `keep_messages` user messages verbatim (within
+  `HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS`) and tool-call/`art_`/`cr_`/attachment ids beside it. Any stored
+  checkpoint windows history as written; the next compaction folds an older-format summary in as the previous handoff.
+- Models without a registered window emit a warning and use a conservative 16,000-token window.
+- Compaction emits a `system_event` conversation part with `trigger_reason` `context_budget` or `manual`. Sub-agent
+  compaction events are scoped under the sub-agent's `call_id` so timelines render nested correctly.
+- `HistoryBudgetExceeded` (a summary prompt that cannot fit, or an over-budget request) is translated by
   `app/endpoints/execution.py` to HTTP `413` with `error_type="HistoryBudgetExceeded"` instead of
   bubbling as `500`.
 

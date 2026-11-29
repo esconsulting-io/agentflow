@@ -71,7 +71,7 @@ def conversation_compression_result(
     # The comparison is ``>=``, not ``>``: success means "a durable summary
     # covers the body", NOT "this call won the CAS". Equality is the idempotent
     # manual re-click — the checkpoint already covered the body, so
-    # ``manage_conversation_history`` reused it and re-prepended its summary
+    # ``compact_history`` reused it and re-prepended its summary
     # without advancing coverage. That is a success; ``>`` would falsely fail it.
     checkpoint_covered_until_seq = checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None
     coverage_present = isinstance(checkpoint_covered_until_seq, int) and (

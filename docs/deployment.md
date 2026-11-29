@@ -503,6 +503,16 @@ if the wave shows repeated timeouts on long conversations; the retry is
 otherwise self-correcting. Once one compatible checkpoint persists, that
 conversation returns to the incremental summary and windowed-parts paths.
 
+**Handoff-summary checkpoints (one compaction check).** Any stored
+checkpoint, whatever model, prompt version or retention policy wrote it, now
+windows history and is sent as written, so the invalidation wave above no
+longer applies. A checkpoint from an older prompt version (free-prose summary,
+five-message tail) is extended incrementally only when model, prompt and
+policy all match; otherwise the next compaction rewrites it once, folding the
+stored summary in as the previous handoff. Expect one handoff-summary call per
+already-compacted conversation, on the first request that crosses the
+compaction threshold after the deploy.
+
 **Prompt-cache invalidation wave (user-message send-time stamps).** Every
 user-role message now renders with a leading `<sent_at/>` anchor, so the first
 request of every conversation after the deploy sends new bytes from its first

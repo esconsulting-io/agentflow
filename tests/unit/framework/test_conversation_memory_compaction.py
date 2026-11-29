@@ -6,31 +6,20 @@ durable visibility event that surfaces compaction in the timeline.
 
 from datetime import datetime, timezone
 import types
-from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents import conversation_memory as conversation_memory_module
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
     MemoryConfig,
+    SummaryRequest,
 )
 from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import ConversationPartData
 from framework.prompts.system_context import system_event_block
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
-
-
-@pytest.fixture(autouse=True)
-def _summary_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """History summaries resolve their model through the tenant waterfall; these tests pin its result."""
-    monkeypatch.setattr(
-        conversation_memory_module.ConversationMemoryManager,
-        "_resolve_summary_model",
-        staticmethod(AsyncMock(return_value="openai/gpt-5.4")),
-    )
 
 
 class _FakeLLMService:
@@ -150,48 +139,6 @@ def _main_agent_history(num_user_turns: int, total_messages: int) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_sub_agent_history_with_one_user_turn_compacts(monkeypatch):
-    """1 user turn + 100 alternating messages must compact past the threshold.
-
-    Old algorithm walked back counting user turns, found only 1, and walked
-    the entire history — producing target_covered_count=0 and returning the
-    full history reordered. With the role-agnostic algorithm, the recent slice
-    is bounded by ``keep_messages`` and the rest is summarized.
-    """
-    _install_checkpoint_store(monkeypatch)
-    _capture_system_events(monkeypatch)
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=10),
-        llm_service=llm,
-    )
-
-    history = _sub_agent_history(num_assistant_pairs=50)
-    assert len(history) == 102  # 1 system + 1 user + 100 assistant/tool
-    assert sum(1 for m in history if m.get("role") == "user") == 1
-
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_sub_one_user",
-        summarize_even_if_under_limit=True,
-    )
-
-    # Compaction occurred — original 102 msgs collapsed to system + summary + tail
-    assert len(pruned) < 30
-    assert len(llm.prompts) == 1
-
-    # System message preserved at the front
-    assert pruned[0]["content"] == "You are a sub-agent."
-    # Summary present
-    assert any(_is_summary_message(m) for m in pruned)
-    # Last messages match the most recent input messages (tool-boundary may extend)
-    tail_contents = [m.get("content") for m in pruned[-10:]]
-    expected_tail = [m.get("content") for m in history[-10:]]
-    assert tail_contents == expected_tail
-
-
-@pytest.mark.asyncio
 async def test_main_agent_history_with_many_user_turns_compacts(monkeypatch):
     _install_checkpoint_store(monkeypatch)
     _capture_system_events(monkeypatch)
@@ -205,57 +152,16 @@ async def test_main_agent_history_with_many_user_turns_compacts(monkeypatch):
     history = _main_agent_history(num_user_turns=5, total_messages=95)
     assert len(history) > 50
 
-    pruned = await manager.manage_conversation_history(
+    pruned = await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_main_many_users",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     assert len(pruned) < 30
     assert len(llm.prompts) == 1
     assert any(_is_summary_message(m) for m in pruned)
-
-
-def test_calculate_recent_count_extends_split_left_across_assistant_tool_pair():
-    """Direct unit test on _calculate_recent_count with a tool-boundary case.
-
-    With target=4 and 11 conversation messages, the natural split is at
-    position 7 (a tool result). The walker bumps the split LEFT to position 6
-    (the assistant_with_tool_calls), landing on a clean boundary so the
-    assistant+tool pair is fully in the recent slice rather than split.
-    """
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=4),
-        llm_service=None,
-    )
-    messages = [
-        {"role": "user", "content": "u1"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "u2"},
-        {"role": "assistant", "content": "a2"},
-        {"role": "user", "content": "u3"},
-        {"role": "assistant", "content": "a3"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"id": "tc1", "function": {"name": "f", "arguments": "{}"}}],
-        },
-        {"role": "tool", "tool_call_id": "tc1", "content": "t1"},
-        {"role": "assistant", "content": "a4_follow_up"},
-        {"role": "user", "content": "u4"},
-        {"role": "assistant", "content": "a5"},
-    ]
-    count = manager._calculate_recent_count(messages)
-    # Natural split at len-target = 11-4 = 7 lands on the tool message, so the
-    # walker shifts left by 1 onto the assistant_with_tool_calls (split=6).
-    # That boundary is clean (messages[5] is a plain assistant, no tool_calls).
-    assert count == 5
-    recent = messages[-count:]
-    # The assistant_with_tool_calls and its tool result must both be in recent.
-    assert any(m.get("role") == "assistant" and m.get("tool_calls") for m in recent)
-    assert any(m.get("role") == "tool" for m in recent)
-    # The plain assistant before the pair stays in OLD (gets summarized).
-    assert messages[5] not in recent
 
 
 @pytest.mark.asyncio
@@ -288,9 +194,11 @@ async def test_tool_boundary_protection_keeps_assistant_and_tool_paired(monkeypa
         {"role": "assistant", "content": "a5"},
     ]
 
-    pruned = await manager.manage_conversation_history(
+    pruned = await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_tool_boundary",
+        trigger_reason="test",
     )
 
     pruned_contents = [(m.get("role"), m.get("content"), m.get("tool_calls")) for m in pruned]
@@ -299,32 +207,6 @@ async def test_tool_boundary_protection_keeps_assistant_and_tool_paired(monkeypa
         any(getattr(m.get("role"), "value", m.get("role")) == "tool" for m in pruned) and not has_tool_call_assistant
     )
     assert not has_orphan_tool, "tool message rendered without its assistant tool_calls"
-
-
-@pytest.mark.asyncio
-async def test_history_at_threshold_is_returned_as_is(monkeypatch):
-    """History within the active model window must NOT compact."""
-    _install_checkpoint_store(monkeypatch)
-    captured = _capture_system_events(monkeypatch)
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=4),
-        llm_service=llm,
-    )
-
-    history = _main_agent_history(num_user_turns=3, total_messages=9)
-    assert len(history) == 10  # 1 system + 9 body
-
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_at_threshold",
-    )
-
-    assert pruned == history
-    assert llm.prompts == []
-    # No visibility event when no compaction happened
-    assert _visibility_events(captured) == []
 
 
 @pytest.mark.asyncio
@@ -341,99 +223,17 @@ async def test_history_one_message_over_threshold_compacts_to_target(monkeypatch
     history = _main_agent_history(num_user_turns=3, total_messages=11)
     assert len(history) == 12
 
-    pruned = await manager.manage_conversation_history(
+    pruned = await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_just_over",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     assert len(llm.prompts) == 1
     # 1 system + 1 summary + tail (target=4, possibly extended for tool boundary)
     body_count = len([m for m in pruned if not _is_summary_message(m) and m.get("role") != "system"])
     assert body_count <= 6  # target=4 + small tool-boundary slack
-
-
-@pytest.mark.asyncio
-async def test_summarize_even_if_under_limit_forces_compaction(monkeypatch):
-    _install_checkpoint_store(monkeypatch)
-    _capture_system_events(monkeypatch)
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=4),
-        llm_service=llm,
-    )
-
-    history = _main_agent_history(num_user_turns=3, total_messages=9)
-    assert len(history) < 50
-
-    untouched = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_under_limit",
-    )
-    assert untouched == history
-    assert llm.prompts == []
-
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_under_limit",
-        summarize_even_if_under_limit=True,
-    )
-    assert len(llm.prompts) == 1
-    assert any(_is_summary_message(m) for m in pruned)
-
-
-@pytest.mark.asyncio
-async def test_first_system_anchored_other_system_msgs_in_chronological_position(monkeypatch):
-    """Only the first system message anchors at index 0; the rest stay chronological.
-
-    The first system message is the agent's role/instructions. All later
-    system-role messages (refinements, etc.) belong in their original
-    chronological position so the conversation flow stays coherent. When
-    those refinements fall in the summarized prefix they're absorbed by the
-    summary rather than yanked out of context.
-    """
-    _install_checkpoint_store(monkeypatch)
-    _capture_system_events(monkeypatch)
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=6),
-        llm_service=llm,
-    )
-
-    refinement_recent = {
-        "role": "system",
-        "content": "<refinement>recent iteration</refinement>",
-    }
-    history: list[dict] = [{"role": "system", "content": "primary system prompt"}]
-    for i in range(20):
-        history.append({"role": "assistant" if i % 2 == 0 else "user", "content": f"msg {i}"})
-    # Place a refinement near the end so it lands in the recent tail.
-    history.append(refinement_recent)
-    for i in range(20, 25):
-        history.append({"role": "assistant" if i % 2 == 0 else "user", "content": f"msg {i}"})
-
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_refinements",
-        summarize_even_if_under_limit=True,
-    )
-
-    # Primary system prompt anchored at index 0.
-    assert pruned[0]["content"] == "primary system prompt"
-    # The recent refinement message stays in its chronological position
-    # (inside the recent tail), NOT lifted to the front.
-    pruned_contents = [m.get("content", "") for m in pruned]
-    assert refinement_recent["content"] in pruned_contents
-    refinement_idx = pruned_contents.index(refinement_recent["content"])
-    # It is NOT at the front — it's mixed in with the recent body.
-    assert refinement_idx > 1
-    # Summary message (the one that absorbs the dropped prefix) sits between
-    # the anchored system prompt and the recent tail.
-    summary_idx = next(i for i, m in enumerate(pruned) if _is_summary_message(m))
-    assert summary_idx == 1
-    assert refinement_idx > summary_idx
 
 
 @pytest.mark.asyncio
@@ -449,10 +249,11 @@ async def test_visibility_event_written_for_main_agent(monkeypatch):
 
     history = _main_agent_history(num_user_turns=5, total_messages=95)
 
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_visibility_main",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     visible = _visibility_events(captured)
@@ -472,68 +273,6 @@ async def test_visibility_event_written_for_main_agent(monkeypatch):
     assert metadata["trigger_display"] == f"Compacted {metadata['compacted_count']} earlier messages into a summary"
     # Main-agent compaction surfaces at the top — no parent_call_id.
     assert event.get("parent_call_id") is None
-
-
-@pytest.mark.asyncio
-async def test_no_visibility_event_when_history_under_threshold(monkeypatch):
-    _install_checkpoint_store(monkeypatch)
-    captured = _capture_system_events(monkeypatch)
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=10),
-        llm_service=llm,
-    )
-
-    history = _main_agent_history(num_user_turns=3, total_messages=9)
-
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_no_event",
-    )
-
-    assert pruned == history
-    assert llm.prompts == []
-    assert _visibility_events(captured) == []
-
-
-@pytest.mark.asyncio
-async def test_visibility_event_nests_under_sub_agent_call_id(monkeypatch):
-    """Sub-agent compaction events must carry the sub-agent's call_id as parent.
-
-    Sub-agents pass ``persist_checkpoint=False`` so they don't overwrite the
-    parent conversation's checkpoint, but the visibility event still fires
-    because it's decoupled from checkpoint persistence — what surfaces in the
-    timeline is independent of whether the running summary is durably stored.
-    """
-    _install_checkpoint_store(monkeypatch)
-    captured = _capture_system_events(monkeypatch)
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=10),
-        llm_service=llm,
-    )
-
-    history = _sub_agent_history(num_assistant_pairs=50)
-    sub_call_id = "subagent_call_abc"
-    root_call_id = "main_call_root"
-
-    await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_sub_visibility",
-        persist_checkpoint=False,
-        summarize_even_if_under_limit=True,
-        parent_call_id=sub_call_id,
-        root_call_id=root_call_id,
-    )
-
-    visible = _visibility_events(captured)
-    assert len(visible) == 1
-    event = visible[0]
-    assert event["parent_call_id"] == sub_call_id
-    assert event["root_call_id"] == root_call_id
-    assert event["extra_metadata"]["compacted_count"] > 0
 
 
 def test_timeline_builder_renders_compaction_event_nested_under_sub_agent():
@@ -741,7 +480,7 @@ def test_timeline_builder_logs_when_compaction_marker_fields_malformed(monkeypat
 
 @pytest.mark.asyncio
 async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
-    """Calling manage_conversation_history twice on the same history must not double-write events."""
+    """Calling compact_history twice on the same history must not double-write events."""
     _install_checkpoint_store(monkeypatch)
     captured = _capture_system_events(monkeypatch)
 
@@ -753,18 +492,20 @@ async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
 
     history = _main_agent_history(num_user_turns=5, total_messages=95)
 
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_idempotent",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
     first_visible = list(_visibility_events(captured))
     assert len(first_visible) == 1
 
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_idempotent",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
     # Second call: checkpoint is current → no new persist → no new visibility event.
     second_visible = _visibility_events(captured)
@@ -806,10 +547,11 @@ async def test_history_compaction_marker_not_fed_to_summarizer(monkeypatch):
     for i in range(10, 25):
         history.append({"role": "assistant" if i % 2 == 0 else "user", "content": f"body {i}"})
 
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_marker",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     assert len(llm.prompts) == 1
@@ -890,6 +632,8 @@ async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(
             covered_until_seq=50,
             summary_model="openai/gpt-5.4",
             summarized_images=[],
+            references=[],
+            recent_user_messages=[],
         ),
         previous=None,
         compacted_count=5,
@@ -922,6 +666,8 @@ async def test_persist_checkpoint_returns_true_when_cas_wins(monkeypatch):
             covered_until_seq=50,
             summary_model="openai/gpt-5.4",
             summarized_images=[],
+            references=[],
+            recent_user_messages=[],
         ),
         previous=None,
         compacted_count=9,
@@ -970,19 +716,21 @@ async def test_racing_compactions_emit_single_visible_event(monkeypatch):
 
     # Two racing passes over the same history/boundary. The first wins the CAS
     # and emits; the second loses and must NOT emit a duplicate.
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_racing",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
     # Simulate a concurrent winner having advanced coverage to the boundary
     # before this second pass tries to persist, by forcing the CAS loser path:
     # the store already holds the winner's coverage, so the second pass's
     # build over the same seqs reloads it as current and never re-persists.
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         _stamp_seqs(history),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_racing",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     visible = _visibility_events(captured)

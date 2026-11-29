@@ -1,5 +1,4 @@
 from copy import deepcopy
-import json
 import types
 from unittest.mock import AsyncMock
 
@@ -8,11 +7,11 @@ import pytest
 from framework.agents import conversation_memory as conversation_memory_module
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
-    HistoryBudgetExceeded,
     MemoryCheckpoint,
     MemoryConfig,
+    SummaryRequest,
     build_memory_checkpoint_fingerprint,
-    is_memory_checkpoint_compatible,
+    checkpoint_extends_incrementally,
 )
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.trace_phases import TracePhaseRecorder
@@ -23,16 +22,6 @@ from framework.llm.reasoning import (
 from framework.models.executable import ExecutionContext
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.conversation_service import ConversationService
-
-
-@pytest.fixture(autouse=True)
-def _summary_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """History summaries resolve their model through the tenant waterfall; these tests pin its result."""
-    monkeypatch.setattr(
-        conversation_memory_module.ConversationMemoryManager,
-        "_resolve_summary_model",
-        staticmethod(AsyncMock(return_value="openai/gpt-5.4")),
-    )
 
 
 class _FakeLLMService:
@@ -213,21 +202,19 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
         ("user", "u3"),
     )
 
-    pruned_v1 = await manager.manage_conversation_history(
-        history_v1,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
+    pruned_v1 = await manager.compact_history(
+        history_v1, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned_v1[1])
-    assert checkpoint_store[conv_id]["covered_until_seq"] == 3
+    # Everything before the current turn (u3) is covered; u3 follows the handoff verbatim.
+    assert checkpoint_store[conv_id]["covered_until_seq"] == 4
+    assert [message["content"] for message in pruned_v1[2:]] == ["u3"]
     assert llm.reasoning_configs == [background_reasoning_for_model("openai/gpt-5.4")]
 
     # Same history should reuse checkpoint without another summarize call.
-    pruned_v1_repeat = await manager.manage_conversation_history(
-        history_v1,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
+    pruned_v1_repeat = await manager.compact_history(
+        history_v1, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
     assert len(llm.prompts) == 1
     assert pruned_v1_repeat[1]["content"] == pruned_v1[1]["content"]
@@ -242,19 +229,17 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
         ("assistant", "a3"),
         ("user", "u4"),
     )
-    pruned_v2 = await manager.manage_conversation_history(
-        history_v2,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
+    pruned_v2 = await manager.compact_history(
+        history_v2, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
     assert len(llm.prompts) == 2
     _assert_conversation_summary_event(pruned_v2[1])
     assert "summary-2" in pruned_v2[1]["content"]
-    assert checkpoint_store[conv_id]["covered_until_seq"] == 5
+    assert checkpoint_store[conv_id]["covered_until_seq"] == 6
 
 
 @pytest.mark.asyncio
-async def test_manage_conversation_history_traces_compaction_subphases(monkeypatch):
+async def test_compact_history_traces_compaction_subphases(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
     async def _get_checkpoint(conversation_id: str):
@@ -283,7 +268,7 @@ async def test_manage_conversation_history_traces_compaction_subphases(monkeypat
     recorder = TracePhaseRecorder(context)
     parent_call_id = "call_1:phase:1:manage_conversation_history"
 
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         _history(
             ("user", "u1"),
             ("assistant", "a1"),
@@ -291,10 +276,11 @@ async def test_manage_conversation_history_traces_compaction_subphases(monkeypat
             ("assistant", "a2"),
             ("user", "u3"),
         ),
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_trace",
-        summarize_even_if_under_limit=True,
         trace_recorder=recorder,
         trace_parent_call_id=parent_call_id,
+        trigger_reason="test",
     )
 
     phase_names = {
@@ -309,65 +295,6 @@ async def test_manage_conversation_history_traces_compaction_subphases(monkeypat
         "record_memory_compaction_event",
     } <= phase_names
     assert {event.parent_call_id for event in recorder.events} == {parent_call_id}
-
-
-@pytest.mark.asyncio
-async def test_explicit_summary_under_threshold_reuses_checkpoint(monkeypatch):
-    checkpoint_store: dict[str, dict] = {}
-
-    async def _get_checkpoint(conversation_id: str):
-        return checkpoint_store.get(conversation_id)
-
-    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
-        current = checkpoint_store.get(conversation_id)
-        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
-        if expected_updated_at is not None and current_updated_at != expected_updated_at:
-            return False
-        checkpoint_store[conversation_id] = checkpoint
-        return True
-
-    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
-    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(
-            keep_messages=2,
-        ),
-        llm_service=llm,
-    )
-    conv_id = "conv_manual_under_limit"
-    history = _history(
-        ("user", "u1"),
-        ("assistant", "a1"),
-        ("user", "u2"),
-        ("assistant", "a2"),
-        ("user", "u3"),
-    )
-
-    untouched = await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-    )
-    assert untouched == history
-    assert llm.prompts == []
-
-    pruned = await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
-    )
-    assert len(llm.prompts) == 1
-    _assert_conversation_summary_event(pruned[1])
-    assert checkpoint_store[conv_id]["covered_until_seq"] == 3
-
-    reused = await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
-    )
-    assert len(llm.prompts) == 1
-    assert reused[1]["content"] == pruned[1]["content"]
 
 
 @pytest.mark.asyncio
@@ -416,19 +343,20 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
         ("user", "u4"),
     )
 
-    pruned = await manager.manage_conversation_history(
+    pruned = await manager.compact_history(
         history,
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_manual_stale",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     assert len(llm.prompts) == 1
-    assert "Existing summary:\nprior summary" in llm.prompts[0]
+    assert "<previous_handoff>\nprior summary\n</previous_handoff>" in llm.prompts[0]
     assert "User: u3" in llm.prompts[0]
     assert "User: u1" not in llm.prompts[0]
     _assert_conversation_summary_event(pruned[1])
     assert checkpoint_store["conv_manual_stale"]["summary_text"] == "summary-1"
-    assert checkpoint_store["conv_manual_stale"]["covered_until_seq"] == 5
+    assert checkpoint_store["conv_manual_stale"]["covered_until_seq"] == 6
 
 
 @pytest.mark.asyncio
@@ -458,10 +386,8 @@ async def test_checkpoint_io_is_skipped_without_seqs(monkeypatch):
     history = [{"role": "system", "content": "system prompt"}]
     for role, content in [("user", "u1"), ("assistant", "a1"), ("user", "u2"), ("assistant", "a2"), ("user", "u3")]:
         history.append({"role": role, "content": content})
-    pruned = await manager.manage_conversation_history(
-        history,
-        conversation_id="conv_no_seq",
-        summarize_even_if_under_limit=True,
+    pruned = await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id="conv_no_seq", trigger_reason="test"
     )
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned[1])
@@ -487,7 +413,9 @@ async def test_failed_compaction_never_returns_incomplete_context(service, error
     )
     original = deepcopy(history)
     with pytest.raises(RuntimeError, match=error.replace("$", r"\$")):
-        await manager.manage_conversation_history(history, persist_checkpoint=False, summarize_even_if_under_limit=True)
+        await manager.compact_history(
+            history, request=SummaryRequest(model="openai/gpt-5.4"), persist_checkpoint=False, trigger_reason="test"
+        )
     assert history == original
 
 
@@ -521,10 +449,11 @@ async def test_system_event_messages_in_body_get_summarized_with_chronological_f
     )
     history.insert(1, system_event)
 
-    pruned = await manager.manage_conversation_history(
+    pruned = await manager.compact_history(
         history,
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_summary_event_role",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     # Anchored system prompt at index 0, summary at index 1 (replacing the
@@ -566,18 +495,14 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
         history.append({"role": role, "content": content})
     # No ``_seq`` stamped — every message lacks a durable DB seq.
 
-    pruned_first = await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
+    pruned_first = await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
     assert len(llm.prompts) == 1
     assert conv_id not in checkpoint_store
 
-    pruned_second = await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
+    pruned_second = await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
     assert len(llm.prompts) == 2
     assert pruned_second[1]["content"] != pruned_first[1]["content"]
@@ -621,10 +546,8 @@ async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
         [None, 1, 50, None, 51, 52],
     )
 
-    await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
+    await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
 
     assert len(llm.prompts) == 1
@@ -661,18 +584,16 @@ async def test_system_seq_boundary_persists_when_real(monkeypatch):
         [
             {"role": "system", "content": "system prompt"},
             {"role": "user", "content": "u1"},
-            {"role": "system", "content": "persisted system note"},
             {"role": "assistant", "content": "a1"},
+            {"role": "system", "content": "persisted system note"},
             {"role": "user", "content": "u2"},
             {"role": "assistant", "content": "a2"},
         ],
-        [None, 1, 50, None, 51, 52],
+        [None, 1, None, 50, 51, 52],
     )
 
-    await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
+    await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
 
     assert len(llm.prompts) == 1
@@ -680,7 +601,7 @@ async def test_system_seq_boundary_persists_when_real(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
+async def test_current_oversized_checkpoint_is_reused_unchanged(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 
     async def _get_checkpoint(conversation_id: str):
@@ -707,7 +628,7 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
     conv_id = "conv_compact_summary"
     checkpoint_store[conv_id] = {
         "summary_text": "x" * 13_000,
-        "covered_until_seq": 3,
+        "covered_until_seq": 4,
         "keep_messages": 2,
         "summary_model": "openai/gpt-5.4-mini",
         "fingerprint": build_memory_checkpoint_fingerprint(
@@ -716,12 +637,9 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
         "updated_at": "2026-01-01T00:00:00+00:00",
     }
 
-    # History has 5 messages. With max=4 / target=2,
-    # the recent count is 2, so target_covered_count = 3.
-    # The seeded checkpoint has covered_until_seq=3 which covers exactly 3
-    # messages (seqs 1, 2, 3), matching target_covered_count.
-    # Because the checkpoint is current, the manager returns the existing
-    # summary directly — no LLM call is made (even though it's oversized).
+    # The checkpoint covers everything before the current turn (u3, seq 5), so
+    # the manager returns the existing summary directly — no LLM call is made
+    # and the oversized summary is not condensed.
     history = _history(
         ("user", "u1"),
         ("assistant", "a1"),
@@ -729,10 +647,8 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
         ("assistant", "a2"),
         ("user", "u3"),
     )
-    pruned = await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
+    pruned = await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
 
     assert len(llm.prompts) == 0
@@ -811,18 +727,19 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
 
     tasks_before = set(_background_tasks)
 
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         history,
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_retry",
         checkpoint_scope_key="test-scope",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     for task in list(_background_tasks - tasks_before):
         await task
 
     assert cas_calls["count"] >= 2
-    assert checkpoint_store["conv_retry"]["covered_until_seq"] == 5
+    assert checkpoint_store["conv_retry"]["covered_until_seq"] == 6
 
 
 @pytest.mark.asyncio
@@ -832,10 +749,20 @@ async def test_checkpoint_cas_retry_does_not_accept_incompatible_winner(monkeypa
         llm_service=_FakeLLMService(),
     )
     previous = manager._build_checkpoint(
-        summary_text="initial", covered_until_seq=4, summary_model="openai/gpt-5.4", summarized_images=[]
+        summary_text="initial",
+        covered_until_seq=4,
+        summary_model="openai/gpt-5.4",
+        summarized_images=[],
+        references=[],
+        recent_user_messages=[],
     )
     candidate = manager._build_checkpoint(
-        summary_text="updated", covered_until_seq=5, summary_model="openai/gpt-5.4", summarized_images=[]
+        summary_text="updated",
+        covered_until_seq=5,
+        summary_model="openai/gpt-5.4",
+        summarized_images=[],
+        references=[],
+        recent_user_messages=[],
     )
     incompatible = previous.model_copy(update={"covered_until_seq": 5})
     incompatible.fingerprint = incompatible.fingerprint.model_copy(update={"prompt_version": "old"})
@@ -928,9 +855,8 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
         ("user", "u3"),
     )
     conv_id = "conv_lock_cleanup"
-    await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
+    await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
 
     assert conv_id not in manager._conversation_locks
@@ -950,43 +876,6 @@ async def test_conversation_lock_is_not_replaced_while_held() -> None:
 
 
 @pytest.mark.asyncio
-async def test_summarizer_chunks_complete_turns_and_reduces_once(monkeypatch):
-    """Summarizer requests fit its own window and never split tool turns."""
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(summary_max_tokens=200),
-        llm_service=_FakeLLMService(),
-    )
-    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 3_000)
-    monkeypatch.setattr(
-        conversation_memory_module,
-        "_count_message_tokens",
-        lambda messages, _model: sum(len(message.get("content", "")) for message in messages),
-    )
-
-    messages = [
-        {"role": "user", "content": "u" * 550},
-        {
-            "role": "assistant",
-            "content": "a" * 550,
-            "tool_calls": [{"id": "tool-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
-        },
-        {"role": "tool", "tool_call_id": "tool-1", "content": "t" * 550},
-        {"role": "user", "content": "u2" * 275},
-        {"role": "assistant", "content": "a2" * 275},
-        {"role": "user", "content": "u3" * 275},
-        {"role": "assistant", "content": "a3" * 275},
-    ]
-
-    summary = await manager._summarize_messages(messages, model="openai/gpt-5.4")
-
-    assert summary == "summary-3"
-    # Two chunk summaries plus one deterministic reduction request.
-    assert len(manager.llm_service.prompts) == 3
-    assert "lookup" in manager.llm_service.prompts[0]
-    assert "lookup" not in manager.llm_service.prompts[1]
-
-
-@pytest.mark.asyncio
 async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch):
     """The reduce step is budgeted like the map step, not assumed to fit.
 
@@ -999,7 +888,7 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
         config=MemoryConfig(summary_max_tokens=200),
         llm_service=_LongSummaryLLMService(summary_chars=1_200),
     )
-    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 3_000)
+    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 5_000)
     monkeypatch.setattr(
         conversation_memory_module,
         "_count_message_tokens",
@@ -1011,10 +900,10 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
         messages.append({"role": "user", "content": f"u{index}" * 300})
         messages.append({"role": "assistant", "content": f"a{index}" * 300})
 
-    summary = await manager._summarize_messages(messages, model="openai/gpt-5.4")
+    summary = await manager._summarize_messages(messages, request=SummaryRequest(model="openai/gpt-5.4"))
 
     assert summary.startswith("s")
-    budget = manager._summary_prompt_budget("openai/gpt-5.4", output_tokens=200)
+    budget = manager._summary_prompt_budget(SummaryRequest(model="openai/gpt-5.4"))
     assert [prompt for prompt in manager.llm_service.prompts if len(prompt) > budget] == []
     # More than the map calls: the reduce folded in budget-sized batches.
     assert len(manager.llm_service.prompts) > 3
@@ -1035,7 +924,7 @@ async def test_real_tokenizer_charges_a_nonzero_base_for_an_empty_message_list(m
     assert await conversation_memory_module.count_message_tokens([], model) > 0
 
 
-def test_checkpoint_fingerprint_is_required_for_reuse():
+def test_checkpoint_without_fingerprint_is_rewritten_not_extended():
     checkpoint = MemoryCheckpoint(
         summary_text="summary",
         covered_until_seq=2,
@@ -1043,150 +932,7 @@ def test_checkpoint_fingerprint_is_required_for_reuse():
         summary_model="openai/gpt-5.4-mini",
     )
 
-    assert is_memory_checkpoint_compatible(checkpoint, keep_messages=2, summary_model=None) is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["automatic", "real-pressure", "manual", "recovery"])
-async def test_history_sizing_uses_tool_previews_but_retains_original_messages(mode, monkeypatch):
-    """Preview-sized history avoids needless summaries and retains complete recent tool turns."""
-    from framework.tools import result_bounding
-
-    model = "anthropic/claude-sonnet-4-5"
-    original_window = conversation_memory_module.get_model_context_window
-
-    def context_window(selected_model):
-        return 8_000 if selected_model == model else original_window(selected_model)
-
-    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", context_window)
-    monkeypatch.setattr(result_bounding, "get_model_context_window", context_window)
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=3, summary_max_tokens=300, compaction_threshold_pct=60, recent_tail_pct=0.5),
-        llm_service=llm,
-    )
-    older_message = "Remember the approved budget is $4,000."
-    if mode == "real-pressure":
-        older_message += " budget" * 8_000
-    history = _history(
-        ("user", older_message),
-        ("assistant", "I will keep that budget in mind."),
-        ("user", "Look up the supporting evidence."),
-        ("assistant", ""),
-        ("tool", json.dumps({"evidence": "recent-evidence-marker " + "你好🙂" * 5_000}, ensure_ascii=False)),
-        ("user", "What should we do next?"),
-    )
-    history[-3]["tool_calls"] = [
-        {"id": "call_evidence", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
-    ]
-    history[-2].update(tool_call_id="call_evidence", name="lookup")
-    original_history = deepcopy(history)
-    _, compaction_limit = manager.config.compaction_limit_for(model)
-    assert await manager.count_history_tokens(history, model=model) > compaction_limit
-    projected = await manager.fit_tool_messages_to_model(history, model=model)
-    projected_tokens = await manager.count_history_tokens(projected, model=model)
-    assert (projected_tokens > compaction_limit) is (mode == "real-pressure")
-
-    if mode == "recovery":
-        result = await manager.reactive_recovery(history, model=model)
-    else:
-        result = await manager.manage_conversation_history(
-            history,
-            active_model=model,
-            summarize_even_if_under_limit=mode == "manual",
-        )
-
-    assert history == original_history
-    if mode == "automatic":
-        assert result is history
-        assert llm.prompts == []
-    else:
-        assert len(llm.prompts) == 1
-        assert "Remember the approved budget is $4,000." in llm.prompts[0]
-        assert "recent-evidence-marker" not in llm.prompts[0]
-        assert result[1]["content"] == conversation_summary_event("summary-1")
-        assert len(result) == 5
-        assert all(actual is original for actual, original in zip(result[-3:], history[-3:], strict=True))
-    assert await manager.fit_tool_messages_to_model(result, model=model) == (
-        projected if mode == "automatic" else [result[0], result[1], *projected[-3:]]
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("layout", ["sequential", "parallel"])
-async def test_one_autonomous_turn_summarizes_in_bounded_tool_batches(monkeypatch, layout):
-    """Several legal tool rounds must not become one irreducibly oversized summary input."""
-    model = "openai/gpt-5.4"
-    manager = ConversationMemoryManager(config=MemoryConfig(summary_max_tokens=200), llm_service=_FakeLLMService())
-    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 12_000)
-    monkeypatch.setattr("framework.tools.result_bounding.get_model_context_window", lambda _model: 12_000)
-    monkeypatch.setattr(
-        conversation_memory_module,
-        "_count_message_tokens",
-        lambda messages, _model: sum(len(message.get("content", "")) for message in messages),
-    )
-    messages = [{"role": "user", "content": "Keep the approved budget of $4,000."}]
-    count = 20 if layout == "sequential" else 10
-    for index in range(count):
-        name = f"lookup_{index}"
-        messages.extend(
-            [
-                {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [{"id": name, "type": "function", "function": {"name": name, "arguments": "{}"}}],
-                },
-                {"role": "tool", "tool_call_id": name, "name": name, "content": f"finding_{index} " + "x" * 8_000},
-            ]
-        )
-    if layout == "parallel":
-        messages = [
-            messages[0],
-            {"role": "assistant", "content": "", "tool_calls": [m["tool_calls"][0] for m in messages[1::2]]},
-            *messages[2::2],
-        ]
-    original = deepcopy(messages)
-
-    await manager._summarize_messages(messages, model=model)
-
-    assert messages == original
-    prompts = manager.llm_service.prompts
-    assert all([await manager._summary_prompt_tokens(prompt, model) <= 11_800 for prompt in prompts])
-    assert any("Keep the approved budget of $4,000." in prompt for prompt in prompts)
-    for index in range(count):
-        containing = [prompt for prompt in prompts if f"finding_{index} " in prompt]
-        assert len(containing) == 1
-        call_lists = [
-            line.removeprefix("Assistant tool calls: ").split(", ")
-            for line in containing[0].splitlines()
-            if line.startswith("Assistant tool calls: ")
-        ]
-        assert any(f"lookup_{index}" in names for names in call_lists)
-        assert "tool_result_truncated_preview" in containing[0]
-        assert f'"cache_id": "lookup_{index}"' in containing[0]
-
-
-@pytest.mark.asyncio
-async def test_irreducible_summary_turn_raises_terminal_sizing_error(monkeypatch):
-    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 200)
-    monkeypatch.setattr(
-        conversation_memory_module,
-        "_count_message_tokens",
-        lambda messages, _model: sum(len(message.get("content", "")) for message in messages),
-    )
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=1, summary_max_tokens=100),
-        llm_service=_FakeLLMService(),
-    )
-
-    with pytest.raises(HistoryBudgetExceeded):
-        await manager.manage_conversation_history(
-            [
-                {"role": "user", "content": "x" * 500},
-                {"role": "assistant", "content": "answer"},
-            ],
-            active_model="openai/gpt-5.4",
-        )
+    assert checkpoint_extends_incrementally(checkpoint, keep_messages=2, summary_model="openai/gpt-5.4-mini") is False
 
 
 @pytest.mark.asyncio
@@ -1211,7 +957,7 @@ async def test_fresh_summary_passes_prior_summary_when_old_msgs_starts_with_summ
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, model, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, request, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "fresh summary"
@@ -1231,10 +977,8 @@ async def test_fresh_summary_passes_prior_summary_when_old_msgs_starts_with_summ
         history.append({"role": "assistant", "content": f"a{i}"})
     _history_with_seqs(history, [None, *range(1, len(history))])
 
-    await manager.manage_conversation_history(
-        history,
-        conversation_id="conv_n9",
-        summarize_even_if_under_limit=True,
+    await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id="conv_n9", trigger_reason="test"
     )
 
     # The summarizer received prior_summary set to the inner text (markers stripped)
@@ -1288,7 +1032,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, model, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, request, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "incremental summary"
@@ -1308,10 +1052,11 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
         history.append({"role": "assistant", "content": f"a{i}"})
     _history_with_seqs(history, [None, *range(1, len(history))])
 
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         history,
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_incremental_summary",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     # The summarizer hit the incremental-delta path: prior_summary comes from
@@ -1344,7 +1089,7 @@ def test_format_messages_sanitizes_assistant_text_for_summarizer():
     # user-authored and tool content are rendered verbatim.
     assert formatted[0] == f"User: User pasted {_PROTOCOL_LEAK} for context."
     assert formatted[1] == f"Assistant: Fetching now. {_ARTIFACT_PLACEHOLDER}"
-    assert formatted[2] == "Tool result: tool output stays verbatim"
+    assert formatted[2] == "Tool result (call id None): tool output stays verbatim"
 
 
 def test_extract_prior_summary_sanitizes_stored_summary_event():
@@ -1585,7 +1330,7 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, model, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, request, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "rebuilt summary"
@@ -1611,10 +1356,8 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
         [None, None, 1, 2, 3, 4, 5],
     )
 
-    pruned = await manager.manage_conversation_history(
-        history,
-        conversation_id=conv_id,
-        summarize_even_if_under_limit=True,
+    pruned = await manager.compact_history(
+        history, request=SummaryRequest(model="openai/gpt-5.4"), conversation_id=conv_id, trigger_reason="test"
     )
 
     # Exactly one conversation_summary message in the pruned output.
@@ -1665,7 +1408,7 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, model, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, request, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["delta"] = [m.get("content") for m in messages]
         captured["prior_summary"] = prior_summary
         return "updated summary"
@@ -1691,11 +1434,11 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
         [None, 1, 2, None, 3, 4, 5],
     )
 
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         history,
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_synth_collision",
-        summarize_even_if_under_limit=True,
-        # Block background path so the incremental synchronous delta is taken.
+        trigger_reason="test",
     )
 
     # Checkpoint covers through real seq 2 (positionally body index 1 = m2).
@@ -1755,10 +1498,11 @@ async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
         [None, 1, 2, None, None, None],
     )
 
-    pruned = await manager.manage_conversation_history(
+    pruned = await manager.compact_history(
         history,
+        request=SummaryRequest(model="openai/gpt-5.4"),
         conversation_id="conv_synth_boundary",
-        summarize_even_if_under_limit=True,
+        trigger_reason="test",
     )
 
     # Checkpoint was loaded despite the synthetic boundary seq.
@@ -1815,8 +1559,11 @@ async def test_compaction_waits_for_complete_coverage_in_the_same_turn(stale_che
     )
     original = deepcopy(history)
     task = asyncio.create_task(
-        manager.manage_conversation_history(
-            history, conversation_id="complete-context", summarize_even_if_under_limit=True
+        manager.compact_history(
+            history,
+            request=SummaryRequest(model="openai/gpt-5.4"),
+            conversation_id="complete-context",
+            trigger_reason="test",
         )
     )
     try:

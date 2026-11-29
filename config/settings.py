@@ -452,28 +452,19 @@ DEFAULT_MAX_TURNS = 25
 TURN_BUDGET_WARNING_REMAINING_TURNS = 2
 
 # ============ CONVERSATION HISTORY MANAGEMENT ============
-# Proactive compaction threshold as a percentage of the model's context window.
-# After every LLM call, the actual provider-reported ``context_usage_percentage``
-# is compared against this threshold; on exceed, the next iteration's history
-# enters the memory manager before the next LLM call. The threshold path opts
-# into background-first summarization when a refresh is needed; it does not
-# promise a synchronous summary on every turn. This replaces the older 85%
-# force-final-turn escape hatch — compaction preserves continued tool use
-# instead of cutting off.
+# Compaction threshold as a percentage of the model's context window. Before
+# every model request the exact outbound payload (system prompt, history and
+# tool schemas) plus the reserved output is measured against this share of the
+# window; over it, everything before the current user turn is folded into one
+# handoff summary.
 HISTORY_COMPACTION_THRESHOLD_PCT = float(os.getenv("HISTORY_COMPACTION_THRESHOLD_PCT", "90"))
 
-# Recent-tail size after compaction. Used by both the proactive trigger and
-# the reactive ``ContextWindowExceededError`` recovery path. Single source of
-# truth — the same constant gates both paths so operators tune one knob.
+# Default number of recent user messages a compaction carries forward verbatim
+# beside the handoff summary (the agent's ``keep_messages`` overrides it).
 HISTORY_KEEP_MESSAGES = int(os.getenv("HISTORY_KEEP_MESSAGES", "5"))
 
-# Per-call token ceiling on the recent tail expressed as a fraction of the
-# active model's context window. After ``_calculate_recent_count`` produces a
-# count-based recent slice, ``fit_recent_tail_to_budget`` recursively shrinks
-# it (oldest first, with tool-boundary protection) until the slice fits this
-# token budget. Unknown model windows use a conservative bounded cap and emit
-# a warning rather than allowing an uncapped tail.
-HISTORY_RECENT_TAIL_PCT = float(os.getenv("HISTORY_RECENT_TAIL_PCT", "0.40"))
+# Token budget for those verbatim user messages, newest first.
+HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS = int(os.getenv("HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS", "20000"))
 
 # Summary generation budget. ``SUMMARY_MAX_TOKENS`` caps the summarizer's
 # output; ``SUMMARY_TIMEOUT_SECONDS`` is the hard timeout per summary call.

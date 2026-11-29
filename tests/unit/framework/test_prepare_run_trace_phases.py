@@ -27,9 +27,7 @@ _EXPECTED_PHASES = {
     "prepare_request_context",
     "resolve_model_policy",
     "enforce_prompt_guardrails",
-    "load_memory_and_response_chain",
     "load_response_chain",
-    "manage_conversation_history",
     "build_prompt_and_tools",
     "build_system_messages",
     "resolve_runtime_context_invariants",
@@ -52,9 +50,6 @@ def prepared_agent(monkeypatch) -> Agent:
     async def _load(_self, **_kwargs):
         return None
 
-    async def _manage_conversation_history(history, **_kwargs):
-        return history
-
     monkeypatch.setattr(agent, "_resolve_selected_tool_definitions", lambda *_a, **_k: [])
     monkeypatch.setattr(agent, "_prepare_request_context", _prepare_request_context)
     monkeypatch.setattr(agent, "_resolve_and_enforce_prompt_guardrails", _guardrails)
@@ -64,7 +59,6 @@ def prepared_agent(monkeypatch) -> Agent:
         "_resolve_runtime_context_invariants",
         lambda _request_context: RuntimeContextInvariants(),
     )
-    monkeypatch.setattr(agent.memory_manager, "manage_conversation_history", _manage_conversation_history)
     monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", _resolve_tenant_model)
     monkeypatch.setattr("framework.agents.agent.ResponseChainManager.load", _load)
     monkeypatch.setattr("framework.agents.agent.start_llmobs_span", lambda *_a, **_k: None)
@@ -144,13 +138,7 @@ def _phase_events(events, event_type: EventType, phase_name: str):  # noqa: ANN0
 
 @pytest.mark.asyncio
 async def test_prepare_run_traces_every_phase_that_can_block(prepared_agent):
-    """Each of these awaits DB, Redis, or (for compaction) a summarizer LLM
-    call, so each can be the slow one on a real turn.
-    ``manage_conversation_history`` in particular reads 0ms only while
-    compaction does not trigger — when it does it is the most expensive step
-    of the turn, and it is the parent call_id its compaction sub-phases hang
-    off.
-    """
+    """Each of these awaits DB or Redis, so each can be the slow one on a real turn."""
     events = await _prepare_run_trace_events(prepared_agent)
     phase_names = {
         event.metadata.additional_data["phase_name"]

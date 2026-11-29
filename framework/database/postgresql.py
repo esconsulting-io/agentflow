@@ -1160,19 +1160,26 @@ class PostgreSQLDatabase(
                 )
                 if not isinstance(conversation_metadata, dict):
                     return "source_unverifiable"
+                from framework.agents.conversation_memory import (
+                    ConversationMemoryManager,
+                    MemoryCheckpoint,
+                    MemoryConfig,
+                    SummaryRequest,
+                    conversation_summary_message,
+                )
+
                 previous = conversation_metadata.get("llm_memory_checkpoint")
-                if not json_values_equal(previous, expected_checkpoint):
+                # The caller read the stored row through MemoryCheckpoint, which fills
+                # fields an older writer never stored; compare in that same reading.
+                stored = (
+                    MemoryCheckpoint.model_validate(previous).model_dump() if isinstance(previous, dict) else previous
+                )
+                if not json_values_equal(stored, expected_checkpoint):
                     return "checkpoint_compare_lost"
 
                 covered_until_seq = checkpoint.get("covered_until_seq")
                 if type(covered_until_seq) is not int:
                     return "source_unverifiable"
-                from framework.agents.conversation_memory import (
-                    ConversationMemoryManager,
-                    MemoryCheckpoint,
-                    MemoryConfig,
-                    conversation_summary_message,
-                )
 
                 memory_manager = ConversationMemoryManager()
                 checkpoint_window = bool(
@@ -1187,13 +1194,7 @@ class PostgreSQLDatabase(
                     min_seq = previous["covered_until_seq"]
                 current_history = await rebuild_in_session(conversation_id, session, min_seq=min_seq)
                 if checkpoint_window and isinstance(previous, dict):
-                    previous_checkpoint = MemoryCheckpoint.model_validate(previous)
-                    current_history.insert(
-                        0,
-                        conversation_summary_message(
-                            previous_checkpoint.summary_text, previous_checkpoint.summarized_images
-                        ),
-                    )
+                    current_history.insert(0, conversation_summary_message(MemoryCheckpoint.model_validate(previous)))
                 replay_tool_result_evictions(
                     current_history,
                     ConversationService.tool_result_eviction_watermark(conversation_metadata, None),
@@ -1238,7 +1239,10 @@ class PostgreSQLDatabase(
                 )
                 groups = await memory_manager._summary_groups_for_model(
                     candidates,
-                    model=checkpoint["fingerprint"]["summary_model"],
+                    request=SummaryRequest(
+                        model=checkpoint["fingerprint"]["summary_model"],
+                        prefix_tokens=summary_material["prefix_tokens"],
+                    ),
                     prior_summary=summary_material.get("prior_summary"),
                 )
                 formatted = [line for group in groups for line in memory_manager._format_messages(group)]

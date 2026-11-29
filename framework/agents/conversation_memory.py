@@ -11,12 +11,12 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 import contextlib
 import copy
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import re
 import threading
-import time
-from typing import Any
+from typing import Any, Literal
 from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from config.settings import (
     HISTORY_COMPACTION_THRESHOLD_PCT,
     HISTORY_KEEP_MESSAGES,
-    HISTORY_RECENT_TAIL_PCT,
+    HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS,
     HISTORY_SUMMARY_MAX_TOKENS,
     HISTORY_SUMMARY_TIMEOUT_SECONDS,
 )
@@ -38,9 +38,9 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
-from framework.models.enums import MessageRole, normalize_role
+from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
-from framework.prompts.system_context import conversation_summary_event, named_context_block
+from framework.prompts.system_context import conversation_summary_event, escape_context_body, named_context_block
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.services.child_notice_receipts import pinned_receipt_seqs
 from framework.services.system_events import SystemEventKind, write_system_event
@@ -150,31 +150,6 @@ class OutboundContextBudgetExceeded(_ContextPolicyError):
         )
 
 
-class ChainedContextCompactionUnsupported(_ContextPolicyError):
-    """A provider-owned response chain crossed the local compaction threshold."""
-
-    def __init__(
-        self,
-        *,
-        context_tokens: int,
-        output_reserve_tokens: int,
-        policy_limit_tokens: int,
-        model: str,
-    ):
-        super().__init__(
-            context_tokens=context_tokens,
-            output_reserve_tokens=output_reserve_tokens,
-            policy_limit_tokens=policy_limit_tokens,
-            model=model,
-            message=(
-                f"Chained context for model {model!r} is projected at {context_tokens:,} input + "
-                f"{output_reserve_tokens:,} reserved output tokens, above the {policy_limit_tokens:,}-token "
-                "compaction limit. AgentFlow cannot measure or locally compact provider-owned chain state; "
-                "start a new conversation or use a route with native compaction."
-            ),
-        )
-
-
 def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, Any]:
     """Render provider-visible reasoning payloads for LiteLLM's token counter.
 
@@ -232,6 +207,26 @@ def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, A
     return counted
 
 
+def _without_unsent_reasoning_items(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the encrypted reasoning items dispatch does not send.
+
+    Responses input replays persisted ``reasoning_items`` only on assistant
+    turns after the last user-role message (``_messages_to_responses_input``);
+    earlier ones stay stored but never reach the provider, so they are not
+    counted.
+    """
+    last_user_index = max(
+        (index for index, message in enumerate(messages) if normalize_role(message.get("role")) == "user"),
+        default=-1,
+    )
+    return [
+        {key: value for key, value in message.items() if key != "reasoning_items"}
+        if index < last_user_index and "reasoning_items" in message
+        else message
+        for index, message in enumerate(messages)
+    ]
+
+
 def _replays_encrypted_items(model: str) -> bool:
     spec = get_model_spec(model)
     return spec is not None and spec.reasoning_artifact == "encrypted_item"
@@ -263,8 +258,7 @@ def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
     """Estimate token count for ``messages`` using LiteLLM's token counter.
 
     Synchronous tiktoken encoding. Callers on the event loop must offload this
-    via ``asyncio.to_thread`` — see ``count_message_tokens`` and
-    ``fit_recent_tail_to_budget``.
+    via ``asyncio.to_thread`` — see ``count_message_tokens``.
     """
     # An image reference has no pixels until dispatch; charge each one a fixed provider-independent upper bound.
     return (
@@ -329,8 +323,8 @@ def _per_message_token_counts(
     """Tokenize each message once, reusing prior counts via a stable memo key.
 
     Authoritative concurrency/safety contract for the token-count memo (the
-    other touch points — ``fit_recent_tail_to_budget`` and the
-    ``_token_count_memo`` / ``_token_memo_lock`` fields — point here):
+    other touch points — the ``_token_count_memo`` / ``_token_memo_lock``
+    fields — point here):
 
     - Runs the whole loop synchronously in one shot; callers offload it via a
       single ``asyncio.to_thread`` hop so a long history is not tokenized N
@@ -371,85 +365,14 @@ def _per_message_token_counts(
     return counts
 
 
-async def fit_recent_tail_to_budget(
-    messages: list[dict[str, Any]],
-    *,
-    max_tokens: int | None,
-    model: str,
-    token_memo: "OrderedDict[TokenCountMemoKey, int] | None" = None,
-    token_memo_max_entries: int = 0,
-    token_memo_lock: "threading.Lock | None" = None,
-) -> list[dict[str, Any]]:
-    """Shrink the recent tail until token count fits ``max_tokens``.
-
-    Returns an original suffix without rewriting or reordering its messages.
-    Drops the OLDEST message in the tail one at a time, then keeps dropping if
-    the new head is a ``tool`` message — orphaning a tool result without its
-    preceding assistant turn would yield an invalid LLM request.
-
-    If ``max_tokens`` is ``None`` (model has no registered context window) the
-    input is returned unchanged. If the single most recent message alone
-    exceeds ``max_tokens`` the single-message list is returned — the caller
-    must detect this and surface a terminal error.
-
-    If after dropping the tail consists only of orphaned ``tool`` messages
-    (every surviving message was a tool row with no preceding assistant turn),
-    returns ``[]`` so the caller can raise ``HistoryBudgetExceeded`` with a
-    clear "tail collapsed" message rather than handing the LLM an invalid
-    history that starts with ``tool``.
-
-    Per-message token counts are computed once per message and reused across
-    turns via ``token_memo``; concurrency contract: see
-    ``_per_message_token_counts``.
-    """
-    if max_tokens is None or not messages:
-        return messages
-    memo: OrderedDict[TokenCountMemoKey, int] = token_memo if token_memo is not None else OrderedDict()
-    # ``token_memo_max_entries`` sizes the caller-owned cross-turn memo; a
-    # one-shot local memo only needs to hold this single call.
-    memo_max_entries = token_memo_max_entries if token_memo is not None else len(messages)
-    # Caller owns the cross-turn memo's lock; a one-shot local memo still runs
-    # on a worker thread, so give it a fresh lock for one uniform code path.
-    # Concurrency contract: see ``_per_message_token_counts``.
-    memo_lock = token_memo_lock if token_memo_lock is not None else threading.Lock()
-    # One thread hop for the entire per-message loop — not one per message.
-    per_msg_tokens = await asyncio.to_thread(
-        _per_message_token_counts, messages, model, memo, memo_max_entries, memo_lock
-    )
-    total = sum(per_msg_tokens)
-    while messages and total > max_tokens:
-        if len(messages) == 1:
-            # Single-message-exceeds-budget case — caller decides what to do.
-            break
-        total -= per_msg_tokens.pop(0)
-        messages = messages[1:]
-        # Tool-boundary protection: a tool result without its preceding
-        # assistant tool_calls turn is invalid. Drop until a non-tool head.
-        while len(messages) > 1 and normalize_role(messages[0].get("role")) == "tool":
-            total -= per_msg_tokens.pop(0)
-            messages = messages[1:]
-    # Trimming can leave a head of one-or-more orphan ``tool`` messages (the
-    # in-loop guard keeps a non-tool message after it, but the surviving prefix
-    # may still begin mid tool-turn). A leading ``tool`` with no preceding
-    # assistant/tool_calls turn is an invalid LLM request, so strip every
-    # leading orphan tool result.
-    while messages and normalize_role(messages[0].get("role")) == "tool":
-        messages = messages[1:]
-    # The tail collapsed to nothing but orphaned tool rows. Signal the caller
-    # (via empty list) to raise a terminal error.
-    if not messages:
-        return []
-    return messages
-
-
 class MemoryConfig(BaseModel):
     """Configuration for conversation memory management."""
 
     keep_messages: int = HISTORY_KEEP_MESSAGES
+    recent_user_messages_max_tokens: int = HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS
     summary_max_tokens: int = HISTORY_SUMMARY_MAX_TOKENS
     summary_timeout_seconds: float = HISTORY_SUMMARY_TIMEOUT_SECONDS
     compaction_threshold_pct: float = HISTORY_COMPACTION_THRESHOLD_PCT
-    recent_tail_pct: float = HISTORY_RECENT_TAIL_PCT
 
     @classmethod
     def from_agent(cls, agent: Any) -> "MemoryConfig":
@@ -458,39 +381,6 @@ class MemoryConfig(BaseModel):
         return cls(
             keep_messages=cfg.keep_messages,
         )
-
-    def max_history_tokens_for(self, model: str, *, prefix_tokens: int = 0, summary_reserve_tokens: int = 0) -> int:
-        """Compute per-call max tokens for the recent tail given the active model.
-
-        An unregistered model is a configuration/registry failure, not a reason
-        to send an uncapped history. It uses a conservative bounded window and
-        emits a warning so the missing model metadata is visible to operators.
-
-        The assembled history the recent tail joins is
-        ``front (system) + [summary message] + recent tail``. All three share
-        the model window. The tail target is ``recent_tail_pct`` of the window,
-        but the system prefix and the summary live in the NON-tail portion, so
-        the tail must also fit whatever is left after them:
-        ``window - prefix_tokens - summary_reserve_tokens``. The budget is the
-        smaller of those two — capping the tail by remaining room rather than
-        subtracting prefix+summary from the percentage slice (which would
-        double-charge the tail and collapse small-window models to zero).
-
-        ``prefix_tokens`` is the measured token cost of the system prefix.
-        ``summary_reserve_tokens`` is the window room to hold back for the
-        summary: ``0`` when no summary is prepended this pass, and the summary's
-        bounded size (``summary_max_tokens``) when one is — the summary text
-        does not exist yet at fit time, and its cap is the tight upper bound on
-        what it can occupy, so reserving the cap is what guarantees
-        ``front + summary + tail`` fits the window. The single source of truth
-        for the tail budget lives here.
-        """
-        window = self.context_window_for(model)
-        budget = min(
-            int(window * self.recent_tail_pct),
-            window - prefix_tokens - summary_reserve_tokens,
-        )
-        return max(0, budget)
 
     def compaction_limit_for(self, model: str) -> tuple[int, int]:
         """Return the active context window and configured compaction limit."""
@@ -501,9 +391,9 @@ class MemoryConfig(BaseModel):
         """Return the output limit an agent turn on ``model`` sends.
 
         The limit is ``max_tokens`` when set, else the model's catalog maximum
-        output, capped at half the compaction limit. The outbound context guard
-        admits input up to the compaction limit minus this value, so the cap keeps
-        that input budget positive and input plus output inside the context
+        output, capped at half the compaction limit. The pre-request context
+        check admits input up to the compaction limit minus this value, so the cap
+        keeps that input budget positive and input plus output inside the context
         window, which OpenRouter and pre-4.5 Claude models enforce by rejecting
         the request.
         """
@@ -549,12 +439,30 @@ class SummarizedImage(BaseModel):
     filename: str
 
 
+class SummaryReference(BaseModel):
+    """A re-fetchable id from summarized turns, collected by code so it survives exactly."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    kind: Literal["tool_call", "artifact", "cached_result", "attachment"]
+    label: str
+
+
 class MemoryCheckpoint(BaseModel):
-    """Persisted checkpoint for incremental conversation summarization."""
+    """Persisted checkpoint for incremental conversation summarization.
+
+    ``summary_text`` is the model-written handoff for every message up to
+    ``covered_until_seq``. ``recent_user_messages`` and ``references`` are
+    collected by code from the same messages and rendered beside it verbatim.
+    Checkpoints written before those fields existed load with them empty.
+    """
 
     summary_text: str = ""
     covered_until_seq: int = 0
     summarized_images: list[SummarizedImage] = Field(default_factory=list)
+    references: list[SummaryReference] = Field(default_factory=list)
+    recent_user_messages: list[str] = Field(default_factory=list)
     fingerprint: MemoryCheckpointFingerprint | None = None
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -562,16 +470,50 @@ class MemoryCheckpoint(BaseModel):
 # Bump when the summarization prompt changes in a way that makes existing
 # summaries no longer represent what the current prompt would produce — which
 # includes a change to the persisted checkpoint shape, since that is what a
-# stored summary means.
-SUMMARY_PROMPT_VERSION = "conversation-summary-v2"
+# stored summary means. A checkpoint from another version still windows history
+# and is sent as written; the next compaction folds it in as the previous handoff.
+SUMMARY_PROMPT_VERSION = "conversation-handoff-v3"
+
+# Newest references a handoff keeps; older ones remain in conversation_parts.
+MAX_SUMMARY_REFERENCES = 200
+
+_ARTIFACT_OR_CACHE_ID_RE = re.compile(r"\b(?:art|cr)_[0-9a-f]{12}\b")
+_ATTACHMENT_REF_RE = re.compile(r'<attached_document\b(?=[^>]*\bid="(?P<id>[^"]+)")(?=[^>]*\bfile="(?P<file>[^"]+)")')
+_REFERENCE_KIND_HINTS = {
+    "tool_call": "re-fetch its result with get_cached_result(cache_id=<id>)",
+    "artifact": "read it with read_artifact",
+    "cached_result": "re-fetch it with get_cached_result(cache_id=<id>)",
+    "attachment": "read it with read_attachment",
+}
 
 
-def conversation_summary_message(summary_text: str, summarized_images: Sequence[SummarizedImage]) -> dict[str, Any]:
-    """The user-role message that stands for summarized history, naming the images it covers."""
-    content = conversation_summary_event(summary_text)
-    if summarized_images:
+def conversation_summary_message(checkpoint: MemoryCheckpoint) -> dict[str, Any]:
+    """The user-role message that stands for every message a checkpoint covers.
+
+    It holds the model-written handoff, then the code-collected references and
+    images, then the recent user messages verbatim. The current turn follows it
+    directly, so no earlier assistant turn or reasoning precedes the new request.
+    """
+    content = conversation_summary_event(checkpoint.summary_text)
+    if checkpoint.references:
+        lines = [
+            f"- {reference.id} ({reference.label}): {_REFERENCE_KIND_HINTS[reference.kind]}"
+            for reference in checkpoint.references
+        ]
         content += "\n\n" + named_context_block(
-            "summarized_images", render_summarized_images([image.model_dump() for image in summarized_images])
+            "summary_references",
+            "Ids from the summarized turns, copied exactly:\n" + "\n".join(lines),
+        )
+    if checkpoint.summarized_images:
+        content += "\n\n" + named_context_block(
+            "summarized_images",
+            render_summarized_images([image.model_dump() for image in checkpoint.summarized_images]),
+        )
+    if checkpoint.recent_user_messages:
+        content += "\n\n" + named_context_block(
+            "recent_user_messages",
+            "The user's most recent earlier messages, verbatim and oldest first:\n\n"
+            + "\n\n".join(named_context_block("user_message", message) for message in checkpoint.recent_user_messages),
         )
     return {"role": MessageRole.USER, "content": content}
 
@@ -589,32 +531,88 @@ def summarized_images_after(
     return list(images.values())
 
 
+def summary_references_after(
+    previous: MemoryCheckpoint | None, summarized_messages: Sequence[Mapping[str, Any]]
+) -> list[SummaryReference]:
+    """The ids a new checkpoint carries: its predecessor's plus those in the newly summarized messages.
+
+    Tool-call ids name results ``get_cached_result`` pages back; artifact,
+    cached-result and attachment ids are read from message text and tool-call
+    arguments. The newest ``MAX_SUMMARY_REFERENCES`` are kept, oldest first.
+    """
+    references: dict[str, SummaryReference] = {
+        reference.id: reference for reference in (previous.references if previous is not None else [])
+    }
+
+    def add(reference: SummaryReference) -> None:
+        references.pop(reference.id, None)
+        references[reference.id] = reference
+
+    def add_text_ids(text: str) -> None:
+        for match in _ARTIFACT_OR_CACHE_ID_RE.finditer(text):
+            found = match.group(0)
+            if found.startswith("art_"):
+                add(SummaryReference(id=found, kind="artifact", label="artifact"))
+            else:
+                add(SummaryReference(id=found, kind="cached_result", label="cached tool result"))
+        for match in _ATTACHMENT_REF_RE.finditer(text):
+            add(SummaryReference(id=match.group("id"), kind="attachment", label=f"attachment {match.group('file')}"))
+
+    for message in summarized_messages:
+        content = message.get("content")
+        add_text_ids(content if isinstance(content, str) else json.dumps(content, default=str))
+        for tool_call in message.get("tool_calls") or []:
+            if not isinstance(tool_call, Mapping):
+                continue
+            function = tool_call.get("function")
+            name = function.get("name") if isinstance(function, Mapping) else None
+            call_id = tool_call.get("id")
+            if isinstance(call_id, str) and call_id and isinstance(name, str) and name:
+                add(SummaryReference(id=call_id, kind="tool_call", label=f"{name} call"))
+            arguments = function.get("arguments") if isinstance(function, Mapping) else None
+            if isinstance(arguments, str):
+                add_text_ids(arguments)
+    return list(references.values())[-MAX_SUMMARY_REFERENCES:]
+
+
 def build_memory_checkpoint_fingerprint(*, keep_messages: int, summary_model: str) -> MemoryCheckpointFingerprint:
     """Build the canonical identity for a local summary checkpoint written by ``summary_model``."""
     return MemoryCheckpointFingerprint(
         summary_model=summary_model,
         prompt_version=SUMMARY_PROMPT_VERSION,
-        retention_policy=f"keep_messages:{keep_messages}",
+        retention_policy=f"recent_user_messages:{keep_messages}",
     )
 
 
-def is_memory_checkpoint_compatible(
-    checkpoint: MemoryCheckpoint, *, keep_messages: int, summary_model: str | None
-) -> bool:
-    """Return whether a persisted checkpoint belongs to the current policy.
+def checkpoint_extends_incrementally(checkpoint: MemoryCheckpoint, *, keep_messages: int, summary_model: str) -> bool:
+    """Return whether the next handoff may extend ``checkpoint`` with only the new messages.
 
-    ``summary_model`` is the model the next summary would be written with. ``None``
-    accepts a summary written by any model: a reader that only reuses a stored
-    summary (history windowing) does not depend on which model wrote it.
+    Only a checkpoint written by the same model, prompt and retention policy is
+    extended. Any other checkpoint is still read and sent as written; the next
+    compaction rewrites it from its rendered summary message.
     """
     fingerprint = checkpoint.fingerprint
-    if fingerprint is None:
-        return False
-    return (
-        fingerprint.prompt_version == SUMMARY_PROMPT_VERSION
-        and fingerprint.retention_policy == f"keep_messages:{keep_messages}"
-        and (summary_model is None or fingerprint.summary_model == summary_model)
+    return fingerprint is not None and fingerprint == build_memory_checkpoint_fingerprint(
+        keep_messages=keep_messages, summary_model=summary_model
     )
+
+
+@dataclass(frozen=True)
+class SummaryRequest:
+    """The model call that writes a handoff.
+
+    It is the conversation's own request shape: the model that receives the
+    compacted history, its stored system messages and its tool schemas (offered
+    with ``tool_choice="none"``), so the summary request shares the
+    conversation's cached prefix. ``prefix_tokens`` is the measured size of the
+    system messages plus tool schemas; it is withheld from every summary
+    prompt's budget.
+    """
+
+    model: str
+    system_messages: list[dict[str, Any]] = field(default_factory=list)
+    tools: list[dict[str, Any]] | None = None
+    prefix_tokens: int = 0
 
 
 class ConversationMemoryManager:
@@ -623,11 +621,10 @@ class ConversationMemoryManager:
 
     Contract:
     - Full conversation remains in conversation_parts for UI/debug.
-    - LLM receives compact context: system + summary + recent tail.
+    - A compacted request is system + one handoff message + the current turn.
     - Summary checkpoint is persisted per conversation for incremental updates.
     """
 
-    MAX_PRIOR_SUMMARY_CHARS = 12_000
     MAX_CHECKPOINT_CAS_RETRIES = 3
     MAX_TOKEN_MEMO_ENTRIES = 4_096
     # Envelope entries are one per model (the template base charge) plus one
@@ -707,7 +704,11 @@ class ConversationMemoryManager:
         if not messages:
             return base
         counts = _per_message_token_counts(
-            messages, model, self._token_count_memo, self.MAX_TOKEN_MEMO_ENTRIES, self._token_memo_lock
+            _without_unsent_reasoning_items(messages),
+            model,
+            self._token_count_memo,
+            self.MAX_TOKEN_MEMO_ENTRIES,
+            self._token_memo_lock,
         )
         return sum(counts) - base * (len(messages) - 1)
 
@@ -781,57 +782,54 @@ class ConversationMemoryManager:
             self._conversation_locks[conversation_id] = lock
         return lock
 
-    async def manage_conversation_history(
+    async def compact_history(
         self,
         history: list[dict[str, Any]],
         *,
+        request: SummaryRequest,
+        trigger_reason: str,
         conversation_id: str | None = None,
         persist_checkpoint: bool = True,
         checkpoint_scope_key: str | None = None,
-        summarize_even_if_under_limit: bool = False,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
-        active_model: str | None = None,
-        trigger_reason: str | None = None,
         trace_recorder: Any | None = None,
         trace_parent_call_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """
-        Select retained history using the receiving model's fitted previews for sizing.
+        """Fold everything before the current user turn into one handoff message.
 
-        Returned messages keep their original content and sequence metadata; final
-        request preparation owns the model-specific tool previews.
+        Returns ``front + [handoff] + pinned receipts + current turn``. The
+        current turn starts at the last user message that is not a system event
+        and is kept verbatim with its tool calls; the handoff
+        (``conversation_summary_message``) carries the model-written summary,
+        the code-collected references and images, and the recent user messages
+        verbatim. Returned messages keep their original content and sequence
+        metadata; final request preparation owns the model-specific tool
+        previews. History with nothing before the current turn is returned
+        unchanged.
 
         Args:
             history: Full message history. Each message may carry its source
                      DB part seq under the reserved ``_seq`` key; messages
                      without it (fresh user turns, synthesized summaries) are
                      treated as having no durable seq. Checkpoint persistence
-                     requires at least one message with a real seq.
+                     requires the message just before the current turn to carry
+                     a real seq.
+            request: The conversation's own model, system messages and tools,
+                which write the handoff.
             conversation_id: Conversation ID for checkpoint load/store.
+            trigger_reason: Label stored on the visibility event so operators
+                can tell the pre-request check from a manual request.
             persist_checkpoint: Whether to persist checkpoint updates.
             checkpoint_scope_key: Optional scoped checkpoint key. Sub-agent
                 callers pass this so their compacted histories do not overwrite
                 the parent conversation's root checkpoint.
-            summarize_even_if_under_limit: Build or refresh the summary even
-                when the projected history is still under the automatic
-                compaction window. Useful for explicit user actions such as
-                "Summarize Chat History" without forcing a full checkpoint
-                rebuild when a reusable checkpoint already exists.
             parent_call_id: When set, the durable compaction visibility event
                 is scoped under this call_id so the timeline renders it nested
                 inside the matching execution container (e.g. a sub-agent).
                 Pass ``None`` for top-level conversation events.
             root_call_id: Root call_id for the execution chain that owns this
                 compaction. Stored on the visibility event for replay.
-            active_model: Model identifier used to size the per-call token
-                ceiling on the recent tail. When ``None``, the default
-                summarizer model sizes the local compaction trigger, while no
-                provider-specific tail ceiling is applied. Pass the same model
-                that will receive the returned history when available.
-            trigger_reason: Optional label stored on the visibility event so
-                operators can distinguish proactive/reactive/manual compaction
-                paths in the timeline. Defaults to the local window path.
         """
         if not history:
             return history
@@ -841,101 +839,36 @@ class ConversationMemoryManager:
         needs_lock = bool(conversation_id and has_real_seq and persist_checkpoint)
         lock_key = f"{conversation_id}:{checkpoint_scope_key}" if checkpoint_scope_key else conversation_id
         async with self._get_conversation_lock(lock_key) if needs_lock else contextlib.nullcontext():
-            return await self._manage_history_core(
+            return await self._compact_history_locked(
                 history=history,
+                request=request,
                 conversation_id=conversation_id,
                 persist_checkpoint=persist_checkpoint,
                 checkpoint_scope_key=checkpoint_scope_key,
-                summarize_even_if_under_limit=summarize_even_if_under_limit,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
-                active_model=active_model,
                 trigger_reason=trigger_reason,
                 trace_recorder=trace_recorder,
                 trace_parent_call_id=trace_parent_call_id,
             )
 
-    async def reactive_recovery(
-        self,
-        messages: list[dict[str, Any]],
-        *,
-        model: str,
-        conversation_id: str | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """Aggressively shrink history after a ``ContextWindowExceededError``.
-
-        Drops to the last ``keep_messages`` messages, fits them under the
-        per-call token ceiling, and prepends a single summary covering
-        everything before. Tool-boundary protection still applies.
-
-        Delegates to :meth:`_manage_history_core` in ``recovery_mode`` so the
-        anchor/trim/token-fit/summarize/event logic lives in one place; this
-        mode forces the aggressive ``keep_messages`` trim, skips all checkpoint
-        I/O (the proactive trigger owns checkpoint state), and records an
-        informational ``reactive_context_exceeded`` timeline event.
-
-        Raises ``HistoryBudgetExceeded`` when the trimmed tail collapses to a
-        single oversized message — the caller must surface this as a terminal
-        user-facing error so the operator knows to ask for a smaller query.
-        """
-        if not messages:
-            return messages
-        return await self._manage_history_core(
-            history=messages,
-            conversation_id=conversation_id,
-            persist_checkpoint=False,
-            checkpoint_scope_key=None,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            active_model=model,
-            trigger_reason="reactive_context_exceeded",
-            recovery_mode=True,
-        )
-
-    async def _manage_history_core(
+    async def _compact_history_locked(
         self,
         *,
         history: list[dict[str, Any]],
+        request: SummaryRequest,
         conversation_id: str | None,
         persist_checkpoint: bool,
         checkpoint_scope_key: str | None,
-        summarize_even_if_under_limit: bool = False,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        active_model: str | None = None,
-        trigger_reason: str | None = None,
-        recovery_mode: bool = False,
-        trace_recorder: Any | None = None,
-        trace_parent_call_id: str | None = None,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        trigger_reason: str,
+        trace_recorder: Any | None,
+        trace_parent_call_id: str | None,
     ) -> list[dict[str, Any]]:
-        # Recovery mode (post-``ContextWindowExceededError``) always shrinks
-        # aggressively to the last ``keep_messages`` and never touches the
-        # checkpoint — the proactive trigger owns durable checkpoint state.
-        # Outside recovery, skip work while the projected history is still
-        # below the active model's compaction window (unless the caller asked
-        # to summarize under the limit). Direct callers that omit
-        # ``active_model`` use the
-        # default summarizer model for this local trigger; message count is not
-        # a compaction gate in Phase A.
-        sizing_history: list[dict[str, Any]] | None = None
-        if not recovery_mode and not summarize_even_if_under_limit:
-            trigger_model = active_model or await self._resolve_summary_model()
-            _context_window, trigger_tokens = self.config.compaction_limit_for(trigger_model)
-            sizing_history = await self.fit_tool_messages_to_model(history, model=trigger_model)
-            projected_tokens = await self.count_history_tokens(sizing_history, model=trigger_model)
-            if projected_tokens <= trigger_tokens:
-                return history
-
         # Anchor the FIRST system message (the agent's role/instructions) at
-        # index 0. Any other system-role messages — including steering
-        # injected mid-conversation by the turn loop — stay in their
-        # original chronological position alongside the rest of the
-        # conversation so the LLM sees the actual flow it was asked to act on.
-        # A leading prior-compaction summary is NOT an anchor: it is body that
-        # the next compaction replaces (folded into ``prior_summary``), so the
-        # summary check runs before the system-event check.
+        # index 0. A leading prior-compaction summary is NOT an anchor: it is
+        # body that this compaction replaces (folded into ``prior_summary``).
         first_system, body_msgs = self._split_body_messages(history)
         body_seqs: list[int] = []
         body_seq_is_real: list[bool] = []
@@ -949,8 +882,8 @@ class ConversationMemoryManager:
                 continue
             if seq is None:
                 # Missing seq values still need a stable, positive ordering key
-                # so the pruning algorithm can preserve chronological order.
-                # They must never become durable checkpoint coverage.
+                # so coverage counting preserves chronological order. They must
+                # never become durable checkpoint coverage.
                 last_seq += 1
                 body_seqs.append(last_seq)
                 body_seq_is_real.append(False)
@@ -959,187 +892,44 @@ class ConversationMemoryManager:
             body_seq_is_real.append(True)
 
         front: list[dict[str, Any]] = [first_system] if first_system is not None else []
+        boundary = self._current_turn_start(body_msgs)
+        if boundary <= 0:
+            return history
 
         # Root child-notice receipts no successful root run has consumed stay
-        # verbatim, in original order, beside the retained tail; consumed
-        # receipts compact like any message.
+        # verbatim, in original order, between the handoff and the current
+        # turn; consumed receipts compact like any message.
         pinned_seqs = (
             pinned_receipt_seqs(conversation_id)
             if checkpoint_scope_key is None and parent_call_id is None
             else frozenset()
         )
-        pinned_indexes = [
-            index for index, seq in enumerate(body_seqs) if body_seq_is_real[index] and seq in pinned_seqs
+        pinned_before = [
+            body_msgs[index] for index in range(boundary) if body_seq_is_real[index] and body_seqs[index] in pinned_seqs
         ]
-        pinned_index_set = set(pinned_indexes)
-
-        # ``_calculate_recent_count`` caps the tail at ``keep_messages``,
-        # expanding past it only as far as needed to keep an assistant+tool turn
-        # intact. That can retain marginally more than the old reactive ``min()``
-        # cap, which could slice mid-turn and orphan a tool result. Recovery
-        # differs only in that it runs unconditionally (no count threshold) and
-        # skips checkpoint I/O, both handled elsewhere.
-        num_recent = self._calculate_recent_count(body_msgs)
-        recent_msgs = body_msgs[-num_recent:] if num_recent > 0 else []
-        recent_first_idx = len(body_msgs) - len(recent_msgs)
-        target_covered_count = max(0, recent_first_idx)
-
-        # Reserve summary space only when older messages and a usable summarizer exist. Missing summarizers
-        # stop the pass below; they never justify dropping uncovered history or a phantom summary reserve.
-        will_prepend_summary = bool(target_covered_count > 0 and self.llm_service)
-
-        if active_model is not None:
-            # The system prefix shares the model window with the summary and the
-            # recent tail. Reserve the prefix's measured tokens; reserve the
-            # summary only when one will actually be prepended this pass. Its size
-            # is bounded by the summary cap, which is the safe upper bound to
-            # reserve before the summary text exists; ``max_history_tokens_for``
-            # caps the tail by the room the window has left after prefix+summary,
-            # so the reserve cannot starve the percentage-based tail slice on
-            # small-window models.
-            prefix_tokens = 0
-            if front:
-                prefix_result: dict[str, Any] = {"message_count": len(front), "model": active_model}
-                with self._trace_capture(
-                    trace_recorder,
-                    "count_history_prefix_tokens",
-                    "Count history prefix tokens",
-                    result=prefix_result,
-                    parent_call_id=trace_parent_call_id,
-                ):
-                    prefix_tokens = await self.count_history_tokens(front, model=active_model)
-                    prefix_result["token_count"] = prefix_tokens
-            summary_reserve = self.config.summary_max_tokens if will_prepend_summary else 0
-            # Pinned receipts occupy the window like the prefix: reserve them
-            # all, then fit only the ordinary tail into what remains.
-            pinned_tokens = 0
-            if pinned_indexes:
-                pinned_tokens = await self.count_history_tokens(
-                    [body_msgs[index] for index in pinned_indexes], model=active_model
-                )
-                pinned_room = self.config.context_window_for(active_model) - prefix_tokens - summary_reserve
-                if pinned_tokens > pinned_room:
-                    raise HistoryBudgetExceeded(
-                        message_tokens=pinned_tokens, budget_tokens=max(0, pinned_room), model=active_model
-                    )
-            max_history_tokens = self.config.max_history_tokens_for(
-                active_model, prefix_tokens=prefix_tokens + pinned_tokens, summary_reserve_tokens=summary_reserve
+        if pinned_before:
+            # Pinned receipts share the window with the request prefix and the handoff.
+            pinned_tokens = await self.count_history_tokens(pinned_before, model=request.model)
+            pinned_room = (
+                self.config.context_window_for(request.model) - request.prefix_tokens - self.config.summary_max_tokens
             )
-            ordinary_indexes = [
-                index for index in range(recent_first_idx, len(body_msgs)) if index not in pinned_index_set
-            ]
-            ordinary_recent = [body_msgs[index] for index in ordinary_indexes]
-            if max_history_tokens is not None and ordinary_recent:
-                fit_result: dict[str, Any] = {
-                    "message_count": len(ordinary_recent),
-                    "pinned_receipt_count": len(pinned_indexes),
-                    "max_tokens": max_history_tokens,
-                    "model": active_model,
-                }
-                with self._trace_capture(
-                    trace_recorder,
-                    "fit_recent_history_to_token_budget",
-                    "Fit recent history to token budget",
-                    result=fit_result,
-                    parent_call_id=trace_parent_call_id,
-                ):
-                    # Size the same previews the receiving model sees. The selection
-                    # still returns the original suffix, keeping saved content and seqs intact.
-                    sizing_recent = (
-                        [sizing_history[len(sizing_history) - len(body_msgs) + index] for index in ordinary_indexes]
-                        if sizing_history is not None
-                        else await self.fit_tool_messages_to_model(ordinary_recent, model=active_model)
-                    )
-                    fitted = await fit_recent_tail_to_budget(
-                        sizing_recent,
-                        max_tokens=max_history_tokens,
-                        model=active_model,
-                        token_memo=self._token_count_memo,
-                        token_memo_max_entries=self.MAX_TOKEN_MEMO_ENTRIES,
-                        token_memo_lock=self._token_memo_lock,
-                    )
-                    if not fitted:
-                        # The latest unanswered tool turn is indivisible. Parallel
-                        # results can each fit their 25% allowance but jointly exceed
-                        # the recent-tail target. Keep that turn if the window has
-                        # room after prefix/summary reserves; the outbound guard
-                        # still enforces tool-schema and output-token reserves.
-                        tool_turn_start = len(sizing_recent) - 1
-                        while (
-                            tool_turn_start > 0 and normalize_role(sizing_recent[tool_turn_start].get("role")) == "tool"
-                        ):
-                            tool_turn_start -= 1
-                        tool_turn = sizing_recent[tool_turn_start:]
-                        if (
-                            normalize_role(tool_turn[0].get("role")) == "assistant"
-                            and tool_turn[0].get("tool_calls")
-                            and normalize_role(tool_turn[-1].get("role")) == "tool"
-                        ):
-                            tool_turn_tokens = await self.count_history_tokens(tool_turn, model=active_model)
-                            available_tokens = (
-                                self.config.context_window_for(active_model) - prefix_tokens - summary_reserve
-                            )
-                            if tool_turn_tokens <= available_tokens:
-                                fitted = tool_turn
-                                fit_result["retained_tool_turn_tokens"] = tool_turn_tokens
-                    fit_result["retained_message_count"] = len(fitted)
-                    fit_result["dropped_message_count"] = len(ordinary_recent) - len(fitted)
-                if not fitted:
-                    # Tail collapsed to empty (every surviving message was an
-                    # orphaned tool row). Surface as terminal so the operator
-                    # knows to retry rather than handing the LLM nothing.
-                    raise HistoryBudgetExceeded(
-                        message_tokens=0,
-                        budget_tokens=max_history_tokens,
-                        model=active_model,
-                    )
-                # Fitting drops only from the front, so the retained body is the
-                # original suffix after the last dropped ordinary message; pinned
-                # receipts inside the tail keep their positions.
-                dropped = len(ordinary_recent) - len(fitted)
-                if dropped:
-                    target_covered_count = ordinary_indexes[dropped - 1] + 1
-                recent_msgs = body_msgs[target_covered_count:]
-                # Single-message tail that still exceeds budget — terminal.
-                if len(fitted) == 1:
-                    tail_result: dict[str, Any] = {"max_tokens": max_history_tokens, "model": active_model}
-                    with self._trace_capture(
-                        trace_recorder,
-                        "validate_recent_tail_token_budget",
-                        "Validate recent tail token budget",
-                        result=tail_result,
-                        parent_call_id=trace_parent_call_id,
-                    ):
-                        tokens = await self.count_history_tokens(fitted, model=active_model)
-                        tail_result["token_count"] = tokens
-                    if tokens > max_history_tokens:
-                        raise HistoryBudgetExceeded(
-                            message_tokens=tokens,
-                            budget_tokens=max_history_tokens,
-                            model=active_model,
-                        )
-
-        recent_msgs = [body_msgs[index] for index in pinned_indexes if index < target_covered_count] + recent_msgs
-        if target_covered_count <= 0:
-            return front + recent_msgs
-
-        if not will_prepend_summary:
+            if pinned_tokens > pinned_room:
+                raise HistoryBudgetExceeded(
+                    message_tokens=pinned_tokens, budget_tokens=max(0, pinned_room), model=request.model
+                )
+        if not self.llm_service:
             raise RuntimeError("Conversation history compaction requires a summarizer")
-
-        old_msgs = body_msgs[:target_covered_count]
-        target_covered_seq = body_seqs[target_covered_count - 1] if body_seqs else 0
-        target_covered_seq_is_real = (
-            bool(body_seq_is_real)
-            and target_covered_count > 0
-            and target_covered_count <= len(body_seq_is_real)
-            and body_seq_is_real[target_covered_count - 1]
-        )
+        current_turn = body_msgs[boundary:]
+        old_msgs = body_msgs[:boundary]
+        target_covered_count = boundary
+        target_covered_seq = body_seqs[boundary - 1]
+        target_covered_seq_is_real = body_seq_is_real[boundary - 1]
         # Reads only need a conversation plus at least one message carrying a
         # real DB part seq (``_seq`` on the dict); a synthetic boundary seq must
         # not suppress loading an existing checkpoint (otherwise every pass
         # re-summarizes from scratch). Only the durable WRITE is gated on the
-        # boundary seq being real. Recovery mode owns no checkpoint state.
-        can_load = bool(conversation_id and any(body_seq_is_real) and persist_checkpoint and not recovery_mode)
+        # boundary seq being real.
+        can_load = bool(conversation_id and any(body_seq_is_real) and persist_checkpoint)
         can_persist = bool(can_load and target_covered_seq_is_real)
 
         existing_checkpoint = None
@@ -1161,19 +951,17 @@ class ConversationMemoryManager:
                     load_checkpoint_result["covered_until_seq"] = existing_checkpoint.covered_until_seq
                     load_checkpoint_result["summary_chars"] = len(existing_checkpoint.summary_text)
 
+        existing_covered_count = (
+            self._count_messages_covered_by_seq(body_seqs, body_seq_is_real, existing_checkpoint.covered_until_seq)
+            if existing_checkpoint is not None
+            else 0
+        )
         if (
             existing_checkpoint
-            and is_memory_checkpoint_compatible(
-                existing_checkpoint, keep_messages=self.config.keep_messages, summary_model=None
-            )
             and existing_checkpoint.summary_text.strip()
-            and self._count_messages_covered_by_seq(body_seqs, body_seq_is_real, existing_checkpoint.covered_until_seq)
-            >= target_covered_count
+            and existing_covered_count >= target_covered_count
         ):
-            summary_msg = conversation_summary_message(
-                existing_checkpoint.summary_text, existing_checkpoint.summarized_images
-            )
-            return front + [summary_msg] + recent_msgs
+            return front + [conversation_summary_message(existing_checkpoint)] + pinned_before + current_turn
 
         from framework.services.conversation_root_turn_service import current_root_turn
 
@@ -1202,7 +990,6 @@ class ConversationMemoryManager:
         summary_result: dict[str, Any] = {
             "old_message_count": len(old_msgs),
             "has_checkpoint": existing_checkpoint is not None,
-            "force_refresh": False,
         }
         with self._trace_capture(
             trace_recorder,
@@ -1211,12 +998,10 @@ class ConversationMemoryManager:
             result=summary_result,
             parent_call_id=trace_parent_call_id,
         ):
-            summary_model = await self._resolve_summary_model()
             summary_text = await self._resolve_summary_text(
-                summary_model=summary_model,
+                request=request,
                 old_msgs=old_msgs,
-                conversation_seqs=body_seqs,
-                conversation_seq_is_real=body_seq_is_real,
+                existing_covered_count=existing_covered_count,
                 target_covered_count=target_covered_count,
                 target_covered_seq=target_covered_seq,
                 existing_checkpoint=existing_checkpoint,
@@ -1226,25 +1011,23 @@ class ConversationMemoryManager:
         if not summary_text.strip():
             raise RuntimeError("Conversation history compaction produced an empty summary")
 
-        summarized_images = summarized_images_after(existing_checkpoint, old_msgs)
-        summary_msg = conversation_summary_message(summary_text, summarized_images)
-        pruned_history = front + [summary_msg] + recent_msgs
-
-        prior_covered_count = (
-            self._count_messages_covered_by_seq(body_seqs, body_seq_is_real, existing_checkpoint.covered_until_seq)
-            if existing_checkpoint
-            else 0
+        # A checkpoint past the target belongs to a superseded branch; only a
+        # checkpoint inside the target contributes what it already carries.
+        carried = existing_checkpoint if existing_covered_count <= target_covered_count else None
+        newly_summarized = old_msgs[existing_covered_count if carried is not None else 0 :]
+        checkpoint = self._build_checkpoint(
+            summary_text=summary_text,
+            covered_until_seq=target_covered_seq,
+            summary_model=request.model,
+            summarized_images=summarized_images_after(carried, old_msgs),
+            references=summary_references_after(carried, newly_summarized),
+            recent_user_messages=await self._recent_user_messages(carried, newly_summarized, model=request.model),
         )
-        compacted_count = max(0, target_covered_count - prior_covered_count)
+        pruned_history = front + [conversation_summary_message(checkpoint)] + pinned_before + current_turn
+        compacted_count = max(0, target_covered_count - existing_covered_count)
 
         checkpoint_written = False
         if can_persist:
-            checkpoint = self._build_checkpoint(
-                summary_text=summary_text,
-                covered_until_seq=target_covered_seq,
-                summary_model=summary_model,
-                summarized_images=summarized_images,
-            )
             persist_result: dict[str, Any] = {
                 "checkpoint_scope": checkpoint_scope_key or "root",
                 "covered_until_seq": target_covered_seq,
@@ -1288,52 +1071,100 @@ class ConversationMemoryManager:
         # Surface the compaction event on the timeline. Root compactions also
         # update the conversation-level lookup context; scoped sub-agent
         # compactions keep that state isolated but still produce a nested
-        # visibility event. Recovery mode persists no checkpoint, so its event
-        # uses ``time.monotonic_ns`` as an informational, collision-free
-        # ``covered_until_seq`` and is not gated on a real boundary seq.
+        # visibility event. A source-verified root write records its events in
+        # the same transaction.
         #
         # When this pass owns durable checkpoint state (``can_persist``), only
         # emit when it WON the checkpoint CAS: two concurrent turns can reach
         # this point with the same boundary, but only the writer that advanced
         # coverage should surface a "Compacted N messages" event — the loser
-        # would otherwise duplicate it. Decoupled passes that persist nothing
-        # (sub-agents with ``persist_checkpoint=False``, recovery mode) are not
-        # racing on a checkpoint, so they emit as before.
+        # would otherwise duplicate it. Passes that persist nothing (sub-agents
+        # with ``persist_checkpoint=False``) are not racing on a checkpoint, so
+        # they emit whenever the boundary seq is real.
         emit_event = (checkpoint_written if can_persist else True) and root_source is None
-        if conversation_id and compacted_count > 0 and emit_event:
-            event_covered_seq = time.monotonic_ns() if recovery_mode else target_covered_seq
-            if recovery_mode or target_covered_seq_is_real:
-                event_result: dict[str, Any] = {
-                    "compacted_count": compacted_count,
-                    "covered_until_seq": event_covered_seq,
-                }
-                with self._trace_capture(
-                    trace_recorder,
-                    "record_memory_compaction_event",
-                    "Record memory compaction event",
-                    result=event_result,
-                    parent_call_id=trace_parent_call_id,
-                ):
-                    await self._record_compaction_event(
-                        conversation_id=conversation_id,
-                        compacted_count=compacted_count,
-                        covered_until_seq=event_covered_seq,
-                        summary_text=summary_text,
-                        parent_call_id=parent_call_id,
-                        root_call_id=root_call_id,
-                        trigger_reason=trigger_reason,
-                    )
-                    event_result["recorded"] = True
+        if conversation_id and compacted_count > 0 and emit_event and target_covered_seq_is_real:
+            event_result: dict[str, Any] = {
+                "compacted_count": compacted_count,
+                "covered_until_seq": target_covered_seq,
+            }
+            with self._trace_capture(
+                trace_recorder,
+                "record_memory_compaction_event",
+                "Record memory compaction event",
+                result=event_result,
+                parent_call_id=trace_parent_call_id,
+            ):
+                await self._record_compaction_event(
+                    conversation_id=conversation_id,
+                    compacted_count=compacted_count,
+                    covered_until_seq=target_covered_seq,
+                    summary_text=summary_text,
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
+                    trigger_reason=trigger_reason,
+                )
+                event_result["recorded"] = True
 
         return pruned_history
+
+    @classmethod
+    def _current_turn_start(cls, body_msgs: list[dict[str, Any]]) -> int:
+        """Index of the message the current turn starts at: the last real user input.
+
+        System events (compaction summaries and markers included) replay as
+        user-role messages but are not user input. ``-1`` when the body holds
+        no user input.
+        """
+        for index in range(len(body_msgs) - 1, -1, -1):
+            message = body_msgs[index]
+            if normalize_role(message.get("role")) == "user" and not cls._is_system_event_message(message):
+                return index
+        return -1
+
+    async def _recent_user_messages(
+        self,
+        previous: MemoryCheckpoint | None,
+        summarized_messages: Sequence[dict[str, Any]],
+        *,
+        model: str,
+    ) -> list[str]:
+        """The newest user messages a handoff carries verbatim, oldest first.
+
+        Candidates are the predecessor's carried messages followed by the user
+        inputs among the newly summarized messages. At most ``keep_messages``
+        are kept, newest first, while they fit ``recent_user_messages_max_tokens``.
+        """
+        candidates = list(previous.recent_user_messages if previous is not None else [])
+        for message in summarized_messages:
+            # Child-notice receipts and parent continuations replay as user-role
+            # rows but are not the user's words; they compact like any history.
+            if (
+                normalize_role(message.get("role")) != "user"
+                or self._is_system_event_message(message)
+                or CHILD_NOTICE_RESULT_KEY in message
+                or message.get(INJECTED_CONTINUATION_KEY)
+            ):
+                continue
+            text = self._message_text(message)
+            if text:
+                candidates.append(text)
+        kept: list[str] = []
+        remaining = self.config.recent_user_messages_max_tokens
+        for text in reversed(candidates[-self.config.keep_messages :] if self.config.keep_messages > 0 else []):
+            tokens = await self.count_history_tokens([{"role": "user", "content": text}], model=model)
+            if tokens > remaining:
+                break
+            remaining -= tokens
+            kept.append(text)
+        kept.reverse()
+        return kept
 
     async def _resolve_summary_text(
         self,
         *,
-        summary_model: str,
+        request: SummaryRequest,
         old_msgs: list[dict[str, Any]],
-        conversation_seqs: list[int],
-        conversation_seq_is_real: list[bool],
+        existing_covered_count: int,
         target_covered_count: int,
         target_covered_seq: int,
         existing_checkpoint: MemoryCheckpoint | None,
@@ -1342,19 +1173,30 @@ class ConversationMemoryManager:
     ) -> str:
         # When a prior compaction injected a summary message at the head of the
         # conversation, ``old_msgs[0]`` is that summary. Re-summarizing it would
-        # waste tokens and drift quality — the rebuild branches below extract its
-        # content as ``prior_summary`` and feed only the *new* messages to the
-        # LLM. The incremental branch does not consume these (it carries the
-        # checkpoint's ``base_summary`` and re-extracts from the delta), so the
-        # extraction is computed lazily on the rebuild side only.
+        # waste tokens and drift quality — the rebuild branch extracts its
+        # content as ``prior_summary`` and feeds only the *new* messages to the
+        # LLM. The incremental branch carries the checkpoint's own summary and
+        # re-extracts from the delta.
         async def _rebuild_summary(reason: str, level: str = "info", **extra: Any) -> str:
             prior_summary, real_old_msgs = self._extract_prior_summary(old_msgs)
             real_old_msgs = self._strip_history_compaction_markers(real_old_msgs)
             log = logger.warning if level == "warning" else logger.info
             log(reason, data={"message_count": len(real_old_msgs), **extra})
+            if not real_old_msgs and prior_summary is not None:
+                # Only the prior summary and compaction markers precede the
+                # boundary: the rewritten handoff is that summary as stored.
+                if material_sink is not None:
+                    material_sink.update(
+                        prior_summary=prior_summary,
+                        messages=[],
+                        summary_config=self.config.model_dump(),
+                        prefix_tokens=request.prefix_tokens,
+                        formatted_messages=[],
+                    )
+                return prior_summary
             return await self._summarize_messages(
                 real_old_msgs,
-                model=summary_model,
+                request=request,
                 prior_summary=prior_summary,
                 usage_context=usage_context,
                 material_sink=material_sink,
@@ -1363,10 +1205,10 @@ class ConversationMemoryManager:
         if not existing_checkpoint:
             return await _rebuild_summary("Building fresh conversation summary")
 
-        if not is_memory_checkpoint_compatible(
-            existing_checkpoint, keep_messages=self.config.keep_messages, summary_model=summary_model
+        if not checkpoint_extends_incrementally(
+            existing_checkpoint, keep_messages=self.config.keep_messages, summary_model=request.model
         ):
-            return await _rebuild_summary("Checkpoint incompatible (config/prompt mismatch); rebuilding summary")
+            return await _rebuild_summary("Checkpoint written under another model or policy; rewriting summary")
 
         if existing_checkpoint.covered_until_seq < 0:
             return await _rebuild_summary(
@@ -1375,27 +1217,18 @@ class ConversationMemoryManager:
                 covered_until_seq=existing_checkpoint.covered_until_seq,
             )
 
-        covered_count = self._count_messages_covered_by_seq(
-            conversation_seqs, conversation_seq_is_real, existing_checkpoint.covered_until_seq
-        )
-        if covered_count > target_covered_count:
+        if existing_covered_count > target_covered_count:
             return await _rebuild_summary(
                 "Checkpoint coverage exceeds target; rebuilding summary",
-                covered_count=covered_count,
+                covered_count=existing_covered_count,
                 target_covered_count=target_covered_count,
             )
 
         base_summary = existing_checkpoint.summary_text
-        if len(base_summary) > self.MAX_PRIOR_SUMMARY_CHARS:
-            logger.info(f"Compacting oversized summary (chars={len(base_summary)})")
-            base_summary = await self._compact_summary_text(
-                base_summary, model=summary_model, usage_context=usage_context
-            )
-
-        if covered_count == target_covered_count:
+        if existing_covered_count == target_covered_count:
             return base_summary
 
-        delta_msgs = old_msgs[covered_count:]
+        delta_msgs = old_msgs[existing_covered_count:]
         # A leading ``<conversation_summary>`` event message in the delta is a
         # durable record of an earlier compaction. Its seq is higher than the
         # messages it covers, so checkpoint coverage can never advance past
@@ -1410,6 +1243,7 @@ class ConversationMemoryManager:
                     prior_summary=base_summary,
                     messages=[],
                     summary_config=self.config.model_dump(),
+                    prefix_tokens=request.prefix_tokens,
                     formatted_messages=[],
                 )
             return base_summary
@@ -1424,18 +1258,11 @@ class ConversationMemoryManager:
         )
         return await self._summarize_messages(
             delta_msgs,
-            model=summary_model,
+            request=request,
             prior_summary=base_summary,
             usage_context=usage_context,
             material_sink=material_sink,
         )
-
-    @staticmethod
-    async def _resolve_summary_model() -> str:
-        """The model that writes history summaries: the tenant model waterfall with no explicit choice."""
-        from framework.services.tenant_llm_service import resolve_task_model
-
-        return (await resolve_task_model("conversation history compaction")).model
 
     def _build_checkpoint(
         self,
@@ -1444,11 +1271,15 @@ class ConversationMemoryManager:
         covered_until_seq: int,
         summary_model: str,
         summarized_images: list[SummarizedImage],
+        references: list[SummaryReference],
+        recent_user_messages: list[str],
     ) -> MemoryCheckpoint:
         return MemoryCheckpoint(
             summary_text=summary_text.strip(),
             covered_until_seq=covered_until_seq,
             summarized_images=summarized_images,
+            references=references,
+            recent_user_messages=recent_user_messages,
             fingerprint=build_memory_checkpoint_fingerprint(
                 keep_messages=self.config.keep_messages, summary_model=summary_model
             ),
@@ -1828,36 +1659,11 @@ class ConversationMemoryManager:
                 last_covered_idx = idx
         return last_covered_idx + 1
 
-    def _calculate_recent_count(self, messages: list[dict[str, Any]]) -> int:
-        if not messages:
-            return 0
-
-        count = min(self.config.keep_messages, len(messages))
-
-        # Never split inside an assistant+tool turn. Loop until the boundary
-        # is clean: no tool at the start of recent, no assistant-with-tool_calls
-        # at the end of old.
-        split = len(messages) - count
-        while 0 < split < len(messages):
-            role = normalize_role(messages[split].get("role"))
-            if role == "tool":
-                count += 1
-                split -= 1
-                continue
-            if split > 0:
-                prev_role = normalize_role(messages[split - 1].get("role"))
-                if prev_role == "assistant" and messages[split - 1].get("tool_calls"):
-                    count += 1
-                    split -= 1
-                    continue
-            break
-
-        return min(count, len(messages))
-
     async def _summary_groups_for_model(
-        self, messages: list[dict[str, Any]], *, model: str, prior_summary: str | None
+        self, messages: list[dict[str, Any]], *, request: SummaryRequest, prior_summary: str | None
     ) -> list[list[dict[str, Any]]]:
         """Fit indivisible tool batches for summarization and source verification."""
+        model = request.model
         messages = await self.fit_tool_messages_to_model(messages, model=model)
         turns = self._summary_message_groups(messages)
         for index, turn in enumerate(turns):
@@ -1873,11 +1679,11 @@ class ConversationMemoryManager:
                 prior_summary=prior_summary if index == 0 else None,
             )
             fixed_tokens = await self._summary_prompt_tokens(fixed_prompt, model)
-            result_budget = (self._summary_prompt_budget(model) - fixed_tokens) // result_count
+            result_budget = (self._summary_prompt_budget(request) - fixed_tokens) // result_count
             if result_budget <= 0:
                 raise HistoryBudgetExceeded(
                     message_tokens=fixed_tokens,
-                    budget_tokens=self._summary_prompt_budget(model),
+                    budget_tokens=self._summary_prompt_budget(request),
                     model=model,
                 )
             turns[index] = await self.fit_tool_messages_to_model(turn, model=model, max_result_tokens=result_budget)
@@ -1887,22 +1693,24 @@ class ConversationMemoryManager:
         self,
         messages: list[dict[str, Any]],
         *,
-        model: str,
+        request: SummaryRequest,
         prior_summary: str | None = None,
         usage_context: LLMUsageContext | None = None,
         material_sink: dict[str, Any] | None = None,
     ) -> str:
         messages = await expand_owned_citation_messages(messages, surface="history_compaction")
-        turns = await self._summary_groups_for_model(messages, model=model, prior_summary=prior_summary)
+        turns = await self._summary_groups_for_model(messages, request=request, prior_summary=prior_summary)
         if material_sink is not None:
             material_sink.update(
                 prior_summary=prior_summary,
                 messages=copy.deepcopy(messages),
                 summary_config=self.config.model_dump(),
+                prefix_tokens=request.prefix_tokens,
                 formatted_messages=[line for turn in turns for line in self._format_messages(turn)],
             )
         prompts: list[tuple[str, int]] = []
         start = 0
+        budget = self._summary_prompt_budget(request)
         while start < len(turns):
             low = start + 1
             high = len(turns)
@@ -1914,8 +1722,8 @@ class ConversationMemoryManager:
                     conversation_text="\n".join(self._format_messages(candidate)),
                     prior_summary=prior_summary if start == 0 else None,
                 )
-                prompt_tokens = await self._summary_prompt_tokens(prompt, model)
-                if prompt_tokens <= self._summary_prompt_budget(model):
+                prompt_tokens = await self._summary_prompt_tokens(prompt, request.model)
+                if prompt_tokens <= budget:
                     best = end, prompt, prompt_tokens
                     low = end + 1
                 else:
@@ -1927,9 +1735,9 @@ class ConversationMemoryManager:
                     prior_summary=prior_summary if start == 0 else None,
                 )
                 raise HistoryBudgetExceeded(
-                    message_tokens=await self._summary_prompt_tokens(prompt, model),
-                    budget_tokens=self._summary_prompt_budget(model),
-                    model=model,
+                    message_tokens=await self._summary_prompt_tokens(prompt, request.model),
+                    budget_tokens=budget,
+                    model=request.model,
                 )
             start, prompt, prompt_tokens = best
             prompts.append((prompt, prompt_tokens))
@@ -1937,7 +1745,7 @@ class ConversationMemoryManager:
         summaries = [
             await self._run_summary_prompt(
                 prompt,
-                model=model,
+                request=request,
                 usage_context=usage_context,
                 preflight_tokens=prompt_tokens,
             )
@@ -1945,37 +1753,39 @@ class ConversationMemoryManager:
         ]
         if len(summaries) == 1:
             return summaries[0]
-        return await self._reduce_summaries(summaries, model=model, usage_context=usage_context)
+        return await self._reduce_summaries(summaries, request=request, usage_context=usage_context)
 
     async def _reduce_summaries(
         self,
         summaries: list[str],
         *,
-        model: str,
+        request: SummaryRequest,
         usage_context: LLMUsageContext | None,
     ) -> str:
-        """Fold chunk summaries into one, in batches the summarizer can read.
+        """Fold chunk handoffs into one, in batches the summarizer can read.
 
         The map step binary-searches every chunk prompt to fit the summarizer's
-        window, but each chunk may emit up to ``summary_max_tokens`` of summary,
+        window, but each chunk may emit up to ``summary_max_tokens`` of handoff,
         so joining all of them into a single reduce prompt is unbounded in the
-        number of chunks — a long enough conversation made compaction itself
-        raise ``HistoryBudgetExceeded``. Reducing in budget-sized batches, and
-        repeating until one summary remains, keeps every reduce prompt inside
-        the same budget the map step respects.
+        number of chunks. Reducing in budget-sized batches, and repeating until
+        one handoff remains, keeps every reduce prompt inside the same budget
+        the map step respects.
 
-        Each pass merges at least two summaries into one, so the list strictly
+        Each pass merges at least two handoffs into one, so the list strictly
         shrinks and the loop terminates.
         """
-        budget = self._summary_prompt_budget(model, output_tokens=self._compact_output_tokens())
+        # The merge prompt's own instructions share the budget with the handoffs it merges.
+        budget = self._summary_prompt_budget(request) - await self._summary_prompt_tokens(
+            self._build_merge_prompt(["", ""]), request.model
+        )
         while len(summaries) > 1:
-            sizes = [await self._summary_prompt_tokens(summary, model) for summary in summaries]
+            sizes = [await self._summary_prompt_tokens(summary, request.model) for summary in summaries]
             batches: list[list[str]] = []
             batch: list[str] = []
             batch_tokens = 0
             for summary, size in zip(summaries, sizes, strict=True):
                 # A batch of one cannot make progress, so it is never flushed
-                # early even if the pair overruns: a single summary is capped at
+                # early even if the pair overruns: a single handoff is capped at
                 # ``summary_max_tokens``, far below the window.
                 if len(batch) >= 2 and batch_tokens + size > budget:
                     batches.append(batch)
@@ -1987,18 +1797,16 @@ class ConversationMemoryManager:
             summaries = [
                 batch[0]
                 if len(batch) == 1
-                else await self._compact_summary_text("\n\n".join(batch), model=model, usage_context=usage_context)
+                else await self._run_summary_prompt(
+                    self._build_merge_prompt(batch), request=request, usage_context=usage_context
+                )
                 for batch in batches
             ]
         return summaries[0]
 
-    def _compact_output_tokens(self) -> int:
-        return min(self.config.summary_max_tokens, 2_000)
-
-    def _summary_prompt_budget(self, model: str, *, output_tokens: int | None = None) -> int:
-        window = self.config.context_window_for(model)
-        reserve = self.config.summary_max_tokens if output_tokens is None else output_tokens
-        return max(0, window - reserve)
+    def _summary_prompt_budget(self, request: SummaryRequest) -> int:
+        window = self.config.context_window_for(request.model)
+        return max(0, window - self.config.summary_max_tokens - request.prefix_tokens)
 
     @staticmethod
     async def _summary_prompt_tokens(prompt: str, model: str) -> int:
@@ -2008,61 +1816,34 @@ class ConversationMemoryManager:
         self,
         prompt: str,
         *,
-        model: str,
+        request: SummaryRequest,
         usage_context: LLMUsageContext | None,
-        output_tokens: int | None = None,
         preflight_tokens: int | None = None,
     ) -> str:
-        max_tokens = self.config.summary_max_tokens if output_tokens is None else output_tokens
         prompt_tokens = preflight_tokens
         if prompt_tokens is None:
-            prompt_tokens = await self._summary_prompt_tokens(prompt, model)
-        if prompt_tokens > self._summary_prompt_budget(model, output_tokens=max_tokens):
+            prompt_tokens = await self._summary_prompt_tokens(prompt, request.model)
+        if prompt_tokens > self._summary_prompt_budget(request):
             raise HistoryBudgetExceeded(
                 message_tokens=prompt_tokens,
-                budget_tokens=self._summary_prompt_budget(model, output_tokens=max_tokens),
-                model=model,
+                budget_tokens=self._summary_prompt_budget(request),
+                model=request.model,
             )
+        # The conversation's tools are offered but not callable, so the request shares its cached prefix.
+        tool_kwargs: dict[str, Any] = {"tools": request.tools, "tool_choice": "none"} if request.tools else {}
         response = await asyncio.wait_for(
             self.llm_service.create_chat_completion(
-                messages=[{"role": "user", "content": prompt}],
-                model=model,
+                messages=[*request.system_messages, {"role": "user", "content": prompt}],
+                model=request.model,
                 stream=False,
-                max_tokens=max_tokens,
-                reasoning=background_reasoning_for_model(model),
+                **tool_kwargs,
+                max_tokens=self.config.summary_max_tokens,
+                reasoning=background_reasoning_for_model(request.model),
                 context=usage_context,
             ),
             timeout=self.config.summary_timeout_seconds,
         )
         return self._extract_summary_text(response)
-
-    async def _compact_summary_text(
-        self,
-        summary_text: str,
-        *,
-        model: str,
-        usage_context: LLMUsageContext | None = None,
-    ) -> str:
-        prompt = f"""Condense this running conversation summary while preserving key facts:
-- The user's original request and any constraints they stated
-- Decisions made and why
-- Tool call outcomes and how they informed next steps
-- What was accomplished and what remains unresolved
-
-Keep it concise and faithful. Do not add new information.
-
-Summary to condense:
-{summary_text}
-
-Condensed summary:"""
-
-        compacted = await self._run_summary_prompt(
-            prompt,
-            model=model,
-            usage_context=usage_context,
-            output_tokens=self._compact_output_tokens(),
-        )
-        return compacted if compacted.strip() else summary_text
 
     @staticmethod
     def _summary_message_groups(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -2082,78 +1863,81 @@ Condensed summary:"""
         return groups
 
     def _build_summary_prompt(self, *, conversation_text: str, prior_summary: str | None) -> str:
+        previous = ""
         if prior_summary and prior_summary.strip():
-            return f"""You maintain a running summary of a conversation between a user and an AI assistant.
+            previous = (
+                "The previous handoff is below. Produce one updated handoff: keep every item that is still true,\n"
+                "mark items that later messages changed as superseded (say what replaced them), and add what is new.\n"
+                f"<previous_handoff>\n{escape_context_body(prior_summary.strip())}\n</previous_handoff>\n\n"
+            )
+        return (
+            _HANDOFF_PREAMBLE
+            + previous
+            + "Messages to fold into the handoff:\n"
+            + f"<messages>\n{escape_context_body(conversation_text)}\n</messages>\n\n"
+            + _HANDOFF_SECTIONS.format(budget=self.config.summary_max_tokens)
+        )
 
-Existing summary:
-{prior_summary.strip()}
+    def _build_merge_prompt(self, handoffs: list[str]) -> str:
+        parts = "\n\n".join(
+            f"<handoff part={index}>\n{escape_context_body(handoff.strip())}\n</handoff>"
+            for index, handoff in enumerate(handoffs, start=1)
+        )
+        return (
+            _HANDOFF_PREAMBLE
+            + "The handoffs below each cover consecutive parts of the conversation, oldest first. Merge them into\n"
+            "one handoff: keep every item that is still true, and where a later part changed an earlier item,\n"
+            "keep the later one.\n"
+            f"{parts}\n\n" + _HANDOFF_SECTIONS.format(budget=self.config.summary_max_tokens)
+        )
 
-New conversation messages:
-{conversation_text}
-
-Rewrite the full summary so it includes both the existing context and the new messages.
-Focus on information that would be helpful for continuing the conversation:
-- The user's original request and any constraints they stated
-- Decisions made and why (what options were considered, what was chosen)
-- Tool call outcomes: what was searched/retrieved, what the results were, and how they informed next steps
-- What was accomplished and what remains unresolved
-Keep it concise and factual. Do not add information not present in the messages.
-
-Updated summary:"""
-
-        return f"""Summarize this conversation between a user and an AI assistant.
-Focus on information that would be helpful for continuing the conversation:
-- The user's original request and any constraints they stated
-- Decisions made and why (what options were considered, what was chosen)
-- Tool call outcomes: what was searched/retrieved, what the results were, and how they informed next steps
-- What was accomplished and what remains unresolved
-Keep it concise and factual. Do not include speculation.
-
-Conversation messages:
-{conversation_text}
-
-Summary:"""
+    @staticmethod
+    def _message_text(message: dict[str, Any]) -> str:
+        """A message's content as text: text parts joined, images as short placeholders."""
+        content = render_child_notice_message(message).get("content", "")
+        if isinstance(content, list) and all(
+            isinstance(part, dict) and (part.get("type") == "text" or image_placeholder_text(part) is not None)
+            for part in content
+        ):
+            # Text and images read as text: an image becomes a short placeholder, never its pixels.
+            content = "\n".join(
+                part["text"] if part.get("type") == "text" else image_placeholder_text(part) for part in content
+            )
+        return ConversationMemoryManager._normalize_content(content)
 
     def _format_messages(self, messages: list[dict[str, Any]]) -> list[str]:
         formatted: list[str] = []
         for msg in messages:
             role = msg.get("role", "unknown")
-            content = render_child_notice_message(msg).get("content", "")
-            if isinstance(content, list) and all(
-                isinstance(part, dict) and (part.get("type") == "text" or image_placeholder_text(part) is not None)
-                for part in content
-            ):
-                # Text and images read as text: an image becomes a short placeholder, never its pixels.
-                content = "\n".join(
-                    part["text"] if part.get("type") == "text" else image_placeholder_text(part) for part in content
-                )
-            content_text = self._normalize_content(content)
+            content_text = self._message_text(msg)
             if role in (MessageRole.USER, "user"):
                 if content_text:
                     formatted.append(f"User: {content_text}")
                 continue
 
             if role in (MessageRole.ASSISTANT, "assistant"):
-                tool_calls = msg.get("tool_calls")
-                if isinstance(tool_calls, list) and tool_calls:
-                    names = []
-                    for tc in tool_calls:
-                        if isinstance(tc, dict):
-                            func = tc.get("function") or {}
-                            name = func.get("name") if isinstance(func, dict) else None
-                            if isinstance(name, str) and name:
-                                names.append(name)
-                    if names:
-                        formatted.append(f"Assistant tool calls: {', '.join(names)}")
                 if content_text:
                     # Scrub leaked tool-call artifacts so the summarizer never
                     # launders corrupted assistant text into a long-lived summary.
                     formatted.append(f"Assistant: {sanitize_assistant_artifacts(content_text)}")
+                tool_calls = msg.get("tool_calls")
+                for tc in tool_calls if isinstance(tool_calls, list) else []:
+                    if not isinstance(tc, dict):
+                        continue
+                    func = tc.get("function") or {}
+                    name = func.get("name") if isinstance(func, dict) else None
+                    if not isinstance(name, str) or not name:
+                        continue
+                    arguments = func.get("arguments")
+                    formatted.append(
+                        f"Assistant tool call {name} (call id {tc.get('id')}): "
+                        f"{arguments if isinstance(arguments, str) else self._normalize_content(arguments)}"
+                    )
                 continue
 
             if role in (MessageRole.TOOL, "tool"):
                 if content_text:
-                    formatted.append(f"Tool result: {content_text}")
+                    formatted.append(f"Tool result (call id {msg.get('tool_call_id')}): {content_text}")
                 continue
 
             if content_text:
@@ -2178,8 +1962,7 @@ Summary:"""
         The summary text is persisted in the memory checkpoint and replayed as
         a user-role ``conversation_summary_event`` every subsequent turn, so a
         leaked tool-call protocol in a summarizer response would poison the conversation
-        indefinitely. Sanitizing here covers both ``_summarize_messages`` and
-        ``_compact_summary_text``.
+        indefinitely. Sanitizing here covers every summarizer call.
         """
         if not hasattr(response, "choices") or not response.choices:
             raise ValueError("Invalid LLM response format")
@@ -2187,3 +1970,49 @@ Summary:"""
         content = getattr(message, "content", "")
         text = content.strip() if isinstance(content, str) else str(content).strip()
         return expand_citation_arguments(sanitize_assistant_artifacts(text), None)
+
+
+_HANDOFF_PREAMBLE = """You are writing a handoff for another AI agent that will continue this conversation
+with the user. That agent will see only: its system prompt, this handoff, the user's most recent messages verbatim,
+and the tools it can call. Anything you leave out is gone unless it can be re-fetched by an id you keep.
+
+Do not call tools. Use only facts present in the material below. Do not guess.
+If something is uncertain or was never confirmed, write it under "Unverified".
+
+"""
+
+_HANDOFF_SECTIONS = """Write the handoff in exactly these sections, in this order.
+Omit a section only if it has no content.
+
+## Goal
+The user's overall objective and their current open request, in one to three sentences.
+
+## User instructions
+Every instruction, preference, constraint or correction the user gave that still applies,
+quoted verbatim in quotation marks, newest last. Include formatting, scope and "don't" instructions.
+
+## Decisions
+Choices made and why, including options the user rejected.
+
+## Work completed
+What has been done and its result, with the specific numbers, names and dates that matter.
+
+## Key facts and identifiers
+Exact identifiers copied character for character: record ids, names, emails, URLs, query terms,
+filters, dates, amounts. Never shorten or reformat an id.
+
+## References
+For each artifact, file, cached or evicted tool result, KB document or attachment mentioned:
+its id exactly as written (for example art_…, cr_…, call ids, file ids) and one line on what it holds.
+
+## Errors and dead ends
+What failed or returned nothing, and why, so it is not retried blindly.
+
+## Open items and next step
+What remains unresolved, and the next concrete step the agent should take.
+
+## Unverified
+Claims that were stated but not confirmed.
+
+Keep the handoff under {budget} tokens; if it would not fit, drop superseded items from "Work completed" first.
+Prefer exact facts over narrative."""

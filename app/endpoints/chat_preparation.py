@@ -27,7 +27,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.conversation_memory import (
     MemoryCheckpoint,
     conversation_summary_message,
-    is_memory_checkpoint_compatible,
 )
 from framework.agents.message_seq import message_seq
 from framework.context.entity_resolvers import (
@@ -1319,14 +1318,15 @@ async def validate_regenerate_target(
 
 
 def _resolve_checkpoint_window(
-    agent: Any,
     conversation: Any,
 ) -> tuple[int | None, MemoryCheckpoint | None]:
-    """Check if a compatible memory checkpoint can window the parts query.
+    """Check if a memory checkpoint can window the parts query.
 
     Extracts the checkpoint from the conversation metadata directly
     (no additional DB call). Returns (min_seq, checkpoint). If no
-    usable checkpoint exists, both are None.
+    usable checkpoint exists, both are None. A checkpoint windows history
+    whichever model, prompt or policy wrote it: its summary covers every part
+    up to ``covered_until_seq`` and is sent as written.
     """
     try:
         conv_metadata = getattr(conversation, "metadata", None) or {}
@@ -1339,10 +1339,6 @@ def _resolve_checkpoint_window(
         # guarantees, and lets the two disagree.
         checkpoint = MemoryCheckpoint.model_validate(raw)
         if not checkpoint.summary_text or checkpoint.covered_until_seq <= 0:
-            return None, None
-        if not is_memory_checkpoint_compatible(
-            checkpoint, keep_messages=agent.config.keep_messages, summary_model=None
-        ):
             return None, None
 
         return checkpoint.covered_until_seq, checkpoint
@@ -1461,10 +1457,7 @@ async def _rebuild_chat_history_for_request(
         if checkpoint_invalidated:
             checkpoint_min_seq, window_checkpoint = None, None
         else:
-            checkpoint_min_seq, window_checkpoint = _resolve_checkpoint_window(
-                agent,
-                conversation,
-            )
+            checkpoint_min_seq, window_checkpoint = _resolve_checkpoint_window(conversation)
             # A window would hide receipts the model must still see verbatim.
             if checkpoint_min_seq is not None and any(
                 seq <= checkpoint_min_seq for seq in unconsumed_receipt_seqs(conversation_metadata)
@@ -1482,7 +1475,7 @@ async def _rebuild_chat_history_for_request(
                 # Synthesized summary carries no DB part seq.
                 history.insert(
                     0,
-                    conversation_summary_message(window_checkpoint.summary_text, window_checkpoint.summarized_images),
+                    conversation_summary_message(window_checkpoint),
                 )
             return (
                 history,

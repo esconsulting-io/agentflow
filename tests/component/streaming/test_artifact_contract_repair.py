@@ -137,7 +137,6 @@ class _DraftAgent(Agent):
             llm_service=llm_service,
             llm_config={"model": "openai/gpt-5.4"},
         )
-        self.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
 
 @pytest.fixture

@@ -38,7 +38,6 @@ def summarize_llm_stream_diagnostics(diagnostics: Any) -> list[dict[str, Any]]:
             "responses_terminal_refusal_characters",
             "responses_terminal_function_item_count",
             "responses_terminal_reasoning_item_count",
-            "responses_terminal_compaction_item_count",
             "responses_terminal_input_tokens",
             "responses_terminal_output_tokens",
             "responses_terminal_total_tokens",

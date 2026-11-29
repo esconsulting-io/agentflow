@@ -40,6 +40,7 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
     MemoryConfig,
+    SummaryRequest,
     conversation_summary_message,
 )
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -338,12 +339,12 @@ async def test_after_compaction_drops_the_turn_the_summary_points_to_view_file_w
     monkeypatch.setattr(ConversationMemoryManager, "_run_summary_prompt", _summarizer)
     manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=object())
     _bind_context(chat)
-    compacted = await manager.manage_conversation_history(
+    compacted = await manager.compact_history(
         [{"role": "system", "content": "You are helpful."}, *history],
+        request=SummaryRequest(model=_CLAUDE),
         conversation_id=chat["conversation_id"],
         persist_checkpoint=True,
-        summarize_even_if_under_limit=True,
-        active_model=_CLAUDE,
+        trigger_reason="test",
     )
 
     [prompt] = prompts
@@ -855,12 +856,12 @@ async def test_a_refreshed_checkpoint_after_an_image_compaction_persists(
     monkeypatch.setattr(ConversationMemoryManager, "_run_summary_prompt", _summarizer)
     manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=object())
     _bind_context(chat)
-    await manager.manage_conversation_history(
+    await manager.compact_history(
         [{"role": "system", "content": "You are helpful."}, *await history_rebuilder.rebuild(chat["conversation_id"])],
+        request=SummaryRequest(model=_CLAUDE),
         conversation_id=chat["conversation_id"],
         persist_checkpoint=True,
-        summarize_even_if_under_limit=True,
-        active_model=_CLAUDE,
+        trigger_reason="test",
     )
     first = MemoryCheckpoint.model_validate(await ConversationService.get_memory_checkpoint(chat["conversation_id"]))
     assert [image.file_id for image in first.summarized_images] == [file_id]
@@ -871,7 +872,7 @@ async def test_a_refreshed_checkpoint_after_an_image_compaction_persists(
         await _assistant_turn(chat, seq + 1, "Ok.")
     # The checkpoint window preparation sends: the summary (with its image list), then the turns after it.
     window = [
-        conversation_summary_message(first.summary_text, first.summarized_images),
+        conversation_summary_message(first),
         *await history_rebuilder.rebuild(chat["conversation_id"], min_seq=first.covered_until_seq),
     ]
     root_call_id = f"call_{uuid4().hex[:12]}"
@@ -886,13 +887,13 @@ async def test_a_refreshed_checkpoint_after_an_image_compaction_persists(
     ) as lease:
         with bind_root_turn(lease):
             _bind_context(chat)
-            await manager.manage_conversation_history(
+            await manager.compact_history(
                 [{"role": "system", "content": "You are helpful."}, *window],
+                request=SummaryRequest(model=_CLAUDE),
                 conversation_id=chat["conversation_id"],
                 persist_checkpoint=True,
-                summarize_even_if_under_limit=True,
                 root_call_id=root_call_id,
-                active_model=_CLAUDE,
+                trigger_reason="test",
             )
             refreshed = MemoryCheckpoint.model_validate(
                 await ConversationService.get_memory_checkpoint(chat["conversation_id"])
@@ -964,7 +965,7 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
     monkeypatch.setattr(agent, "_resolve_and_enforce_prompt_guardrails", _guardrails)
     monkeypatch.setattr(agent, "_build_system_messages", lambda **_kwargs: [])
     monkeypatch.setattr(agent, "_resolve_runtime_context_invariants", lambda _rc: RuntimeContextInvariants())
-    monkeypatch.setattr(agent.memory_manager, "manage_conversation_history", _keep)
+    monkeypatch.setattr(agent.memory_manager, "compact_history", _keep)
     monkeypatch.setattr("framework.agents.agent.ResponseChainManager.load", _load)
     monkeypatch.setattr("framework.agents.agent.start_llmobs_span", lambda *_a, **_k: None)
 

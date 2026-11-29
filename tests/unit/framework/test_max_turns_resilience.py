@@ -703,7 +703,7 @@ async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
     def _close_background_coro(coro, **_kwargs):
         coro.close()
 
-    agent.memory_manager.manage_conversation_history = _unexpected_memory_management
+    agent.memory_manager.compact_history = _unexpected_memory_management
     monkeypatch.setattr(agent, "_run_turn_loop", _unexpected_turn_loop)
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_background_coro)
 
@@ -736,7 +736,7 @@ async def test_negative_max_turns_is_rejected_before_history_mutation(monkeypatc
     async def _unexpected_memory_management(*_args, **_kwargs):
         raise AssertionError("invalid max_turns must fail before memory management")
 
-    agent.memory_manager.manage_conversation_history = _unexpected_memory_management
+    agent.memory_manager.compact_history = _unexpected_memory_management
     original_history = list(context.conversation_history)
 
     with pytest.raises(ValueError, match="max_turns must be greater than or equal to 0"):

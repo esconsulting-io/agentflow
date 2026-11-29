@@ -19,8 +19,6 @@ import time
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
-import litellm.exceptions
-
 from config.settings import (
     DEFAULT_LLM_TIMEOUT,
     TURN_BUDGET_WARNING_REMAINING_TURNS,
@@ -37,11 +35,11 @@ from framework.agents._models import (
 )
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import (
-    ChainedContextCompactionUnsupported,
     ConversationMemoryManager,
     HistoryBudgetExceeded,
     MemoryConfig,
     OutboundContextBudgetExceeded,
+    SummaryRequest,
 )
 from framework.agents.history_rebuilder import (
     REASONING_PROVENANCE_KEY,
@@ -154,7 +152,6 @@ from framework.llm.response_formats import (
     validate_response,
     validate_response_format,
 )
-from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import (
@@ -237,7 +234,7 @@ from framework.tools.tool import (
     Tool,
 )
 from framework.tools.tool_manager import ToolManager
-from framework.utils.async_tasks import cancel_and_drain, fire_and_forget
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.local_ttl_cache import TtlLruCache
 from framework.vision.attachment_images import count_attachment_images
@@ -2164,40 +2161,16 @@ class Agent(PromptMixin, Executable):
             if diagnostic_channel is not None:
                 response_metadata[_TRACE_DIAGNOSTIC_CHANNEL_KEY] = diagnostic_channel
 
-        context_guard_recovered = False
+        history_compacted = False
 
-        async def _compact_history_for_retry() -> None:
-            nonlocal working_messages
-            history_before_recovery = list(context.conversation_history or messages)
-            recovered_history = await self.memory_manager.reactive_recovery(
-                history_before_recovery,
-                model=effective_model,
-                conversation_id=context.conversation_id,
-                parent_call_id=context.call_id if context.parent_call_id else None,
-                root_call_id=context.root_call_id,
-            )
-            context.note_history_rewrite(
-                "compaction",
-                await self.memory_manager.count_sent_history_tokens(history_before_recovery, model=effective_model)
-                - await self.memory_manager.count_sent_history_tokens(recovered_history, model=effective_model),
-            )
-            context.conversation_history = recovered_history
-            working_messages = await _prepare_llm_messages(recovered_history)
-            create_response_kwargs["messages"] = strip_seq_keys(working_messages)
-            _clear_response_metadata_for_reopen()
+        async def _compact_history() -> None:
+            """Fold everything before the current turn into the handoff and rebuild the request.
 
-        async def _compact_history_through_checkpoint() -> None:
-            """Compact through the durable checkpoint path and rebuild the request.
-
-            The guard trips *below* the turn-start proactive trigger — it
-            prices the system prefix, the tool schemas, and the output reserve
-            that the trigger ignores — so on a stateless transport this is the
-            steady-state compactor for a long conversation, not an error
-            backstop. It must therefore write the same checkpoint the next
-            turn's fast path reads; ``summarize_even_if_under_limit`` forces
-            the compaction the turn-start trigger declined to make, and
-            disabling the background refresh keeps the returned history and the
-            persisted checkpoint current before the request is re-measured.
+            The handoff is written by this request's own model, system messages
+            and tools, and persisted through the durable checkpoint the next
+            turn's history window reads. A provider-held response chain still
+            holds the uncompacted history, so it is dropped and this request
+            sends the compacted history in full.
             """
             nonlocal working_messages
             is_sub_agent_call = bool(context.parent_call_id)
@@ -2214,43 +2187,48 @@ class Agent(PromptMixin, Executable):
                 )
                 if eviction is not None:
                     context.note_history_rewrite("eviction", eviction.removed_tokens)
-            compacted_history = await self.memory_manager.manage_conversation_history(
+            summary_system_messages = list(system_messages or [])
+            compacted_history = await self.memory_manager.compact_history(
                 list(history_before_compaction),
+                request=SummaryRequest(
+                    model=effective_model,
+                    system_messages=summary_system_messages,
+                    tools=tools,
+                    prefix_tokens=await self.memory_manager.count_outbound_context_tokens(
+                        summary_system_messages, tools=tools, model=effective_model
+                    ),
+                ),
                 conversation_id=context.conversation_id,
                 persist_checkpoint=not is_sub_agent_call or checkpoint_scope_key is not None,
                 checkpoint_scope_key=checkpoint_scope_key,
-                summarize_even_if_under_limit=True,
                 parent_call_id=context.call_id if is_sub_agent_call else None,
                 root_call_id=context.root_call_id,
-                active_model=effective_model,
-                trigger_reason="outbound_context_guard",
+                trigger_reason="context_budget",
             )
             context.note_history_rewrite(
                 "compaction",
                 await self.memory_manager.count_sent_history_tokens(history_before_compaction, model=effective_model)
                 - await self.memory_manager.count_sent_history_tokens(compacted_history, model=effective_model),
             )
+            if response_metadata.get("previous_response_id"):
+                await chain.invalidate("history_compacted")
             context.conversation_history = compacted_history
             working_messages = await _prepare_llm_messages(compacted_history)
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
             _clear_response_metadata_for_reopen()
 
         async def _ensure_provider_context_budget() -> None:
-            """Fit the exact assembled stateless request before opening it.
+            """The one compaction check: fit the exact assembled request before opening it.
 
-            The memory manager sizes history before the final system/runtime
-            messages and tool schemas are assembled. This last boundary check
-            closes that gap while reusing its per-part token memo. Provider-
-            owned chained state is not locally compactable: OpenAI owns native
-            compaction, while xAI's server-side occupancy is not measurable.
+            It measures what this request sends — system messages, history as
+            the model receives it, tool schemas — plus the reserved output,
+            against the compaction limit. Over it, attachment bodies are
+            deferred first, then history before the current turn is compacted
+            once; a request that still does not fit is refused before dispatch.
+            A chained request is measured by the full local history, which is
+            what the provider bills.
             """
-            nonlocal working_messages, context_guard_recovered
-
-            previous_response_id = response_metadata.get("previous_response_id")
-            if previous_response_id and extract_provider(effective_model) == "openai":
-                # OpenAI's context_management parameter is the authoritative
-                # compaction path for an active Responses chain.
-                return
+            nonlocal working_messages, history_compacted
 
             model_context_window, policy_limit_tokens = self.memory_manager.config.compaction_limit_for(effective_model)
             output_reserve = create_response_kwargs["max_tokens"]
@@ -2270,9 +2248,7 @@ class Agent(PromptMixin, Executable):
             # Attachment bodies are optional inline context, while their UUID
             # and title manifest is not. Defer whole document bodies from the
             # latest request until the exact outbound payload fits, preserving
-            # explicit read_attachment retrieval for every attachment. This is the
-            # only attachment-specific fallback; non-attachment context still
-            # follows the normal history compaction/error contract below.
+            # explicit read_attachment retrieval for every attachment.
             deferred_attachment_count = 0
             while projected_tokens > available_tokens:
                 deferred_one = False
@@ -2299,16 +2275,9 @@ class Agent(PromptMixin, Executable):
                 if projected_tokens <= available_tokens:
                     return
 
-            if previous_response_id:
-                raise ChainedContextCompactionUnsupported(
-                    context_tokens=projected_tokens,
-                    output_reserve_tokens=output_reserve,
-                    policy_limit_tokens=policy_limit_tokens,
-                    model=effective_model,
-                )
-            if not context_guard_recovered:
-                context_guard_recovered = True
-                await _compact_history_through_checkpoint()
+            if not history_compacted:
+                history_compacted = True
+                await _compact_history()
                 projected_tokens = await _projected_request_tokens()
                 if projected_tokens <= available_tokens:
                     return
@@ -2325,7 +2294,6 @@ class Agent(PromptMixin, Executable):
             nonlocal working_messages
 
             stale_id_recovered = False
-            context_window_recovered = False
             while True:
                 # Diagnostic count of provider stream-open attempts, including terminal failed reopens.
                 open_stream_result["attempts"] += 1
@@ -2350,20 +2318,6 @@ class Agent(PromptMixin, Executable):
                     open_stream_result["recovered_stale_response_id"] = True
                     await chain.handle_stale_id_error(e)
                     _clear_response_metadata_for_reopen()
-                except litellm.exceptions.ContextWindowExceededError:
-                    _schedule_context_usage_snapshot()
-                    if (
-                        context_window_recovered
-                        or context_guard_recovered
-                        or response_metadata.get("previous_response_id")
-                    ):
-                        raise
-                    context_window_recovered = True
-                    open_stream_result["reactive_context_recovery"] = True
-                    # Reactive recovery: trim history aggressively (last
-                    # ``HISTORY_KEEP_MESSAGES`` + summary at the front), retry once,
-                    # let a second context-window failure bubble out as terminal.
-                    await _compact_history_for_retry()
                 except Exception:
                     _schedule_context_usage_snapshot()
                     raise
@@ -2539,7 +2493,7 @@ class Agent(PromptMixin, Executable):
                     call_id=context.call_id,
                     error_message=(
                         str(exc)
-                        if isinstance(exc, (OutboundContextBudgetExceeded, ChainedContextCompactionUnsupported))
+                        if isinstance(exc, OutboundContextBudgetExceeded)
                         else (
                             f"Context too large to recover: most recent message is "
                             f"{exc.message_tokens} tokens, exceeds the model's per-message "
@@ -4551,55 +4505,10 @@ class Agent(PromptMixin, Executable):
             context.conversation_history
         )
 
-        async def _defer_attachment_bodies_for_history_budget(
-            content: str | list[dict[str, Any]],
-        ) -> str | list[dict[str, Any]]:
-            """Keep recent attachment-bearing messages below the turn-start tail budget.
-
-            The later provider guard prices the complete request, but history
-            management runs first and can reject a single oversized recent
-            message before that guard gets a chance to defer its optional
-            attachment bodies. Defer only the bodies here; every document tag
-            keeps its UUID/title manifest for explicit ``read_attachment`` access.
-            """
-            max_message_tokens = self.memory_manager.config.max_history_tokens_for(current_model)
-            deferred_count = 0
-
-            async def fit_message(message: dict[str, Any]) -> dict[str, Any]:
-                if message.get("role") != MessageRole.USER:
-                    return message
-                nonlocal deferred_count
-                while (
-                    await self.memory_manager.count_history_tokens([message], model=current_model) > max_message_tokens
-                ):
-                    updated_content, changed = defer_next_attached_document(message.get("content"))
-                    if not changed:
-                        return message
-                    message = {**message, "content": updated_content}
-                    deferred_count += 1
-                return message
-
-            recent_history_start = max(
-                0,
-                len(context.conversation_history) - max(1, self.memory_manager.config.keep_messages * 2),
-            )
-            for index in range(recent_history_start, len(context.conversation_history)):
-                message = context.conversation_history[index]
-                if isinstance(message, dict):
-                    context.conversation_history[index] = await fit_message(message)
-
-            current_message = {"role": MessageRole.USER, "content": content}
-            current_message = await fit_message(current_message)
-            if deferred_count:
-                context.add_custom_metric("attachment_context_deferred_count", deferred_count)
-            return current_message["content"]
-
-        history_user_content = await _defer_attachment_bodies_for_history_budget(input)
-        # Append before memory management (which may prune). Never gate on
-        # last-message role: a trailing user-role replay (e.g. artifact
-        # system_event) would silently suppress the real user input. The fresh
-        # user turn has no DB part seq yet, so it carries no ``_seq``.
-        user_message: dict[str, Any] = {"role": MessageRole.USER, "content": history_user_content}
+        # Never gate on last-message role: a trailing user-role replay (e.g.
+        # artifact system_event) would silently suppress the real user input.
+        # The fresh user turn has no DB part seq yet, so it carries no ``_seq``.
+        user_message: dict[str, Any] = {"role": MessageRole.USER, "content": input}
         if child_notice_input is not None:
             if (
                 not isinstance(child_notice_input, ConversationPartData)
@@ -4671,91 +4580,23 @@ class Agent(PromptMixin, Executable):
             )
             if eviction is not None:
                 context.note_history_rewrite("eviction", eviction.removed_tokens)
-        history_before_memory = context.conversation_history
-
-        async def _manage_memory(*, trace_parent_call_id: str | None = None):
-            if resolved_max_turns <= 0:
-                # Compaction can call the summarizer LLM; a zero-turn run is
-                # an explicit no-model budget, so leave history untouched.
-                return context.conversation_history
-            return await self.memory_manager.manage_conversation_history(
-                context.conversation_history,
-                conversation_id=context.conversation_id,
-                persist_checkpoint=not is_sub_agent_call or checkpoint_scope_key is not None,
-                checkpoint_scope_key=checkpoint_scope_key,
-                parent_call_id=context.call_id if is_sub_agent_call else None,
-                root_call_id=context.root_call_id,
-                # Enforce the per-call token ceiling on the recent tail at turn
-                # start too — not just on the tool-executor's mid-turn pass —
-                # so the first LLM call of a run can't blow the window.
-                active_model=context.active_model,
-                trace_recorder=trace_recorder,
-                trace_parent_call_id=trace_parent_call_id,
-            )
-
-        # ``_manage_memory`` can raise ``HistoryBudgetExceeded`` at turn start
-        # (the per-call token ceiling is enforced there). A bare
-        # ``asyncio.gather`` would leave the sibling ``response_chain.load()`` —
-        # an in-flight DB read — orphaned when memory raises, so run them as
-        # explicit tasks and cancel/drain the sibling before propagating.
-        async def _load_response_chain():
-            chain_result: dict[str, Any] = {
-                "prechecked": last_response_prechecked,
-                "history_has_interrupted_turn": history_has_interrupted,
-                "supports_response_chain": chain_provider is not None,
-            }
-            with trace_recorder.capture(
-                "load_response_chain",
-                "Load response chain",
-                result=chain_result,
-            ):
-                await response_chain.load(
-                    history_has_interrupted_turn=history_has_interrupted,
-                    prechecked=last_response_prechecked,
-                )
-                chain_result["loaded"] = True
-
-        async def _manage_memory_with_trace():
-            managed_memory_result: dict[str, Any] = {
-                "checkpoint_scope": "sub_agent" if checkpoint_scope_key else "root_or_none",
-            }
-            with trace_recorder.capture(
-                "manage_conversation_history",
-                "Manage conversation history",
-                result=managed_memory_result,
-            ) as memory_phase:
-                managed_history = await _manage_memory(trace_parent_call_id=memory_phase.call_id)
-                managed_memory_result["message_count"] = len(managed_history)
-                return managed_history
-
-        memory_result: dict[str, Any] = {}
-        # Both tasks are created inside the enclosing phase so each copies a
-        # context that already has it on the open-phase stack — that is what
-        # makes their phases record as its children rather than its peers.
+        chain_result: dict[str, Any] = {
+            "prechecked": last_response_prechecked,
+            "history_has_interrupted_turn": history_has_interrupted,
+            "supports_response_chain": chain_provider is not None,
+        }
         with trace_recorder.capture(
-            "load_memory_and_response_chain",
-            "Load memory and response chain",
-            result=memory_result,
+            "load_response_chain",
+            "Load response chain",
+            result=chain_result,
         ):
-            load_task = asyncio.ensure_future(_load_response_chain())
-            memory_task = asyncio.ensure_future(_manage_memory_with_trace())
-            try:
-                _, context.conversation_history = await asyncio.gather(load_task, memory_task)
-                memory_result["message_count"] = len(context.conversation_history)
-                if not is_sub_agent_call:
-                    record_input_receipts(context.conversation_id, context.conversation_history)
-            except BaseException:
-                await cancel_and_drain((load_task, memory_task))
-                raise
-
-        if context.conversation_history is not history_before_memory:
-            context.note_history_rewrite(
-                "compaction",
-                await self.memory_manager.count_sent_history_tokens(history_before_memory, model=current_model)
-                - await self.memory_manager.count_sent_history_tokens(
-                    context.conversation_history, model=current_model
-                ),
+            await response_chain.load(
+                history_has_interrupted_turn=history_has_interrupted,
+                prechecked=last_response_prechecked,
             )
+            chain_result["loaded"] = True
+        if not is_sub_agent_call:
+            record_input_receipts(context.conversation_id, context.conversation_history)
 
         prompt_result: dict[str, Any] = {}
         with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
@@ -6085,14 +5926,6 @@ class Agent(PromptMixin, Executable):
                 result={"tool_call_count": tool_call_count, "forwarded_event_count": forwarded_event_count},
             )
         )
-
-        # History management — including proactive threshold-driven compaction —
-        # is performed exactly once per tool turn inside the executor's single
-        # ``manage_conversation_history`` pass (see ``ToolExecutor.execute``).
-        # The executor reads the same ``context_usage_percentage`` written by
-        # the preceding LLM turn. Compaction waits for complete summary coverage
-        # before this turn continues. No second prune/summary
-        # pass runs here.
 
     @staticmethod
     def _signed_reasoning_provenance(context: ExecutionContext) -> dict[str, str]:

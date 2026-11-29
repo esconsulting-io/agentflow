@@ -1,33 +1,34 @@
-"""Agent Chat coverage for the outbound context budget and its compaction guard.
+"""Agent Chat coverage for the one pre-request compaction check.
 
-Covers what the final pre-dispatch guard counts (provider-visible reasoning,
-priced exactly once), and how it reacts when the request still does not fit:
-compact through the checkpointed path, clamp an output reserve for an unknown
-context window, fail closed rather than dispatch an over-budget request, and
-refuse to locally compact history a provider still owns.
+Covers what the check counts (provider-visible reasoning, priced exactly once,
+only when sent), and how it reacts when the request does not fit: compact
+everything before the current turn into one handoff through the checkpointed
+path, drop a provider-held response chain, clamp an output reserve for an
+unknown context window, and fail closed rather than dispatch an over-budget
+request. A long conversation compacts once, keeps its ids and keeps replying;
+a checkpoint stored in the earlier summary format still loads and replies.
 """
 
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants
+from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import (
-    ChainedContextCompactionUnsupported,
     ConversationMemoryManager,
-    HistoryBudgetExceeded,
+    MemoryCheckpoint,
     MemoryConfig,
     OutboundContextBudgetExceeded,
+    conversation_summary_message,
 )
 from framework.agents.message_seq import SEQ_KEY
-from framework.execution.runtime_context import RuntimeContext
-from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.litellm_service import (
     LiteLLMService,
 )
@@ -183,9 +184,11 @@ class _FakeSummarizerService:
 
     def __init__(self) -> None:
         self.prompts: list[str] = []
+        self.requests: list[dict[str, Any]] = []
 
-    async def create_chat_completion(self, *, messages, **_kwargs):
-        self.prompts.append(messages[0]["content"])
+    async def create_chat_completion(self, *, messages, **kwargs):
+        self.prompts.append(messages[-1]["content"])
+        self.requests.append({"messages": messages, **kwargs})
         return SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=f"summary-{len(self.prompts)}"))]
         )
@@ -245,11 +248,9 @@ def _install_checkpoint_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict
 @pytest.mark.parametrize(
     ("mode", "result_count", "expected_error"),
     [
-        ("automatic", 6, None),
         ("outbound", 6, None),
-        ("recovery", 6, None),
         ("outbound", 12, OutboundContextBudgetExceeded),
-        ("outbound", 15, HistoryBudgetExceeded),
+        ("outbound", 15, OutboundContextBudgetExceeded),
     ],
 )
 async def test_parallel_tool_results_survive_compaction(
@@ -300,17 +301,8 @@ async def test_parallel_tool_results_survive_compaction(
     context.conversation_id = RealTestDataFactory.create_unique_id("conv")
     context.conversation_history = history
     assert await manager.count_history_tokens(history, model=model) > manager.config.compaction_limit_for(model)[1]
-    assert await manager.count_history_tokens(history[-result_count - 1 :], model=model) > (
-        manager.config.max_history_tokens_for(model)
-    )
 
     async def continue_chat() -> None:
-        if mode == "automatic":
-            context.conversation_history = await manager.manage_conversation_history(
-                history, conversation_id=context.conversation_id, active_model=model
-            )
-        elif mode == "recovery":
-            context.conversation_history = await manager.reactive_recovery(history, model=model)
         async for _event, _payload in agent.chat(
             messages=list(context.conversation_history),
             context=context,
@@ -339,47 +331,35 @@ async def test_parallel_tool_results_survive_compaction(
                 await manager.count_outbound_context_tokens(sent, tools=None, model=model) + 20
                 <= (manager.config.compaction_limit_for(model)[1])
             )
-            if mode != "recovery":
-                assert store[context.conversation_id]["covered_until_seq"] < history[-result_count - 1][SEQ_KEY]
+            assert store[context.conversation_id]["covered_until_seq"] < history[-result_count - 1][SEQ_KEY]
             assert all("evidence-" not in prompt for prompt in summarizer.prompts)
     assert history == original
 
 
 @pytest.mark.asyncio
 async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The guard is the steady-state compactor, so it must persist a checkpoint.
+    """The pre-request check is the only compactor, so it must persist a checkpoint the next turn windows.
 
-    Reactive recovery skips all checkpoint I/O by construction, so a durable
-    checkpoint write is the assertion that distinguishes the two modes for
-    real — not just the shape of the call the guard makes.
+    The handoff is written by the request's own model with the same system
+    messages and tools (not callable), and the provider receives system + one
+    handoff message + the current turn.
     """
     store = _install_checkpoint_store(monkeypatch)
     service = LiteLLMService(enable_cost_tracking=False)
     agent = _guard_agent(service, "CheckpointedGuardAgent")
-    agent.memory_manager = ConversationMemoryManager(
-        MemoryConfig(keep_messages=2),
-        llm_service=_FakeSummarizerService(),
-    )
-
-    manage_kwargs: list[dict[str, Any]] = []
-    real_manage = agent.memory_manager.manage_conversation_history
-
-    async def _recording_manage(history, **kwargs):
-        manage_kwargs.append(kwargs)
-        return await real_manage(history, **kwargs)
+    summarizer = _FakeSummarizerService()
+    agent.memory_manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=summarizer)
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
 
     context = ExecutionContext(call_id="guard_checkpoint", root_call_id="guard_checkpoint")
     context.conversation_id = "conv_guard_checkpoint"
     context.conversation_history = _seeded_history()
 
-    recovery = AsyncMock()
-    agent.memory_manager.reactive_recovery = recovery
     with (
-        patch.object(agent.memory_manager, "manage_conversation_history", new=_recording_manage),
         patch.object(
             agent.memory_manager,
             "count_outbound_context_tokens",
-            new=AsyncMock(side_effect=[10_000_000, 10]),
+            new=AsyncMock(side_effect=[10_000_000, 1_000, 10]),
         ),
         patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request,
     ):
@@ -387,23 +367,25 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
             messages=list(context.conversation_history),
             context=context,
             params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
+            tools=tools,
             system_messages=[{"role": "system", "content": "assembled instructions"}],
         ):
             pass
 
-    # (a) the checkpointed manage path ran with the trigger bypass, not recovery
-    recovery.assert_not_awaited()
-    assert len(manage_kwargs) == 1
-    assert manage_kwargs[0]["summarize_even_if_under_limit"] is True
-    assert manage_kwargs[0]["persist_checkpoint"] is True
-    assert manage_kwargs[0]["active_model"] == "openai/gpt-5.4"
-    assert manage_kwargs[0]["conversation_id"] == "conv_guard_checkpoint"
-    # (b) the checkpoint actually persisted, so the next turn takes the fast path
+    # The handoff request is the conversation's own request shape.
+    (summary_request,) = summarizer.requests
+    assert summary_request["model"] == "openai/gpt-5.4"
+    assert summary_request["messages"][0] == {"role": "system", "content": "assembled instructions"}
+    assert summary_request["tools"] == tools and summary_request["tool_choice"] == "none"
+    # The checkpoint persisted everything before the current turn ("turn 8").
     assert store["conv_guard_checkpoint"]["summary_text"] == "summary-1"
-    # the compacted history really reached the provider
+    assert store["conv_guard_checkpoint"]["covered_until_seq"] == 7
+    assert store["conv_guard_checkpoint"]["recent_user_messages"] == ["turn 6", "turn 7"]
     request.assert_awaited_once()
-    request_messages = request.await_args.kwargs["messages"]
-    assert any(message.get("content") == "assembled instructions" for message in request_messages)
+    sent = request.await_args.kwargs["messages"]
+    assert [message["role"] for message in sent] == ["system", "user", "user"]
+    assert "<conversation_summary>\nsummary-1\n</conversation_summary>" in sent[1]["content"]
+    assert sent[2]["content"].endswith("turn 8")
 
 
 @pytest.mark.asyncio
@@ -456,85 +438,6 @@ async def test_context_guard_defers_attachment_body_but_keeps_uuid_manifest() ->
 
 
 @pytest.mark.asyncio
-async def test_history_budget_deferral_does_not_mutate_cached_message(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Turn-local deferral must not poison the shared conversation-history cache."""
-    service = LiteLLMService(enable_cost_tracking=False)
-    agent = _guard_agent(service, "AttachmentHistoryCacheAgent")
-
-    async def _return(value):
-        return value
-
-    async def _load(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(agent, "_resolve_selected_tool_definitions", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(agent, "_prepare_request_context", lambda request_context, _context: _return(request_context))
-    monkeypatch.setattr(
-        agent,
-        "_resolve_and_enforce_prompt_guardrails",
-        lambda **_kwargs: _return(GuardrailExecutionPlan()),
-    )
-    monkeypatch.setattr(agent, "_build_system_messages", lambda **_kwargs: [])
-    monkeypatch.setattr(
-        agent,
-        "_resolve_runtime_context_invariants",
-        lambda _request_context: RuntimeContextInvariants(),
-    )
-    monkeypatch.setattr(
-        "framework.agents.agent.resolve_tenant_model",
-        lambda *_args, **_kwargs: _return(SimpleNamespace(model="openai/gpt-5.4", fallback_reason=None)),
-    )
-    monkeypatch.setattr("framework.agents.agent.ResponseChainManager.load", _load)
-    monkeypatch.setattr(
-        "framework.agents.agent.start_llmobs_span",
-        lambda *_args, **_kwargs: SimpleNamespace(close=lambda: None),
-    )
-    agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
-    cached_message = {
-        "role": "user",
-        "content": (
-            '<turn_context><attached_document id="file-1" file="report.txt" type="file">'
-            "secret body</attached_document></turn_context>"
-        ),
-        SEQ_KEY: 1,
-    }
-    context = ExecutionContext(call_id="history_cache", root_call_id="history_cache")
-    context.conversation_history = [cached_message]
-
-    count_history_tokens = AsyncMock(return_value=10_000_000)
-    with (
-        patch.object(agent.memory_manager, "count_history_tokens", new=count_history_tokens),
-        patch.object(agent.memory_manager, "count_outbound_context_tokens", new=AsyncMock(return_value=10)),
-    ):
-        await agent._prepare_run(
-            input="new question",
-            context=context,
-            execution_start=0.0,
-            max_turns=1,
-            model="openai/gpt-5.4",
-            temperature=None,
-            max_tokens=20,
-            top_p=None,
-            frequency_penalty=None,
-            presence_penalty=None,
-            response_format=None,
-            verbosity=None,
-            reasoning_summary=None,
-            selected_tools=None,
-            request_context=RuntimeContext(memory_enabled=True),
-            history_preloaded=True,
-            preloaded_last_response=None,
-            last_response_prechecked=True,
-        )
-
-    count_history_tokens.assert_awaited()
-    assert cached_message["content"].endswith("secret body</attached_document></turn_context>")
-    assert 'status="deferred"' in context.conversation_history[0]["content"]
-
-
-@pytest.mark.asyncio
 async def test_context_guard_raises_when_compaction_cannot_fit_the_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -555,7 +458,7 @@ async def test_context_guard_raises_when_compaction_cannot_fit_the_request(
         patch.object(
             agent.memory_manager,
             "count_outbound_context_tokens",
-            new=AsyncMock(side_effect=[10_000_000, 9_000_000]),
+            new=AsyncMock(side_effect=[10_000_000, 1_000, 9_000_000]),
         ),
         patch.object(service, "create_response", new=AsyncMock()) as request,
         pytest.raises(OutboundContextBudgetExceeded, match="exceeds the"),
@@ -640,38 +543,237 @@ async def test_context_guard_fits_output_limit_for_an_unknown_context_window() -
 
 
 @pytest.mark.asyncio
-async def test_xai_chained_request_does_not_locally_compact_provider_owned_history() -> None:
-    """A chained xAI request must fail closed instead of compacting dead local state."""
+async def test_compacting_a_chained_request_drops_the_response_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chained request over budget sends the compacted history in full and gives the chain up."""
+    _install_checkpoint_store(monkeypatch)
     service = LiteLLMService(enable_cost_tracking=False)
-    agent = Agent(
-        name="ChainedContextBudgetAgent",
-        llm_service=service,
-        llm_config={"model": "xai/grok-4", "temperature": 1.0, "max_tokens": 20},
-        max_turns=1,
+    agent = _guard_agent(service, "ChainedCompactionAgent")
+    agent.memory_manager = ConversationMemoryManager(
+        MemoryConfig(keep_messages=2), llm_service=_FakeSummarizerService()
     )
-    context = ExecutionContext(call_id="xai_context_budget", root_call_id="xai_context_budget")
-    context.add_custom_metric("last_response_id", "resp_xai")
-    context.add_custom_metric("last_response_provider", "xai")
-    context.add_custom_metric("last_response_model", "xai/grok-4")
-    recovery = AsyncMock()
-    agent.memory_manager.reactive_recovery = recovery
+    context = ExecutionContext(call_id="chained_compaction", root_call_id="chained_compaction")
+    context.parent_call_id = "parent_call"
+    context.conversation_history = _seeded_history()
+    context.add_custom_metric("last_response_id", "resp_chained")
+    context.add_custom_metric("last_response_provider", "openai")
+    context.add_custom_metric("last_response_model", "openai/gpt-5.4")
 
     with (
-        patch("framework.agents.conversation_memory.get_model_context_window", return_value=100),
-        patch.object(agent.memory_manager, "count_outbound_context_tokens", new=AsyncMock(return_value=90)),
-        patch.object(service, "create_response", new=AsyncMock()) as request,
-        pytest.raises(ChainedContextCompactionUnsupported, match="cannot measure or locally compact"),
+        patch.object(
+            agent.memory_manager, "count_outbound_context_tokens", new=AsyncMock(side_effect=[10_000_000, 1_000, 10])
+        ),
+        patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request,
     ):
         async for _event, _payload in agent.chat(
-            messages=[{"role": "user", "content": "pending"}],
+            messages=list(context.conversation_history),
             context=context,
-            params=LLMCallOverrides(model="xai/grok-4", max_tokens=20),
-            system_messages=[],
+            params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
+            system_messages=[{"role": "system", "content": "assembled instructions"}],
         ):
             pass
 
-    recovery.assert_not_awaited()
-    request.assert_not_awaited()
+    request.assert_awaited_once()
+    assert "previous_response_id" not in request.await_args.kwargs["response_metadata"]
+    assert context.custom_metrics.get("response_chain_fallback_reason") == "history_compacted"
+    assert "summary-1" in request.await_args.kwargs["messages"][1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_outbound_count_omits_reasoning_items_dispatch_does_not_replay() -> None:
+    """Encrypted reasoning before the last user message is stored but never sent, so it is not counted."""
+    manager = ConversationMemoryManager()
+    model = "openai/gpt-5.4"
+    reasoning = {"model": model, "items": [{"id": "rs_1", "encrypted_content": "encrypted " * 2_000}]}
+    earlier = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "answer", "reasoning_items": reasoning},
+        {"role": "user", "content": "second"},
+    ]
+    in_flight = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "second"},
+        {"role": "assistant", "content": "working", "reasoning_items": reasoning},
+    ]
+    plain = [{key: value for key, value in message.items() if key != "reasoning_items"} for message in in_flight]
+
+    assert await manager.count_outbound_context_tokens(earlier, tools=None, model=model) == (
+        await manager.count_outbound_context_tokens(plain[:3], tools=None, model=model)
+    )
+    assert await manager.count_outbound_context_tokens(in_flight, tools=None, model=model) > (
+        await manager.count_outbound_context_tokens(plain, tools=None, model=model) + 1_000
+    )
+
+
+def _long_turn(index: int) -> list[dict[str, Any]]:
+    """One user turn with a tool call that writes an artifact, then a reply."""
+    call_id = f"call_turn_{index:02d}"
+    artifact_id = f"art_{index:012x}"
+    return [
+        {"role": "user", "content": f"Request {index}: keep the budget under ${index},000. " + "detail " * 400},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": json.dumps({"query": f"vendor {index}"})},
+                }
+            ],
+        },
+        {"role": "tool", "name": "lookup", "tool_call_id": call_id, "content": f"Saved {artifact_id}. " + "row " * 400},
+        {"role": "assistant", "content": f"Turn {index} done; see {artifact_id}."},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_long_conversation_compacts_once_and_keeps_replying(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A conversation that crosses the threshold compacts once, carries its ids, and keeps replying.
+
+    Real token counting against a 10k-token window: the first turns fit, one
+    turn crosses the threshold and compacts, later turns build on the handoff
+    without compacting again. Each provider request after compaction starts
+    with system + the handoff + the current turn, never an assistant turn.
+    """
+    model = "openai/gpt-5.4"
+    store = _install_checkpoint_store(monkeypatch)
+    monkeypatch.setattr("framework.agents.conversation_memory.get_model_context_window", lambda _model: 10_000)
+    service = LiteLLMService(enable_cost_tracking=False)
+    agent = _guard_agent(service, "LongConversationAgent")
+    summarizer = _FakeSummarizerService()
+    agent.memory_manager = ConversationMemoryManager(
+        MemoryConfig(keep_messages=3, summary_max_tokens=1_000), llm_service=summarizer
+    )
+    conversation_id = RealTestDataFactory.create_unique_id("conv_long")
+    history: list[dict[str, Any]] = []
+    seq = 0
+    sent_requests: list[list[dict[str, Any]]] = []
+    coverage: list[int | None] = []
+
+    def stamp(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        nonlocal seq
+        for message in messages:
+            seq += 1
+            message[SEQ_KEY] = seq
+        return messages
+
+    async def provider(**kwargs):
+        sent_requests.append(kwargs["messages"])
+        return _guard_provider_stream()
+
+    for index in range(1, 13):
+        turn = stamp(_long_turn(index))
+        context = ExecutionContext(call_id=f"long_{index}", root_call_id=f"long_{index}")
+        context.conversation_id = conversation_id
+        checkpoint = store.get(conversation_id)
+        # The next turn's history window, as chat preparation builds it from storage.
+        windowed = (
+            [conversation_summary_message(MemoryCheckpoint.model_validate(checkpoint))]
+            + [message for message in history if message[SEQ_KEY] > checkpoint["covered_until_seq"]]
+            if checkpoint
+            else list(history)
+        )
+        context.conversation_history = windowed + [turn[0]]
+        with patch.object(service, "create_response", new=AsyncMock(side_effect=provider)):
+            async for _event, _payload in agent.chat(
+                messages=list(context.conversation_history),
+                context=context,
+                params=LLMCallOverrides(model=model, max_tokens=500),
+                system_messages=[{"role": "system", "content": "You help plan purchases."}],
+            ):
+                pass
+        history.extend(turn)
+        coverage.append(store.get(conversation_id, {}).get("covered_until_seq"))
+
+    assert len(sent_requests) == 12, "every turn must still reach the provider"
+    assert len({seq for seq in coverage if seq is not None}) == 1, f"expected exactly one compaction: {coverage}"
+    assert coverage[0] is None
+    checkpoint = MemoryCheckpoint.model_validate(store[conversation_id])
+    reference_ids = {reference.id for reference in checkpoint.references}
+    covered_turns = [i for i in range(1, 13) if f"call_turn_{i:02d}" in reference_ids]
+    assert covered_turns, "summarized tool calls must be carried by id"
+    assert {f"art_{i:012x}" for i in covered_turns} <= reference_ids
+    assert checkpoint.recent_user_messages[-1].startswith(f"Request {covered_turns[-1]}:")
+    # The summarizer saw tool-call arguments, not only tool names.
+    assert '{"query": "vendor 1"}' in summarizer.prompts[0]
+    first_compacted = len(sent_requests) - next(
+        i for i, request in enumerate(reversed(sent_requests)) if "<conversation_summary>" not in str(request)
+    )
+    for request in sent_requests[first_compacted:]:
+        assert request[0]["role"] == "system"
+        assert "<conversation_summary>" in request[1]["content"]
+        assert "art_000000000001" in request[1]["content"]
+        assert request[2]["role"] == "user"
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_in_the_earlier_summary_format_loads_and_replies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A conversation compacted before the handoff format still windows, replies, and is rewritten once."""
+    from app.endpoints.chat_preparation import _resolve_checkpoint_window
+
+    store = _install_checkpoint_store(monkeypatch)
+    conversation_id = "conv_earlier_format"
+    stored = {
+        "summary_text": "The user is comparing three vendors; budget $4,000.",
+        "covered_until_seq": 4,
+        "summarized_images": [],
+        "fingerprint": {
+            "summary_model": "openai/gpt-5.4-mini",
+            "prompt_version": "conversation-summary-v2",
+            "retention_policy": "keep_messages:5",
+        },
+        "updated_at": "2026-11-01T00:00:00+00:00",
+    }
+    store[conversation_id] = stored
+    min_seq, checkpoint = _resolve_checkpoint_window(SimpleNamespace(metadata={"llm_memory_checkpoint": stored}))
+    assert min_seq == 4 and checkpoint is not None
+    tail = [
+        {"role": "user", "content": "Shortlist vendor B.", SEQ_KEY: 5},
+        {"role": "assistant", "content": "Vendor B shortlisted.", SEQ_KEY: 6},
+        {"role": "user", "content": "Draft the email to vendor B.", SEQ_KEY: 7},
+    ]
+    service = LiteLLMService(enable_cost_tracking=False)
+    agent = _guard_agent(service, "EarlierFormatAgent")
+    summarizer = _FakeSummarizerService()
+    agent.memory_manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=summarizer)
+
+    async def reply(token_counts: list[int]) -> list[dict[str, Any]]:
+        context = ExecutionContext(call_id="earlier_format", root_call_id="earlier_format")
+        context.conversation_id = conversation_id
+        context.conversation_history = [conversation_summary_message(checkpoint), *deepcopy(tail)]
+        with (
+            patch.object(
+                agent.memory_manager, "count_outbound_context_tokens", new=AsyncMock(side_effect=token_counts)
+            ),
+            patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request,
+        ):
+            async for _event, _payload in agent.chat(
+                messages=list(context.conversation_history),
+                context=context,
+                params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
+                system_messages=[{"role": "system", "content": "assembled instructions"}],
+            ):
+                pass
+        request.assert_awaited_once()
+        return request.await_args.kwargs["messages"]
+
+    # Under budget the stored summary is sent as written.
+    sent = await reply([10])
+    assert "The user is comparing three vendors; budget $4,000." in sent[1]["content"]
+    assert summarizer.requests == []
+
+    # Over budget the earlier summary becomes the previous handoff of one rewrite.
+    sent = await reply([10_000_000, 1_000, 10])
+    assert (
+        "<previous_handoff>\nThe user is comparing three vendors; budget $4,000.\n</previous_handoff>"
+        in (summarizer.prompts[0])
+    )
+    rewritten = MemoryCheckpoint.model_validate(store[conversation_id])
+    assert rewritten.fingerprint is not None and rewritten.fingerprint.prompt_version == "conversation-handoff-v3"
+    assert rewritten.covered_until_seq == 6
+    assert rewritten.recent_user_messages == ["Shortlist vendor B."]
+    assert sent[2]["content"].endswith("Draft the email to vendor B.")
 
 
 @pytest.mark.asyncio

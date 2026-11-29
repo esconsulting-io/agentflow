@@ -23,11 +23,13 @@ from app.endpoints.execution import (
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agents.conversation_memory import SummaryRequest
 from framework.batch.job_store import BatchJobOwnership, run_with_processing_lease
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
+from framework.services.conversation_system_prompts import load_latest_root_system_prompt
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.streaming.capacity import acquire_sse_slot_or_503
 from framework.streaming.response import create_sse_response
@@ -44,10 +46,10 @@ async def compress_conversation_history(
 ):
     """Compress (summarize) conversation history on-demand and stream the result.
 
-    Loads full conversation from DB, applies chat-history compaction (system +
-    persisted summary + recent N), persists the compact checkpoint to
-    conversation metadata, and streams progress as SSE. The full
-    conversation_parts timeline is left untouched.
+    Loads full conversation from DB, folds everything before the latest user
+    turn into the handoff summary, persists the checkpoint to conversation
+    metadata, and streams progress as SSE. The full conversation_parts
+    timeline is left untouched.
     """
     await require_conversation_access(
         conversation_id,
@@ -137,16 +139,29 @@ async def compress_conversation_history(
                 from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
                 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 
+                # The handoff is written by the conversation's model under the
+                # root system prompt the user's turns send. A manual request runs
+                # outside any turn, so it carries no tool selection.
+                stored_prompt = await load_latest_root_system_prompt(
+                    conversation_id, user_id=current_user.user_id, agent=agent
+                )
+                system_messages = [stored_prompt.system_message()] if stored_prompt is not None else []
                 with runtime_model_policy_overlay_scope(
                     capture_runtime_model_policy_overlay(current_user),
                     principal=current_user,
                 ):
-                    pruned = await memory_manager.manage_conversation_history(
+                    pruned = await memory_manager.compact_history(
                         message_dicts,
+                        request=SummaryRequest(
+                            model=resolved_model.model,
+                            system_messages=system_messages,
+                            prefix_tokens=await memory_manager.count_outbound_context_tokens(
+                                system_messages, tools=None, model=resolved_model.model
+                            ),
+                        ),
                         conversation_id=conversation_id,
                         persist_checkpoint=True,
-                        summarize_even_if_under_limit=True,
-                        active_model=resolved_model.model,
+                        trigger_reason="manual",
                     )
                 checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
                 result = conversation_compression_result(

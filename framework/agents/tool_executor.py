@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from pydantic import BaseModel, ValidationError
 
 from framework.agents._models import LLMCallOverrides, resolve_sub_agent_tool_overrides
-from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.history_rebuilder import (
     REASONING_PROVENANCE_KEY,
     get_sub_agent_scoped_history_cached,
@@ -2412,103 +2411,26 @@ class ToolExecutor:
         if context.cancellation_token and context.cancellation_token.is_set():
             return
 
-        # Prune conversation history if needed. Retained messages keep their
-        # ``_seq`` because the memory manager returns the same dict objects.
+        # A batch of stale tool results may be evicted here; compaction itself
+        # happens only in the pre-request context check before the next model call.
         is_sub_agent = bool(context.parent_call_id)
         checkpoint_scope_key = self.agent_state_scope_key if is_sub_agent else None
-        # Proactive compaction is folded into this single pass. The preceding
-        # LLM turn (the one that emitted these tool calls) wrote the
-        # provider-reported ``context_usage_percentage`` to the context. When
-        # it crosses the configured threshold, prefer the background-first
-        # summary path so the next iteration can continue with a pruned tail
-        # and a visible "summarizing context" status instead of waiting on a
-        # synchronous summarizer call with no client events. Below the
-        # threshold the ordinary window-based retention pass still applies.
-        usage_pct = context.get_llm_metrics().get("context_usage_percentage")
-        proactive_compaction = False
-        if usage_pct:
-            threshold = self.memory_manager.config.compaction_threshold_pct
-            proactive_compaction = usage_pct > threshold
-            if proactive_compaction:
-                logger.info(
-                    f"Context window usage at {usage_pct:.1f}%; evaluating history compaction "
-                    f"(threshold={threshold:.1f}%)"
-                )
-        # Prefer the resolved model pinned on the context (set by the owning
-        # Agent in ``_run_with_history_budget_event``) so the per-call token
-        # ceiling fires even when no per-execute ``model`` override is passed.
-        # ``batch.params.model`` only covers the rare path where a per-tool
-        # call overrides the model.
-        # The serial tail of the dispatch phase: every tool has finished, and the
-        # turn is still inside ``dispatch_tool_calls`` while history is counted,
-        # fitted, checkpointed and — above the threshold — summarised by another
-        # LLM call. The memory manager already records that work as phases; it
-        # was simply never handed a recorder on the tool-turn path, so the most
-        # expensive tail in a dispatch was invisible.
-        history_phase_events: list[Event] = []
-        memory_trace_recorder = TracePhaseRecorder(context) if trace_parent_call_id is not None else None
-        try:
-            async with _dispatch_child_phase(
-                context=context,
-                parent_call_id=trace_parent_call_id,
-                emit=history_phase_events.append,
-                name="manage_tool_turn_history",
-                label="Manage tool-turn history",
-                input_data={"message_count": len(context.conversation_history or [])},
-            ) as history_span:
-                history_model = batch.params.model or context.active_model
-                history_before_memory = context.conversation_history or []
-                if (
-                    history_model is not None
-                    and context.conversation_id is not None
-                    and (not is_sub_agent or checkpoint_scope_key is not None)
-                ):
-                    eviction = await evict_tool_results_for_compaction(
-                        history_before_memory,
-                        conversation_id=context.conversation_id,
-                        scope_key=checkpoint_scope_key,
-                        model=history_model,
-                        memory_manager=self.memory_manager,
-                        compaction_forced=False,
-                    )
-                    if eviction is not None:
-                        context.note_history_rewrite("eviction", eviction.removed_tokens)
-                context.conversation_history = await self.memory_manager.manage_conversation_history(
-                    history_before_memory,
-                    conversation_id=context.conversation_id,
-                    persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
-                    checkpoint_scope_key=checkpoint_scope_key,
-                    parent_call_id=context.call_id if is_sub_agent else None,
-                    root_call_id=context.root_call_id,
-                    active_model=history_model,
-                    trigger_reason="context_usage_threshold" if proactive_compaction else None,
-                    trace_recorder=memory_trace_recorder,
-                    trace_parent_call_id=history_span.call_id,
-                )
-                history_span.result["message_count"] = len(context.conversation_history)
-                if history_model is not None and context.conversation_history is not history_before_memory:
-                    context.note_history_rewrite(
-                        "compaction",
-                        await self.memory_manager.count_sent_history_tokens(history_before_memory, model=history_model)
-                        - await self.memory_manager.count_sent_history_tokens(
-                            context.conversation_history, model=history_model
-                        ),
-                    )
-        except HistoryBudgetExceeded as exc:
-            for trace_event in _drain_dispatch_phase_events(context, memory_trace_recorder, history_phase_events):
-                yield trace_event
-            yield Event.error(
-                call_id=context.call_id,
-                error_message=str(exc),
-                error_type="HistoryBudgetExceeded",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                seq=context.next_seq(),
-                metadata=context.metadata,
+        history_model = batch.params.model or context.active_model
+        if (
+            history_model is not None
+            and context.conversation_id is not None
+            and (not is_sub_agent or checkpoint_scope_key is not None)
+        ):
+            eviction = await evict_tool_results_for_compaction(
+                context.conversation_history or [],
+                conversation_id=context.conversation_id,
+                scope_key=checkpoint_scope_key,
+                model=history_model,
+                memory_manager=self.memory_manager,
+                compaction_forced=False,
             )
-            raise
-        for trace_event in _drain_dispatch_phase_events(context, memory_trace_recorder, history_phase_events):
-            yield trace_event
+            if eviction is not None:
+                context.note_history_rewrite("eviction", eviction.removed_tokens)
 
     @staticmethod
     def _append_history_message(

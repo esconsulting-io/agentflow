@@ -74,7 +74,6 @@ from config.settings import (
     DEFAULT_ENABLE_SEMANTIC_CACHE,
     DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
-    HISTORY_COMPACTION_THRESHOLD_PCT,
     LLM_RATE_LIMIT_RPM_PER_TENANT,
     LLM_RATE_LIMIT_RPM_PER_USER,
     LLM_STREAM_FIRST_CHUNK_TIMEOUT,
@@ -8607,7 +8606,6 @@ class LiteLLMService:
                 1 for item_type in output_types if item_type == _RESPONSES_FUNCTION_ITEM_TYPE
             ),
             "reasoning_item_count": sum(1 for item_type in output_types if item_type == "reasoning"),
-            "compaction_item_count": sum(1 for item_type in output_types if item_type == "compaction"),
         }
         self._extract_reasoning_from_output(output, response_metadata)
         reasoning_items = self._encrypted_reasoning_items(output)
@@ -8622,14 +8620,6 @@ class LiteLLMService:
                 "items": reasoning_items,
                 "reasoning_tokens": _extract_reasoning_tokens(usage),
             }
-        if response_metadata["_responses_terminal"]["compaction_item_count"]:
-            from framework.observability.metrics import safe_increment
-
-            safe_increment(
-                "context_ledger.events",
-                tags=["decision:compaction", "outcome:applied"],
-                include_tenant=False,
-            )
         # Surface provider-reported usage so _wrap_stream_with_metrics can use
         # it instead of manually counting tokens. Cache counters come from the
         # same payload: Anthropic exposes flat cache_{read,creation}_input_tokens
@@ -9301,19 +9291,6 @@ class LiteLLMService:
                 "stream": stream,
                 "timeout": effective_request_timeout,
             }
-            if target_spec.native_compaction == "openai_compact":
-                context_window = get_model_context_window(target_model)
-                if context_window is None:
-                    raise LLMProtocolError(
-                        f"OpenAI native compaction requires a known context window for {target_model}"
-                    )
-                params["context_management"] = [
-                    {
-                        "type": "compaction",
-                        "compact_threshold": int(context_window * HISTORY_COMPACTION_THRESHOLD_PCT / 100),
-                    }
-                ]
-
             if temperature is not None:
                 temperature = _dispatch_temperature(target_model, temperature)
 

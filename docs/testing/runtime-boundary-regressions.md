@@ -21,10 +21,9 @@ Authoritative regression checks:
 
 - `test_compaction_waits_for_complete_coverage_in_the_same_turn`: a gated summarizer cannot return incomplete
   history, for either a cold start or a stale checkpoint, including a tail with synthetic sequence keys.
-- `test_failed_compaction_never_returns_incomplete_context` and
-  `test_reactive_recovery_stops_when_summary_cannot_be_built`: summary failure never becomes silent history loss.
-- `test_one_autonomous_turn_summarizes_in_bounded_tool_batches`: sequential and parallel tool batches fit the
-  summarizer, retain the user's constraint and preserve retrieval references.
+- `test_failed_compaction_never_returns_incomplete_context`: summary failure never becomes silent history loss.
+- `test_long_conversation_compacts_once_and_keeps_replying`: a conversation that crosses the threshold compacts
+  once, carries tool-call and artifact ids, and keeps replying with system + handoff + current turn.
 - `test_compaction_waits_for_verified_source_and_commits_events_atomically`: real PostgreSQL/root ownership
   preserves source checks and atomic event writes while the caller waits.
 - `test_a_refreshed_checkpoint_after_an_image_compaction_persists`: image references survive incremental

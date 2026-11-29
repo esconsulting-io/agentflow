@@ -190,7 +190,6 @@ async def test_root_agent_run_stops_promptly_during_silent_blocking_tool():
         return {"ok": True}
 
     agent = _ToolCallingAgent()
-    agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
     agent.register_tool(
         Tool(
             name="search_web",
@@ -236,9 +235,6 @@ async def test_root_agent_run_stops_promptly_during_silent_blocking_tool():
     _assert_user_stopped_result(json.loads(tool_messages[0]["content"]))
 
     follow_up_agent = _FollowUpAgent()
-    follow_up_agent.memory_manager.manage_conversation_history = AsyncMock(
-        side_effect=lambda history, **_kwargs: history
-    )
 
     follow_up_events = [
         event
@@ -267,7 +263,6 @@ async def test_root_agent_run_stops_promptly_during_sync_blocking_tool():
         return {"released": release.is_set()}
 
     agent = _ToolCallingAgent()
-    agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
     agent.register_tool(
         Tool(
             name="search_web",
@@ -530,7 +525,6 @@ async def test_silent_model_stop_survives_agent_trace_teardown_without_another_t
             )
 
     agent = SilentModelAgent(name="SilentCancellationAgent", llm_config={"model": "openai/gpt-5.4"})
-    agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
     monkeypatch.setattr(service, "_record_stream_usage_accounting", accounting)
     monkeypatch.setattr(service, "_finalize_stream_observability", lambda **_kwargs: None)
 

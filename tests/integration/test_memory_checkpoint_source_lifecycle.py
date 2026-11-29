@@ -13,6 +13,7 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
     MemoryConfig,
+    SummaryRequest,
     build_memory_checkpoint_fingerprint,
 )
 from framework.agents.history_rebuilder import rebuild
@@ -83,14 +84,27 @@ async def test_compaction_waits_for_verified_source_and_commits_events_atomicall
     principal = set_full_context_fixture(None, processing_tenant, "checkpoint-owner", agent_id=agent_id)
     database = await get_database()
 
-    async def run_case(mode: str) -> tuple[str, str, dict | None, list[dict], dict | None]:
+    async def run_case(case: str) -> tuple[str, str, dict | None, list[dict], dict | None]:
+        # A "legacy_" case seeds the exact row the conversation-summary-v2 writer
+        # stored: no references or recent user messages, another model and policy.
+        mode = case.removeprefix("legacy_")
         previous = (
-            MemoryCheckpoint(
+            {
+                "summary_text": "prior summary",
+                "covered_until_seq": 1,
+                "summarized_images": [],
+                "fingerprint": {
+                    "summary_model": "openai/gpt-5.4-mini",
+                    "prompt_version": "conversation-summary-v2",
+                    "retention_policy": "keep_messages:5",
+                },
+                "updated_at": "2026-11-01T00:00:00+00:00",
+            }
+            if case.startswith("legacy_")
+            else MemoryCheckpoint(
                 summary_text="prior summary",
                 covered_until_seq=1,
-                fingerprint=build_memory_checkpoint_fingerprint(
-                    keep_messages=1, summary_model=await ConversationMemoryManager._resolve_summary_model()
-                ),
+                fingerprint=build_memory_checkpoint_fingerprint(keep_messages=1, summary_model="openai/gpt-5.4"),
             ).model_dump()
             if mode in {"window", "markers"}
             else None
@@ -189,13 +203,14 @@ async def test_compaction_waits_for_verified_source_and_commits_events_atomicall
                     history, await ConversationService.get_tool_result_eviction_watermark(conversation_id, None)
                 )
                 task = asyncio.create_task(
-                    manager.manage_conversation_history(
+                    manager.compact_history(
                         history,
+                        request=SummaryRequest(model="openai/gpt-5.4"),
                         conversation_id=conversation_id,
                         persist_checkpoint=True,
                         checkpoint_scope_key=None,
-                        summarize_even_if_under_limit=True,
                         root_call_id=root,
+                        trigger_reason="test",
                     )
                 )
                 tasks.append(task)
@@ -264,8 +279,9 @@ async def test_compaction_waits_for_verified_source_and_commits_events_atomicall
     try:
         async with get_async_session() as session, session.begin():
             session.add(Agent(id=agent_id, name=agent_id, created_by_user_id=principal.user_id, is_system_agent=False))
-        for mode in ("tail", "window", "markers", "prefix", "atomic"):
-            conversation_id, root, checkpoint, events, previous = await run_case(mode)
+        for case in ("tail", "window", "markers", "legacy_window", "legacy_markers", "prefix", "atomic"):
+            conversation_id, root, checkpoint, events, previous = await run_case(case)
+            mode = case.removeprefix("legacy_")
             if mode in {"tail", "window", "markers"}:
                 assert checkpoint is not None
                 assert checkpoint["summary_text"] == ("prior summary" if mode == "markers" else "controlled summary")

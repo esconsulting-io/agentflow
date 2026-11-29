@@ -21,6 +21,7 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
     MemoryConfig,
+    SummaryRequest,
     build_memory_checkpoint_fingerprint,
 )
 from framework.batch import background_follow_up
@@ -185,8 +186,11 @@ async def test_pinned_receipts_over_budget_raise_history_budget_exceeded(complet
         async with hold_root_turn(tenant_id=state.tenant, conversation_id=state.cid) as lease:
             assert len(lease.unconsumed_receipt_seqs) == 3
             with bind_root_turn(lease), pytest.raises(HistoryBudgetExceeded) as exceeded:
-                await manager.manage_conversation_history(
-                    history, conversation_id=state.cid, active_model=SMALL_WINDOW_MODEL
+                await manager.compact_history(
+                    history,
+                    request=SummaryRequest(model=SMALL_WINDOW_MODEL),
+                    conversation_id=state.cid,
+                    trigger_reason="test",
                 )
     assert exceeded.value.message_tokens > exceeded.value.budget_tokens
 
@@ -287,14 +291,16 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
             with bind_root_turn(lease):
                 if receipt_count > 1:
                     with pytest.raises(HistoryBudgetExceeded) as exceeded:
-                        await manager.manage_conversation_history(
-                            history, conversation_id=state.cid, active_model=model
+                        await manager.compact_history(
+                            history,
+                            request=SummaryRequest(model=model),
+                            conversation_id=state.cid,
+                            trigger_reason="test",
                         )
                     assert exceeded.value.message_tokens > exceeded.value.budget_tokens
                 else:
-                    managed = await manager.manage_conversation_history(
-                        history, conversation_id=state.cid, active_model=model
-                    )
+                    # One fitted receipt needs no compaction: the request carries it as stored.
+                    managed = history
                     with statements_for(await get_database()) as fit_reads:
                         fitted = await manager.fit_tool_messages_to_model(managed, model=model)
                     assert fit_reads == []

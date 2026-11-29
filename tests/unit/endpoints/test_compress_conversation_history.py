@@ -27,6 +27,8 @@ def _ordinary_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(origin_type="user_chat")),
     )
+    # No stored root system prompt: the handoff request carries no system messages.
+    monkeypatch.setattr(exec_mod, "load_latest_root_system_prompt", AsyncMock(return_value=None))
 
 
 def test_conversation_compression_result_fails_when_summary_is_not_persisted():
@@ -87,7 +89,7 @@ def test_conversation_compression_result_succeeds_when_checkpoint_already_covers
     success, not a failure.
 
     The checkpoint already covers the body (``covered_until_seq`` equals the
-    pre-compaction snapshot), so ``manage_conversation_history`` reuses it and
+    pre-compaction snapshot), so ``compact_history`` reuses it and
     re-prepends its summary without advancing coverage. A durable summary that
     covers the compacted body is present — this must report ``summarized``.
     This is why the coverage check is ``>=`` and not ``>``: equality means
@@ -156,7 +158,9 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
         return SimpleNamespace(
             config=config,
             llm_service=object(),
-            memory_manager=SimpleNamespace(manage_conversation_history=_slow_manage),
+            memory_manager=SimpleNamespace(
+                compact_history=_slow_manage, count_outbound_context_tokens=AsyncMock(return_value=0)
+            ),
         )
 
     async def _rebuild_history(
@@ -263,8 +267,8 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     release_summary.set()
     await asyncio.sleep(0.05)
 
-    assert captured_kwargs["summarize_even_if_under_limit"] is True
-    assert captured_kwargs["active_model"] == "openai/gpt-5.4-mini"
+    assert captured_kwargs["trigger_reason"] == "manual"
+    assert captured_kwargs["request"].model == "openai/gpt-5.4-mini"
     assert any(
         event.type == EventType.DELTA and isinstance(event.content, dict) and event.content.get("status") == "running"
         for event in events
@@ -458,7 +462,9 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
         return SimpleNamespace(
             config=config,
             llm_service=object(),
-            memory_manager=SimpleNamespace(manage_conversation_history=_raise_manage),
+            memory_manager=SimpleNamespace(
+                compact_history=_raise_manage, count_outbound_context_tokens=AsyncMock(return_value=0)
+            ),
         )
 
     async def _rebuild_history(

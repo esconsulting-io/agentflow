@@ -339,10 +339,9 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
   is the shared SQLAlchemy predicate used across the read paths.
 - `0062_rename_target_conversation_messages_to_keep_messages.py` renames
   `agents.target_conversation_messages` → `agents.keep_messages`, drops the legacy alias from
-  `MemoryCheckpoint`, and aligns the column with the unified `HISTORY_KEEP_MESSAGES` /
-  `HISTORY_RECENT_TAIL_PCT` knobs (`config/settings.py`) that gate proactive compaction at
-  90% context usage plus reactive `ContextWindowExceededError` recovery. `HistoryBudgetExceeded`
-  surfaces from `app/endpoints/execution.py` as HTTP `413` instead of `500`.
+  `MemoryCheckpoint`, and aligns the column with the `HISTORY_KEEP_MESSAGES` default
+  (`config/settings.py`). `HistoryBudgetExceeded` surfaces from `app/endpoints/execution.py`
+  as HTTP `413` instead of `500`.
 - `0063_rename_streaming_status_column.py` renames `artifacts.streaming_status` →
   `artifacts.in_progress_status` (the outbound LLM-facing `<artifact-marker stream_status="..." />`
   wire attribute is unchanged; this only retires the legacy DB column name).

@@ -257,7 +257,7 @@ async def test_invalid_zoom_geometry_is_rejected_before_any_source_read(authoriz
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recovery", ["none", "checkpoint", "retry"])
+@pytest.mark.parametrize("recovery", ["none", "checkpoint"])
 async def test_first_provider_request_has_relevant_slides_without_a_tool_call(authorized_deck, recovery, monkeypatch):
     from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 
@@ -266,10 +266,6 @@ async def test_first_provider_request_has_relevant_slides_without_a_tool_call(au
     class Provider:
         async def create_response(self, **kwargs):
             requests.append(kwargs["messages"])
-            if recovery == "retry" and len(requests) == 1:
-                from litellm.exceptions import ContextWindowExceededError
-
-                raise ContextWindowExceededError(message="context full", model="openai/gpt-5.4", llm_provider="openai")
 
             async def stream():
                 yield SimpleNamespace(
@@ -282,13 +278,14 @@ async def test_first_provider_request_has_relevant_slides_without_a_tool_call(au
     original = json.dumps(history)
     agent = Agent(name="SlideAutomaticTest", llm_service=Provider(), llm_config={"model": "openai/gpt-5.4"})
     recovered = [{"role": "user", "content": "Continue from the slide observations."}]
-    monkeypatch.setattr(agent.memory_manager, "reactive_recovery", AsyncMock(return_value=recovered))
-    monkeypatch.setattr(agent.memory_manager, "manage_conversation_history", AsyncMock(return_value=recovered))
-    monkeypatch.setattr(
-        agent.memory_manager,
-        "count_outbound_context_tokens",
-        AsyncMock(side_effect=[10_000_000, 10] if recovery == "checkpoint" else [10, 10]),
-    )
+    monkeypatch.setattr(agent.memory_manager, "compact_history", AsyncMock(return_value=recovered))
+    request_counts = iter([10_000_000, 10] if recovery == "checkpoint" else [10, 10])
+
+    async def count_request(messages, **_kwargs):
+        # The summary request's system prefix is measured separately from the provider request.
+        return 0 if all(message.get("role") == "system" for message in messages) else next(request_counts)
+
+    monkeypatch.setattr(agent.memory_manager, "count_outbound_context_tokens", count_request)
     runtime = RuntimeContext(
         memory_enabled=True,
         agent_invocation_mode=AgentInvocationMode.DIRECT,
@@ -333,9 +330,7 @@ async def test_automatic_slide_pixels_do_not_bypass_revoked_attachment_access(au
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "recovery", ["none", "checkpoint", "retry", "checkpoint_revoked", "retry_revoked", "checkpoint_oversized"]
-)
+@pytest.mark.parametrize("recovery", ["none", "checkpoint", "checkpoint_revoked", "checkpoint_oversized"])
 async def test_selected_slide_reaches_provider_and_not_durable_history(authorized_deck, recovery, monkeypatch):
     result = await view_pages(authorized_deck.source, [2])
     authorized_deck.store.reads.clear()
@@ -368,10 +363,6 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
     class Provider:
         async def create_response(self, **kwargs):
             requests.append(kwargs["messages"])
-            if recovery.startswith("retry") and len(requests) == 1:
-                from litellm.exceptions import ContextWindowExceededError
-
-                raise ContextWindowExceededError(message="context full", model="openai/gpt-5.4", llm_provider="openai")
 
             async def stream():
                 yield SimpleNamespace(
@@ -390,11 +381,12 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
             authorized_deck.metadata["uploaded_by_user_id"] = "different-owner"
         return recovered
 
-    monkeypatch.setattr(agent.memory_manager, "reactive_recovery", recover)
-    monkeypatch.setattr(agent.memory_manager, "manage_conversation_history", recover)
+    monkeypatch.setattr(agent.memory_manager, "compact_history", recover)
     measured = []
 
     async def count_request(messages, **_kwargs):
+        if all(message.get("role") == "system" for message in messages):
+            return 0
         measured.append(messages)
         return (
             10_000_000
@@ -409,7 +401,7 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
             async for _ in agent.chat(messages=history, context=context, tools=[], response_chain=Chain()):
                 pass
         assert error.value.error_type == "ACCESS_DENIED"
-        assert len(requests) == (1 if recovery.startswith("retry") else 0)
+        assert requests == []
         assert len(authorized_deck.store.reads) == 1  # no pixel read after revocation
         assert "data:image" not in json.dumps(context.conversation_history)
         return
@@ -427,7 +419,7 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
     async for _ in agent.chat(messages=history, context=context, tools=[], response_chain=Chain()):
         pass
     parts = requests[-1][-1]["content"]
-    assert isinstance(parts, list), "Compaction/retry must retain the selected pixels at provider dispatch"
+    assert isinstance(parts, list), "Compaction must retain the selected pixels at provider dispatch"
     labels = [part["text"] for part in parts if part["type"] == "text"]
     assert any("physical slide 2" in text for text in labels)
     assert not any("physical slide 1" in text for text in labels)

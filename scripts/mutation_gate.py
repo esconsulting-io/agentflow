@@ -711,9 +711,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M9-stale-summary-hides-uncovered-history",
         "framework/agents/conversation_memory.py",
-        "            and self._count_messages_covered_by_seq(body_seqs, body_seq_is_real, "
-        "existing_checkpoint.covered_until_seq)\n"
-        "            >= target_covered_count\n",
+        "            and existing_covered_count >= target_covered_count\n",
         "",
         "A stale checkpoint resumes the turn before the summary covers its missing history.",
         (
@@ -726,8 +724,11 @@ MUTATIONS: tuple[Mutation, ...] = (
         "framework/agents/conversation_memory.py",
         "window = UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS",
         "window = 10**9",
-        "An unregistered model bypasses the conservative tail cap and can send an unbounded history to its provider.",
-        ("tests/unit/framework/test_history_token_ceiling.py",),
+        "An unregistered model bypasses the conservative window and can send an unbounded history to its provider.",
+        (
+            "tests/component/agents/test_agent_chat_context_budget.py::"
+            "test_context_guard_fits_output_limit_for_an_unknown_context_window",
+        ),
     ),
     Mutation(
         "M11-history-delete-invalidation",
@@ -804,13 +805,13 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M18-guard-skips-remeasure",
         "framework/agents/agent.py",
-        "                await _compact_history_through_checkpoint()\n"
+        "                await _compact_history()\n"
         "                projected_tokens = await _projected_request_tokens()\n"
         "                if projected_tokens <= available_tokens:\n"
         "                    return",
-        "                await _compact_history_through_checkpoint()\n                return",
-        "The outbound guard trusts compaction instead of re-measuring, so a request that is still over "
-        "the provider window is dispatched anyway and fails at the provider.",
+        "                await _compact_history()\n                return",
+        "The pre-request context check trusts compaction instead of re-measuring, so a request that is still "
+        "over the provider window is dispatched anyway and fails at the provider.",
         (
             "tests/component/agents/test_agent_chat_context_budget.py::"
             "test_context_guard_raises_when_compaction_cannot_fit_the_request",
@@ -866,15 +867,16 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
-        "M23-chained-compaction-fallthrough",
+        "M23-compaction-keeps-response-chain",
         "framework/agents/agent.py",
-        "            if previous_response_id:\n                raise ChainedContextCompactionUnsupported(",
-        "            if False:\n                raise ChainedContextCompactionUnsupported(",
-        "An over-budget request on a provider-owned response chain locally compacts history the provider "
-        "still holds, so the turn silently loses context instead of failing closed.",
+        '            if response_metadata.get("previous_response_id"):\n'
+        '                await chain.invalidate("history_compacted")',
+        '            if False:\n                await chain.invalidate("history_compacted")',
+        "Compacting a chained conversation keeps the provider-held response chain, so the next request "
+        "chains from state that still holds the uncompacted history and the handoff never reaches the model.",
         (
             "tests/component/agents/test_agent_chat_context_budget.py::"
-            "test_xai_chained_request_does_not_locally_compact_provider_owned_history",
+            "test_compacting_a_chained_request_drops_the_response_chain",
         ),
     ),
     Mutation(
