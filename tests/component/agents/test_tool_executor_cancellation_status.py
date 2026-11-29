@@ -993,19 +993,16 @@ class _FloodingHangTool(_FakeTool):
 
     def __init__(self, flood_count: int):
         self._flood_count = flood_count
-        self.started = asyncio.Event()
-        self.cancelled = asyncio.Event()
+        self.closed = asyncio.Event()
 
     async def run(self, **kwargs):
         call_id = kwargs["call_id"]
-        for i in range(self._flood_count):
-            yield Event.delta(call_id=call_id, content=f"chunk-{i}")
-        self.started.set()
         try:
+            for i in range(self._flood_count):
+                yield Event.delta(call_id=call_id, content=f"chunk-{i}")
             await asyncio.sleep(60)
-        except asyncio.CancelledError:
-            self.cancelled.set()
-            raise
+        finally:
+            self.closed.set()
         yield Event.end(call_id=call_id, result={"ok": True})
 
 
@@ -1020,7 +1017,7 @@ class _FloodingHangToolManager(_FakeToolManager):
 
 
 @pytest.mark.asyncio
-async def test_force_cancel_records_result_even_when_terminal_put_is_blocked():
+async def test_force_cancel_records_result_even_when_terminal_put_is_blocked(monkeypatch):
     """Findings #3 and #4: when a tool task is force-cancelled while its terminal
     event is blocked on a saturated (maxsize=200) queue, the shielded finalize
     must still record a tool-result so the assistant tool_calls message has a
@@ -1051,23 +1048,60 @@ async def test_force_cancel_records_result_even_when_terminal_put_is_blocked():
         }
     ]
 
+    consumer_paused, release_consumer = asyncio.Event(), asyncio.Event()
+    event_queue = None
+    run_single_tool = executor._run_single_tool
+
+    async def observe_queue(call, batch):
+        nonlocal event_queue
+        event_queue = batch.event_queue
+        await run_single_tool(call, batch)
+
+    monkeypatch.setattr(executor, "_run_single_tool", observe_queue)
+
     async def _collect_events():
-        return [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+        events = []
+        async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
+            if event.type == EventType.DELTA and not consumer_paused.is_set():
+                consumer_paused.set()
+                await release_consumer.wait()
+            events.append(event)
+        return events
 
     with (
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_flood")),
+        patch(
+            "framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_flood")
+        ) as enqueue_mock,
     ):
         collect_task = asyncio.create_task(_collect_events())
-        await asyncio.wait_for(tool.started.wait(), timeout=2.0)
-
-        token.set()
-        await asyncio.wait_for(collect_task, timeout=5.0)
+        try:
+            await consumer_paused.wait()
+            assert event_queue is not None
+            # Hold the real consumer until the real bounded queue is full.
+            # Emitting 400 events within 2s was a throughput assumption, not
+            # evidence that cancellation actually met backpressure.
+            while not event_queue.full():
+                await asyncio.sleep(0)
+            token.set()
+            release_consumer.set()
+            await asyncio.wait_for(collect_task, timeout=5.0)
+        finally:
+            release_consumer.set()
+            if not collect_task.done():
+                collect_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await collect_task
 
     # Every advertised tool_call has a matching tool-result row — the force-cancel
     # did not strand the batch without a result.
     tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
     assert [message["tool_call_id"] for message in tool_messages] == ["tool_call_flood_cancel"]
+    assert tool.closed.is_set()
+    enqueue_mock.assert_awaited_once()
+    payload = _outbox_payload(enqueue_mock)
+    assert payload["status"] == "cancelled"
+    _assert_user_stopped_result(payload["output_data"])
 
 
 @pytest.mark.asyncio

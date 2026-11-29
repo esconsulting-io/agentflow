@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 import contextlib
+from dataclasses import replace
+import json
 import os
 import signal
 import subprocess
@@ -202,3 +204,175 @@ async def test_sigkilled_worker_lease_expires_so_stop_settles_without_it(complet
         if holder.poll() is None:
             holder.kill()
             holder.wait(timeout=10)
+
+
+async def test_client_stop_recovers_killed_producer_without_inventing_its_cleanup(funded_agent_runtime, monkeypatch):
+    """A lost Redis registration cannot bypass a live PG owner; a killed owner can eventually settle."""
+    from sqlalchemy.engine import make_url
+
+    from framework.cancellation import _active_key
+    from framework.execution.runtime_partition import bound_scope_partition
+    from framework.services.client_request_cancellation import cancel_client_request_scope
+    from framework.services.conversation_service import ConversationService
+
+    state = funded_agent_runtime
+    with bound_scope_partition(None):
+        conversation = await ConversationService.create_conversation(owner_user_id=state.owner, agent_id=state.agent_id)
+        state = replace(state, cid=conversation.id, partition=None)
+        holder = subprocess.Popen(  # noqa: S603 — fixed interpreter and owned fixture module
+            [
+                sys.executable,
+                "-m",
+                "tests.fixtures.client_request_producer_holder",
+                state.tenant,
+                state.owner,
+                state.cid,
+                state.agent_id,
+            ],
+            env={
+                **os.environ,
+                "TENANT": state.tenant,
+                "REDIS_URL": config_settings.REDIS_URL,
+                "DATABASE_URL": make_url(os.environ["DATABASE_URL"])
+                .set(database=state.tenant)
+                .render_as_string(hide_password=False),
+            },
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+
+            async def ready():
+                while line := await asyncio.to_thread(holder.stdout.readline):
+                    if line.startswith('{"scope_id":'):
+                        return json.loads(line)
+                raise AssertionError(f"Producer exited before admission: {holder.poll()}")
+
+            source = await asyncio.wait_for(ready(), timeout=60)
+
+            async def stop():
+                return await cancel_client_request_scope(
+                    client_call_id=source["client_call_id"],
+                    scope_id=source["scope_id"],
+                    execution_principal_id=state.owner,
+                    authority="owner",
+                )
+
+            async def evidence():
+                async with get_async_session() as session:
+                    return (
+                        await session.execute(
+                            sa.text(
+                                "SELECT drained_at, producer_recovered_at, stop_job_id, stop_confirmed_at "
+                                "FROM client_request_execution_admissions WHERE fence_id=:id"
+                            ),
+                            {"id": source["scope_id"]},
+                        )
+                    ).one()
+
+            # Redis data loss while the actual producer still owns PG authority
+            # must not manufacture a recovery, even with a terminal run row.
+            redis = await redis_pool.get_shared_redis()
+            await redis.delete(_active_key(source["root"]))
+            receipt = await stop()
+            job_id = (await evidence()).stop_job_id
+            await run_job(state, job_id)
+            assert (await stop()).status == "STOPPING"
+            row = await evidence()
+            assert (row.drained_at, row.producer_recovered_at, row.stop_confirmed_at) == (None, None, None)
+            assert (await job_row(job_id)).status == "queued"
+
+            holder.send_signal(signal.SIGKILL)
+            holder.wait(timeout=10)
+            # Synchronize to actual PG authority expiry, without changing its clock or lease.
+            async with asyncio.timeout(10):
+                while True:
+                    async with get_async_session() as session:
+                        live = await session.scalar(
+                            sa.text(
+                                "SELECT expires_at > clock_timestamp() FROM conversation_root_turn_leases "
+                                "WHERE conversation_id=:id"
+                            ),
+                            {"id": state.cid},
+                        )
+                    if not live:
+                        break
+                    await asyncio.sleep(0.05)
+
+            with redis_unavailable(monkeypatch):
+                await make_runnable(job_id)
+                await run_job(state, job_id)
+                receipt = await stop()
+                assert (receipt.status, receipt.confirmed) == ("UNKNOWN", False)
+                assert (await evidence()).producer_recovered_at is None
+
+            await make_runnable(job_id)
+            await run_job(state, job_id)
+            assert (await job_row(job_id)).status == "completed"
+            receipt = await stop()
+            assert (receipt.status, receipt.confirmed, receipt.execution_actor.user_id) == (
+                "STOPPED",
+                True,
+                state.owner,
+            )
+            row = await evidence()
+            assert row.drained_at is None
+            assert row.producer_recovered_at is not None and row.stop_confirmed_at is not None
+            assert (await stop()).status == "STOPPED"
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+                holder.wait(timeout=10)
+            await (await get_database()).delete_conversation(state.cid)
+
+
+async def test_stop_recovers_admission_lost_before_execution_and_permanently_suppresses_it(funded_agent_runtime):
+    """A crash between durable admission and registration cannot strand Stop or admit later work."""
+    from framework.execution.runtime_partition import bound_scope_partition
+    from framework.services.client_request_cancellation import (
+        ClientRequestSuppressed,
+        admit_client_request_root,
+        begin_client_request_execution,
+        cancel_client_request_scope,
+        prepare_client_request_scope,
+    )
+    from framework.services.conversation_service import ConversationService
+
+    state = funded_agent_runtime
+    with bound_scope_partition(None):
+        conversation = await ConversationService.create_conversation(owner_user_id=state.owner, agent_id=state.agent_id)
+        correlation = f"client_{uuid.uuid4().hex}"
+        prepared = await prepare_client_request_scope(correlation)
+        try:
+            admission = await admit_client_request_root(
+                client_call_id=correlation,
+                scope_id=prepared.scope_id,
+                conversation_id=conversation.id,
+                root_call_id=f"agent_{uuid.uuid4().hex}",
+                agent_id=state.agent_id,
+            )
+            # The actual admission committed; the producer never registered or crossed begin.
+            receipt = await cancel_client_request_scope(
+                client_call_id=correlation,
+                scope_id=prepared.scope_id,
+                execution_principal_id=state.owner,
+                authority="owner",
+            )
+            assert (receipt.status, receipt.confirmed) == ("STOPPED", True)
+            with pytest.raises(ClientRequestSuppressed):
+                await begin_client_request_execution(admission)
+            async with get_async_session() as session:
+                row = (
+                    await session.execute(
+                        sa.text(
+                            "SELECT execution_started_at, drained_at, producer_recovered_at, "
+                            "stop_confirmed_at, stop_job_id "
+                            "FROM client_request_execution_admissions WHERE id=:id"
+                        ),
+                        {"id": admission.id},
+                    )
+                ).one()
+            assert (row.execution_started_at, row.drained_at, row.stop_job_id) == (None, None, None)
+            assert row.producer_recovered_at is not None and row.stop_confirmed_at is not None
+        finally:
+            await (await get_database()).delete_conversation(conversation.id)

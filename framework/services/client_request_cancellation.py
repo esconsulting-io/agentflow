@@ -236,8 +236,9 @@ async def prepare_client_request_scope(client_call_id: str) -> PreparedClientReq
 async def begin_client_request_execution(admission: ClientRequestAdmission) -> None:
     """Cross the executable-effect boundary under the exact durable fence.
 
-    A closed producer with no such marker is proven suppressed before work;
-    a lost cleanup remains unproven regardless of age or run status.
+    A closed admission with no such marker is suppressed before work. Neither
+    age nor run status proves lost cleanup; recovery needs separate authority
+    and activity evidence.
     """
     current = current_client_request_scope(admission.scope.client_call_id)
     if current != admission.scope:
@@ -540,11 +541,13 @@ async def cancel_client_request_scope(
         )
         proven: list[tuple[UUID, str | None]] = []
         for row in rows:
-            if row.drained_at is None or row.id not in inactive_ids:
+            if row.id not in inactive_ids:
                 continue
             if row.execution_started_at is None:
                 if row.stop_job_id is None:
                     proven.append((row.id, None))
+                continue
+            if row.drained_at is None and row.producer_recovered_at is None:
                 continue
             stop_id = stop_ids.get(row.id)
             outcome = outcomes.get(stop_id)
@@ -571,10 +574,25 @@ async def cancel_client_request_scope(
                     admission.fence_id == scope.fence_id,
                     admission.id == proof.c.id,
                     admission.stop_job_id.is_not_distinct_from(proof.c.stop_job_id),
-                    admission.drained_at.is_not(None),
+                    sa.or_(
+                        admission.execution_started_at.is_(None),
+                        admission.drained_at.is_not(None),
+                        admission.producer_recovered_at.is_not(None),
+                    ),
                     admission.stop_confirmed_at.is_(None),
                 )
-                .values(stop_confirmed_at=sa.func.now())
+                .values(
+                    stop_confirmed_at=sa.func.now(),
+                    # A closed admission that never began cannot cross the
+                    # executable fence later. Its missing finalizer is not a drain.
+                    producer_recovered_at=sa.case(
+                        (
+                            admission.drained_at.is_(None),
+                            sa.func.coalesce(admission.producer_recovered_at, sa.func.now()),
+                        ),
+                        else_=admission.producer_recovered_at,
+                    ),
+                )
                 .execution_options(synchronize_session=False)
             )
         pending = await session.scalar(

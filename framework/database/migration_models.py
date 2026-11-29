@@ -1539,7 +1539,7 @@ class ClientRequestCancellationFence(Base):
 
 
 class ClientRequestExecutionAdmission(Base):
-    """Immutable real server-root coordinates; drain is written only by its actual producer."""
+    """Actual root coordinates; producer cleanup and fenced recovery are distinct evidence."""
 
     __tablename__ = "client_request_execution_admissions"
 
@@ -1551,6 +1551,7 @@ class ClientRequestExecutionAdmission(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     execution_started_at = Column(DateTime(timezone=True), nullable=True)
     drained_at = Column(DateTime(timezone=True), nullable=True)
+    producer_recovered_at = Column(DateTime(timezone=True), nullable=True)
     stop_job_id = Column(String(255), nullable=True)
     stop_confirmed_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -1564,7 +1565,8 @@ class ClientRequestExecutionAdmission(Base):
         ),
         CheckConstraint(
             "stop_confirmed_at IS NULL OR "
-            "(drained_at IS NOT NULL AND (execution_started_at IS NULL OR stop_job_id IS NOT NULL))",
+            "((drained_at IS NOT NULL OR producer_recovered_at IS NOT NULL) "
+            "AND (execution_started_at IS NULL OR stop_job_id IS NOT NULL))",
             name="ck_client_request_admission_stop_proof",
         ),
         Index(

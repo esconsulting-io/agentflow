@@ -139,6 +139,41 @@ Existing server-managed field protections remain authoritative. A concurrent
 change raises a conflict before publication/events/rebase; it is not silently
 published as a newer selection.
 
+## Durable Stop after producer loss
+
+A durable client-request Stop closes its admission fence before signaling the
+actual registered roots and cancelling their descendants. Normal producer
+cleanup alone writes `client_request_execution_admissions.drained_at`.
+A process or VM crash can permanently lose that callback; retrying it or aging
+the run cannot create the missing evidence.
+
+The existing subtree Stop worker can instead record `producer_recovered_at`
+after validating the exact admitted run, its terminal state and complete writer
+revocation, observing every actual producer handle inactive through healthy
+Redis, and checking under a PostgreSQL lease-row lock that its recorded owner
+was released, expired beyond renewal, or superseded. A live PostgreSQL owner
+blocks recovery even if Redis lost its registration. Redis unavailability
+defers settlement. Recovery never fills `drained_at`, seals unfinished writes,
+or infers that external effects were undone. Descendant cancellation must still
+complete before the public receipt confirms `STOPPED`.
+
+An admission lost before `begin_client_request_execution` can settle once its
+fence is closed and its root is visibly inactive: that same fence permanently
+forbids crossing the executable boundary. The receipt is suppression/recovery
+evidence, not a fabricated producer cleanup.
+
+Migration0393 adds the nullable recovery timestamp and permits it as distinct
+Stop proof. Existing rows and historical migrations are preserved. Old writers
+can still record normal cleanup; application rollback preserves the new column
+and confirmed recovery evidence. A reader that requires only normal cleanup may
+remain conservative for a recovered admission after rollback.
+
+`test_subtree_cancellation_settlement.py` covers actual admitted producers killed
+with `SIGKILL`, lost Redis registrations with a live PG owner, Redis outages,
+retry to a confirmed receipt with `drained_at` still null, and suppression after
+loss before execution. Native delegation tests retain exact owner/scope checks,
+descendant settlement and isolation from another conversation root.
+
 ## Coordinated activation and rollback
 
 This is the activation checklist for the prepared combined implementation, not

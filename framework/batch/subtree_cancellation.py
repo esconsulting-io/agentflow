@@ -19,6 +19,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 import sqlalchemy as sa
+from sqlalchemy.engine import RowMapping
 
 from config import settings as config_settings
 from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
@@ -26,6 +27,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, BatchJobItem
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.validation import require_non_empty_str
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
 
 SUBTREE_CANCELLATION_OPERATION = "subtree_cancellation"
 SUBTREE_SETTLE_TIMEOUT_SECONDS = 5.0
+logger = get_logger()
 
 
 class RootCancellationScope(BaseModel):
@@ -702,7 +705,8 @@ async def _fence_subtree(params: dict[str, Any], root_scope: RootCancellationSco
                             AND admission.stop_job_id = :retained_stop_job_id
                             AND admission.conversation_id = run.conversation_id
                             AND admission.root_call_id = run.root_call_id AND admission.agent_id = :agent_id
-                            AND admission.execution_started_at IS NOT NULL AND admission.drained_at IS NOT NULL
+                            AND admission.execution_started_at IS NOT NULL
+                            AND (admission.drained_at IS NOT NULL OR admission.producer_recovered_at IS NOT NULL)
                             AND fence.user_id = run.user_id AND fence.tenant_id = :tenant_id
                             AND fence.scope_partition_key IS NOT DISTINCT FROM conversation.scope_partition_key
                             AND fence.stop_requested_at IS NOT NULL
@@ -1014,7 +1018,8 @@ async def _retained_scope_started_at(
     user_id: str,
 ) -> datetime:
     """Validate the actual source; terminal runs retain their original server-owned Stop cutoff."""
-    producer_drained: bool | None = None
+    producer_settled: bool | None = None
+    recovery_run = None
     db = await get_database()
     response_handle = None
     response_handles: tuple[str, ...] = ()
@@ -1079,7 +1084,8 @@ async def _retained_scope_started_at(
             row = (
                 await session.execute(
                     sa.text("""
-                        SELECT admission.created_at, admission.drained_at, fence.stop_requested_at
+                        SELECT admission.created_at, admission.drained_at, admission.producer_recovered_at,
+                               fence.stop_requested_at
                         FROM client_request_execution_admissions admission
                         JOIN client_request_cancellation_fences fence ON fence.id = admission.fence_id
                         WHERE admission.id = CAST(:admission_id AS uuid)
@@ -1105,7 +1111,7 @@ async def _retained_scope_started_at(
             ).one_or_none()
             if row is None:
                 raise PermissionError("Retained cancellation admission was not found in its owned scope")
-            producer_drained = row.drained_at is not None
+            producer_settled = row.drained_at is not None or row.producer_recovered_at is not None
             created_at = row.stop_requested_at
         else:
             if root_scope is None or root_scope.root_call_id != parent_call_id:
@@ -1187,9 +1193,10 @@ async def _retained_scope_started_at(
                 ) != set(fence["response_root_call_ids"]):
                     raise PermissionError("Retained Stop has no admitted whole-run writer revocation")
                 response_handles = tuple(fence["response_cancellation_handles"].values())
+                recovery_run = run
     if not isinstance(created_at, datetime) or created_at.tzinfo is None:
         raise PermissionError("Retained cancellation source has no canonical creation time")
-    # A durable Stop must itself stop and drain the real producer before its
+    # A durable Stop must itself stop and settle the real producer before its
     # descendant census. Otherwise a lost HTTP signal strands an admission, or
     # a still-running producer can create new descendants after the Stop ends.
     producer_call_id = response_handle or (
@@ -1202,9 +1209,69 @@ async def _retained_scope_started_at(
             raise OperationCancelled(actual_handle, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
         if not await wait_for_call_inactive(actual_handle, timeout=0, require_visibility=True):
             raise OperationCancelled(actual_handle, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
-    if producer_drained is False:
+    if producer_settled is False and (
+        not isinstance(source, AdmissionCancellationSource)
+        or recovery_run is None
+        or not await _recover_admission_producer(source.admission_id, stop_job_id, recovery_run)
+    ):
         raise OperationCancelled(producer_call_id, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
     return created_at
+
+
+async def _recover_admission_producer(admission_id: str, stop_job_id: str, run: RowMapping) -> bool:
+    """Recover lost cleanup only after revoked writers, visible inactivity and lost root authority.
+
+    The caller validated this exact owned run and its complete writer revocation,
+    then observed every actual producer handle inactive through healthy Redis.
+    An absent Redis key alone cannot prove recovery: its PostgreSQL generation
+    must also be released, expired beyond renewal, or superseded. Never invent
+    the dead producer's ``drained_at`` callback.
+    """
+    if run["status"] not in {"completed", "failed", "cancelled"}:
+        return False
+    issuer = run["extra_metadata"]["_writer_fence"]["issuer"]
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        lease = (
+            await session.execute(
+                sa.text("""
+                    SELECT generation, owner_id, attempt_id, expires_at > clock_timestamp() AS live
+                    FROM conversation_root_turn_leases WHERE conversation_id=:conversation_id FOR SHARE
+                """),
+                {"conversation_id": run["conversation_id"]},
+            )
+        ).one_or_none()
+        if lease is None or lease.generation < issuer["generation"]:
+            raise PermissionError("Producer recovery lost its recorded root-turn generation")
+        if lease.generation == issuer["generation"] and lease.owner_id is not None:
+            if str(lease.owner_id) != issuer["owner_id"] or lease.attempt_id != issuer["attempt_id"]:
+                raise PermissionError("Producer recovery does not match its recorded root-turn owner")
+            if lease.live:
+                return False
+        result = await session.execute(
+            sa.text("""
+                UPDATE client_request_execution_admissions
+                SET producer_recovered_at=COALESCE(producer_recovered_at, clock_timestamp())
+                WHERE id=CAST(:admission_id AS uuid) AND stop_job_id=:stop_job_id
+                  AND conversation_id=:conversation_id AND root_call_id=:root_call_id
+                  AND execution_started_at IS NOT NULL AND agent_id=:agent_id
+            """),
+            {
+                "admission_id": admission_id,
+                "stop_job_id": stop_job_id,
+                "conversation_id": run["conversation_id"],
+                "root_call_id": run["root_call_id"],
+                "agent_id": run["extra_metadata"]["agent_id"],
+            },
+        )
+        if result.rowcount != 1:
+            raise PermissionError("Producer recovery lost its actual Stop admission")
+    logger.info(
+        "Recovered fenced inactive client-request producer after lost cleanup",
+        event="client_request.producer_recovered",
+        data={"admission_id": admission_id, "stop_job_id": stop_job_id, "run_id": run["id"]},
+    )
+    return True
 
 
 __all__ = [
